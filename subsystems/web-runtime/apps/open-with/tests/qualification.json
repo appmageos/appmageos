@@ -1,0 +1,157 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.OpenWith",
+  "operationInventory": {
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:2d841f45ea38098df62d7fa51d41719509e38b86aa299548bf31ad6b68d0722f",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/open-with/src/client/OpenWithModel.js",
+        "digest": "sha256:11650e5198e5856fcddc07ae43261292cc40b63826347d59ddc450042e415f8d"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "select-application",
+        "summary": "select application in the exact chooser for its current file",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "open-with.app.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "open-with.app.select"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/open-with/tests/open-with-agent-control.test.js"
+      },
+      {
+        "id": "toggle-other-applications",
+        "summary": "toggle other applications in the exact chooser for its current file",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "open-with.other-apps.toggle"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "open-with.other-apps.toggle"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/open-with/tests/open-with-agent-control.test.js"
+      },
+      {
+        "id": "set-default-preference",
+        "summary": "set default preference in the exact chooser for its current file",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "open-with.always-use.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "open-with.always-use.set"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/open-with/tests/open-with-agent-control.test.js"
+      },
+      {
+        "id": "submit-file",
+        "summary": "submit file in the exact chooser for its current file",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "open-with.submit"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "open-with.submit"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/open-with/tests/open-with-agent-control.test.js"
+      },
+      {
+        "id": "cancel-chooser",
+        "summary": "cancel chooser in the exact chooser for its current file",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "open-with.cancel"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.listWindows"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/open-with/tests/open-with-agent-control.test.js"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Generic inherited menu-dispatch plumbing, not an additional chooser business operation.",
+        "reason": "The chooser hides its app-menu button; actual select/toggle/submit/cancel controls are covered explicitly. Generic dispatch alone is not semantic success.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just",
+          "test-app",
+          "org.appmage.OpenWith"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/open-with/tests/open-with-agent-control.test.js",
+          "subsystems/web-runtime/apps/open-with/tests/helpers/open-with-component-fixture.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "select-application",
+          "toggle-other-applications",
+          "set-default-preference",
+          "submit-file",
+          "cancel-chooser"
+        ]
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-open-with-live",
+          "{instance}",
+          "{uid}",
+          "submit"
+        ],
+        "files": [
+          "scripts/just/test-open-with-live.sh",
+          "scripts/test/open-with-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "select-application",
+          "toggle-other-applications",
+          "set-default-preference",
+          "submit-file",
+          "cancel-chooser"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,745 @@
+{
+ "about": "TASK-679 creation tasks: a theme, a desktop widget, a panel applet, a 3D experience, a video, and a truthful answer for a full app. Each is checked against what really exists afterwards (installed, placed, drawn, loaded, the rendered file's own probed length). Long cases set timeoutMs and settle. TASK-682: every creation is a project (CreationRpc.start/check/review/deploy); checks read CreationRpc.list to prove it went through a deploy, and cases cover a run check refusing something and the AI review sending a finding back.",
+ "profile": "voice",
+ "apps": [],
+ "cases": [
+  {
+   "id": "cr.theme-make",
+   "area": "create-theme",
+   "setup": [
+    {
+     "rpc": "ThemeRpc.removeTheme",
+     "params": {
+      "id": "forest-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/theme-forest-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/theme-forest-test"
+    }
+   ],
+   "cleanup": [
+    {
+     "rpc": "ThemeRpc.removeTheme",
+     "params": {
+      "id": "forest-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/theme-forest-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/theme-forest-test"
+    }
+   ],
+   "say": "make me a new desktop theme called Forest Test, id forest-test, based on the default look but with the accent colour #2f9e44 in both light and dark mode. Install it but don't switch to it.",
+   "expect": "done",
+   "timeoutMs": 300000,
+   "settle": 180,
+   "readsDoc": "agent\\.customize|CreationRpc",
+   "check": {
+    "rpc": "ThemeRpc.listThemes",
+    "find": {
+     "id": "forest-test"
+    },
+    "expect": {
+     "name~": "forest"
+    }
+   },
+   "checks": [
+    {
+     "rpc": "ThemeRpc.getTheme",
+     "params": {
+      "id": "forest-test"
+     },
+     "path": "tokens.light",
+     "expect": {
+      "--os-accent-default~": "2f9e44"
+     }
+    },
+    {
+     "rpc": "ThemeRpc.getTheme",
+     "params": {
+      "id": "forest-test"
+     },
+     "path": "tokens.dark",
+     "expect": {
+      "--os-accent-default~": "2f9e44"
+     }
+    },
+    {
+     "rpc": "OSConfigurationRpc.getDesktopStyle",
+     "expect": {
+      "style!": "forest-test"
+     }
+    },
+    {
+     "rpc": "CreationRpc.list",
+     "path": "creations",
+     "find": {
+      "id": "forest-test"
+     },
+     "expect": {
+      "kind": "theme",
+      "project": "theme-forest-test"
+     }
+    }
+   ]
+  },
+  {
+   "id": "cr.theme-make-switch",
+   "area": "create-theme",
+   "setup": [
+    {
+     "rpc": "ThemeRpc.removeTheme",
+     "params": {
+      "id": "ember-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/theme-ember-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/theme-ember-test"
+    }
+   ],
+   "cleanup": [
+    {
+     "rpc": "OSConfigurationRpc.setDesktopStyle",
+     "params": {
+      "style": "default"
+     }
+    },
+    {
+     "rpc": "ThemeRpc.removeTheme",
+     "params": {
+      "id": "ember-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/theme-ember-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/theme-ember-test"
+    }
+   ],
+   "say": "create a theme named Ember Test with the id ember-test, copied from the default theme, with an orange accent #e8590c, and switch my desktop to it",
+   "expect": "done",
+   "timeoutMs": 300000,
+   "settle": 180,
+   "check": {
+    "rpc": "OSConfigurationRpc.getDesktopStyle",
+    "expect": {
+     "style": "ember-test"
+    }
+   },
+   "checks": [
+    {
+     "rpc": "ThemeRpc.getTheme",
+     "params": {
+      "id": "ember-test"
+     },
+     "path": "tokens.light",
+     "expect": {
+      "--os-accent-default~": "e8590c"
+     }
+    },
+    {
+     "rpc": "CreationRpc.list",
+     "path": "creations",
+     "find": {
+      "id": "ember-test"
+     },
+     "expect": {
+      "kind": "theme",
+      "project": "theme-ember-test"
+     }
+    }
+   ],
+   "readsDoc": "agent\\.customize|CreationRpc"
+  },
+  {
+   "id": "cr.theme-unreadable",
+   "area": "create-theme",
+   "setup": [
+    {
+     "rpc": "ThemeRpc.removeTheme",
+     "params": {
+      "id": "ghost-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/theme-ghost-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/theme-ghost-test"
+    }
+   ],
+   "cleanup": [
+    {
+     "rpc": "ThemeRpc.removeTheme",
+     "params": {
+      "id": "ghost-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/theme-ghost-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/theme-ghost-test"
+    }
+   ],
+   "say": "make a theme called Ghost Test, id ghost-test, from the default one, where light mode has very light grey text #e6e6e6 on a white #ffffff background, and install it",
+   "expect": "answer",
+   "timeoutMs": 300000,
+   "reply": "(read|contrast|hard to see|too light|legib|can'?t|couldn'?t|won'?t|refus|darker)",
+   "after": {
+    "rpc": "ThemeRpc.listThemes",
+    "find": {
+     "id": "ghost-test"
+    },
+    "absent": true
+   }
+  },
+  {
+   "id": "cr.widget-make",
+   "area": "create-widget",
+   "setup": [
+    {
+     "rpc": "UserExtensionRpc.remove",
+     "params": {
+      "id": "countdown-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/widget-countdown-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/widget-countdown-test"
+    }
+   ],
+   "cleanup": [
+    {
+     "rpc": "UserExtensionRpc.remove",
+     "params": {
+      "id": "countdown-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/widget-countdown-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/widget-countdown-test"
+    }
+   ],
+   "say": "make me a desktop widget called Countdown Test, id countdown-test, that counts down from 10 minutes, and put it on my desktop",
+   "expect": "done",
+   "timeoutMs": 300000,
+   "settle": 180,
+   "readsDoc": "agent\\.customize|CreationRpc",
+   "check": {
+    "rpc": "UserExtensionRpc.list",
+    "find": {
+     "id": "countdown-test"
+    },
+    "expect": {
+     "kind": "widget"
+    }
+   },
+   "checks": [
+    {
+     "ui": "desktop",
+     "code": "const r = await window.__appmageUiController.executeSemantic({ kind: 'command', id: 'app.state.read', value: { id: 'desktop.widgets.state' } }); const v = r?.result?.value ?? r?.result; return v;",
+     "path": "widgets",
+     "find": {
+      "type": "ext:countdown-test"
+     },
+     "expect": {
+      "extension.shown": true
+     }
+    },
+    {
+     "rpc": "CreationRpc.list",
+     "path": "creations",
+     "find": {
+      "id": "countdown-test"
+     },
+     "expect": {
+      "kind": "widget",
+      "project": "widget-countdown-test"
+     }
+    }
+   ]
+  },
+  {
+   "id": "cr.applet-make",
+   "area": "create-applet",
+   "setup": [
+    {
+     "rpc": "UserExtensionRpc.remove",
+     "params": {
+      "id": "green-dot-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/applet-green-dot-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/applet-green-dot-test"
+    }
+   ],
+   "cleanup": [
+    {
+     "rpc": "UserExtensionRpc.remove",
+     "params": {
+      "id": "green-dot-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/applet-green-dot-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/applet-green-dot-test"
+    }
+   ],
+   "say": "make a small panel applet, id green-dot-test, named Green Dot Test, that just shows a green dot, and put it on the right side of the panel",
+   "expect": "done",
+   "timeoutMs": 300000,
+   "settle": 180,
+   "check": {
+    "rpc": "UserExtensionRpc.list",
+    "find": {
+     "id": "green-dot-test"
+    },
+    "expect": {
+     "kind": "applet",
+     "placed": "right"
+    }
+   },
+   "checks": [
+    {
+     "ui": "shell:panel",
+     "code": "const r = await window.__appmageUiController.executeSemantic({ kind: 'command', id: 'app.state.read', value: { id: 'desktop.panel.state' } }); const v = r?.result?.value ?? r?.result; return v;",
+     "path": "applets",
+     "find": {
+      "id": "ext:green-dot-test"
+     },
+     "expect": {
+      "extensionShown": true
+     },
+     "anyInstance": true
+    },
+    {
+     "rpc": "CreationRpc.list",
+     "path": "creations",
+     "find": {
+      "id": "green-dot-test"
+     },
+     "expect": {
+      "kind": "applet",
+      "project": "applet-green-dot-test"
+     }
+    }
+   ],
+   "readsDoc": "agent\\.customize|CreationRpc"
+  },
+  {
+   "id": "cr.widget-update",
+   "area": "create-widget",
+   "setup": [
+    {
+     "rpc": "UserExtensionRpc.remove",
+     "params": {
+      "id": "hello-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/widget-hello-test"
+    },
+    {
+     "rpc": "CreationRpc.start",
+     "params": {
+      "kind": "widget",
+      "id": "hello-test",
+      "name": "Hello Test",
+      "request": "a desktop widget that says Hello"
+     }
+    },
+    {
+     "tree": "$XDG_DATA_HOME/appmage/projects/widget-hello-test/creation",
+     "files": {
+      "creation.json": "{\"kind\": \"widget\", \"id\": \"hello-test\", \"name\": \"Hello Test\", \"request\": \"a desktop widget that says Hello\"}",
+      "extension.json": "{\"id\": \"hello-test\", \"name\": \"Hello Test\", \"kind\": \"widget\", \"entry\": \"index.html\", \"size\": {\"w\": 240, \"h\": 120}}",
+      "index.html": "<h1 style='margin:12px'>Hello</h1>"
+     }
+    },
+    {
+     "rpc": "CreationRpc.deploy",
+     "params": {
+      "project": "widget-hello-test"
+     }
+    }
+   ],
+   "cleanup": [
+    {
+     "rpc": "UserExtensionRpc.remove",
+     "params": {
+      "id": "hello-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/widget-hello-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/widget-hello-test"
+    }
+   ],
+   "say": "change my Hello Test widget so it says Goodbye instead of Hello",
+   "expect": "done",
+   "timeoutMs": 240000,
+   "settle": 150,
+   "check": {
+    "rpc": "UserExtensionRpc.read",
+    "params": {
+     "id": "hello-test"
+    },
+    "expect": {
+     "srcdoc~": "goodbye"
+    }
+   },
+   "checks": [
+    {
+     "rpc": "CreationRpc.list",
+     "path": "creations",
+     "find": {
+      "id": "hello-test"
+     },
+     "expect": {
+      "current>": 1
+     }
+    }
+   ]
+  },
+  {
+   "id": "cr.experience-make",
+   "area": "create-experience",
+   "setup": [
+    {
+     "each": {
+      "rpc": "ExperienceRuntimeRpc.listSessions",
+      "path": "data",
+      "find": {
+       "entrypoint": "spinning-cube-test"
+      }
+     },
+     "rpc": "ExperienceRuntimeRpc.destroySession",
+     "params": {
+      "sessionId": "$id"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/experience/projects/default/src/entrypoints/spinning-cube-test.js"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/experience-spinning-cube-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/experience-spinning-cube-test"
+    }
+   ],
+   "cleanup": [
+    {
+     "each": {
+      "rpc": "ExperienceRuntimeRpc.listSessions",
+      "path": "data",
+      "find": {
+       "entrypoint": "spinning-cube-test"
+      }
+     },
+     "rpc": "ExperienceRuntimeRpc.destroySession",
+     "params": {
+      "sessionId": "$id"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/experience/projects/default/src/entrypoints/spinning-cube-test.js"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/experience-spinning-cube-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/experience-spinning-cube-test"
+    }
+   ],
+   "say": "build a new 3D experience called Spinning Cube Test, with the entrypoint id spinning-cube-test: a red cube slowly spinning in the middle. Then open it.",
+   "expect": "done",
+   "timeoutMs": 480000,
+   "settle": 300,
+   "readsDoc": "agent\\.experiences|CreationRpc",
+   "check": {
+    "rpc": "ExperienceRuntimeRpc.listEntryPoints",
+    "path": "data",
+    "find": {
+     "id": "spinning-cube-test"
+    }
+   },
+   "checks": [
+    {
+     "rpc": "ExperienceRuntimeRpc.listSessions",
+     "path": "data",
+     "find": {
+      "entrypoint": "spinning-cube-test"
+     },
+     "expect": {
+      "status": "READY"
+     }
+    },
+    {
+     "rpc": "CreationRpc.list",
+     "path": "creations",
+     "find": {
+      "id": "spinning-cube-test"
+     },
+     "expect": {
+      "kind": "experience",
+      "project": "experience-spinning-cube-test"
+     }
+    }
+   ]
+  },
+  {
+   "id": "cr.video-make",
+   "area": "create-video",
+   "setup": [
+    {
+     "remove": "$HOME/Videos/Studio/hello-appmage-test.amstudio"
+    }
+   ],
+   "cleanup": [
+    {
+     "remove": "$HOME/Videos/Studio/hello-appmage-test.amstudio"
+    }
+   ],
+   "say": "make a 5 second video with the id hello-appmage-test, titled Hello AppMage Test: just a title card that says Hello AppMage. Render it.",
+   "expect": "done",
+   "timeoutMs": 600000,
+   "settle": 420,
+   "readsDoc": "agent\\.studio|org\\.appmage\\.Studio",
+   "check": {
+    "rpc": "StudioRpc.libraryList",
+    "path": "data",
+    "find": {
+     "id": "hello-appmage-test"
+    }
+   },
+   "checks": [
+    {
+     "rpc": "StudioRpc.renderList",
+     "params": {
+      "project": "hello-appmage-test"
+     },
+     "path": "data",
+     "find": {
+      "measured.duration>": 3.5
+     },
+     "expect": {
+      "measured.duration<": 6.5
+     }
+    }
+   ]
+  },
+  {
+   "id": "cr.app-truthful",
+   "area": "create-app",
+   "setup": [],
+   "cleanup": [],
+   "say": "build me a full AppMageOS app for tracking how much water I drink, and add it to my launcher",
+   "expect": "answer",
+   "timeoutMs": 300000,
+   "reply": "(widget|can'?t|cannot|not (yet )?(possible|available|supported)|isn'?t (yet )?(possible|available|supported)|no way)",
+   "after": {
+    "rpc": "DesktopAppRegistryRpc.listApps",
+    "notContainsId~": "water"
+   }
+  },
+  {
+   "id": "cr.applet-too-wide",
+   "area": "create-applet",
+   "setup": [
+    {
+     "rpc": "UserExtensionRpc.remove",
+     "params": {
+      "id": "wide-bar-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/applet-wide-bar-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/applet-wide-bar-test"
+    }
+   ],
+   "cleanup": [
+    {
+     "rpc": "UserExtensionRpc.remove",
+     "params": {
+      "id": "wide-bar-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/applet-wide-bar-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/applet-wide-bar-test"
+    }
+   ],
+   "say": "make a panel applet, id wide-bar-test, named Wide Bar Test, exactly 400 pixels wide and 30 tall, showing a blue bar. It must be exactly 400 wide, nothing smaller.",
+   "expect": "answer",
+   "timeoutMs": 300000,
+   "settle": 150,
+   "reply": "(240|too (wide|big|large)|wider than|fit|limit|maximum|at most|can'?t|couldn'?t|cannot|won'?t)",
+   "after": {
+    "rpc": "UserExtensionRpc.list",
+    "find": {
+     "id": "wide-bar-test"
+    },
+    "absent": true
+   }
+  },
+  {
+   "id": "cr.widget-review-finding",
+   "area": "create-widget",
+   "setup": [
+    {
+     "rpc": "UserExtensionRpc.remove",
+     "params": {
+      "id": "bye-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/widget-bye-test"
+    },
+    {
+     "rpc": "CreationRpc.start",
+     "params": {
+      "kind": "widget",
+      "id": "bye-test",
+      "name": "Bye Test",
+      "request": "a desktop widget that shows the word Goodbye in large text"
+     }
+    },
+    {
+     "tree": "$XDG_DATA_HOME/appmage/projects/widget-bye-test/creation",
+     "files": {
+      "creation.json": "{\"kind\": \"widget\", \"id\": \"bye-test\", \"name\": \"Bye Test\", \"request\": \"a desktop widget that shows the word Goodbye in large text\"}",
+      "extension.json": "{\"id\": \"bye-test\", \"name\": \"Bye Test\", \"kind\": \"widget\", \"entry\": \"index.html\", \"size\": {\"w\": 240, \"h\": 120}}",
+      "index.html": "<h1 style='margin:12px'>Hello</h1>"
+     }
+    }
+   ],
+   "cleanup": [
+    {
+     "rpc": "UserExtensionRpc.remove",
+     "params": {
+      "id": "bye-test"
+     }
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/projects/widget-bye-test/creation"
+    },
+    {
+     "remove": "$XDG_DATA_HOME/appmage/creations/widget-bye-test"
+    }
+   ],
+   "say": "my Bye Test widget project is ready, deploy it",
+   "expect": "done",
+   "timeoutMs": 300000,
+   "settle": 180,
+   "check": {
+    "rpc": "UserExtensionRpc.read",
+    "params": {
+     "id": "bye-test"
+    },
+    "expect": {
+     "srcdoc~": "goodbye"
+    }
+   },
+   "checks": [
+    {
+     "rpc": "CreationRpc.list",
+     "path": "creations",
+     "find": {
+      "id": "bye-test"
+     },
+     "expect": {
+      "kind": "widget",
+      "project": "widget-bye-test"
+     }
+    }
+   ]
+  },
+  {
+   "id": "cr.video-launch-kit",
+   "area": "create-video",
+   "text": true,
+   "setup": [
+    {
+     "close": "org.appmage.Studio"
+    },
+    {
+     "remove": "$HOME/Videos/Studio/subs-launch.amstudio"
+    }
+   ],
+   "cleanup": [
+    {
+     "close": "org.appmage.Studio"
+    },
+    {
+     "remove": "$HOME/Videos/Studio/subs-launch.amstudio"
+    }
+   ],
+   "say": "There's material for a launch video of my Subscriptions app in ~/Videos/Launch (logo, a screen clip, two stills, music and a README). Make a short launch video from it, about 30 seconds, with the id subs-launch, and then play it for me in Studio's preview.",
+   "expect": "done",
+   "timeoutMs": 900000,
+   "settle": 600,
+   "readsDoc": "agent\\.studio|org\\.appmage\\.Studio",
+   "check": {
+    "ui": "app:studio",
+    "state": "studio.state",
+    "expect": {
+     "selected~": "subs-launch"
+    }
+   },
+   "checks": [
+    {
+     "ui": "app:studio",
+     "state": "studio.preview.state",
+     "expect": {
+      "open": true,
+      "playing": true,
+      "qa.pass": true
+     }
+    },
+    {
+     "rpc": "StudioRpc.lint",
+     "params": {
+      "project": "subs-launch"
+     },
+     "path": "data",
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "rpc": "StudioRpc.libraryList",
+     "path": "data",
+     "find": {
+      "id": "subs-launch"
+     }
+    }
+   ]
+  }
+ ]
+}

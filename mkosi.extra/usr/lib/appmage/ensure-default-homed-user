@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Once a USB has been made persistent (portable.json) or a real disk install
+# has run (installed.json), appmage-installerd's apply_portable_profile
+# deliberately locks the live-session "appmage" account (prefixes its shadow
+# password with "!") specifically so a known-default-password admin account
+# can't be used to log into the now-persistent system. Every step below
+# exists ONLY to keep that same account usable during genuine live/Try-mode
+# boots (no persistence yet) -- run unconditionally, they would silently
+# undo that lock on every subsequent boot, since seeing the account as
+# passwd -S "L" (locked) is exactly the trigger this script's own password
+# reset below reacts to. Skip all of it once either marker exists.
+if [[ -f /var/lib/appmage/provisioning/portable.json || -f /var/lib/appmage/provisioning/installed.json ]]; then
+  loginctl disable-linger appmage 2>/dev/null || true
+  rm -f /var/lib/systemd/linger/appmage
+  exit 0
+fi
+
+if ! getent passwd appmage >/dev/null; then
+  password="${APPMAGE_DEFAULT_PASSWORD:-appmage}"
+  # The live/Try account keeps an unencrypted directory home (a known
+  # default password; new accounts are encrypted by default since 0.3).
+  printf '{"password":%s,"realName":"AppMage User","shell":"/bin/bash","isAdmin":true,"uid":1000,"storage":"directory"}\n' "$(jq -Rn --arg value "$password" '$value')" |
+    /usr/lib/appmage/appmage-userctl create appmage
+  /usr/lib/appmage/ensure-accounts-user
+fi
+
+# The baked-in live-mode "appmage" account (sysusers.d, uid ~999) never goes
+# through appmage-userctl's homed-create path above, so it never gets a
+# /etc/subuid|subgid range — without one, rootless Podman can't build a user
+# namespace to unpack image layers and every OCI app install fails with
+# "insufficient UIDs or GIDs available in user namespace". Allocate one here
+# too, idempotently, on every boot regardless of which branch ran above.
+python3 -I -c 'import sys; sys.path.insert(0, "/usr/lib/appmage"); from appmage_dbus_server.users import UserOperations; UserOperations.allocate_subids("appmage")'
+
+# Same reasoning as the subuid/subgid block above: the baked-in live-mode
+# account (sysusers.d) is created locked, with no password at all — sudoers
+# only grants two narrow NOPASSWD commands (appmage-userctl,
+# migrate-classic-user-to-homed), not general elevation, so every pkexec/sudo
+# password prompt (subsystem installs, Settings changes) fails outright in
+# live mode. Set the same default password documented for the installed
+# system's default user, so it's consistent regardless of mode. Only touches
+# an actually-locked account — a real homed user's own chosen password is
+# never "L" here and is left alone.
+if [[ "$(passwd -S appmage 2>/dev/null | awk '{print $2}')" == "L" ]]; then
+  echo "appmage:${APPMAGE_DEFAULT_PASSWORD:-appmage}" | chpasswd
+fi
+
+loginctl enable-linger appmage

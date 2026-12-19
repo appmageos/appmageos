@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "action": "wait", "selector": ".installer-complete-actions", "state": "visible", "timeout": 30000 },
+    { "action": "count", "selector": ".installer-complete-actions [data-installer-power]" },
+    { "action": "text", "selector": ".installer-complete-actions" }
+  ]
+}

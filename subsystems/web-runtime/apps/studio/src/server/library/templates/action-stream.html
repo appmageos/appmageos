@@ -1,0 +1,140 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "action-stream",
+  "title": "Action stream",
+  "description": "A live count: real action phrases drift past in columns at different speeds, category chips light up one after another with their own counters, and the big number rolls up and lands on the total with a hit. Meant to be fed at build time from a capability list (never typed by hand). In the brand kit, with an optional accent.",
+  "defaultDuration": 7,
+  "brand": true,
+  "params": {
+    "total": { "type": "integer", "required": true, "min": 1, "description": "The true total" },
+    "shown": { "type": "string", "maxLength": 12, "description": "How the landed total reads, e.g. \"1,400+\" (default: the total, grouped)" },
+    "label": { "type": "string", "maxLength": 60, "default": "things you can just ask for" },
+    "categories": { "type": "list", "maxItems": 8, "items": {
+      "label": { "type": "string", "required": true, "maxLength": 28 },
+      "count": { "type": "integer", "required": true, "min": 0 }
+    } },
+    "phrases": { "type": "list", "maxItems": 60, "items": { "text": { "type": "string", "required": true, "maxLength": 48 } } },
+    "land": { "type": "number", "min": 1, "max": 20, "description": "Clip seconds the total lands (default: 70% of the clip)" },
+    "accent": { "type": "color" },
+    "exit": { "type": "boolean", "default": true },
+    "backdrop": { "type": "enum", "values": ["ink", "gradient"], "default": "gradient", "description": "Behind the stream: the brand gradient under a soft veil (default), or plain brand ink. The plain ink read as a blank black screen (owner preview 2026-12-10)" },
+    "captionSafe": { "type": "boolean", "default": false, "description": "Lift the number, its label and the category chips above the caption band (for a count under a captioned spoken line)" }
+  }
+}
+</script>
+<script id="studio-cues">
+function streamTimes(p, D) {
+  const land = Math.min(p.land ?? D * 0.7, D - 0.8);
+  const n = (p.categories ?? []).length;
+  const chips = (p.categories ?? []).map((_, i) => 0.9 + (n > 1 ? i * (land - 1.6) / (n - 1) : 0));
+  return { land, chips };
+}
+function studioCues(p, D) {
+  const T = streamTimes(p, D);
+  return [...T.chips.map(t => ({ kind: "click", t })), { kind: "hit", t: T.land }];
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: var(--brand-ink); }
+  .glow { position: absolute; width: 90vmax; height: 90vmax; border-radius: 50%; filter: blur(8vmax); }
+  .col { position: absolute; top: 0; display: flex; flex-direction: column; gap: calc(var(--u) * 34); }
+  .ph { font: 500 calc(var(--u) * 30)/1.2 var(--brand-font-text); color: var(--brand-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(var(--u) * 470); padding: calc(var(--u) * 10) calc(var(--u) * 22);
+        border-radius: 999px; background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .08); }
+  #fade { position: absolute; inset: 0; background: radial-gradient(ellipse 46% 42% at 50% 46%, color-mix(in srgb, var(--brand-ink) 92%, transparent) 30%, transparent 100%),
+          linear-gradient(180deg, var(--brand-ink) 0%, transparent 18%, transparent 82%, var(--brand-ink) 100%); }
+  #num { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); font: 800 calc(var(--u) * 230)/1 var(--brand-font-display); letter-spacing: -.03em;
+         background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #lab { position: absolute; left: 50%; top: 56%; transform: translateX(-50%); font: 600 calc(var(--u) * 46)/1.2 var(--brand-font-display); color: var(--brand-text); white-space: nowrap; }
+  #chips { position: absolute; left: 50%; bottom: 9%; padding: calc(var(--u) * 18); border-radius: calc(var(--u) * 28); background: color-mix(in srgb, var(--brand-ink) 82%, transparent); box-shadow: 0 0 calc(var(--u) * 60) calc(var(--u) * 30) color-mix(in srgb, var(--brand-ink) 82%, transparent); transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; gap: calc(var(--u) * 16); width: auto; max-width: 86%; }
+  .chip { display: flex; align-items: baseline; gap: calc(var(--u) * 12); padding: calc(var(--u) * 12) calc(var(--u) * 24); border-radius: 999px;
+          background: var(--brand-panel); border: 1px solid rgba(255, 255, 255, .1); font: 600 calc(var(--u) * 27)/1 var(--brand-font-text); color: var(--brand-muted); }
+  .chip b { font: 700 calc(var(--u) * 29)/1 var(--brand-font-display); color: var(--brand-text); font-variant-numeric: tabular-nums; }
+  body.capsafe #num { top: 33%; }
+  body.capsafe #lab { top: 48%; }
+  body.capsafe #chips { bottom: 22%; }
+</style>
+</head>
+<body>
+<div class="glow" id="g1"></div><div class="glow" id="g2"></div>
+<div id="cols"></div>
+<div id="fade"></div>
+<div id="num"></div><div id="lab"></div>
+<div id="chips"></div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration: D } = studio.frame;
+  const p = studio.params, root = document.documentElement.style;
+  const u = Math.min(W, H) / 1080;
+  root.setProperty("--u", `${u}px`);
+  root.setProperty("--acc", p.accent || "var(--brand-accent)");
+  root.setProperty("--grad", p.accent ? `linear-gradient(120deg, ${p.accent}, color-mix(in srgb, ${p.accent} 40%, #fff))` : "var(--brand-gradient)");
+  // the cue script above is a classic script, so its functions are global, called directly (the preview serves pages under
+  // a CSP without unsafe-eval, and evaluating the cue text there threw and left the stream blank, s05c 2026-12-11)
+  const T = streamTimes(p, D);
+  const clamp01 = v => Math.max(0, Math.min(1, v));
+  const ease = v => 1 - Math.pow(1 - clamp01(v), 3);
+  const fmt = v => Math.round(v).toLocaleString("en-US");
+  // the backdrop: the brand gradient, veiled toward the middle so the number and the phrases stay readable
+  if ((p.backdrop ?? "gradient") === "gradient") {
+    document.body.style.background = `radial-gradient(ellipse 70% 62% at 50% 46%, color-mix(in srgb, var(--brand-ink) 78%, transparent) 0%, color-mix(in srgb, var(--brand-ink) 38%, transparent) 100%), ${p.accent ? "var(--grad)" : "var(--brand-gradient)"}`;
+  }
+  const g1 = document.getElementById("g1"), g2 = document.getElementById("g2");
+  g1.style.background = "radial-gradient(circle, var(--acc) 0%, transparent 62%)"; g1.style.left = `${-0.35 * W}px`; g1.style.top = `${-0.5 * W}px`; g1.style.opacity = ".45";
+  g2.style.background = "radial-gradient(circle, var(--brand-accent2) 0%, transparent 60%)"; g2.style.right = `${-0.45 * W}px`; g2.style.bottom = `${-0.6 * W}px`; g2.style.opacity = ".3";
+  // columns of phrases, each drifting up at its own speed (deterministic: positions are a function of t)
+  const phrases = (p.phrases ?? []).map(x => x.text);
+  const ncol = Math.max(3, Math.floor(W / (560 * u)));
+  const cols = [];
+  for (let c = 0; c < ncol; c++) {
+    const col = document.createElement("div"); col.className = "col";
+    col.style.left = `${(c + 0.5) * W / ncol}px`;
+    const list = phrases.filter((_, i) => i % ncol === c);
+    for (let r = 0; r < 2; r++) for (const t of list) { const d = document.createElement("div"); d.className = "ph"; d.textContent = t; col.append(d); }
+    document.getElementById("cols").append(col);
+    cols.push({ col, speed: (34 + 22 * ((c * 37) % 5) / 4) * u, phase: c * 97 * u });
+  }
+  if (p.captionSafe) document.body.classList.add("capsafe");
+  const num = document.getElementById("num"), lab = document.getElementById("lab");
+  lab.textContent = p.label;
+  const chips = (p.categories ?? []).map(cat => {
+    const c = document.createElement("div"); c.className = "chip";
+    const b = document.createElement("b"); c.append(b, document.createTextNode(cat.label));
+    document.getElementById("chips").append(c); return { c, b, n: cat.count };
+  });
+  const shown = p.shown || fmt(p.total);
+  studio.onSeek(t => {
+    const settle = clamp01((t - T.land + 0.6) / 1.2); // the stream slows and dims as the total lands
+    cols.forEach(({ col, speed, phase }) => {
+      const h = col.scrollHeight / 2 || 1;
+      const travel = speed * (t - 0.5 * settle * Math.max(0, t - T.land + 0.6)) + phase;
+      col.style.transform = `translate(-50%, ${-(travel % h)}px)`;
+      col.style.opacity = String(ease(t / 0.6) * (0.75 - 0.4 * settle));
+    });
+    // the big number: ease-out roll, landing exactly on the total
+    const r = clamp01((t - 0.3) / (T.land - 0.3));
+    const v = p.total * (1 - Math.pow(1 - r, 3));
+    num.textContent = r >= 1 ? shown : fmt(v);
+    const hit = t >= T.land ? Math.exp(-(t - T.land) * 7) : 0;
+    num.style.transform = `translate(-50%, -50%) scale(${0.9 + 0.1 * ease(t / 0.5) + 0.07 * hit})`;
+    num.style.filter = `drop-shadow(0 0 ${30 + 60 * hit}px color-mix(in srgb, var(--acc) ${50 + 40 * hit}%, transparent))`;
+    num.style.opacity = String(ease(t / 0.4));
+    const lk = ease((t - T.land - 0.1) / 0.5);
+    lab.style.opacity = String(lk); lab.style.transform = `translate(-50%, ${(1 - lk) * 18 * u}px)`;
+    chips.forEach(({ c, b, n }, i) => {
+      const k = t - T.chips[i], e = ease(k / 0.4);
+      c.style.opacity = String(k < 0 ? 0.25 : 0.25 + 0.75 * e);
+      const lit = k >= 0 && k < 0.9;
+      c.style.borderColor = lit ? "color-mix(in srgb, var(--acc) 80%, transparent)" : "rgba(255,255,255,.1)";
+      c.style.boxShadow = lit ? `0 0 ${30 * u}px color-mix(in srgb, var(--acc) 40%, transparent)` : "none";
+      c.style.transform = `scale(${1 + (lit ? 0.06 * Math.max(0, 1 - k / 0.5) : 0)})`;
+      b.textContent = k < 0 ? "0" : fmt(n * ease(k / 0.7));
+    });
+    document.body.style.opacity = String(p.exit ? 1 - clamp01((t - (D - 0.45)) / 0.45) : 1);
+  });
+</script>
+</body>
+</html>

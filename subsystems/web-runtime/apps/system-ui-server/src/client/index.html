@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en" style="background-color: #000000;">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>AppMageOS</title>
+
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+
+  <link rel="stylesheet" href="/assets/framework-base.css" />
+  <link rel="stylesheet" href="/assets/framework-layout.css" />
+  <link rel="stylesheet" href="/assets/styles.css" />
+  <link rel="stylesheet" href="/assets/themes.css" />
+  <link rel="stylesheet" href="/assets/matugen-themes.css" />
+  <link rel="stylesheet" href="/assets/theme-ux.css" />
+  <link rel="stylesheet" href="/assets/bootstrap-icons.css" />
+
+  <!-- App windows paint the theme's own surface from the first frame, not black (light mode
+       showed a black loading screen). Launch order: native window/WebView background
+       (shell bridge.rs, follows GTK's dark preference), the native "Opening application…"
+       loader (transparent over that background), then this page. Synchronous, before any stylesheet or module:
+       the mode and tokens AppearanceManager cached last time. Desktop and panel keep black (the
+       native loader covers them). -->
+  <script>
+    (function () {
+      try {
+        var path = window.location.pathname;
+        // Apps load at their own path (/agent, /settings, /apps/<id>/). The primary desktop and
+        // the panel/overlay surfaces stay black or transparent; the browser's new tab is a page.
+        var search = window.location.search;
+        var newTab = search.indexOf("overlay=OsBrowserNewTab") >= 0;
+        var shellSurface = path === "/" || path.indexOf("/desktop") === 0 || search.indexOf("overlay=") >= 0 || search.indexOf("panelId=") >= 0;
+        if (shellSurface && !newTab) return;
+        var mode = localStorage.getItem("theme");
+        if (mode !== "light" && mode !== "dark") mode = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        var theme = JSON.parse(localStorage.getItem("appmage.active_theme_tokens") || "null") || {};
+        var tokens = (theme.tokens || theme)[mode] || {};
+        var bg = tokens["--os-surface-0"] || tokens["--os-surface-1"] || (mode === "light" ? "#f4f6fb" : "#0b0d12");
+        document.documentElement.style.backgroundColor = bg;
+        document.documentElement.setAttribute("data-bs-theme", mode);
+        window.__appmageEarlyBackground = bg;
+      } catch (e) { /* first run: keep the default */ }
+    })();
+  </script>
+  <script src="/vendor/purify.min.js"></script>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "@appmage/app-sdk": "/app-sdk/index.js",
+        "@appmage/app-sdk/": "/app-sdk/",
+        "zod": "/node_modules/zod/index.js",
+        "mustache": "/node_modules/mustache/mustache.mjs",
+        "three": "/node_modules/three/build/three.module.min.js",
+        "three/": "/node_modules/three/",
+        "@pixiv/three-vrm": "/node_modules/@pixiv/three-vrm/lib/three-vrm.module.min.js",
+        "@pixiv/three-vrm-animation": "/node_modules/@pixiv/three-vrm-animation/lib/three-vrm-animation.module.min.js"
+      }
+    }
+  </script>
+</head>
+<body style="background-color: #000000;">
+  <script>if (window.__appmageEarlyBackground) document.body.style.backgroundColor = window.__appmageEarlyBackground;</script>
+  <!-- No HTML splash. The primary desktop window has a NATIVE GTK loader
+       overlay (shell/src/desktop.rs) that stays up through this page's whole
+       startup and is dismissed only when we call AppMageLoader.hide() below
+       (after hydration + panel-ready), or switched to an error message via
+       AppMageLoader.configure({error}) if startup throws. -->
+  <script>
+    const currentPath = window.location.pathname;
+    const isStandaloneApp = currentPath.startsWith("/install") || currentPath.startsWith("/apps/");
+    const __hasOverlayParam = window.location.search.includes("overlay=") || window.location.search.includes("panelId=");
+    window.__isPrimaryDesktopSurface = !isStandaloneApp && !__hasOverlayParam
+      && (currentPath === "/" || currentPath.startsWith("/desktop"));
+    window.__isPanelSurface = window.location.search.includes("panelId=");
+  </script>
+  <!-- Panel has no native GTK loader overlay of its own (only the primary
+       desktop window does, shell/src/desktop.rs) -- without this mask,
+       panel's real content became visible the instant panel itself finished
+       hydrating, regardless of whether the primary desktop window was still
+       showing its own loader (confirmed live via screenshot 2026-09-02:
+       panel fully painted and interactive while the desktop's "Starting
+       AppMageOS..." spinner still covered the rest of the screen). This
+       mirrors the desktop's own coordinated-reveal gate below, just via a
+       CSS overlay instead of a native window loader, and is removed by the
+       same reveal logic once BOTH surfaces are ready.
+       display:none set synchronously here (not via a later script) so
+       there is no frame where the mask itself is briefly absent. -->
+  <script>document.write(window.__isPanelSurface ? '<div id="panel-reveal-mask" style="position:fixed;inset:0;background:#000000;z-index:2147483647;"></div>' : '');</script>
+  <div id="app-container"></div>
+
+  <script type="module">
+    // Resolve layout dynamically in the browser based on pathname
+    let layoutPath = "/desktop-layout.js";
+    const pathSegment = window.location.pathname.split("/").filter(Boolean)[0];
+    if (pathSegment && pathSegment !== "desktop") {
+      layoutPath = `/${pathSegment}-layout.js`;
+    }
+
+    // Boot timing: record phase timestamps, surface them on the native
+    // loader label, and (once the socket is up) ship them to the session
+    // server so they land in the journal next to the server-side
+    // ServiceRegistry boot-timing lines.
+    const __overlayParam = new URLSearchParams(window.location.search).get("overlay");
+    const __bootSurface = __overlayParam
+      || (window.location.pathname.split("/").filter(Boolean)[0] || "desktop");
+    const __bootT0 = performance.now();
+    window.__bootMarks = [];
+    // In the page log only with the Logger's own switch, localStorage "logLevel" = "DEBUG". The journal
+    // and window.__bootMarks always have the marks.
+    let __bootLog = false;
+    try { __bootLog = localStorage.getItem("logLevel") === "DEBUG"; } catch (_) {}
+    let __bootSock = null;
+    const __bootQueue = [];
+    function __bootFlush() {
+      const s = __bootSock;
+      if (!s || typeof s.emit !== "function") return;
+      while (__bootQueue.length) {
+        const m = __bootQueue.shift();
+        try { s.emit("boot:mark", m); } catch (_) { __bootQueue.unshift(m); break; }
+      }
+    }
+    function bootMark(name) {
+      const ms = Math.round(performance.now() - __bootT0);
+      window.__bootMarks.push([name, ms]);
+      if (__bootLog) try { console.log("[boot-timing] " + name + " +" + ms + "ms"); } catch (_) {}
+      // Ship to the session server (buffered until the socket exists) so a
+      // slow desktop/panel hydration is traceable per-surface in the journal.
+      __bootQueue.push({ surface: __bootSurface, name, ms });
+      try { __bootSock = __bootSock || window.appClient?.socket || window.__AB_SESSION__?.appClient?.socket || null; } catch (_) {}
+      __bootFlush();
+    }
+    window.bootMark = bootMark;
+
+    async function initializeApp() {
+      try {
+        // Metadata-only catalog: unopened applications are never imported here.
+        const { APPLICATION_PACKAGES } = await import("/core/application-packages.generated.js");
+        const entry = APPLICATION_PACKAGES.flatMap(item => item.entrypoints).find(item =>
+          window.location.pathname === item.route || window.location.pathname.startsWith(`${item.route}/`));
+        if (entry) layoutPath = entry.layoutUrl;
+        bootMark("html-init");
+        const overlayParam = new URLSearchParams(window.location.search).get("overlay");
+        if (overlayParam === "OsBrowserNewTab") {
+          // This page loads inside a browser tab's own content WebView, which
+          // is bound to the persistent "normal" WebKit NetworkSession (so tab
+          // cookies/history survive restarts). Confirmed live 2026-08-26: the
+          // full ApplicationClient bootstrap's socket/RPC handshake
+          // (AuthRpc.getClientConfig) hangs forever specifically on that
+          // session -- root cause not pinned down, but New Tab needs none of
+          // that (its quick-dials are localStorage-only), so it skips the
+          // framework bootstrap entirely rather than trying to make the
+          // socket work here. Do NOT "fix" this by switching this tab's
+          // NetworkSession -- that was tried and it silently broke cookie/
+          // login persistence for every regular tab (they all start as
+          // about:newtab in the same WebView/session before navigating).
+          // Skipping the client also skipped its image fix: the quick-dial favicons (raster
+          // .ico in rounded, clipping tiles) never drew on WebKitGTK 2.54. It is a
+          // plain module with no socket, so install it here too, before the dials render.
+          const [{ resolveComponentModuleUrl }, { installImagePaintFix }] = await Promise.all([
+            import("/core/ApplicationComponents.js"),
+            import("/core/ImagePaintFix.js"),
+          ]);
+          installImagePaintFix(document);
+          const { OsBrowserNewTab } = await import(resolveComponentModuleUrl("OsBrowserNewTab"));
+          const instance = new OsBrowserNewTab({});
+          const element = await instance.render();
+          document.getElementById("app-container").appendChild(element);
+          window.AppMageLoader?.hide();
+          return;
+        }
+        // APP-BUNDLES prototype, off by default: with localStorage
+        // "appmage.prebuiltClient" = "1" an app page whose /prebuilt/<route>.js
+        // exists (scripts/perf/app-bundle-build.mjs) takes its modules from that
+        // one file. Missing or failing bundle: the module graph below, as before.
+        let prebuilt = null;
+        try {
+          if (entry && localStorage.getItem("appmage.prebuiltClient") === "1") {
+            prebuilt = (await import(`/prebuilt/${entry.route.split("/").filter(Boolean)[0]}.js`)).modules;
+            bootMark("prebuilt");
+          }
+        } catch (_) { prebuilt = null; bootMark("prebuilt:unavailable"); }
+        const loadModule = url => prebuilt?.has(url) ? Promise.resolve(prebuilt.get(url)) : import(url);
+        const [{ ApplicationClient }, { default: rootLayout }] = await Promise.all([
+          // Plain URLs: the gateway revalidates them by ETag, so an unchanged
+          // module comes back as a 304 instead of a full download per window.
+          loadModule("/core/ApplicationClient.js"),
+          loadModule(layoutPath)
+        ]);
+        const appClient = new ApplicationClient({
+          layoutConfig: rootLayout,
+          rootContainer: document.getElementById("app-container"),
+          projectName: "AppMageOS",
+          session: {
+            enabled: true,
+          },
+          themes: {
+            defaultLight: "appmageos-light",
+            defaultDark: "appmageos-dark"
+          }
+        });
+        bootMark("appclient-start-begin");
+        await appClient.start();
+        bootMark("appclient-start-done");
+        import("/core/BootRetry.js").then(m => m.clearBootRetry()).catch(() => {});
+
+        // Accumulate "shell-surface-ready" as early as possible (right as
+        // the socket becomes available, well before first-paint/the reveal
+        // gates below) rather than only listening from inside the gate
+        // itself -- a gate that only starts listening once IT is ready can
+        // miss another surface's broadcast that already happened (desktop
+        // typically first-paints before panel does). The server also
+        // replays already-ready surfaces to a newly-connected socket
+        // (OSDesktopInitService), so between that replay and registering
+        // this accumulator immediately here, the remaining miss window is
+        // just the moment between connect and this line, not the many
+        // hundred ms (or the full 8s timeout) it used to be.
+        window.__readySurfaces = window.__readySurfaces || new Set();
+        try { window.appClient?.socket?.on?.("shell-surface-ready", d => { if (d?.surface) window.__readySurfaces.add(d.surface); }); } catch (_) {}
+
+        window.__AB_SESSION__ = {
+          version: 1,
+          ready: true,
+          appClient,
+        };
+        // Component construction and initial RPC hydration are now complete.
+        // Wait for a painted frame before revealing the WebView beneath the
+        // native loading surface.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        bootMark("first-paint");
+
+        // "Painted" and "interactive" are different claims -- first-paint
+        // only proves the DOM rendered, not that a click will actually get
+        // a response. This fires a zero-dependency RPC (no getService, no
+        // I/O -- see ThemeRpc.ping) right after paint and marks how long a
+        // real round-trip takes at that exact moment, independent of
+        // whether the server's event loop is still busy with something
+        // else (deferred service loads, other surfaces' own RPC traffic).
+        (async () => {
+          const t0 = performance.now();
+          try {
+            await appClient.rpcClient.call("ThemeRpc.ping");
+            bootMark(`interactive-probe:ok+${Math.round(performance.now() - t0)}ms`);
+          } catch (err) {
+            bootMark(`interactive-probe:failed+${Math.round(performance.now() - t0)}ms`);
+          }
+        })();
+
+        if (__bootLog) try { console.log("[boot-timing] SUMMARY " + window.__bootMarks.map(([n,t]) => n+"="+t+"ms").join("  ")); } catch (_) {}
+
+        // Coordinated reveal: wait for the OTHER surface (desktop waits on
+        // panel, panel waits on desktop) so both hit the screen together
+        // instead of one popping in first. The live "shell-surface-ready"
+        // event + the server's replay-on-connect are kept as a fast path,
+        // but neither is trusted alone -- the replay fires the instant the
+        // raw socket connects, which can be well before this listener above
+        // (registered right after appClient.start()) is attached, so the
+        // replay can be missed. ThemeRpc.getReadySurfaces() is a direct
+        // request/response with no such timing window: it's polled
+        // alongside the event listener and always wins the race once the
+        // server-side state is actually true, so the cap below only exists
+        // for a genuinely stuck/errored other surface, not the common case.
+        const waitForSurface = async (name) => {
+          if (window.__readySurfaces.has(name)) { bootMark(`${name}-ready:already`); return; }
+          bootMark(`await-${name}-ready`);
+          await new Promise(resolve => {
+            let done = false;
+            let pollTimer = null;
+            const finish = (why) => {
+              if (done) return;
+              done = true;
+              if (pollTimer) clearInterval(pollTimer);
+              bootMark(`${name}-ready:${why}`);
+              resolve();
+            };
+            const sock = window.appClient?.socket;
+            try {
+              sock?.on?.("shell-surface-ready", (d) => { if (d && d.surface === name) finish("event"); });
+            } catch (_) {}
+            pollTimer = setInterval(async () => {
+              try {
+                const { surfaces } = await appClient.rpcClient.call("ThemeRpc.getReadySurfaces");
+                if (surfaces?.includes(name)) finish("poll");
+              } catch (_) {}
+            }, 100);
+            // Safety net only, not the expected path: the 100ms poll above
+            // resolves the instant the other surface is actually ready (now
+            // that the gateway's getent spawnSync -- which used to block
+            // this exact handshake for ~2s on every login, see
+            // SessionRouter.js/GatewayServer.js -- is fixed, that should be
+            // near-instant). This cap exists purely so a genuinely stuck or
+            // crashed other surface can't trap the user on the loader.
+            setTimeout(() => finish("timeout"), 2500);
+          });
+        };
+
+        if (window.__isPrimaryDesktopSurface) await waitForSurface("panel");
+        if (window.__isPanelSurface) {
+          await waitForSurface("desktop");
+          document.getElementById("panel-reveal-mask")?.remove();
+        }
+
+        window.AppMageLoader?.hide();
+        bootMark("loader-hidden");
+      } catch (error) {
+        window.appClient?.log?.error?.('Error initializing application:', error);
+        try { console.error("[boot] startup failed", error?.stack || error?.message || error); } catch (_) {}
+        // The session runtime was away (restarting). Start again by
+        // itself instead of leaving this surface dead until a shell restart.
+        try {
+          const { scheduleBootRetry } = await import("/core/BootRetry.js");
+          const retry = scheduleBootRetry(error);
+          if (retry) {
+            bootMark(`boot-retry:${retry.attempt}+${retry.delayMs}ms`);
+            window.appClient?.log?.warn?.("Startup failed while the session runtime was unavailable; retrying", retry);
+            return;
+          }
+        } catch (_) {}
+        // Leave the native loader up but switch it to an error message so the
+        // user isn't stuck staring at a spinner that will never finish.
+        try {
+          window.AppMageLoader?.configure?.({ error: "AppMageOS failed to start.\n" + (error?.message || error) });
+        } catch (_) {}
+        const container = document.getElementById("app-container");
+        if (container) {
+          container.innerHTML = `
+            <div style="padding: 20px; color: #f87171; font-family: monospace; background:#000; min-height:100vh;">
+              <h2>Application Error</h2>
+              <pre>${error.stack || error.message}</pre>
+            </div>
+          `;
+        }
+      }
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initializeApp);
+    } else {
+      initializeApp();
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+instance="window-$(cat /proc/sys/kernel/random/uuid)"
+file_param=""
+if [ "${1:-}" != "" ] && [ "${1:-}" != "--new" ]; then
+  abs_path=$(realpath "$1")
+  file_param="&file=$(echo -n "$abs_path" | jq -sRr @uri)"
+fi
+url="http://localhost:7070/office?windowInstanceId=${instance}&startup=default${file_param}"
+exec /usr/bin/shell --app-mode --client-decorated --app-id org.appmage.Office --window-instance "$instance" --app-url "$url"

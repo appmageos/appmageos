@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Mail
+Comment=AppMageOS Unified Fast Native Mail Client
+Exec=appmage-desktop-launch org.appmage.Mail
+Icon=appmage-mail
+Terminal=false
+Type=Application
+Categories=Office;Network;Email;
+MimeType=x-scheme-handler/mailto;message/rfc822;
+StartupWMClass=org.appmage.Mail

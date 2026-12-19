@@ -1,0 +1,4 @@
+enable appmage-security-signatures.timer
+enable appmage-security-signature-seed.service
+enable appmage-clamav-idle-reaper.timer
+enable clamav-daemon.socket

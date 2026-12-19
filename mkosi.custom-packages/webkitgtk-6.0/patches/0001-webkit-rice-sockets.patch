@@ -1,0 +1,42 @@
+Subject: [PATCH 1/1] WebKitGTK 2.54.3: release sockets removed from Rice
+
+Local AppMageOS patch. The NetworkProcess retained 20 UDP sockets per
+trial and reached 1024 descriptors at trial 41. In rice-io 0.4.3 both
+removal calls return a transferred Arc or null. Release each owned
+return once. TCP unref comes from the companion rice-io patch.
+
+--- a/Source/WebKit/NetworkProcess/webrtc/rice/RiceBackend.cpp
++++ b/Source/WebKit/NetworkProcess/webrtc/rice/RiceBackend.cpp
+@@ -304,8 +304,10 @@
+             return false;
+ 
+         auto riceSockets = getSocketsForStream(streamId);
+-        for (auto& udpAddress : addresses)
+-            rice_sockets_remove_udp(riceSockets.get(), udpAddress.get());
++        for (auto& udpAddress : addresses) {
++            if (auto* removed = rice_sockets_remove_udp(riceSockets.get(), udpAddress.get()))
++                rice_udp_socket_unref(removed);
++        }
+ 
+         return true;
+     });
+@@ -319,7 +321,8 @@
+         for (auto& [localAddressString, remoteAddressString] : addresses) {
+             GUniquePtr<RiceAddress> localAddress(riceAddressFromString(localAddressString));
+             GUniquePtr<RiceAddress> remoteAddress(riceAddressFromString(remoteAddressString));
+-            rice_sockets_remove_tcp(riceSockets.get(), localAddress.get(), remoteAddress.get());
++            if (auto* removed = rice_sockets_remove_tcp(riceSockets.get(), localAddress.get(), remoteAddress.get()))
++                rice_tcp_socket_unref(removed);
+         }
+         return true;
+     });
+@@ -543,7 +546,8 @@
+     GUniquePtr<RiceAddress> localAddress(riceAddressFromString(from));
+     GUniquePtr<RiceAddress> remoteAddress(riceAddressFromString(to));
+     auto sockets = getSocketsForStream(streamId);
+-    rice_sockets_remove_tcp(sockets.get(), localAddress.get(), remoteAddress.get());
++    if (auto* removed = rice_sockets_remove_tcp(sockets.get(), localAddress.get(), remoteAddress.get()))
++        rice_tcp_socket_unref(removed);
+     m_tcpAddresses.removeIf([&](auto& item) -> bool {
+         auto& [key, addresses] = item;
+         if (key != streamId)

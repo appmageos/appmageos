@@ -1,0 +1,13 @@
+enable greetd.service
+enable systemd-homed.service
+enable appmage-persistent-storage.service
+enable home.mount
+enable appmage-homed-signing-key.service
+enable appmage-account-identity-upgrade.service
+enable appmage-account-recovery.service
+enable appmage-accounts.service
+enable user-session-gateway.service
+enable user-session-runtime-key.service
+enable appmage-dbus-server.service
+enable appmage-installerd.service
+enable appmage-default-user.service

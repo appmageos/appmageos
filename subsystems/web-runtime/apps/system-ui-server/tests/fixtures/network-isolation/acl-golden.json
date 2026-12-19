@@ -1,0 +1,104 @@
+{
+  "name": "appmage-isolated-egress",
+  "description": "AppMageOS isolated egress: internet web, DNS and STUN/TURN only; never the LAN, mesh, site or host",
+  "egress": [
+    {
+      "action": "drop",
+      "state": "enabled",
+      "description": "never the LAN, mesh, link-local, site or host (IPv4)",
+      "source": "",
+      "destination": "0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.168.0.0/16,192.168.1.42/32,198.18.0.0/15,198.51.100.0/24,198.51.100.7/32,198.51.100.99/32,203.0.113.0/24,203.0.113.9/32,224.0.0.0/4,240.0.0.0/4",
+      "protocol": "",
+      "source_port": "",
+      "destination_port": "",
+      "icmp_type": "",
+      "icmp_code": ""
+    },
+    {
+      "action": "drop",
+      "state": "enabled",
+      "description": "never the LAN, mesh, link-local, site or host (IPv6)",
+      "source": "",
+      "destination": "100::/64,2001:db8::/32,2001:db8:abcd::42/128,64:ff9b:1::/48,::1/128,::ffff:0:0/96,fc00::/7,fe80::/10,ff00::/8",
+      "protocol": "",
+      "source_port": "",
+      "destination_port": "",
+      "icmp_type": "",
+      "icmp_code": ""
+    },
+    {
+      "action": "allow",
+      "state": "enabled",
+      "description": "web",
+      "source": "",
+      "destination": "",
+      "protocol": "tcp",
+      "source_port": "",
+      "destination_port": "80,443",
+      "icmp_type": "",
+      "icmp_code": ""
+    },
+    {
+      "action": "allow",
+      "state": "enabled",
+      "description": "web over QUIC",
+      "source": "",
+      "destination": "",
+      "protocol": "udp",
+      "source_port": "",
+      "destination_port": "443",
+      "icmp_type": "",
+      "icmp_code": ""
+    },
+    {
+      "action": "allow",
+      "state": "enabled",
+      "description": "DNS",
+      "source": "",
+      "destination": "",
+      "protocol": "udp",
+      "source_port": "",
+      "destination_port": "53",
+      "icmp_type": "",
+      "icmp_code": ""
+    },
+    {
+      "action": "allow",
+      "state": "enabled",
+      "description": "DNS",
+      "source": "",
+      "destination": "",
+      "protocol": "tcp",
+      "source_port": "",
+      "destination_port": "53",
+      "icmp_type": "",
+      "icmp_code": ""
+    },
+    {
+      "action": "allow",
+      "state": "enabled",
+      "description": "STUN/TURN",
+      "source": "",
+      "destination": "",
+      "protocol": "udp",
+      "source_port": "",
+      "destination_port": "3478,5349,49152-49160",
+      "icmp_type": "",
+      "icmp_code": ""
+    },
+    {
+      "action": "allow",
+      "state": "enabled",
+      "description": "STUN/TURN",
+      "source": "",
+      "destination": "",
+      "protocol": "tcp",
+      "source_port": "",
+      "destination_port": "3478,5349,49152-49160",
+      "icmp_type": "",
+      "icmp_code": ""
+    }
+  ],
+  "ingress": [],
+  "config": {}
+}

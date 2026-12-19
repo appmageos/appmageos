@@ -1,0 +1,2 @@
+// Regional formats (installer, Settings › Language & Region, panel clock, Files); browser entry.
+export { parseFormatsLocale, normalizeFormatsLocale, formatsTag, countryForZone, formatsLocaleFor, formatsPlace, formatsSample, formatOptions, searchFormats, defaultFormatGroups, renderFormatsPicker, attachFormatsPicker, FormatsPickerController, sessionFormatsTag, watchSessionFormats, resetSessionFormats, FORMAT_CATEGORIES } from "/components/OsRegionFormats.js";

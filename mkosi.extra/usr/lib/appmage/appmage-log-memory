@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Mounts the memory file system for one account's session logs (root, from
+# user-runtime-dir@.service). It goes away with /run/user/<uid> at logout.
+set -euo pipefail
+uid="$1"
+[[ "$uid" =~ ^[0-9]+$ ]]
+[[ "$(stat -c %u "/run/user/$uid")" == "$uid" ]]
+gid="$(stat -c %g "/run/user/$uid")"
+dir="/run/user/$uid/appmage-log"
+# This runs before the account's user manager: nothing of theirs can be here yet.
+mkdir -m 0700 "$dir"
+mount -t tmpfs -o "size=64M,nr_inodes=64,mode=0700,uid=$uid,gid=$gid,nosuid,nodev,noexec" appmage-log "$dir"

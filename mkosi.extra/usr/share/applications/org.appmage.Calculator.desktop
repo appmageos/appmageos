@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+Comment=Perform mathematical calculations
+Exec=/usr/bin/appmage-calculator
+Icon=appmage-calculator
+Terminal=false
+Categories=Utility;Calculator;
+Keywords=math;calculate;calculator;scientific;
+StartupNotify=true

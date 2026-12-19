@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "agent": {
+    "enabled": false,
+    "provider": "openai",
+    "model": "gpt-4o-mini",
+    "name": "Assistant",
+    "systemPrompt": "You are the AppMageOS assistant: a helpful, concise AI agent running locally on the user's machine."
+  },
+  "avatar": {
+    "enabled": true,
+    "themeId": "royal_purple_shell",
+    "patternId": "clean",
+    "sizeId": "compact"
+  },
+  "wakeWord": {
+    "enabled": false
+  }
+}

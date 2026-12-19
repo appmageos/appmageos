@@ -1,0 +1,56 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "quote-card",
+  "title": "Quote card",
+  "description": "A full-frame statement or quote with attribution, words revealed in sequence over a soft gradient. For testimonials (real ones only), a product promise, or a key takeaway.",
+  "defaultDuration": 5,
+  "params": {
+    "quote": { "type": "string", "required": true, "maxLength": 220, "description": "The statement" },
+    "attribution": { "type": "string", "maxLength": 80, "description": "Who said it, or a source" },
+    "accent": { "type": "color", "default": "#19c3ff" },
+    "secondary": { "type": "color", "default": "#8b3dff" },
+    "background": { "type": "enum", "values": ["gradient", "dark", "transparent"], "default": "gradient" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; }
+  :root { --u: calc(min(100vw, 100vh) / 1080); }
+  body.gradient { background: radial-gradient(120% 90% at 15% 20%, color-mix(in srgb, var(--secondary) 55%, #0b1020), #070b16 60%),
+                  #070b16; }
+  body.dark { background: #0a0f1c; }
+  body.transparent { background: transparent; }
+  .wrap { position: absolute; inset: 0; display: grid; place-content: center; padding: 0 12vw; color: #fff; font-family: "Inter", "Noto Sans", sans-serif; }
+  .mark { font: 800 calc(200 * var(--u))/0.6 Georgia, serif; color: var(--accent); opacity: 0; animation: in .6s ease-out forwards .1s; }
+  .quote { font: 700 calc(64 * var(--u))/1.18 "Inter", "Noto Sans", sans-serif; letter-spacing: -0.015em; }
+  .quote span { opacity: 0; display: inline-block; transform: translateY(calc(14 * var(--u))); animation: in .45s cubic-bezier(.2,.8,.2,1) forwards; }
+  .by { margin-top: calc(36 * var(--u)); font: 500 calc(30 * var(--u)) "Inter", "Noto Sans", sans-serif; color: rgba(255,255,255,.7);
+        opacity: 0; animation: in .5s ease-out forwards; }
+  .by::before { content: ""; display: inline-block; width: calc(48 * var(--u)); height: calc(4 * var(--u)); margin-right: calc(18 * var(--u));
+                background: var(--accent); vertical-align: middle; border-radius: 2px; }
+  @keyframes in { to { opacity: 1; transform: none; } }
+</style>
+</head>
+<body>
+<div class="wrap"><div class="mark">“</div><div class="quote" id="q"></div><div class="by" id="by"></div></div>
+<script>
+  const studio = window.__studio, p = studio.params, root = document.documentElement.style;
+  root.setProperty("--accent", p.accent); root.setProperty("--secondary", p.secondary);
+  document.body.className = p.background;
+  const words = p.quote.split(/\s+/).filter(Boolean);
+  const step = Math.min(0.09, 1.6 / Math.max(1, words.length)); // the whole quote is in by ~1.9 s
+  const q = document.getElementById("q");
+  words.forEach((w, i) => {
+    const s = document.createElement("span");
+    s.textContent = w; s.style.animationDelay = `${0.3 + i * step}s`;
+    q.append(s, document.createTextNode(" "));
+  });
+  const by = document.getElementById("by");
+  if (p.attribution) { by.textContent = p.attribution; by.style.animationDelay = `${0.5 + words.length * step}s`; } else by.remove();
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Text Editor
+Comment=Edit text documents
+Exec=/usr/bin/appmage-text-editor %F
+Icon=appmage-texteditor
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/plain;text/markdown;application/json;text/html;application/javascript;text/css;application/xml;text/xml;text/x-python;text/x-shellscript;text/x-rust;
+StartupNotify=true

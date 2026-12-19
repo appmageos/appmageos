@@ -1,0 +1,56 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "wipe",
+  "title": "Panel wipe transition",
+  "description": "Three slanted colour panels sweep across and fully cover the frame exactly at the clip's midpoint, then sweep off. Centre it on a cut (at = cut − duration/2) to hide the cut; optional text flashes while covered. Transparent before and after.",
+  "defaultDuration": 1.2,
+  "params": {
+    "direction": { "type": "enum", "values": ["right", "left", "up", "down"], "default": "right", "description": "Direction the panels travel" },
+    "colors": { "type": "strings", "maxItems": 3, "default": ["#8b3dff", "#19c3ff", "#0b1220"], "description": "Panel colours, back to front (the front one covers)" },
+    "text": { "type": "string", "maxLength": 40, "description": "Optional word shown while covered" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  .rot { position: absolute; left: 50%; top: 50%; width: var(--span); height: var(--span); transform: translate(-50%, -50%) rotate(var(--angle)); }
+  .panel { position: absolute; top: 0; bottom: 0; left: 0; width: 100%; transform: translateX(-120%) skewX(-12deg);
+           animation: sweep var(--d) cubic-bezier(.75,0,.25,1) forwards; animation-delay: var(--delay); }
+  @keyframes sweep { 0% { transform: translateX(-120%) skewX(-12deg); } 50% { transform: translateX(0) skewX(-12deg); } 100% { transform: translateX(120%) skewX(-12deg); } }
+  .word { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; opacity: 0;
+          font: 800 min(12vh, 12vw) "Inter", "Noto Sans", sans-serif; letter-spacing: -0.02em;
+          animation: flash var(--d) linear forwards; }
+  @keyframes flash { 0%, 38% { opacity: 0; transform: scale(.92); } 46%, 54% { opacity: 1; transform: none; } 62%, 100% { opacity: 0; transform: scale(1.06); } }
+</style>
+</head>
+<body>
+<div class="rot" id="rot"></div>
+<div class="word" id="word"></div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration } = studio.frame;
+  const p = studio.params, root = document.documentElement.style;
+  const angle = { right: 0, left: 180, down: 90, up: -90 }[p.direction];
+  // A square big enough to cover the frame at any rotation.
+  root.setProperty("--span", `${Math.hypot(W, H) * 1.15}px`);
+  root.setProperty("--angle", `${angle}deg`);
+  const lead = Math.min(0.08, duration * 0.07);
+  const colors = p.colors.length ? p.colors : ["#0b1220"];
+  colors.forEach((c, i) => {
+    const el = document.createElement("div");
+    el.className = "panel"; el.style.background = c;
+    // Back panels lead slightly; the front (last) panel covers exactly at the midpoint.
+    const delay = -(colors.length - 1 - i) * lead;
+    el.style.setProperty("--delay", `${delay}s`);
+    el.style.setProperty("--d", `${duration}s`);
+    document.getElementById("rot").append(el);
+  });
+  const word = document.getElementById("word");
+  if (p.text) { word.textContent = p.text; word.style.setProperty("--d", `${duration}s`); } else word.remove();
+</script>
+</body>
+</html>

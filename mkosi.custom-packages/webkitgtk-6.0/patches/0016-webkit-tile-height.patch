@@ -1,0 +1,25 @@
+Round the height of GPU layer tiles down to a multiple of 256 pixels, so the graphics driver does
+not pad each tile up to the next block. Upstream WebKit ca1f3c88ef3e (329368@main,
+https://bugs.webkit.org/show_bug.cgi?id=334679), newer than 2.54.5. The upstream file has moved to
+platform/graphics/coordinated; only the folder and the lines around the first place are adapted.
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxy.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxy.cpp
+@@ -413,6 +413,10 @@
+     if (ProcessCapabilities::canUseAcceleratedBuffers()) {
+ #endif
+         static constexpr int minGPUTileHeight = 256;
++        // GPU drivers round texture allocations up to blocks or pages of their own, so a tile slightly taller
++        // than a multiple of 256 pixels wastes memory. For instance, a 1920x270 tile, a quarter of a 1080
++        // pixels high viewport, can take as much memory as a 1920x512 one.
++        static constexpr int gpuTileHeightAlignment = 256;
+
+         auto gpuTileSize = [&](const IntSize& baseSize) -> IntSize {
+             int width = baseSize.width();
+@@ -422,6 +426,7 @@
+             if (m_contentsRect.width() <= baseSize.width() / 4)
+                 divisor = 1;
+             int height = roundUpToMultipleOfNonPowerOfTwo(divisor, baseSize.height()) / divisor;
++            height = (height / gpuTileHeightAlignment) * gpuTileHeightAlignment;
+             return { width, std::max(height, minGPUTileHeight) };
+         };
+

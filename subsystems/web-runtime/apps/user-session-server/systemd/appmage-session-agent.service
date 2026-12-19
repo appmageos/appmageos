@@ -1,0 +1,43 @@
+[Unit]
+Description=AppMageOS per-session privilege agent
+After=graphical-session-pre.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/appmage-session-agent
+Restart=on-failure
+RestartSec=1
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+InaccessiblePaths=%h
+# ReadWritePaths= only grants access to a path that already exists -- it
+# does not create one. Nothing else in the OS ever creates %t/appmage
+# (confirmed live 2026-08-16: no tmpfiles.d rule, no other unit references
+# it), so this only ever "worked" when some unrelated process happened to
+# create it first as a side effect, before this service started. When it
+# didn't (a genuinely fresh live-mode boot, clean /run), systemd fails to
+# set up this unit's sandbox entirely -- status=226/NAMESPACE, restarts 5
+# times in RestartSec=1 bursts, hits the default start-limit, and stays
+# dead: every "Session privilege agent is unavailable" elevation failure
+# traces back to this. RuntimeDirectory= is the actual fix -- it creates
+# %t/appmage (mode 0700, correctly owned) before the sandbox is set up,
+# every time. %t/appmage is shared: the desktop shell's native-dialogs
+# sockets, the voip and file-index sockets and the Assistant's sandbox dirs
+# live in it too, so it must NOT be removed when this agent stops or
+# restarts (found 2026-12-09: a session-agent restart deleted the shell's
+# dialog socket and admin prompts could no longer be answered until the
+# shell restarted). Preserve it; the user's runtime dir is cleaned at logout.
+RuntimeDirectory=appmage
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=%t/appmage
+RestrictAddressFamilies=AF_UNIX
+RestrictRealtime=yes
+# Never an OOM kill candidate -- see
+# appmage-desktop-shell.service for the full reasoning.
+ManagedOOMPreference=omit
+OOMScoreAdjust=-900
+
+[Install]
+WantedBy=graphical-session.target

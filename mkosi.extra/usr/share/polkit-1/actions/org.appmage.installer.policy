@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>AppMageOS</vendor>
+  <vendor_url>https://appmage.org/</vendor_url>
+  <action id="org.appmage.installer.execute">
+    <description>Install AppMageOS onto a storage device</description>
+    <message>Administrator authentication is required to erase this disk and install AppMageOS.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+  </action>
+</policyconfig>

@@ -1,0 +1,7 @@
+polkit.addRule(function(action, subject) {
+    if (action.id !== "org.appmage.remote-session.control")
+        return polkit.Result.NOT_HANDLED;
+    if (subject.user === "appmage-agent" || subject.isInGroup("wheel"))
+        return polkit.Result.YES;
+    return polkit.Result.NO;
+});

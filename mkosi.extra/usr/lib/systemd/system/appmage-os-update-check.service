@@ -1,0 +1,19 @@
+[Unit]
+Description=Check for an AppMageOS release update
+After=appmage-dbus-server.service network-online.target
+Wants=network-online.target
+# Never on the live medium.
+ConditionPathExists=/var/lib/appmage/provisioning/installed.json
+ConditionPathExists=!/usr/lib/appmage/development-mode
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/appmage-os-update-check
+# Discovery is a few small signed JSON downloads -- seconds, then exits.
+TimeoutStartSec=180
+User=root
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/appmage/system-update /var/cache/appmage/system-update
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

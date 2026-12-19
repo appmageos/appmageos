@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily AppMageOS release update check
+ConditionPathExists=/var/lib/appmage/provisioning/installed.json
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1d
+RandomizedDelaySec=2h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

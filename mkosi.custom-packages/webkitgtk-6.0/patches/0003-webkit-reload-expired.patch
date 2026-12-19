@@ -1,0 +1,11 @@
+--- a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
++++ b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
+@@ -3761,7 +3761,7 @@
+ {
+     g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+ 
+-    getPage(webView).reload({ });
++    getPage(webView).reload(ReloadOption::ExpiredOnly);
+ }
+ 
+ /**

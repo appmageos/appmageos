@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.appmage.Installer1
+Exec=/usr/bin/systemctl start appmage-installerd.service
+User=root
+SystemdService=appmage-installerd.service

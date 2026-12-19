@@ -1,0 +1,8 @@
+[Unit]
+Description=AppMageOS Box capacity reservations
+
+[Socket]
+ListenStream=/run/appmage-box-capacity.sock
+SocketGroup=appmage-box-capacity
+SocketMode=0660
+RemoveOnStop=yes

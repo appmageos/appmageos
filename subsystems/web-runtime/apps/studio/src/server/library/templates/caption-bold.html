@@ -1,0 +1,87 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "caption-bold",
+  "title": "Caption: bold social",
+  "description": "Caption style 'bold': one to three big uppercase words at a time, each popping in as it is spoken, the current word in the brand cyan; the words already in stay centred as the line builds. Sized to fit the frame; sits above the phone app controls in vertical cuts. Set presentation.captions.style to 'bold' (the style re-cuts cues to three words).",
+  "defaultDuration": 1.2,
+  "brand": true,
+  "params": {
+    "text": { "type": "string", "required": true, "maxLength": 400, "description": "Cue text" },
+    "words": { "type": "list", "maxItems": 80, "items": { "w": { "type": "string", "required": true }, "s": { "type": "number", "required": true }, "e": { "type": "number", "required": true } }, "description": "Word timings relative to the cue start (seconds)" },
+    "position": { "type": "enum", "values": ["bottom", "upper-third"], "default": "bottom" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  .zone { position: absolute; inset-inline: var(--side); display: flex; justify-content: center; }
+  .line { text-align: center; font: 800 var(--size)/1.02 var(--brand-font-display); text-transform: uppercase; letter-spacing: -.012em;
+          color: #fff; white-space: nowrap; animation: out .12s ease-in var(--out) forwards; }
+  .w { display: inline-block; margin: 0 .09em; -webkit-text-stroke: calc(var(--size) * .055) rgba(8, 9, 12, .92); paint-order: stroke fill;
+       text-shadow: 0 calc(var(--size) * .06) calc(var(--size) * .16) rgba(0, 0, 0, .55);
+       opacity: 0; transform-origin: 50% 70%;
+       animation: pop .2s cubic-bezier(.2, 1.4, .4, 1) var(--s) both, hot .1s linear var(--s) both, cool .12s linear var(--e) forwards; }
+  @keyframes pop { 0% { opacity: 0; transform: translateY(.18em) scale(.72); } 60% { opacity: 1; } 100% { opacity: 1; transform: none; } }
+  @keyframes hot { from { color: #fff; } to { color: var(--brand-accent2); } }
+  @keyframes cool { from { color: var(--brand-accent2); } to { color: #fff; } }
+  @keyframes out { from { opacity: 1; } to { opacity: 0; } }
+</style>
+</head>
+<body>
+<div class="zone" id="zone"><div class="line" id="line"></div></div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration } = studio.frame;
+  const p = studio.params, root = document.documentElement.style;
+  const vertical = H > W * 1.1, u = Math.min(W, H) / 1080;
+  const side = W * (vertical ? 0.08 : 0.12);
+  let size = (vertical ? 112 : 96) * u;
+  root.setProperty("--size", `${size}px`);
+  root.setProperty("--side", `${side}px`);
+  root.setProperty("--out", `${Math.max(0.15, duration - 0.12)}s`);
+  const zone = document.getElementById("zone");
+  // clear of a recorded desktop panel in view on that edge (studio.frame.safe)
+  const safe = studio.frame.safe ?? {};
+  if (p.position === "upper-third") zone.style.top = `${Math.max(H * (vertical ? 0.16 : 0.12), (safe.top ?? 0) * H + H * 0.03)}px`;
+  else zone.style.bottom = `${Math.max(H * (vertical ? 0.3 : 0.11), (safe.bottom ?? 0) * H + H * 0.03)}px`;
+  let words = Array.isArray(p.words) && p.words.length ? p.words : null;
+  if (!words) {
+    const list = String(p.text).split(/\s+/).filter(Boolean);
+    words = list.map((w, i) => ({ w, s: duration * 0.8 * i / list.length, e: duration * 0.8 * (i + 1) / list.length }));
+  }
+  const line = document.getElementById("line");
+  words.forEach((w, i) => {
+    const el = document.createElement("span");
+    el.className = "w"; el.textContent = w.w;
+    el.style.setProperty("--s", `${Math.max(0, w.s - 0.03)}s`);
+    const next = words[i + 1];
+    el.style.setProperty("--e", `${Math.max(w.s + 0.15, next ? next.s : duration - 0.12)}s`);
+    line.append(el);
+  });
+  // Fit the line to the safe width once the fonts are in (first seek), shrinking only.
+  let fitted = false, widths = null, total = 0;
+  const rtl = getComputedStyle(line).direction === "rtl";
+  studio.onSeek(t => {
+    if (!fitted) {
+      fitted = true;
+      const room = W - 2 * side;
+      const wide = line.scrollWidth;
+      if (wide > room) { size = size * room / wide; root.setProperty("--size", `${size}px`); }
+    }
+    // The words that are already in stay centred as the line builds: words still to come keep their place in the
+    // line (so nothing reflows), and the line slides by half the width they hold, easing as each word pops in.
+    if (!widths) {
+      widths = [...line.children].map(el => { const cs = getComputedStyle(el); return el.offsetWidth + (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0); });
+      total = widths.reduce((a, b) => a + b, 0);
+    }
+    let shown = 0;
+    words.forEach((w, i) => { const k = Math.min(1, Math.max(0, (t - Math.max(0, w.s - 0.03)) / 0.16)); shown += widths[i] * k * k * (3 - 2 * k); });
+    line.style.transform = `translateX(${((total - shown) / 2) * (rtl ? -1 : 1)}px)`;
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,483 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.DesktopShell",
+  "kind": "shell",
+  "name": "Desktop Shell",
+  "entrypoints": {
+    "desktop": {
+      "mode": "component",
+      "route": "/desktop",
+      "layout": "src/client/desktop-layout.js",
+      "component": {
+        "module": "src/client/components/desktop/OsDesktopRoot.js",
+        "export": "OsDesktopRoot"
+      }
+    },
+    "login": {
+      "mode": "component",
+      "route": "/login",
+      "layout": "src/client/login-layout.js",
+      "component": {
+        "module": "src/client/components/login/OsLoginShell.js",
+        "export": "OsLoginShell"
+      }
+    },
+    "lock": {
+      "mode": "component",
+      "route": "/lock",
+      "layout": "src/client/lock-layout.js",
+      "component": {
+        "module": "src/client/components/lock/OsLockScreen.js",
+        "export": "OsLockScreen"
+      }
+    }
+  },
+  "docs": "docs/index.md",
+  "backend": {
+    "mode": "none"
+  },
+  "permissions": [],
+  "dependencies": [
+    "three",
+    "@pixiv/three-vrm"
+  ],
+  "contributions": [
+    {
+      "kind": "component",
+      "id": "agent-trigger-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/AgentTriggerApplet.js",
+        "export": "AgentTriggerApplet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "agent-trigger-overlay",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/AgentTriggerOverlay.js",
+        "export": "AgentTriggerOverlay"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "call-indicator-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/CallIndicatorApplet.js",
+        "export": "CallIndicatorApplet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "lease-indicator-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/LeaseIndicatorApplet.js",
+        "export": "LeaseIndicatorApplet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "call-surface-overlay",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/CallSurfaceOverlay.js",
+        "export": "CallSurfaceOverlay"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "clock-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/ClockApplet.js",
+        "export": "ClockApplet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "cloud-sync-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/CloudSyncApplet.js",
+        "export": "CloudSyncApplet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "cloud-sync-overlay",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/CloudSyncOverlay.js",
+        "export": "CloudSyncOverlay"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "desktop-notes-widget",
+      "host": "shell:desktop",
+      "entry": {
+        "module": "src/client/components/widgets/DesktopNotesWidget.js",
+        "export": "DesktopNotesWidget"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "dock-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/DockApplet.js",
+        "export": "DockApplet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "launcher-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/LauncherApplet.js",
+        "export": "LauncherApplet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "media-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/MediaApplet.js",
+        "export": "MediaApplet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-app-launcher",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/OsAppLauncher.js",
+        "export": "OsAppLauncher"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-calendar-panel",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/OsCalendarPanel.js",
+        "export": "OsCalendarPanel"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-context-menu",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/OsContextMenu.js",
+        "export": "OsContextMenu"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-desktop-canvas",
+      "host": "shell:desktop",
+      "entry": {
+        "module": "src/client/components/desktop/OsDesktopCanvas.js",
+        "export": "OsDesktopCanvas"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-desktop-dock",
+      "host": "shell:desktop",
+      "entry": {
+        "module": "src/client/components/panel/OsDesktopDock.js",
+        "export": "OsDesktopDock"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-desktop-panel",
+      "host": "shell:desktop",
+      "entry": {
+        "module": "src/client/components/panel/OsDesktopPanel.js",
+        "export": "OsDesktopPanel"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-dialog-overlay",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/OsDialogOverlay.js",
+        "export": "OsDialogOverlay"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-keyring-prompt",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/OsKeyringPrompt.js",
+        "export": "OsKeyringPrompt"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-notification-center",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/OsNotificationCenter.js",
+        "export": "OsNotificationCenter"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-quick-settings",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/OsQuickSettings.js",
+        "export": "OsQuickSettings"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-system-overlay",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/OsSystemOverlay.js",
+        "export": "OsSystemOverlay"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-unified-dialog",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/OsUnifiedDialog.js",
+        "export": "OsUnifiedDialog"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-workspace-overview",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/OsWorkspaceOverview.js",
+        "export": "OsWorkspaceOverview"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-shortcut-sheet",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/OsShortcutSheet.js",
+        "export": "OsShortcutSheet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-window-preview",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/OsWindowPreview.js",
+        "export": "OsWindowPreview"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "quick-settings-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/QuickSettingsApplet.js",
+        "export": "QuickSettingsApplet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "system-monitor-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/SystemMonitorApplet.js",
+        "export": "SystemMonitorApplet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "system-monitor-overlay",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/SystemMonitorOverlay.js",
+        "export": "SystemMonitorOverlay"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "task-runner-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/TaskRunnerApplet.js",
+        "export": "TaskRunnerApplet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "extension-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/ExtensionApplet.js",
+        "export": "ExtensionApplet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "task-runner-overlay",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/TaskRunnerOverlay.js",
+        "export": "TaskRunnerOverlay"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "tray-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/TrayApplet.js",
+        "export": "TrayApplet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "window-controls-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/WindowControlsApplet.js",
+        "export": "WindowControlsApplet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "workspaces-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/WorkspacesApplet.js",
+        "export": "WorkspacesApplet"
+      }
+    }
+  ],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/assets/avatar/models/AppMage_Halo.vrm",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/assets/avatar/models/AppMage_Spark.vrm",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/assets/avatar/models/AppMage_Spark_v2.vrm",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/AppLauncher.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/AppTaskbar.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/CallSurfaceOverlay.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/LockScreen.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsAppLauncher.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsCalendarPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsContextMenu.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsDesktopCanvas.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsDesktopDock.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsDesktopPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsDesktopRoot.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsDialogOverlay.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsKeyringPrompt.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsLockScreen.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsLoginShell.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsNotificationCenter.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsQuickSettings.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsSystemOverlay.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsUnifiedDialog.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsWorkspaceOverview.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OverlayInteractionRegionManager.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/QuickSettings.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/Taskbar.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/TextEditorApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/ToastRegionSync.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/WorkspaceSwitcher.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/agent/AgentTriggerController.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/file-manager/TaskRunnerOverlay.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/AgentTriggerApplet.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/AgentTriggerOverlay.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/CallIndicatorApplet.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/ClockApplet.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/CloudSyncApplet.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/CloudSyncOverlay.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/DockApplet.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/LauncherApplet.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/MediaApplet.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/QuickSettingsApplet.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/SystemMonitorApplet.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/SystemMonitorOverlay.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/TaskRunnerApplet.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/TrayApplet.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/WindowControlsApplet.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/WorkspacesApplet.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-content-state.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/DesktopApplicationLaunch.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/DesktopMenuTarget.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/DesktopQuickAudioControls.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/DesktopTransientTarget.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/AgentAvatarLayer.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/AvatarLiveChatWidget.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/animation/AvatarAnimationRegistry.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/animation/AvatarBlinkController.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/animation/AvatarGestureController.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/animation/AvatarIdleController.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/animation/AvatarLipSyncController.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/animation/AvatarProceduralAnimator.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/animation/AvatarSoundController.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/core/AgentAvatarController.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/core/AgentAvatarState.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/core/AvatarLifecycleController.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/core/AvatarPositionController.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/models/AvatarModelRegistry.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/models/AvatarThemeCatalog.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/renderer/AvatarFrameScheduler.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/renderer/VrmAvatarRenderer.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/renderer/VrmModelLoader.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/routines/AvatarNavigationContext.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/shell/avatar/routines/AvatarRoutineController.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/widgets/DesktopNotesWidget.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/core/DesktopCalendarModel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/core/DesktopCanvasModel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/core/DesktopMonitorModel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/core/DesktopNoteModel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/core/DesktopWidgetModel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/desktop-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/lock-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/login-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/avatar-full-capabilities.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-agent-contract.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-app-relaunch.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-calendar-model.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-canvas-capability-lifecycle.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-cloud-sync-contract.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-dock-contract.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-dock-persistence.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-group-contract.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-icon-alignment-contract.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-monitor-contract.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-note-model.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-overlay-contract.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-overlay-lifecycle.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-panel-component.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-quick-component.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-root-regressions.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-system-icons-contract.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-tasks-contract.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-widget-calendar-contract.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-widget-clock-zones.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-widget-favorites-contract.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-widget-presentation.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-widget-quicklinks-contract.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-widget-system-contract.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-window-controls-contract.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/desktop-workspace-locality.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/helpers/desktop-canvas-fixture.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/toast-region-sync.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/vrm-mascot-validation.test.js"
+  ]
+}

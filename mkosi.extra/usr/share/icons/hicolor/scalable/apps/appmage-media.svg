@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="media-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#8b5cf6"/>
+      <stop offset="50%" stop-color="#ec4899"/>
+      <stop offset="100%" stop-color="#f43f5e"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.05"/>
+    </linearGradient>
+  </defs>
+  <!-- Background Card -->
+  <rect width="64" height="64" rx="15" fill="url(#media-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#glow)" stroke-width="1.5"/>
+
+  <!-- Subtle Vinyl / Wave Rings -->
+  <circle cx="32" cy="32" r="23" fill="none" stroke="#ffffff" stroke-width="1" opacity="0.15"/>
+  <circle cx="32" cy="32" r="17" fill="none" stroke="#ffffff" stroke-width="1" opacity="0.2"/>
+
+  <!-- Play Glyph Circle & Triangle -->
+  <g>
+    <circle cx="32" cy="32" r="14" fill="#ffffff" opacity="0.95"/>
+    <polygon points="28,24 40,32 28,40" fill="#db2777"/>
+  </g>
+
+  <!-- Sound Waves / Radio Bars Accent -->
+  <path d="M 12 36 Q 14 26 16 36 T 20 36" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.6"/>
+  <path d="M 44 36 Q 46 26 48 36 T 52 36" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.6"/>
+</svg>

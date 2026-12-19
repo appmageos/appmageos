@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Finalize one staged AppMageOS update: verity write, full verification,
+two-phase commit (UKI installed LAST), reported back to Root1.
+
+Started on demand as appmage-os-update-finalize@<txnid>.service, exits
+when done -- nothing resident.
+
+`--preview <txnid>` (development images only, see system_update.py): the same
+verity, UKI and dm-verity checks against the reconstructed root FILE, then
+stops -- no partition, GPT, ESP or boot entry is ever touched. The inactive root has already been
+reconstructed by the DownloadManager desync-blob worker. Nothing here
+makes the new release bootable until every check in verify() passes
+(spec §26, §27, §70).
+"""
+
+import errno
+import hashlib
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+from appmage_dbus_server import system_config
+
+STAGING = pathlib.Path("/var/cache/appmage/system-update")
+DESYNC = "/usr/lib/appmage/desync"
+ROOT_PARTTYPE = "4f68bce3-e8cd-4db1-96e7-fbcaf984b709"
+ROOT_VERITY_PARTTYPE = "2c7357ed-ebd2-46d9-aec1-23d437ec2bf5"
+XBOOTLDR_PARTTYPE = "bc13c2ff-59e6-4262-a352-b275fd6f7172"
+ESP_PARTTYPE = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+
+
+def sh(*args, **kw):
+    return subprocess.run(list(args), capture_output=True, text=True, check=True, timeout=kw.get("t", 120)).stdout
+
+
+def report(ok, message="", code="verify"):
+    """code: system_update.FAILURE_CODES, what the person is told; message is for the log only."""
+    payload = json.dumps({"ok": ok, "message": message, **({} if ok else {"code": code})})
+    subprocess.run(["/usr/lib/appmage/appmage-rootctl", "system-update-finalize-result", payload],
+                   check=False, timeout=30)
+    sys.exit(0 if ok else 1)
+
+
+def parts():
+    data = json.loads(sh("lsblk", "-J", "-o", "PATH,PARTTYPE,PARTUUID,PARTLABEL,PKNAME"))
+    out = []
+    for top in data.get("blockdevices", []):
+        out.append(top)
+        out.extend(top.get("children") or [])
+    return out
+
+
+def halves(rh):
+    a, b = rh[:32], rh[32:64]
+    f = lambda x: f"{x[0:8]}-{x[8:12]}-{x[12:16]}-{x[16:20]}-{x[20:32]}"
+    return f(a), f(b)
+
+
+def sha256(path, limit=None):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        read = 0
+        for blk in iter(lambda: fh.read(1024 * 1024), b""):
+            if limit and read + len(blk) > limit:
+                blk = blk[: limit - read]
+            h.update(blk)
+            read += len(blk)
+            if limit and read >= limit:
+                break
+    return h.hexdigest()
+
+
+def check_manifest_uuids(manifest):
+    data_uuid, verity_uuid = halves(manifest["roothash"])
+    if manifest["root"]["expectedPartUuid"].lower() != data_uuid:
+        report(False, "Manifest root PARTUUID does not match its roothash.")
+    if manifest["verity"]["expectedPartUuid"].lower() != verity_uuid:
+        report(False, "Manifest verity PARTUUID does not match its roothash.")
+    return data_uuid, verity_uuid
+
+
+def fetch_verity(manifest, portal, where):
+    vurl = f"{portal}/artifacts/public/updates/releases/{manifest['version']}/root.verity"
+    vfile = where / "root.verity"
+    subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", str(vfile), vurl], check=True, timeout=600)
+    if sha256(vfile) != manifest["verity"]["sha256"]:
+        report(False, "Downloaded verity tree failed its checksum.")
+    return vfile
+
+
+def fetch_uki(manifest, portal, where):
+    uurl = f"{portal}/artifacts/public/updates/releases/{manifest['version']}/{manifest['uki']['artifact']}"
+    ufile = where / manifest["uki"]["artifact"]
+    subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", str(ufile), uurl], check=True, timeout=1200)
+    if sha256(ufile) != manifest["uki"]["sha256"]:
+        report(False, "Downloaded UKI failed its checksum.")
+    try:
+        cmd = subprocess.run(["objcopy", "-O", "binary", "--only-section=.cmdline",
+                              str(ufile), "/dev/stdout"], capture_output=True, timeout=30)
+        import re
+        m = re.search(rb"roothash=([0-9a-fA-F]{64,128})", cmd.stdout)
+        if m and m.group(1).decode().lower() != manifest["roothash"]:
+            report(False, "The update's UKI does not match the release root hash.")
+    except FileNotFoundError:
+        pass
+    return ufile
+
+
+def verify_root(root, verity, roothash):
+    r = subprocess.run(["veritysetup", "verify", str(root), str(verity), roothash],
+                       capture_output=True, text=True, timeout=1800)
+    if r.returncode != 0:
+        report(False, f"The reconstructed system image failed integrity verification: {r.stderr.strip()[:200]}")
+
+
+def preview(txnid):
+    """Verify a development-image update preview; commit nothing."""
+    txn = json.loads((pathlib.Path("/var/lib/appmage/system-update/transaction.json")).read_text())
+    if not txn.get("preview") or txn.get("transactionId") != txnid:
+        report(False, "This is not the update preview in progress.", "failed")
+    manifest = json.loads((STAGING / "manifest.json").read_text())
+    # On disk beside the transaction (system_update.PREVIEW_DIR), not the /var/cache tmpfs.
+    work = (pathlib.Path("/var/lib/appmage/system-update/preview") / txnid).resolve()
+    root_file = pathlib.Path(txn.get("previewRootPath") or "").resolve()
+    # Only ever the file the engine named, inside its own staging folder.
+    if root_file.parent != work or not root_file.is_file():
+        report(False, "The downloaded update preview is missing.", "download")
+    check_manifest_uuids(manifest)
+    try:
+        if root_file.stat().st_size != int(manifest["root"]["payloadSize"]):
+            report(False, "The downloaded system image has the wrong size.")
+        portal = _portal_base()
+        verity = fetch_verity(manifest, portal, work)
+        fetch_uki(manifest, portal, work)
+        verify_root(root_file, verity, manifest["roothash"])
+    finally:
+        # Nothing here is ever installed: the 5+ GB reconstruction goes once
+        # it is verified (or not). The chunk cache stays, as for a real update.
+        subprocess.run(["rm", "-rf", "--one-file-system", str(work)], check=False, timeout=120)
+    report(True, f"AppMageOS {manifest['version']} downloaded and verified (preview, not installed).")
+
+
+def main():
+    if sys.argv[1:2] == ["--preview"]:
+        return preview(sys.argv[2])
+    txnid = sys.argv[1]
+    txn = json.loads((pathlib.Path("/var/lib/appmage/system-update/transaction.json")).read_text())
+    manifest = json.loads((STAGING / "manifest.json").read_text())
+    base = txn.get("_portalBase") or ""
+
+    target_root = txn["targetRootPartition"]
+    target_verity = txn["targetVerityPartition"]
+    roothash = manifest["roothash"]
+    data_uuid, verity_uuid = check_manifest_uuids(manifest)
+
+    # --- verity artifact: plain download + digest (spec §25) ---------
+    portal = _portal_base()
+    vfile = fetch_verity(manifest, portal, STAGING)
+    with open(vfile, "rb") as src, open(target_verity, "wb") as dst:
+        while True:
+            b = src.read(4 * 1024 * 1024)
+            if not b:
+                break
+            dst.write(b)
+        dst.flush()
+        os.fsync(dst.fileno())
+
+    # --- UKI: download + digest + embedded-roothash match (spec §26) --
+    ufile = fetch_uki(manifest, portal, STAGING)
+
+    # --- dm-verity verify: the reconstructed root against the roothash ---
+    verify_root(target_root, target_verity, roothash)
+
+    # ============ PHASE 2: COMMIT (spec §27) -- shutdown-inhibited =====
+    disk = "/dev/" + next(p["pkname"] for p in parts() if p.get("path") == target_root and p.get("pkname"))
+    rootnum = _partnum(target_root)
+    veritynum = _partnum(target_verity)
+
+    inhibit = ["systemd-inhibit", "--what=shutdown", "--who=appmage-os-update",
+               "--why=Finalizing system update", "--mode=block", "--"]
+    subprocess.run(inhibit + ["sgdisk",
+                              f"-u{rootnum}:{data_uuid}", f"-c{rootnum}:AppMageOS_{manifest['version']}",
+                              f"-u{veritynum}:{verity_uuid}", f"-c{veritynum}:AppMageOS_{manifest['version']}_verity",
+                              disk], check=True, timeout=60)
+    subprocess.run(["partprobe", disk], check=False, timeout=30)
+    subprocess.run(["udevadm", "settle", "--timeout=30"], check=False, timeout=35)
+
+    # UKI installed LAST, with the boot-count suffix (spec §27, §3).
+    boot_linux = _boot_linux_dir()
+    boot_linux.mkdir(parents=True, exist_ok=True)
+    # The filename MUST be all-lowercase. systemd-boot v261 (boot.c
+    # boot_entry_add_type2) sets a boot-counted entry's id from the raw
+    # filename WITHOUT case-folding, while LoaderEntryOneShot / @saved /
+    # LoaderEntryDefault are always lowercased and matched case-sensitively
+    # -- a mixed-case counted name (e.g. "AppMageOS_0.2.1+3-0.efi") would
+    # therefore never match and the trial boot would silently fall back to
+    # the old release. Lowercase keeps the "+LEFT-DONE" boot counter working
+    # for 3-try automatic rollback (spec section 3 / 27).
+    tries = int(manifest["uki"].get("bootAttempts", 3))
+    final_uki = boot_linux / f"appmageos_{manifest['version']}+{tries}-0.efi"
+    tmp_uki = boot_linux / (final_uki.name + ".tmp")
+    with open(ufile, "rb") as src, open(tmp_uki, "wb") as dst:
+        while True:
+            b = src.read(4 * 1024 * 1024)
+            if not b:
+                break
+            dst.write(b)
+        dst.flush()
+        os.fsync(dst.fileno())
+    os.replace(tmp_uki, final_uki)
+    subprocess.run(["sync"], check=False, timeout=30)
+
+    # Secure Boot enrollment files: drop an old loader/keys/auto that enrolls only
+    # our key (it would remove Microsoft's), put the image's AppMageOS folder on
+    # the ESP and make loader.conf say `secure-boot-enroll manual`. Best effort: never fails an
+    # update that is already committed. The new release repeats it after its first good boot
+    # (system_update.mark_boot_result), which covers updates whose finalize predates this.
+    refresh_secure_boot_keys()
+    subprocess.run(["sync"], check=False, timeout=30)
+
+    # The trial boot is armed (bootctl set-oneshot) by
+    # UpdateEngine.finalize_result in the Root1 daemon -- not here: this unit
+    # runs ProtectSystem=strict and the efivars write would not stick.
+    report(True, f"AppMageOS {manifest['version']} staged and verified.")
+
+
+def refresh_secure_boot_keys():
+    try:
+        import appmage_secureboot_keys
+        return appmage_secureboot_keys.refresh_running_system()
+    except Exception as error:  # noqa: BLE001 -- best effort (see main)
+        return {"errors": [str(error)[:300]]}
+
+
+def _portal_base():
+    # Same single source of truth as system_update.py -- admin-set
+    # override, else the profile's baked default, else production.
+    # ProtectSystem=strict on this unit only blocks writes; the override
+    # file (/var/lib/appmage/config/portal-url-override.json) still reads
+    # fine.
+    return system_config.resolve_portal_url().rstrip("/")
+
+
+def _partnum(dev):
+    import re
+    m = re.search(r"(\d+)$", dev)
+    return int(m.group(1))
+
+
+def _boot_linux_dir():
+    for mp in ("/boot", "/efi"):
+        if subprocess.run(["findmnt", "-nro", "SOURCE", mp], capture_output=True, text=True).stdout.strip():
+            return pathlib.Path(mp) / "EFI" / "Linux"
+    return pathlib.Path("/boot/EFI/Linux")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as e:
+        report(False, f"{(e.stderr or b'').decode('utf-8','replace')[:200] if isinstance(e.stderr, bytes) else str(e.stderr)[:200]}",
+               "download" if e.cmd and str(e.cmd[0]).endswith("curl") else "failed")
+    except Exception as e:  # noqa: BLE001
+        report(False, str(e)[:300], "no-space" if getattr(e, "errno", None) == errno.ENOSPC else "failed")

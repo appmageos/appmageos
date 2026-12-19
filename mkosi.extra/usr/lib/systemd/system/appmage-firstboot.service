@@ -1,0 +1,26 @@
+[Unit]
+Description=AppMageOS first-boot setup of the installed first person
+# Only runs when a firstboot-provision.json was written by the installer. The
+# installer already created the person's encrypted home (no secret is on the
+# disk); this checks it, sets up its storage and applies the system settings,
+# then deletes the file (machine-groups-and-sync.md §22.5).
+ConditionPathExists=/var/lib/appmage/provisioning/firstboot-provision.json
+# After provisioning: its machine policy may turn first-boot setup off (cloud-try §14.4).
+After=systemd-homed.service local-fs.target network.target appmage-provisioning.service
+Requires=systemd-homed.service
+# Must complete before greetd so the new user exists when the login screen appears.
+Before=greetd.service display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/appmage-firstboot
+RemainAfterExit=no
+# A failure shows as a failed unit (no exit-status masking). Type=oneshot
+# never restarts on its own; the unit runs again at the next boot while
+# firstboot-provision.json exists, or by hand. The live autologin is blocked
+# independently (appmage-live-session refuses on installed.json or a pending
+# firstboot-provision.json; appmage-firstboot drops [initial_session] first).
+TimeoutStartSec=20min
+
+[Install]
+WantedBy=multi-user.target

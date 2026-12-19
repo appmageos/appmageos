@@ -1,0 +1,569 @@
+#!/usr/bin/env python3
+"""Execute one DownloadManager transfer job under systemd supervision.
+
+Started on demand as appmage-download-worker@<jobid>.service, exits when
+the transfer completes/fails/cancels -- nothing stays resident. Two
+providers:
+
+  http         resumable curl download to metadata.destinationPath,
+               sha256-verified against metadata.expectedSha256.
+  desync-blob  desync extract of a .caibx into metadata.destinationPath
+               (a file OR the inactive root block device for
+               internal-update-target jobs), seeded against the active
+               root, pulling only missing chunks from the remote store
+               into a bounded local chunk cache.
+
+SIGINT = cancel, SIGUSR1 = pause (http only). A cancelled or paused
+transfer leaves the inactive target non-bootable; UpdateEngine only ever
+commits after its own independent verification.
+"""
+
+import errno
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+from appmage_dbus_server.jobs import JobStore, TERMINAL_STATES, valid_job_id
+
+DESYNC = "/usr/lib/appmage/desync"
+CHUNK_CACHE = "/var/cache/appmage/chunk-store"
+CACHE_ROOT = "/var/cache/appmage"
+
+stop = threading.Event()
+paused = threading.Event()
+
+
+def pathlib_read(path):
+    with open(path) as fh:
+        return fh.read()
+
+
+def _sig(signum, _frame):
+    if signum == signal.SIGUSR1:
+        paused.set()
+    else:
+        stop.set()
+
+
+LOG = logging.getLogger("appmage-download-worker")
+
+# curl exit codes the resume loop treats specially.
+CURL_RANGE_ERROR = 33   # server answered a ranged GET with 200 (no range / If-Range mismatch)
+CURL_HTTP_ERROR = 22    # -f: HTTP status >= 400 (416 = stale .part larger than the object)
+CURL_WRITE_ERROR = 23   # the local write failed (disk full, read-only, ...)
+CURL_TIMEOUT = 28       # connect timeout, stall (--speed-limit/--speed-time) or --max-time
+
+# Every attempt has a deadline (First-Run spec §2 rule 3): a connect timeout,
+# a stall limit (less than STALL_BYTES_PER_S for STALL_SECONDS) and an overall
+# per-attempt limit. A stopped attempt keeps its .part and the next one resumes.
+CONNECT_TIMEOUT_S = 15
+STALL_BYTES_PER_S = 1024
+STALL_SECONDS = 60
+ATTEMPT_MAX_SECONDS = 30 * 60
+# Attempts in a row that moved no bytes before the worker gives up. An attempt
+# that made progress (a long download cut by ATTEMPT_MAX_SECONDS, a dropped
+# connection mid-body) does not count.
+MAX_IDLE_ATTEMPTS = 4
+
+# curl exits that mean "could not reach the source", not "the source said no":
+# DNS, connect, proxy, TLS (a network sign-in page intercepting HTTPS, or a
+# wrong clock), timeouts and dropped connections.
+CURL_NETWORK_EXITS = {5, 6, 7, 16, 18, 28, 35, 51, 52, 53, 54, 55, 56, 58, 59, 60, 77, 80, 83, 90, 91, 92, 95, 96, 97}
+
+# Distinct outcomes. The job record's `reason` is one of these codes; the
+# person reads a translated sentence chosen by the code, never curl output or
+# a URL (details go to the journal).
+NETWORK_UNAVAILABLE = "network-unavailable"
+NOT_FOUND = "not-found"
+REJECTED = "rejected"
+SERVER_UNAVAILABLE = "server-unavailable"
+CHECKSUM_MISMATCH = "checksum-mismatch"
+DISK_FULL = "disk-full"
+WRITE_FAILED = "write-failed"
+TRANSFER_FAILED = "transfer-failed"
+
+FAILURE_MESSAGES = {
+    NETWORK_UNAVAILABLE: "The internet connection is not available.",
+    NOT_FOUND: "The file is no longer available from its download source.",
+    REJECTED: "The download source refused the request.",
+    SERVER_UNAVAILABLE: "The download source is not responding right now.",
+    CHECKSUM_MISMATCH: "The downloaded file was damaged and has been discarded.",
+    DISK_FULL: "There is not enough free disk space.",
+    WRITE_FAILED: "The file could not be saved on this machine.",
+    TRANSFER_FAILED: "Transfer failed.",
+}
+
+# Worker exit status: 0 done/paused/cancelled, 1 a real failure, 75
+# (EX_TEMPFAIL) the network is down or blocked -- the caller waits for the
+# connectivity signal and starts the transfer again, resuming the .part.
+EXIT_FAILED = 1
+EXIT_NETWORK = 75
+
+
+class TransferError(Exception):
+    """A classified transfer failure; `code` is one of the reason codes."""
+
+    def __init__(self, code, detail=""):
+        super().__init__(f"{code}: {detail}" if detail else code)
+        self.code = code
+        self.detail = detail
+
+
+def _http_failure(status):
+    """Reason code for a final HTTP status curl -f rejected."""
+    try:
+        code = int(status)
+    except (TypeError, ValueError):
+        return SERVER_UNAVAILABLE
+    if code == 511:            # Network Authentication Required: a sign-in page
+        return NETWORK_UNAVAILABLE
+    if code in (404, 410):
+        return NOT_FOUND
+    if code in (408, 425, 429) or code >= 500:
+        return SERVER_UNAVAILABLE
+    return REJECTED
+
+
+def _write_failure(path):
+    try:
+        free = shutil.disk_usage(os.path.dirname(path) or "/").free
+    except OSError:
+        return WRITE_FAILED
+    return DISK_FULL if free < 64 * 1024 * 1024 else WRITE_FAILED
+
+
+def _is_html(content_type):
+    return (content_type or "").split(";")[0].strip().lower() in ("text/html", "application/xhtml+xml")
+
+
+def _truncate(path, size):
+    try:
+        with open(path, "r+b") as fh:
+            fh.truncate(size)
+    except FileNotFoundError:
+        pass
+
+
+def _read_text(path):
+    try:
+        with open(path) as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def _discard(*paths):
+    for path in paths:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+def _response_validator(header_dump):
+    """Strong validator of the final response in a curl -D dump (the last
+    header block after redirects): a strong ETag, else Last-Modified. Weak
+    ETags (W/...) cannot be used in If-Range (RFC 9110 13.1.5)."""
+    blocks = [b for b in re.split(r"\r?\n\r?\n", header_dump) if b.strip()]
+    if not blocks:
+        return ""
+    fields = {}
+    for line in blocks[-1].splitlines()[1:]:
+        name, sep, value = line.partition(":")
+        if sep:
+            fields[name.strip().lower()] = value.strip()
+    etag = fields.get("etag", "")
+    if etag and not etag.startswith("W/"):
+        return etag
+    return fields.get("last-modified", "")
+
+
+def _fetch_resumable(url, dest, update, expected_bytes=None):
+    """Download url to dest, resuming a partial <dest>.part with a Range
+    request. The validator (ETag/Last-Modified) of the response that started
+    the .part is kept in <dest>.part.validator and sent as If-Range, so a
+    changed object restarts from zero instead of splicing two versions. A
+    server that ignores Range (200, curl exit 33) or a stale .part (416)
+    also restarts from zero instead of failing every retry.
+
+    Every attempt has a connect timeout, a stall limit and an overall limit.
+    Raises TransferError: NETWORK_UNAVAILABLE after MAX_IDLE_ATTEMPTS attempts
+    in a row that could not reach the source (the .part is kept for the next
+    job), or the real failure (not found, refused, disk full, ...) at once."""
+    tmp = dest + ".part"
+    validator_path = tmp + ".validator"
+    headers_path = tmp + ".headers"
+    idle = 0
+    last = NETWORK_UNAVAILABLE
+    while idle < MAX_IDLE_ATTEMPTS:
+        if stop.is_set():
+            return False
+        have = os.path.getsize(tmp) if os.path.exists(tmp) else 0
+        if not have:
+            _discard(validator_path)
+        validator = _read_text(validator_path) if have else ""
+        cmd = ["curl", "-fL", "--retry", "0", "-C", str(have), "-o", tmp,
+               "--connect-timeout", str(CONNECT_TIMEOUT_S),
+               "--speed-limit", str(STALL_BYTES_PER_S), "--speed-time", str(STALL_SECONDS),
+               "--max-time", str(ATTEMPT_MAX_SECONDS),
+               "-D", headers_path, "-w", "%{http_code} %{content_type}"]
+        if validator:
+            cmd += ["-H", f"If-Range: {validator}"]
+        cmd.append(url)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        while proc.poll() is None:
+            if stop.is_set() or paused.is_set():
+                proc.terminate()
+                proc.wait(timeout=10)
+                return False
+            cur = os.path.getsize(tmp) if os.path.exists(tmp) else 0
+            if expected_bytes:
+                update(progress=min(99, int(cur * 100 / expected_bytes)),
+                       phase="downloading",
+                       metadata_merge={"bytesDone": cur, "bytesTotal": expected_bytes})
+            time.sleep(1)
+        out = (proc.stdout.read() or "").strip() if proc.stdout else ""
+        if proc.stdout:
+            proc.stdout.close()
+        status, _sep, content_type = out.partition(" ")
+        dump = _read_text(headers_path)
+        _discard(headers_path)
+        if status in ("200", "206") and _is_html(content_type) and not url.lower().endswith((".html", ".htm")):
+            # Rule 5: a network sign-in page answers with HTML. Never keep it
+            # as (part of) the file: cut the .part back to what it was.
+            LOG.warning("source answered with an HTML page; treating the network as blocked")
+            if have:
+                _truncate(tmp, have)
+            else:
+                _discard(tmp, validator_path)
+            idle += 1
+            last = NETWORK_UNAVAILABLE
+            time.sleep(min(30, 2 ** idle))
+            continue
+        if not have and status in ("200", "206"):
+            # A fresh transfer: remember what it was so a resume can prove
+            # it is still the same object.
+            fresh = _response_validator(dump)
+            if fresh:
+                with open(validator_path, "w") as fh:
+                    fh.write(fresh)
+        if proc.returncode == 0 and have and status == "416":
+            # curl reports success when a resume offset is answered with 416,
+            # assuming the .part is already complete. Only accept that when
+            # the object's size (Content-Range: bytes */N) equals the .part.
+            total = re.search(r"(?im)^content-range:\s*bytes \*/(\d+)", dump)
+            if not total or int(total.group(1)) != have:
+                _discard(tmp, validator_path)
+                continue
+        if proc.returncode == 0:
+            os.replace(tmp, dest)
+            _discard(validator_path)
+            return True
+        if have and (proc.returncode == CURL_RANGE_ERROR
+                     or (proc.returncode == CURL_HTTP_ERROR and status == "416")):
+            # Range ignored, object changed (If-Range mismatch -> 200) or the
+            # .part is no longer a prefix of the object: start over now.
+            _discard(tmp, validator_path)
+            continue
+        now_have = os.path.getsize(tmp) if os.path.exists(tmp) else 0
+        if proc.returncode == CURL_WRITE_ERROR:
+            raise TransferError(_write_failure(tmp), f"curl exit {proc.returncode}")
+        if proc.returncode == CURL_HTTP_ERROR:
+            last = _http_failure(status)
+            if last in (NOT_FOUND, REJECTED):
+                raise TransferError(last, f"HTTP {status}")
+        elif proc.returncode in CURL_NETWORK_EXITS:
+            last = NETWORK_UNAVAILABLE
+        else:
+            raise TransferError(TRANSFER_FAILED, f"curl exit {proc.returncode}")
+        LOG.info("attempt ended (curl exit %s, HTTP %s, %s -> %s bytes)",
+                 proc.returncode, status or "-", have, now_have)
+        # An attempt that moved bytes (a long download cut by the per-attempt
+        # limit, a connection dropped mid-body) starts the count again.
+        idle = 0 if now_have > have else idle + 1
+        if idle < MAX_IDLE_ATTEMPTS:
+            time.sleep(min(30, 2 ** max(1, idle)))
+    raise TransferError(last, f"no progress after {MAX_IDLE_ATTEMPTS} attempts")
+
+
+def _relax_cache_permissions(dest):
+    """This worker runs as root under UMask=0077 (needed for the
+    internal-update-target/block-device job class -- see the unit's own
+    comment), so os.makedirs()/os.replace() leave every newly-created
+    directory and the finished file at 0700/0600. Fine for that job class,
+    but an ordinary artifact download (an AI model, say) is meant to be
+    picked up next by a non-root caller (LocalModelDownloadService.js,
+    running as the desktop user) that moves it out of the cache into its
+    final shared location -- and a 0700 directory it can't even traverse
+    makes that move fail with a bare EACCES. Only ever called for the
+    'download.http' artifact path, never for a desync-blob block-device
+    target (that one must stay root-only).
+    """
+    os.chmod(dest, 0o644)
+    d = os.path.dirname(dest)
+    while d and d != "/" and d != CACHE_ROOT:
+        os.chmod(d, 0o755)
+        d = os.path.dirname(d)
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _try_sources(sources, dest, update, expected_bytes):
+    errors = []
+    for url in sources:
+        try:
+            if _fetch_resumable(url, dest, update, expected_bytes):
+                return True
+            return False  # cancelled/paused
+        except TransferError as error:  # try the next mirror
+            if error.code in (DISK_FULL, WRITE_FAILED):
+                raise  # another mirror cannot fix the local disk
+            LOG.warning("source failed: %s", error)
+            errors.append(error)
+    # One unreachable mirror means the transfer can still succeed once the
+    # network is back: waiting beats failing.
+    if any(e.code == NETWORK_UNAVAILABLE for e in errors) or not errors:
+        raise TransferError(NETWORK_UNAVAILABLE, "no source reachable")
+    raise errors[-1]
+
+
+def handle_http(md, update):
+    dest = md["destinationPath"]
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    if not _try_sources(md["sources"], dest, update, md.get("expectedBytes")):
+        return "stopped"
+    if md.get("expectedSha256"):
+        got = _sha256(dest)
+        if got != md["expectedSha256"]:
+            os.unlink(dest)
+            raise TransferError(CHECKSUM_MISMATCH, f"got {got}, want {md['expectedSha256']}")
+    _relax_cache_permissions(dest)
+    update(progress=100, phase="complete",
+           metadata_merge={"bytesDone": os.path.getsize(dest)})
+    return True
+
+
+NETWORK_RETRY_WINDOW_S = 600
+_NETWORK_ERROR = re.compile(r"connection refused|connection reset|timed? ?out|no such host|dial tcp|"
+                            r"i/o timeout|unexpected EOF|network is unreachable|temporary failure|"
+                            r"unexpected (?:http )?status|\b5\d\d\b", re.IGNORECASE)
+
+
+def _is_network_error(stderr_text):
+    return bool(_NETWORK_ERROR.search(stderr_text or ""))
+
+
+def handle_desync_blob(md, update):
+    """Reconstruct a blob (file or block device) from a remote chunk store,
+    seeded against the currently-active data so only changed chunks move."""
+    target = md["destinationPath"]
+    caibx_url = md["caibxUrl"]
+    store_url = md["chunkStoreUrl"]
+    # The update preview brings its own disk-backed cache (CHUNK_CACHE is on the
+    # /var/cache tmpfs); only the privileged engine can set it.
+    chunk_cache = md.get("chunkCacheDir") or CHUNK_CACHE
+    os.makedirs(chunk_cache, exist_ok=True)
+
+    local_caibx = "/tmp/os-update-target.caibx"
+    if not _fetch_resumable(caibx_url, local_caibx, update):
+        return "stopped"
+    # Verify the index against the SIGNED manifest before we trust a single
+    # chunk pointer in it (spec §26 "root.caibx integrity"). desync also
+    # hash-checks every chunk and the final roothash is verified after
+    # reconstruction, but this is the first line.
+    want_caibx_sha = md.get("caibxSha256")
+    if want_caibx_sha and _sha256(local_caibx) != want_caibx_sha:
+        raise RuntimeError("root.caibx does not match the signed manifest")
+
+    seed_args = []
+    seed_dev = md.get("seedDevice")
+    seed_idx_url = md.get("seedIndexUrl")
+    if seed_dev and seed_idx_url:
+        # The seed index is the CURRENTLY-installed release's root.caibx --
+        # it lets desync read matching chunks straight off the active root
+        # instead of downloading them (the whole point of the delta). It is
+        # optional: a missing/unreachable seed just means every chunk is
+        # fetched. Never fail the transfer over it.
+        seed_caibx = "/tmp/os-update-seed.caibx"
+        try:
+            if _fetch_resumable(seed_idx_url, seed_caibx, update):
+                seed_args = ["--seed", f"{seed_caibx}:{seed_dev}", "--regenerate-invalid-seeds"]
+        except Exception:  # noqa: BLE001 -- seed is best-effort
+            pass
+
+    # Pre-flight download estimate (bytes actually missing).
+    try:
+        info = subprocess.run(
+            [DESYNC, "info", "-s", store_url, "-c", chunk_cache, *seed_args, local_caibx],
+            capture_output=True, text=True, timeout=120, check=True,
+        )
+        est = json.loads(info.stdout)
+        update(phase="preparing", metadata_merge={
+            "bytesTotal": est.get("size"),
+            "bytesToDownload": est.get("dedup-size-not-in-seed-nor-cache"),
+        })
+    except Exception:  # noqa: BLE001 -- estimate is advisory
+        pass
+
+    try:
+        is_block = stat.S_ISBLK(os.stat(target).st_mode)
+    except OSError:
+        is_block = False
+
+    cmd = [DESYNC, "extract", "-k", "-s", store_url, "-c", chunk_cache, *seed_args,
+           "-n", "4", "--error-retry", "5", local_caibx, target]
+    env = {**os.environ, "TERM": "dumb"}
+    start = time.time()
+    tot = int(md.get("bytesTotal") or md.get("expectedBytes") or 0)
+    # desync's own --error-retry covers a few seconds. A longer outage (Wi-Fi
+    # drop, server restart) must not fail a multi-GB transfer: rerun the
+    # extract with backoff. Chunks already fetched sit in the chunk cache, so a
+    # rerun resumes. Non-network errors (bad index, verification) fail at once.
+    deadline = time.time() + NETWORK_RETRY_WINDOW_S
+    attempt = 0
+    while True:
+        attempt += 1
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=env)
+        while proc.poll() is None:
+            if stop.is_set():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                return "stopped"
+            # No clean machine-readable progress from desync; approximate from
+            # bytes written to the target (regular file: st_size; block device:
+            # /proc/<pid>/io write_bytes).
+            try:
+                if is_block:
+                    io = pathlib_read(f"/proc/{proc.pid}/io")
+                    cur = next((int(l.split()[1]) for l in io.splitlines() if l.startswith("write_bytes")), 0)
+                else:
+                    # desync sizes the file up front (sparse) and fills it in
+                    # any order: the bytes actually written are the allocated
+                    # ones, not st_size (which reads 99% at once).
+                    st = os.stat(target)
+                    cur = min(st.st_size, st.st_blocks * 512)
+                if tot:
+                    update(progress=min(99, int(cur * 100 / tot)), phase="downloading",
+                           metadata_merge={"bytesDone": cur, "bytesTotal": tot})
+            except OSError:
+                pass
+            time.sleep(3)
+        if proc.returncode == 0:
+            break
+        err = (proc.stderr.read() or "").strip()
+        if not _is_network_error(err) or time.time() >= deadline:
+            raise RuntimeError(f"desync extract failed: {err[:400]}")
+        wait = min(60, 5 * 2 ** (attempt - 1))
+        update(phase="waiting-for-network", metadata_merge={"networkRetries": attempt},
+               message=f"Connection lost; retrying in {wait}s.")
+        if stop.wait(wait):
+            return "stopped"
+    update(progress=100, phase="reconstructed",
+           metadata_merge={"reconstructSeconds": round(time.time() - start, 1)})
+    return True
+
+
+HANDLERS = {"download.http": handle_http, "download.desync-blob": handle_desync_blob}
+
+
+def main():
+    if len(sys.argv) != 2 or not valid_job_id(sys.argv[1]):
+        raise SystemExit("a canonical job UUID is required")
+    signal.signal(signal.SIGINT, _sig)
+    signal.signal(signal.SIGTERM, _sig)
+    signal.signal(signal.SIGUSR1, _sig)
+
+    store = JobStore()
+    job_id = sys.argv[1]
+    record = store.get(job_id)
+    if record["state"] in TERMINAL_STATES:
+        return 0
+    handler = HANDLERS.get(record["kind"])
+    if handler is None:
+        store.update(job_id, state="failed", phase="dispatch", cancellable=False,
+                     message="No provider for this transfer.",
+                     reason=f"unknown kind {record['kind']}")
+        return 1
+
+    def update(*, progress=None, phase=None, metadata_merge=None, message=None):
+        changes = {}
+        if message is not None:
+            changes["message"] = message
+        if progress is not None:
+            changes["progress"] = progress
+        if phase is not None:
+            changes["phase"] = phase
+        if metadata_merge:
+            cur = store.get(job_id).get("metadata") or {}
+            cur.update(metadata_merge)
+            changes["metadata"] = cur
+        if changes:
+            store.update(job_id, **changes)
+
+    store.update(job_id, state="running", phase="starting",
+                 startedAt=int(time.time() * 1000), message="Transfer started.")
+    return run_job(store, job_id, handler, record, update)
+
+
+def run_job(store, job_id, handler, record, update):
+    """Run the handler and write the job's end state. Returns the exit status."""
+    try:
+        result = handler(record.get("metadata") or {}, update)
+        if result == "stopped":
+            state = "paused" if paused.is_set() else "cancelled"
+            store.update(job_id, state=state, phase=state, cancellable=(state != "cancelled"),
+                         message=("Paused." if state == "paused" else "Cancelled."))
+            return 0
+        store.update(job_id, state="succeeded", phase="complete", progress=100,
+                     cancellable=False, message="Transfer complete.")
+        return 0
+    except TransferError as error:
+        LOG.warning("transfer %s ended: %s", job_id, error)
+        if error.code == NETWORK_UNAVAILABLE:
+            # Not a broken download: the job ends, the .part stays, and the
+            # owner starts it again when the connectivity signal says the
+            # internet is back (it resumes where this one stopped).
+            store.update(job_id, state="failed", phase="waiting-for-network", cancellable=False,
+                         message=FAILURE_MESSAGES[NETWORK_UNAVAILABLE], reason=NETWORK_UNAVAILABLE)
+            return EXIT_NETWORK
+        store.update(job_id, state="failed", phase="failed", cancellable=False,
+                     message=FAILURE_MESSAGES.get(error.code, FAILURE_MESSAGES[TRANSFER_FAILED]),
+                     reason=error.code)
+        return EXIT_FAILED
+    except OSError as error:
+        LOG.warning("transfer %s failed: %s", job_id, error)
+        code = DISK_FULL if error.errno == errno.ENOSPC else WRITE_FAILED
+        store.update(job_id, state="failed", phase="failed", cancellable=False,
+                     message=FAILURE_MESSAGES[code], reason=code)
+        return EXIT_FAILED
+    except Exception as error:  # noqa: BLE001
+        LOG.warning("transfer %s failed: %s", job_id, error)
+        # The update engine (desync blobs) still reads its own detail here.
+        reason = TRANSFER_FAILED if record.get("kind") == "download.http" else str(error)
+        store.update(job_id, state="failed", phase="failed", cancellable=False,
+                     message=FAILURE_MESSAGES[TRANSFER_FAILED], reason=reason)
+        return EXIT_FAILED
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    sys.exit(main())

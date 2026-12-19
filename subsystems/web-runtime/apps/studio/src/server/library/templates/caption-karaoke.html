@@ -1,0 +1,93 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "caption-karaoke",
+  "title": "Caption: karaoke highlight",
+  "description": "Caption style 'karaoke': two lines at a time; each word lights up on a brand-gradient pill exactly while it is spoken, then stays bright. Needs word timings (narration has them; a transcript is spread by word length). Set presentation.captions.style to 'karaoke'.",
+  "defaultDuration": 2.5,
+  "brand": true,
+  "params": {
+    "text": { "type": "string", "required": true, "maxLength": 400, "description": "Cue text" },
+    "words": { "type": "list", "maxItems": 80, "items": { "w": { "type": "string", "required": true }, "s": { "type": "number", "required": true }, "e": { "type": "number", "required": true } }, "description": "Word timings relative to the cue start (seconds)" },
+    "position": { "type": "enum", "values": ["bottom", "upper-third"], "default": "bottom" },
+    "plate": { "type": "enum", "values": ["none", "soft", "solid"], "default": "none", "description": "What is behind the words: none (white heavy words with a layered dark outline and a soft shadow, the picture shows all around), soft (a faint dark haze), solid (a dark band). A captions region can set it for a stretch." }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  .zone { position: absolute; inset-inline: var(--side); display: flex; justify-content: center; }
+  /* The plate (param): none -- white heavy words, each held off the picture by a layered dark outline (eight
+     offsets, then a wider soft halo and a drop shadow), so they read over light and dark takes alike (QA caption
+     contrast measures it at the glyph edge); soft -- a faint dark haze behind the line; solid -- the dark band (a page
+     cannot blur the video under it: overlays are drawn on their own and laid over the picture). The spoken word sits on
+     a brand-gradient pill in every plate, keeping its outline (white on the gradient alone is under 4.5:1). */
+  .line { max-width: var(--maxw); text-align: center; font: 800 var(--size)/1.42 var(--brand-font-display); letter-spacing: .005em; text-wrap: balance;
+          color: #fff; padding: calc(var(--u) * 6) calc(var(--u) * 22); border-radius: calc(var(--u) * 22);
+          opacity: 0; animation: in .18s cubic-bezier(.2, .8, .2, 1) 0s both, out .16s ease-in var(--out) forwards; }
+  .plate-solid .line { font-weight: 700; background: rgba(8, 9, 12, .84); box-shadow: 0 calc(var(--u) * 8) calc(var(--u) * 40) rgba(0, 0, 0, .3), inset 0 0 0 calc(var(--u) * 1) rgba(255, 255, 255, .06); }
+  .plate-soft .line { background: rgba(8, 9, 12, .42); box-shadow: 0 0 calc(var(--u) * 48) calc(var(--u) * 18) rgba(8, 9, 12, .34); }
+  :root { --o: calc(var(--u) * 3.2);
+          --outline: var(--o) 0 0 rgba(0, 0, 0, .95), calc(var(--o) * -1) 0 0 rgba(0, 0, 0, .95), 0 var(--o) 0 rgba(0, 0, 0, .95), 0 calc(var(--o) * -1) 0 rgba(0, 0, 0, .95),
+                     calc(var(--o) * .7) calc(var(--o) * .7) 0 rgba(0, 0, 0, .95), calc(var(--o) * -.7) calc(var(--o) * .7) 0 rgba(0, 0, 0, .95),
+                     calc(var(--o) * .7) calc(var(--o) * -.7) 0 rgba(0, 0, 0, .95), calc(var(--o) * -.7) calc(var(--o) * -.7) 0 rgba(0, 0, 0, .95),
+                     0 0 calc(var(--u) * 12) rgba(0, 0, 0, .8), 0 calc(var(--u) * 4) calc(var(--u) * 18) rgba(0, 0, 0, .55); }
+  .w { display: inline-block; position: relative; isolation: isolate; padding: 0 .14em; margin: 0 -.1em; border-radius: .26em;
+       color: var(--unlit); text-shadow: var(--word-shadow);
+       animation: lit .09s ease-out var(--s) both, said .16s ease-in var(--e) forwards; }
+  .w::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--brand-gradient);
+               box-shadow: 0 calc(var(--u) * 4) calc(var(--u) * 18) rgba(139, 92, 246, .45);
+               opacity: 0; animation: pill-on .09s ease-out var(--s) both, pill-off .16s ease-in var(--e) forwards; }
+  @keyframes in { from { opacity: 0; transform: translateY(calc(var(--u) * 8)); } to { opacity: 1; transform: none; } }
+  @keyframes out { from { opacity: 1; } to { opacity: 0; } }
+  :root { --unlit: #fff; --word-shadow: var(--outline); }
+  .plate-solid { --unlit: rgba(255, 255, 255, .74); --word-shadow: 0 calc(var(--u) * 2) calc(var(--u) * 8) rgba(0, 0, 0, .6); }
+  .plate-soft { --unlit: rgba(255, 255, 255, .9); }
+  @keyframes lit { from { color: var(--unlit); transform: none; } to { color: #fff; transform: scale(1.06); } }
+  @keyframes said { from { color: #fff; transform: scale(1.06); } to { color: #fff; transform: none; } }
+  @keyframes pill-on { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes pill-off { from { opacity: 1; } to { opacity: 0; } }
+</style>
+</head>
+<body>
+<div class="zone" id="zone"><div class="line" id="line"></div></div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration } = studio.frame;
+  const p = studio.params, root = document.documentElement.style;
+  const vertical = H > W * 1.1, u = Math.min(W, H) / 1080;
+  root.setProperty("--u", `${u}px`);
+  root.setProperty("--size", `${(vertical ? 60 : 54) * u}px`);
+  root.setProperty("--side", `${W * (vertical ? 0.07 : 0.1)}px`);
+  root.setProperty("--maxw", `${W * (vertical ? 0.86 : 0.74)}px`);
+  root.setProperty("--out", `${Math.max(0.2, duration - 0.16)}s`);
+  document.body.className = `plate-${p.plate ?? "none"}`;
+  const zone = document.getElementById("zone");
+  // clear of a recorded desktop panel in view on that edge (studio.frame.safe)
+  const safe = studio.frame.safe ?? {};
+  if (p.position === "upper-third") zone.style.top = `${Math.max(H * (vertical ? 0.14 : 0.1), (safe.top ?? 0) * H + H * 0.03)}px`;
+  else zone.style.bottom = `${Math.max(H * (vertical ? 0.21 : 0.08), (safe.bottom ?? 0) * H + H * 0.03)}px`;
+  // Words without timings are spread over the cue by their length.
+  let words = Array.isArray(p.words) && p.words.length ? p.words : null;
+  if (!words) {
+    const list = String(p.text).split(/\s+/).filter(Boolean), total = list.reduce((n, w) => n + w.length + 1, 0);
+    let acc = 0;
+    words = list.map(w => { const s = duration * 0.9 * acc / total; acc += w.length + 1; return { w, s, e: duration * 0.9 * acc / total }; });
+  }
+  const line = document.getElementById("line");
+  words.forEach((w, i) => {
+    const el = document.createElement("span");
+    el.className = "w"; el.textContent = w.w;
+    el.style.setProperty("--s", `${Math.max(0, w.s)}s`);
+    // the highlight moves straight to the next word: it hands over when that word starts
+    const next = words[i + 1];
+    el.style.setProperty("--e", `${Math.max(w.s + 0.12, next ? Math.min(w.e + 0.08, next.s) : w.e + 0.1)}s`);
+    line.append(el);
+    if (i < words.length - 1) line.append(document.createTextNode(" "));
+  });
+</script>
+</body>
+</html>

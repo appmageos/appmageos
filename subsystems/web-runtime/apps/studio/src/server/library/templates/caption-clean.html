@@ -1,0 +1,51 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "caption-clean",
+  "title": "Caption: clean lower third",
+  "description": "Caption style 'clean': up to two balanced lines of white text on a soft dark band in the lower third, inside the title-safe area (higher in vertical frames, clear of phone app controls). Set presentation.captions.style to 'clean' rather than placing it by hand.",
+  "defaultDuration": 2.5,
+  "brand": true,
+  "params": {
+    "text": { "type": "string", "required": true, "maxLength": 400, "description": "Cue text" },
+    "words": { "type": "list", "maxItems": 80, "items": { "w": { "type": "string", "required": true }, "s": { "type": "number", "required": true }, "e": { "type": "number", "required": true } }, "description": "Word timings relative to the cue start (seconds)" },
+    "position": { "type": "enum", "values": ["bottom", "upper-third"], "default": "bottom" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  .zone { position: absolute; inset-inline: var(--side); display: flex; justify-content: center; }
+  .band { max-width: var(--maxw); padding: calc(var(--u) * 14) calc(var(--u) * 28) calc(var(--u) * 16); border-radius: calc(var(--u) * 16);
+          background: rgba(8, 9, 12, .86); box-shadow: 0 calc(var(--u) * 8) calc(var(--u) * 30) rgba(0, 0, 0, .3), inset 0 0 0 calc(var(--u) * 1) rgba(255, 255, 255, .06);
+          color: #fff; text-align: center; font: 600 var(--size)/1.28 var(--brand-font-text); letter-spacing: .003em; text-wrap: balance;
+          opacity: 0; animation: in .2s cubic-bezier(.2, .8, .2, 1) 0s both, out .16s ease-in var(--out) forwards; }
+  @keyframes in { from { opacity: 0; transform: translateY(calc(var(--u) * 10)); } to { opacity: 1; transform: none; } }
+  @keyframes out { from { opacity: 1; } to { opacity: 0; } }
+</style>
+</head>
+<body>
+<div class="zone" id="zone"><div class="band" id="band"></div></div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration } = studio.frame;
+  const p = studio.params, root = document.documentElement.style;
+  const vertical = H > W * 1.1, u = Math.min(W, H) / 1080;
+  root.setProperty("--u", `${u}px`);
+  root.setProperty("--size", `${(vertical ? 52 : 46) * u}px`);
+  root.setProperty("--side", `${W * (vertical ? 0.07 : 0.1)}px`);
+  root.setProperty("--maxw", `${W * (vertical ? 0.86 : 0.72)}px`);
+  root.setProperty("--out", `${Math.max(0.2, duration - 0.16)}s`);
+  const zone = document.getElementById("zone");
+  // Title-safe: wide frames keep 8% at the bottom; vertical frames sit above the bottom 21% (phone app controls).
+  // clear of a recorded desktop panel in view on that edge (studio.frame.safe)
+  const safe = studio.frame.safe ?? {};
+  if (p.position === "upper-third") zone.style.top = `${Math.max(H * (vertical ? 0.14 : 0.1), (safe.top ?? 0) * H + H * 0.03)}px`;
+  else zone.style.bottom = `${Math.max(H * (vertical ? 0.21 : 0.08), (safe.bottom ?? 0) * H + H * 0.03)}px`;
+  document.getElementById("band").textContent = p.text;
+</script>
+</body>
+</html>

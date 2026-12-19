@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Photos
+Comment=View and edit photographs
+Exec=/usr/bin/appmage-photos %F
+Icon=appmage-photos
+Terminal=false
+Categories=Graphics;Viewer;
+MimeType=image/png;image/jpeg;image/webp;
+StartupNotify=true

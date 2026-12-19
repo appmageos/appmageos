@@ -1,0 +1,13 @@
+[Unit]
+Description=Provision the persistent systemd-homed signing key
+Requires=appmage-persistent-storage.service
+After=appmage-persistent-storage.service
+Before=systemd-homed.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/ensure-homed-signing-key
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

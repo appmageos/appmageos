@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Background: Royal violet to electric indigo -->
+    <linearGradient id="calc-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7c3aed"/>
+      <stop offset="50%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#4338ca"/>
+    </linearGradient>
+
+    <!-- Specular rim highlight -->
+    <linearGradient id="calc-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.05"/>
+    </linearGradient>
+
+    <!-- Calculator chassis pearl gradient -->
+    <linearGradient id="calc-body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#cbd5e1"/>
+    </linearGradient>
+
+    <!-- Operator key orange gradient -->
+    <linearGradient id="calc-orange" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fb923c"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#calc-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#calc-glow)" stroke-width="1.5"/>
+
+  <!-- Tactile 3D Modern Calculator -->
+  <g>
+    <!-- Main Device Body -->
+    <rect x="13" y="11" width="38" height="42" rx="8" fill="url(#calc-body)"/>
+
+    <!-- LED LCD Display Screen -->
+    <rect x="18" y="15" width="28" height="10" rx="3.5" fill="#0f172a"/>
+    <!-- Digital LED text indicator "= 42" -->
+    <circle cx="23" cy="20" r="1.5" fill="#38bdf8"/>
+    <rect x="36" y="18.5" width="6.5" height="2" rx="0.5" fill="#38bdf8"/>
+    <rect x="36" y="21.5" width="6.5" height="2" rx="0.5" fill="#38bdf8"/>
+
+    <!-- Keypad Matrix (Row 1) -->
+    <rect x="18" y="28" width="7" height="6" rx="2" fill="#e2e8f0"/>
+    <rect x="28.5" y="28" width="7" height="6" rx="2" fill="#e2e8f0"/>
+    <rect x="39" y="28" width="7" height="6" rx="2" fill="url(#calc-orange)"/>
+
+    <!-- Keypad Matrix (Row 2) -->
+    <rect x="18" y="36" width="7" height="6" rx="2" fill="#e2e8f0"/>
+    <rect x="28.5" y="36" width="7" height="6" rx="2" fill="#e2e8f0"/>
+    <rect x="39" y="36" width="7" height="6" rx="2" fill="url(#calc-orange)"/>
+
+    <!-- Keypad Matrix (Row 3) -->
+    <rect x="18" y="44" width="7" height="6" rx="2" fill="#e2e8f0"/>
+    <rect x="28.5" y="44" width="7" height="6" rx="2" fill="#38bdf8"/>
+    <rect x="39" y="44" width="7" height="6" rx="2" fill="url(#calc-orange)"/>
+  </g>
+</svg>

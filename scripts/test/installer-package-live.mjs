@@ -1,0 +1,101 @@
+// Read-only TASK-518 migration proof: never plan, execute, eject or reboot.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { semanticResult } from "./appmage-live-lib.mjs";
+import { closeOwnedAppFixture } from "./owned-app-fixture.mjs";
+
+const APP = "org.appmage.Installer", uid = process.argv[2];
+assert.match(uid || "", /^\d+$/u, "Explicit session UID required");
+const exec = promisify(execFile), scratch = await mkdtemp(path.join(os.tmpdir(), "installer-package-test-"));
+const windowInstanceId = `installer-test-${crypto.randomUUID()}`, jobs = [], launchMs = [];
+const rootCode = `const roots=Object.values(app.layoutEngine.componentManager.componentInstances).filter(c=>c.constructor.name==='OsInstallerApp');if(roots.length!==1)throw new Error('AMBIGUOUS_TARGET');const c=roots[0];`;
+let target, failure, failureContext, attempted = false, cleanup = false, mode;
+async function cli(args) {
+  try { return JSON.parse((await exec("os-cfg", [...args, "--uid", uid], { timeout: 45000, maxBuffer: 2 * 1024 * 1024 })).stdout); }
+  catch (error) {
+    let data;
+    for (const output of [error.stdout, error.stderr]) { try { data = JSON.parse(output); break; } catch {} }
+    const step = data?.results?.find(row => row.ok === false);
+    throw Object.assign(new Error(step?.error || data?.error || error.stderr || error.message), { code: step?.code || data?.code });
+  }
+}
+const rpc = (id, params = {}) => cli(["rpc", "call", id, "--params-base64", Buffer.from(JSON.stringify(params)).toString("base64url")]);
+const surfaces = () => cli(["ui", "surfaces", "--compact"]);
+const listWindows = () => rpc("DesktopWindowRpc.listWindows");
+async function wait(check, label) {
+  const deadline = Date.now() + 30000;
+  for (;;) { const value = await check(); if (value) return value; assert.ok(Date.now() < deadline, label); await new Promise(resolve => setTimeout(resolve, 100)); }
+}
+async function evaluate(owner, code) {
+  const file = path.join(scratch, `${crypto.randomUUID()}.json`);
+  await writeFile(file, JSON.stringify({ steps: [{ action: "eval", code }] }));
+  const result = await cli(["ui", "batch", file, "--surface", owner.controllerInstanceId]);
+  assert.equal(result.ok, true); assert.equal(result.generation, owner.generation, "STALE_TARGET");
+  return result.results[0].value;
+}
+async function command(id, input = {}) {
+  const result = semanticResult(await cli(["ui", "semantic", JSON.stringify(target), "command", id, "--value", JSON.stringify(input)]), target, id);
+  if (!id.startsWith("app.")) { assert.equal(result.verification.passed, true); jobs.push(id); }
+  return result.data;
+}
+const state = async () => (await command("app.state.read", { id: "installer.state", input: {} })).value;
+async function open() {
+  target = null; attempted = true; const start = Date.now();
+  await rpc("DesktopAppRegistryRpc.launchApp", { id: APP, startupIntent: "new", windowInstanceId });
+  target = await wait(async () => {
+    const rows = (await surfaces()).filter(row => row.appId === APP && row.windowInstanceId === windowInstanceId);
+    assert.ok(rows.length <= 1, "AMBIGUOUS_TARGET");
+    return rows[0]?.readinessPhase === "ready" ? Object.fromEntries(["appId", "surface", "windowInstanceId", "controllerInstanceId", "generation"].map(key => [key, rows[0][key]])) : null;
+  }, "Owned Installer must become operationally ready");
+  launchMs.push(Date.now() - start); assert.equal((await state()).phase, "ready");
+}
+async function close() {
+  await closeOwnedAppFixture({ appId: APP, windowInstanceId, listWindows, surfaces, rpc }); attempted = false;
+}
+try {
+  assert.ok(!(await listWindows()).some(row => (row.appId || row.nativeAppId) === APP), "INSTALLER_WINDOW_OPEN");
+  assert.ok(!(await surfaces()).some(row => row.appId === APP), "INSTALLER_CONTROLLER_OPEN");
+  const status = await rpc("InstallerRpc.getStatus"); mode = status.mode;
+  if (mode === "installed") {
+    assert.equal(status.available, false);
+    const launcher = await rpc("DesktopAppRegistryRpc.listApps");
+    assert.ok(Array.isArray(launcher)); assert.equal(launcher.some(row => row.id === APP), false, "Installed launcher must hide Installer");
+    // Read-only inventory is enough to prove requireNotInstalled runs before
+    // installerctl. Never send even an intentionally invalid destructive RPC.
+    await assert.rejects(rpc("InstallerRpc.listDisks"), /unavailable on an installed system/);
+    await assert.rejects(rpc("DesktopAppRegistryRpc.launchApp", { id: APP, startupIntent: "new", windowInstanceId }), /Application not found/);
+    assert.ok(!(await listWindows()).some(row => (row.appId || row.nativeAppId) === APP));
+    assert.ok(!(await surfaces()).some(row => row.appId === APP));
+    jobs.push("installed-status-launcher-backend-and-launch-denial");
+  } else {
+    assert.equal(status.available, true, "A live-media fixture must actually be available");
+    await open();
+    const mounted = await evaluate(target, `${rootCode}return {route:location.pathname,mirror:Boolean(c.domain||c.commands),commands:c.applicationContract.describe().commands.length,states:c.applicationContract.describe().states.length,header:Boolean(c.workspaceHost.querySelector('.installer-topbar'))};`);
+    assert.equal(mounted.route, "/install"); assert.equal(mounted.mirror, false); assert.equal(mounted.commands, 1); assert.equal(mounted.states, 1);
+    assert.equal(mounted.header, true); jobs.push("package-real-render-and-contract");
+    await command("installer.welcome.continue"); assert.equal((await state()).view, "language");
+    // Return through the mounted existing Back callback, then human Continue.
+    await evaluate(target, `${rootCode}const back=c.workspaceHost.querySelector('[data-installer-view=welcome]');if(!back?.isConnected)throw new Error('CONTROL_NOT_FOUND');back.click();return true;`);
+    await wait(async () => (await state()).view === "welcome", "Human Back must return to Welcome");
+    await evaluate(target, `${rootCode}const next=c.workspaceHost.querySelector('[data-installer-view=language]');if(!next?.isConnected)throw new Error('CONTROL_NOT_FOUND');next.click();return true;`);
+    await wait(async () => (await state()).view === "language", "Human Continue must share the command executor");
+    jobs.push("human-welcome-language-binding");
+    await assert.rejects(cli(["ui", "semantic", JSON.stringify({ ...target, generation: target.generation + 1 }), "command", "installer.welcome.continue", "--value", "{}"]), { code: "STALE_TARGET" });
+    const first = target; await close(); await open(); assert.notEqual(target.controllerInstanceId, first.controllerInstanceId); jobs.push("stale-refusal-and-fresh-remount");
+    assert.equal((await state()).planPresent, false); assert.equal((await state()).complete, false);
+  }
+} catch (error) {
+  failure = error;
+  const rows = (await surfaces().catch(() => [])).filter(row => row.windowInstanceId === windowInstanceId);
+  if (rows.length === 1) failureContext = await evaluate(rows[0], `return {route:location.pathname,mount:Boolean(document.getElementById('installer-host')),components:Object.values(app.layoutEngine?.componentManager?.componentInstances||{}).map(c=>c.constructor.name)};`).catch(() => null);
+} finally {
+  try { if (attempted) await close(); await rm(scratch, { recursive: true, force: true }); cleanup = true; }
+  catch (error) { failure = new Error(`${failure?.message || ""} cleanup: ${error.message}`); }
+}
+process.stdout.write(`${JSON.stringify({ passed: !failure, failure: failure?.message || null, failureStack: failure?.stack, failureContext, mode, exactTarget: target, jobs, launchMs, cleanup,
+  scope: "Read-only Installer package/availability/native UI/remount. Installed denial or live welcome/language only. No plans, disk writes, profile/credentials, setting changes, networking, media eject, reboot or full install qualification." })}\n`);
+process.exitCode = failure ? 1 : 0;

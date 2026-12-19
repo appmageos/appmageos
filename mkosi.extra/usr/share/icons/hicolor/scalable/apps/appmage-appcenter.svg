@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Background: Indigo to radiant fuchsia -->
+    <linearGradient id="ac-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="50%" stop-color="#7c3aed"/>
+      <stop offset="100%" stop-color="#c026d3"/>
+    </linearGradient>
+
+    <!-- Specular rim highlight -->
+    <linearGradient id="ac-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.05"/>
+    </linearGradient>
+
+    <!-- App tiles -->
+    <linearGradient id="tile-cyan" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="tile-amber" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+    <linearGradient id="tile-green" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="tile-rose" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f43f5e"/>
+      <stop offset="100%" stop-color="#be185d"/>
+    </linearGradient>
+
+    <linearGradient id="bag-body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e0e7ff"/>
+    </linearGradient>
+
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#ac-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#ac-glow)" stroke-width="1.5"/>
+
+  <!-- 3D Modern App Launchpad / Storefront -->
+  <g>
+    <!-- Store Bag Handle -->
+    <path d="M 24 23 C 24 16 40 16 40 23" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+
+    <!-- Bag Main Body -->
+    <rect x="13" y="21" width="38" height="32" rx="7" fill="url(#bag-body)"/>
+
+    <!-- 4 Symmetrical Floating App Tiles Inside -->
+    <rect x="19" y="27" width="11" height="10" rx="3" fill="url(#tile-cyan)"/>
+    <rect x="34" y="27" width="11" height="10" rx="3" fill="url(#tile-rose)"/>
+    <rect x="19" y="39" width="11" height="10" rx="3" fill="url(#tile-amber)"/>
+    <rect x="34" y="39" width="11" height="10" rx="3" fill="url(#tile-green)"/>
+  </g>
+</svg>

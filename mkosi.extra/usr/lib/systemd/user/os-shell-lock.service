@@ -1,0 +1,13 @@
+[Unit]
+Description=AppMageOS Screen Lock Overlay
+After=graphical-session.target
+PartOf=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/shell --lock-mode
+# Unlocking ends it with 0. Any other end (a crash) must not leave the desktop open: lock again.
+Restart=on-failure
+RestartSec=100ms
+

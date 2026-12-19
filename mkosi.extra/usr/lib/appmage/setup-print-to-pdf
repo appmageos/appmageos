@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+if ! lpstat -p Print_to_PDF >/dev/null 2>&1; then
+  ppd="/usr/share/cups/model/CUPS-PDF_opt.ppd"
+  [ -f "$ppd" ] || ppd="/usr/share/cups/model/CUPS-PDF_noopt.ppd"
+  lpadmin -p Print_to_PDF -E -v cups-pdf:/ -P "$ppd"
+fi
+
+lpadmin -d Print_to_PDF

@@ -1,0 +1,9 @@
+// AppMage mesh: appmage-meshd, a system service with no session,
+// sets the mesh inbound ACL through Root1 FirewallSetMeshAcl. Root1 also checks
+// that the caller is the appmage-meshd process of appmage-meshd.service, and
+// refuses MeshSetEnabled/MeshLeave from this user.
+polkit.addRule(function(action, subject) {
+    if (action.id === "org.appmage.mesh.manage" && subject.user === "appmage-mesh") {
+        return polkit.Result.YES;
+    }
+});

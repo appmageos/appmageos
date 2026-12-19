@@ -1,0 +1,7 @@
+enable appmage-default-user.service
+# SSH is a development/test-instance convenience (`just run`/`just write` on
+# hardware instances), never a release default: the base 20-appmage-hardware
+# preset deliberately leaves sshd out, so release images keep Arch's
+# default (disabled) and no machine ships listening on port 22 with password
+# login. Found live on the 0.2.0 release candidate, 2026-12-01.
+enable sshd.service

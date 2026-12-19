@@ -1,0 +1,34 @@
+// get-status carries the machine's live remote sessions, so a restarted AgentManager adopts them
+// instead of OSPortal closing them as stale (2026-12-04).
+import test from "node:test";
+import assert from "node:assert/strict";
+import AgentConnectionService from "../src/server/services/AgentConnectionService.js";
+
+test("get-status reports the live remote sessions", async () => {
+  const svc = Object.create(AgentConnectionService.prototype);
+  svc.machineId = "m1";
+  svc._connected = true;
+  svc._collectMetrics = async () => ({});
+  svc._supernetStatus = async () => ({});
+  svc.appServer = { getService: async (name) => name === "RemoteSessionService"
+    ? { listActive: () => [{ sessionId: "s1", mode: "shadow", username: "alex", state: "media-running" }] }
+    : null };
+  const status = await svc._executeCommand("get-status", {});
+  assert.deepEqual(status.remoteSessions.map((s) => s.sessionId), ["s1"]);
+});
+
+// appmage-mesh-network.md §7.6 / PAR-7: the heartbeat's `supernet` is the mesh status object (no
+// raw meshd reply), and the baseline VPN's enable-supernet / disable-supernet commands are gone.
+test("the heartbeat's supernet is the mesh status object, and the VPN commands are gone", async () => {
+  const svc = Object.create(AgentConnectionService.prototype);
+  const mesh = { ok: true, enabled: true, state: "connected", label: "Connected", addresses: ["100.83.12.7"], name: "pc",
+    peersOnline: 2, paths: { direct: 1, relayed: 1, peerRelay: 0 }, policy: { version: 4, applied: true }, lkg: false, error: null };
+  svc.appServer = { getService: async (name) => (name === "OSSupernet" ? { getStatus: async () => ({ supernet: { ...mesh, raw: { nodeKey: "x" } } }) } : null) };
+  assert.deepEqual(await svc._supernetStatus(), mesh);
+  svc.appServer = { getService: async () => { throw new Error("gone"); } };
+  assert.deepEqual((({ ok, code }) => ({ ok, code }))(await svc._supernetStatus()), { ok: false, code: "MESH_UNAVAILABLE" });
+  svc.machineId = "m1";
+  for (const cmd of ["enable-supernet", "disable-supernet"]) {
+    await assert.rejects(svc._executeCommand(cmd, { managementUrl: "https://x", setupKey: "k" }), /Unknown|not|unsupported/i, cmd);
+  }
+});

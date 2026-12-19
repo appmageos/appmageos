@@ -1,0 +1,388 @@
+/*
+ * Theme capabilities: what a theme changes beyond colours, drawn from data attributes and custom
+ * properties that AppearanceManager sets from the theme's `ux` (src/client/core/ThemeUx.js).
+ * Design: project/docs/architecture/design/ui/theme-capabilities.md.
+ *
+ * Every rule here selects on a capability value (data-tb-shape="circle"), never on a theme or a
+ * preset: a new look is a new theme JSON, not new CSS. The defaults (DEFAULT_UX) select nothing
+ * here, so a theme without `ux` looks as it always did.
+ */
+
+:root {
+  /* Semantic window-button colours (data-tb-colors="semantic"); a theme's tokens may override. */
+  --os-ux-button-close: #ff5f57;
+  --os-ux-button-minimize: #febc2e;
+  --os-ux-button-maximize: #28c840;
+  --os-ux-button-glyph: rgba(0, 0, 0, 0.55);
+  --os-ux-button-ring: rgba(0, 0, 0, 0.18);
+  --os-ux-danger-hover: #c42b1c;
+  --os-ux-danger-glyph: #ffffff;
+}
+
+/* ==== 1. Window title bar (OsAppShellBase chrome, TitlebarControls; the panel's window pill) ==== */
+
+/* Side: controls before the app menu on the left, or after the actions on the right. */
+:root[data-titlebar-side="left"] .oas-chrome .oas-window-controls { order: -1; padding-inline-start: 8px; margin-inline-start: 0; }
+:root[data-titlebar-side="left"] .oas-chrome .oas-window-controls .oas-mini-button { order: 10; }
+
+/* Button set and order. */
+.otc-root .otc-button[data-action="minimize"], .os-window-controls-pill .minimize { order: var(--os-ux-order-minimize, 1); }
+.otc-root .otc-button[data-action="toggle-maximize"], .os-window-controls-pill .maximize { order: var(--os-ux-order-maximize, 2); }
+.otc-root .otc-close, .os-window-controls-pill .close { order: var(--os-ux-order-close, 3); }
+:root[data-tb-buttons]:not([data-tb-buttons~="minimize"]) .otc-button[data-action="minimize"],
+:root[data-tb-buttons]:not([data-tb-buttons~="minimize"]) .os-window-controls-pill .minimize,
+:root[data-tb-buttons]:not([data-tb-buttons~="maximize"]) .otc-button[data-action="toggle-maximize"],
+:root[data-tb-buttons]:not([data-tb-buttons~="maximize"]) .os-window-controls-pill .maximize { display: none !important; }
+
+/* Shape: circles (a fixed-size round button) or squares (wide, full-height caption buttons). */
+:root:not([data-tb-shape="plain"]) .otc-root { align-items: center; gap: var(--os-ux-tb-gap, 0px); }
+:root[data-tb-shape="circle"] .otc-root { padding-inline: 6px; }
+:root[data-tb-shape="circle"] .otc-root .otc-button {
+  inline-size: var(--os-ux-tb-button-size, 22px); block-size: var(--os-ux-tb-button-size, 22px);
+  min-block-size: var(--os-ux-tb-button-size, 22px); padding: 0;
+  border-radius: var(--os-radius-pill, 999px);
+  background: var(--os-hover-bg, var(--bs-secondary-bg));
+}
+:root[data-tb-shape="circle"] .otc-root .otc-button i { font-size: calc(var(--os-ux-tb-button-size, 22px) * 0.5); }
+:root[data-tb-shape="square"] .otc-root .otc-button {
+  inline-size: calc(var(--os-ux-tb-button-size, 32px) * 1.45); block-size: 100%;
+  min-block-size: var(--os-ux-tb-button-size, 32px); border-radius: 0;
+}
+:root[data-tb-shape="square"] .otc-root .otc-button i { font-size: calc(var(--os-ux-tb-button-size, 32px) * 0.36); }
+
+/* Colours: semantic (close, minimize, maximize each their own colour) or neutral. The rules
+   outrank the plain hover background, so on hover a coloured button only dims. */
+:root[data-tb-colors="semantic"] .otc-root .otc-button { background: var(--os-ux-button-maximize); box-shadow: inset 0 0 0 0.5px var(--os-ux-button-ring); color: var(--os-ux-button-glyph); }
+:root[data-tb-colors="semantic"] .otc-root .otc-button[data-action="minimize"] { background: var(--os-ux-button-minimize); }
+:root[data-tb-colors="semantic"] .otc-root .otc-close { background: var(--os-ux-button-close); }
+:root[data-tb-colors="semantic"] .otc-root .otc-button i { font-weight: 700; }
+@media (hover: hover) {
+  :root:not([data-tb-shape="plain"]) .otc-root .otc-button { transition: filter var(--os-t-fast, var(--os-motion-duration-fast) var(--os-motion-easing-standard)), color var(--os-t-fast, var(--os-motion-duration-fast) var(--os-motion-easing-standard)), background var(--os-t-fast, var(--os-motion-duration-fast) var(--os-motion-easing-standard)); }
+  :root[data-tb-colors="semantic"] .otc-root .otc-button:hover { filter: brightness(0.92); }
+  :root[data-tb-shape="circle"][data-tb-colors="neutral"] .otc-root .otc-button:hover { background: var(--os-active-bg, var(--bs-tertiary-bg)); }
+}
+:root:not([data-tb-shape="plain"]) .otc-root .otc-button:active { filter: brightness(0.82); }
+
+/* Glyphs on hover only: the symbols appear while the pointer is over the group. */
+:root[data-tb-glyphs="hover"] .otc-root .otc-button { color: transparent; }
+:root[data-tb-glyphs="hover"] .otc-root:hover .otc-button,
+:root[data-tb-glyphs="hover"] .otc-root:focus-within .otc-button { color: var(--os-ux-button-glyph); }
+
+/* Close hover: danger (red) or like the other buttons. */
+@media (hover: hover) {
+  :root[data-tb-close-hover="danger"]:not([data-tb-colors="semantic"]) .otc-root .otc-close:hover { background: var(--os-ux-danger-hover); color: var(--os-ux-danger-glyph); }
+  :root[data-tb-close-hover="none"] .otc-root .otc-close:hover { background: var(--os-hover-bg); color: inherit; }
+}
+
+/* Title: shown in single-view windows (with tabs, the tabs are the title), at the start or centred. */
+:root:not([data-tb-title="none"]) .oas-root[data-tabs-enabled="false"] .oas-title {
+  display: block; color: var(--os-text-secondary, var(--bs-secondary-color));
+  font-size: var(--os-text-sm); font-weight: var(--os-font-heading-weight, 600);
+}
+:root[data-tb-title="start"] .oas-root[data-tabs-enabled="false"] .oas-title { padding-inline: 8px; }
+:root[data-tb-title="center"] .oas-root[data-tabs-enabled="false"] .oas-chrome { position: relative; }
+:root[data-tb-title="center"] .oas-root[data-tabs-enabled="false"] .oas-title {
+  position: absolute; inset-inline: 0; inset-block: 0; display: flex; align-items: center; justify-content: center;
+  padding-inline: 112px; text-align: center;
+}
+
+/* Height of the chrome row. */
+:root[data-tb-height="true"] .oas-root .oas-chrome,
+:root[data-tb-height="true"] .oas-root[data-tabs-enabled="false"] .oas-chrome { min-block-size: var(--os-ux-tb-height); }
+/* A title bar with app items is at least 32 px (the theme's height when that is larger). */
+:root[data-tb-height="true"] .oas-root[data-titlebar]:not([data-os-size="phone"]) .oas-chrome { min-block-size: max(var(--os-ctrl-sm, 32px), var(--os-ux-tb-height)); }
+
+/* Touch-sized windows keep their larger targets whatever the style. Squares grow to 44px. Circles
+   (Mac traffic lights, Yaru) keep their look: the dot grows only to 18px, and an invisible ring
+   around it takes the touch (44px in all), so a phone shows small lights, not big coloured
+   balls (seen at phone width). */
+@media (max-width: 575.98px) {
+  :root[data-tb-shape="square"] .otc-root .otc-button { inline-size: 44px; block-size: 44px; min-block-size: 44px; }
+  :root[data-tb-shape="circle"] .otc-root { gap: max(var(--os-ux-tb-gap, 0px), 14px); padding-inline: 12px; }
+  :root[data-tb-shape="circle"] .otc-root .otc-button {
+    --otc-dot: max(var(--os-ux-tb-button-size, 22px), 18px);
+    position: relative; inline-size: var(--otc-dot); block-size: var(--otc-dot); min-block-size: var(--otc-dot);
+  }
+  :root[data-tb-shape="circle"] .otc-root .otc-button::after { content: ""; position: absolute; inset: calc((44px - var(--otc-dot)) / -2); border-radius: 50%; }
+  :root[data-tb-shape="circle"] .otc-root .otc-button i { font-size: calc(var(--otc-dot) * 0.6); }
+}
+
+/* ==== 2. Dock and taskbar (OsDesktopDock in a panel; DockApplet's apps button) ==== */
+/* Auto-hide is a panel setting (each panel preset says it, the person can change it). */
+
+/* Where the icons sit in their row. */
+:root[data-dock-align="center"] .os-dock { justify-content: center; }
+:root[data-dock-align="start"] .os-dock { justify-content: flex-start; }
+
+/* An apps button in the dock's own row: a Start button before the icons, or a show-apps button
+   after them. The panel's separate launcher button then steps aside. */
+.os-dock-apps { display: none; flex: 0 0 auto; }
+:root:not([data-dock-apps-button="none"]) .os-dock-apps { display: inline-flex; align-items: center; justify-content: center; }
+:root[data-dock-apps-button="start"] .os-dock-apps { order: -1; }
+:root[data-dock-apps-button="end"] .os-dock-apps { order: 99; }
+:root:not([data-dock-apps-button="none"]) .os-panel[data-orientation="vertical"] .os-panel-center-dock-container { flex-direction: column; }
+:root:not([data-dock-apps-button="none"]) .os-panel:has(.os-dock-apps) .os-panel-button[data-action="launcher"]:not(.os-dock-apps) { display: none; }
+
+/* Full-height side dock: the dock's panel is one solid strip from edge to edge, not a floating pill. */
+:root[data-dock-full-height="true"] .os-panel[data-visual-style="floating"] {
+  background: var(--os-ux-panel-bg, var(--os-surface-overlay)) !important;
+  pointer-events: auto;
+  border-inline-end: var(--os-border-width, 1px) var(--os-border-style, solid) var(--os-ux-panel-border-color, var(--os-border-color));
+}
+:root[data-dock-full-height="true"] .os-panel[data-visual-style="floating"] .os-panel-center-dock-container {
+  background: transparent; border: 0; border-radius: 0; box-shadow: none;
+  backdrop-filter: none; -webkit-backdrop-filter: none; padding-block: 6px;
+}
+/* ...and laid out like the current Ubuntu Dock (Ubuntu 25.10/26.04, panel mode): square tiles
+   centred in the column, icons about three quarters of it, starting at the top under the bar, the
+   running dots on the screen-edge side. The floating pill's side padding squeezed the dock to a
+   12px sliver with 21px icons (seen live). */
+:root[data-dock-full-height="true"] .os-panel-center-dock-container:has(.os-dock[data-orientation="vertical"]) {
+  padding-inline: 0; inline-size: 100%; min-block-size: 0; align-self: stretch;
+}
+:root[data-dock-full-height="true"] .os-panel-center-dock-container .os-dock[data-orientation="vertical"] {
+  align-items: center; gap: 4px;
+}
+:root[data-dock-full-height="true"] .os-panel-center-dock-container .os-dock[data-orientation="vertical"] .os-dock-icon {
+  inline-size: calc(var(--panel-height, 60px) - 6px) !important;
+  block-size: calc(var(--panel-height, 60px) - 6px) !important;
+  padding: 0; border-radius: var(--os-radius-md, 10px);
+}
+:root[data-dock-full-height="true"] .os-panel-center-dock-container .os-dock[data-orientation="vertical"] .dock-icon-image {
+  max-inline-size: calc(var(--panel-height, 60px) * 0.75) !important;
+  max-block-size: calc(var(--panel-height, 60px) * 0.75) !important;
+}
+/* The first tile sits right under the top bar, as in the Ubuntu Dock: the panel's own block
+   padding (set inline, 10px) and the start-aligned left area's 8px pushed it ~24px down (seen
+   live). The dock container's 6px is the only gap left. */
+:root[data-dock-full-height="true"] .os-panel[data-visual-style="floating"][data-orientation="vertical"] { padding-block: 0 !important; }
+:root[data-dock-full-height="true"] .os-panel[data-visual-style="floating"][data-orientation="vertical"] .os-panel-left { padding-block-start: 0 !important; }
+:root[data-dock-full-height="true"] .os-dock.dock-pos-left .dock-dots-container { right: auto !important; left: -3px !important; }
+:root[data-dock-full-height="true"] .os-dock.dock-pos-right .dock-dots-container { left: auto !important; right: -3px !important; }
+
+
+/* Compact tiles (a theme's dock.tiles): each app is its icon plus a little padding, close
+   together, instead of a panel-height-wide slot (the Mac dock, the Windows 11 taskbar). */
+:root[data-dock-tiles="compact"] .os-panel-center-dock-container .os-dock[data-orientation="horizontal"] { gap: 4px; }
+:root[data-dock-tiles="compact"] .os-panel-center-dock-container .os-dock[data-orientation="horizontal"] .os-dock-icon {
+  min-width: 0 !important; padding-inline: 0;
+  inline-size: calc(var(--panel-height, 48px) * var(--os-ux-dock-icon-scale, 0.44) + 16px);
+  border-radius: var(--os-radius-md, 10px);
+}
+
+/* Magnification: the hovered icon grows, its neighbours a little, from the dock's edge. */
+:root[data-dock-magnify="true"] .os-dock .os-dock-icon {
+  transform-origin: center bottom;
+  transition: transform var(--os-motion-duration-fast, var(--os-motion-duration-fast)) var(--os-motion-easing-spring, ease-out), background var(--os-t-fast, var(--os-motion-duration-fast) var(--os-motion-easing-standard));
+}
+:root[data-dock-magnify="true"] .os-dock.dock-pos-top .os-dock-icon { transform-origin: center top; }
+:root[data-dock-magnify="true"] .os-dock[data-orientation="vertical"] .os-dock-icon { transform-origin: left center; }
+:root[data-dock-magnify="true"] .os-dock .os-dock-icon:hover { transform: scale(var(--os-ux-dock-magnify-scale, 1.35)); z-index: 2; }
+:root[data-dock-magnify="true"] .os-dock .os-dock-icon:hover + .os-dock-icon,
+:root[data-dock-magnify="true"] .os-dock .os-dock-icon:has(+ .os-dock-icon:hover) { transform: scale(var(--os-ux-dock-magnify-neighbour, 1.15)); z-index: 1; }
+
+/* Bounce while an app is starting: the picture bounces inside its tile, away from the screen edge
+   (up from a bottom dock, down from a top one). The tile itself stays put, so a pointer resting on it
+   never leaves and re-enters it mid-bounce: that re-entry opened the window preview over a window
+   the click had just opened (Browser, 2026-12-16). */
+@keyframes os-ux-dock-bounce {
+  0%, 100% { transform: translateY(0); }
+  40% { transform: translateY(var(--os-ux-dock-bounce-lift, -10px)); }
+  70% { transform: translateY(calc(var(--os-ux-dock-bounce-lift, -10px) * 0.3)); }
+}
+:root[data-dock-bounce="true"] .os-dock .os-dock-icon.is-launching .dock-icon-image { animation: os-ux-dock-bounce 0.7s var(--os-motion-easing-standard, ease) 3; }
+:root[data-dock-bounce="true"] .os-dock.dock-pos-top .os-dock-icon.is-launching .dock-icon-image { --os-ux-dock-bounce-lift: 10px; }
+:root[data-dock-bounce="true"] .os-dock[data-orientation="vertical"] .os-dock-icon.is-launching .dock-icon-image { animation: none; }
+
+/* Running indicator: dots, a bar, or none. Every style but "none" shows how many windows are
+   open (one mark per window, up to three), so a second window of an app is never hidden behind
+   a single mark (reported 2026-12-13: two Browser profile windows showed one dot). */
+:root[data-dock-indicator="none"] .os-dock .dock-dots-container { display: none; }
+:root[data-dock-indicator="dot"] .os-dock .dock-dots-container { gap: 3px; }
+/* Bars: a short neutral bar for an app in the background, a long accent bar for the app in front
+   (the Windows 11 taskbar); several windows give several bars, the front app's still longer. */
+:root[data-dock-indicator="bar"] .os-dock .dock-dots-container .dock-dot {
+  inline-size: 6px; block-size: 3px; border-radius: var(--os-radius-pill, 999px);
+}
+:root[data-dock-indicator="bar"] .os-dock .dock-dots-container .dock-dot:only-child { inline-size: 8px; }
+:root[data-dock-indicator="bar"] .os-dock .active-win .dock-dots-container .dock-dot { inline-size: 10px; }
+:root[data-dock-indicator="bar"] .os-dock .active-win .dock-dots-container .dock-dot:only-child { inline-size: 20px; }
+:root[data-dock-indicator="bar"] .os-dock[data-orientation="vertical"] .dock-dots-container .dock-dot { inline-size: 3px; block-size: 6px; }
+:root[data-dock-indicator="bar"] .os-dock[data-orientation="vertical"] .dock-dots-container .dock-dot:only-child { block-size: 8px; }
+:root[data-dock-indicator="bar"] .os-dock[data-orientation="vertical"] .active-win .dock-dots-container .dock-dot { inline-size: 3px; block-size: 10px; }
+:root[data-dock-indicator="bar"] .os-dock[data-orientation="vertical"] .active-win .dock-dots-container .dock-dot:only-child { block-size: 20px; }
+
+/* ==== 3. Launcher (OsAppLauncher inside the system overlay's launcher container) ==== */
+/* Layouts: grid (a panel of icons, today's), paged-grid (a full-screen sheet of large icons over
+   the blurred desktop), menu (a Start-style menu: pinned and recent above a compact list) and
+   fullscreen-grid (a full-screen app grid on a solid backdrop). The container's size and place are
+   in OsSystemOverlay; what is inside is here. */
+
+/* Pinned and recent sections (data-launcher-pinned / -recent). */
+.os-launcher-sections { display: flex; flex-direction: column; gap: 12px; margin-block-end: 12px; }
+.os-launcher-sections[hidden] { display: none; }
+.os-launcher-section-title { margin: 0 0 6px; font-size: var(--os-text-sm); font-weight: var(--os-font-heading-weight, 600); color: var(--os-text-secondary, var(--bs-secondary-color)); }
+/* The same columns as the all-apps grid below (the launcher's --os-launcher-* measures), so the
+   three line up. */
+.os-launcher-section-apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--os-launcher-col, 88px), 1fr)); gap: 6px var(--os-launcher-col-gap, 10px); }
+:root[data-launcher-categories="false"] .os-launcher .os-launcher-categories-bar { display: none !important; }
+/* Recommended: the files opened most recently, two columns (data-launcher-recommended). */
+.os-launcher-recommended { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px var(--os-launcher-col-gap, 10px); }
+.os-launcher-file { display: flex; align-items: center; gap: 12px; min-inline-size: 0; padding: 8px 10px; border: 0; border-radius: var(--os-radius-md, 8px);
+  background: transparent; color: inherit; text-align: start; cursor: pointer;
+  transition: background var(--os-motion-duration-fast) var(--os-motion-easing-standard), transform var(--os-motion-duration-fast) var(--os-motion-easing-standard); }
+.os-launcher-file:hover { background: var(--os-surface-hover, rgba(127, 127, 127, 0.12)); }
+.os-launcher-file:active { transform: scale(0.98); background: var(--os-surface-active, rgba(127, 127, 127, 0.2)); }
+.os-launcher-file:focus-visible { outline: 2px solid var(--os-accent-default, #3b82f6); outline-offset: -2px; background: var(--os-surface-hover, rgba(127, 127, 127, 0.12)); }
+.os-launcher-file-icon { flex: none; font-size: 26px; line-height: 1; color: var(--os-accent-default, #3b82f6); }
+.os-launcher-file-icon.bi-file-earmark-pdf-fill { color: #e5484d; }
+.os-launcher-file-icon.bi-file-earmark-word-fill { color: #2b7cd3; }
+.os-launcher-file-icon.bi-file-earmark-excel-fill, .os-launcher-file-icon.bi-file-earmark-spreadsheet-fill { color: #1f9d55; }
+.os-launcher-file-icon.bi-file-earmark-ppt-fill { color: #d35230; }
+.os-launcher-file-icon.bi-file-earmark-image-fill { color: #8e4ec6; }
+.os-launcher-file-text { display: flex; flex-direction: column; min-inline-size: 0; gap: 1px; }
+.os-launcher-file-name { font-size: var(--os-text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.os-launcher-file-meta { font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 480px) { .os-launcher-recommended { grid-template-columns: minmax(0, 1fr); } }
+
+/* The theme's launcher skin. */
+/* Over the mode's solid surface: the launcher is its own layer-shell surface, so backdrop-filter has
+   nothing to blur and a translucent fill let the desktop and windows show through it crisply
+   (measured on the VM: at 0.94 alpha the windows behind were plainly readable). */
+:root[data-ux-launcher~="bg"] .os-launcher { background: linear-gradient(var(--os-ux-launcher-bg), var(--os-ux-launcher-bg)), var(--os-surface-0) !important; }
+:root[data-ux-launcher~="radius"] .os-launcher { border-radius: var(--os-ux-launcher-radius); }
+:root[data-ux-launcher~="shadow"] .os-launcher { box-shadow: var(--os-ux-launcher-shadow); }
+:root[data-ux-launcher~="backdrop"] .os-launcher { backdrop-filter: var(--os-ux-launcher-backdrop); -webkit-backdrop-filter: var(--os-ux-launcher-backdrop); }
+
+/* Full-screen layouts: no frame, generous margins, a centred search. */
+:root:is([data-launcher="paged-grid"], [data-launcher="fullscreen-grid"]) .os-launcher {
+  border: 0 !important; border-radius: 0; box-shadow: none;
+  --os-launcher-pad-inline: clamp(32px, 11vw, 220px);
+  --os-launcher-max: 1180px;
+  padding: clamp(28px, 6vh, 72px) var(--os-launcher-pad-inline);
+}
+/* The grid, its sections and headings sit centred in a full-screen launcher (they
+   hugged the left edge on the Mac and Ubuntu styles). */
+:root:is([data-launcher="paged-grid"], [data-launcher="fullscreen-grid"]) :is(.os-launcher-grid, .os-launcher-sections, .os-launcher-all-title) { inline-size: 100%; max-inline-size: var(--os-launcher-max); margin-inline: auto; justify-content: center; }
+:root:is([data-launcher="paged-grid"], [data-launcher="fullscreen-grid"]) .os-launcher-section-title { text-align: center; }
+:root:is([data-launcher="paged-grid"], [data-launcher="fullscreen-grid"]) .os-launcher-search-container { inline-size: min(100%, 420px); margin-inline: auto; margin-block-end: clamp(16px, 4vh, 40px); }
+:root[data-launcher="paged-grid"] .os-launcher { --os-launcher-col: 128px; --os-launcher-col-gap: 24px; --os-launcher-row-gap: clamp(20px, 4vh, 40px); }
+:root[data-launcher="paged-grid"] .os-launcher .app-icon-container { inline-size: 72px; block-size: 72px; border-radius: var(--os-radius-lg); border: 0; background: transparent; }
+:root[data-launcher="paged-grid"] .os-launcher .app-icon-container img { inline-size: 64px !important; block-size: 64px !important; }
+:root[data-launcher="fullscreen-grid"] .os-launcher { --os-launcher-col: 116px; --os-launcher-col-gap: 18px; --os-launcher-row-gap: 24px; }
+:root[data-launcher="fullscreen-grid"] .os-launcher .app-icon-container { inline-size: 64px; block-size: 64px; border: 0; background: transparent; }
+:root[data-launcher="fullscreen-grid"] .os-launcher .app-icon-container img { inline-size: 56px !important; block-size: 56px !important; }
+
+/* Menu: pinned icons in rows of six, recent as a two-column list, then every app as a list. */
+:root[data-launcher="menu"] .os-launcher { --os-launcher-pad-inline: 22px; --os-launcher-col-gap: 6px; padding: 20px var(--os-launcher-pad-inline); }
+:root[data-launcher="menu"] .os-launcher-section-apps { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+:root[data-launcher="menu"] .os-launcher-section[data-section="recent"] .os-launcher-section-apps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:root[data-launcher="menu"] .os-launcher-section[data-section="recent"] .os-launcher-app { flex-direction: row; justify-content: flex-start; }
+:root[data-launcher="menu"] .os-launcher-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px var(--os-launcher-col-gap); }
+:root[data-launcher="menu"] .os-launcher-grid .os-launcher-app { min-inline-size: 0; flex-direction: row; justify-content: flex-start; padding: 6px 9px; }
+:root[data-launcher="menu"] .os-launcher-grid .app-icon-container { inline-size: 32px; block-size: 32px; }
+:root[data-launcher="menu"] .os-launcher-grid .app-name-label,
+:root[data-launcher="menu"] .os-launcher-section[data-section="recent"] .app-name-label { max-inline-size: none; text-align: start; }
+
+/* ==== 5. In-shell windows: title bar material, menus (blur, radius, shadow) ==== */
+/* Window corners and drop shadows are drawn outside the page, by the compositor: not here. */
+:root[data-ux-window~="chrome-bg"] .oas-chrome { background: var(--os-ux-window-chrome-bg); }
+:root[data-ux-window~="chrome-border-color"] .oas-chrome { border-block-end-color: var(--os-ux-window-chrome-border-color); }
+:root[data-ux-window~="chrome-backdrop"] .oas-chrome { backdrop-filter: var(--os-ux-window-chrome-backdrop); -webkit-backdrop-filter: var(--os-ux-window-chrome-backdrop); }
+:root[data-ux-window~="menu-bg"] .oas-menu { background: var(--os-ux-window-menu-bg); }
+:root[data-ux-window~="menu-radius"] .oas-menu { border-radius: var(--os-ux-window-menu-radius); }
+:root[data-ux-window~="menu-shadow"] .oas-menu { box-shadow: var(--os-ux-window-menu-shadow); }
+:root[data-ux-window~="menu-backdrop"] .oas-menu { backdrop-filter: var(--os-ux-window-menu-backdrop); -webkit-backdrop-filter: var(--os-ux-window-menu-backdrop); }
+
+/* ==== Shell panel skin and blur ==== */
+:root[data-ux-panel~="bg"] .os-panel:not([data-visual-style="floating"]) { background: var(--os-ux-panel-bg) !important; }
+:root[data-ux-panel~="color"] .os-panel { color: var(--os-ux-panel-color); }
+:root[data-ux-panel~="backdrop"] .os-panel:not([data-visual-style="floating"]) { backdrop-filter: var(--os-ux-panel-backdrop); -webkit-backdrop-filter: var(--os-ux-panel-backdrop); }
+/* Panel text follows the panel's colour: clock, labels and applet pills. */
+:root[data-ux-panel~="color"] .os-panel :is(.os-panel-clock, .os-clock, .system-monitor-applet, .os-system-tray .tray-icon-btn) { color: var(--os-ux-panel-color) !important; }
+:root[data-ux-panel~="border"] .os-panel:not([data-visual-style="floating"]) { border: var(--os-ux-panel-border); }
+:root[data-ux-panel~="border-color"] .os-panel:not([data-visual-style="floating"]) { border-color: var(--os-ux-panel-border-color); }
+:root[data-ux-panel~="radius"] .os-panel:not([data-visual-style="floating"]) { border-radius: var(--os-ux-panel-radius); }
+:root[data-ux-panel~="shadow"] .os-panel:not([data-visual-style="floating"]) { box-shadow: var(--os-ux-panel-shadow); }
+:root[data-ux-panel~="button-color"] .os-panel :is(.os-panel-button, .os-dock-icon) { color: var(--os-ux-panel-button-color); }
+@media (hover: hover) {
+  :root[data-ux-panel~="button-hover-bg"] .os-panel :is(.os-panel-button, .os-dock-icon):hover { background: var(--os-ux-panel-button-hover-bg) !important; }
+}
+/* Compact top-panel buttons, and a side panel whose items start at the top. */
+:root[data-panel-buttons="compact"] .os-panel[data-panel-position="top"] { padding-inline: 10px !important; }
+:root[data-panel-buttons="compact"] .os-panel[data-panel-position="top"] .os-panel-button {
+  inline-size: auto; min-inline-size: 28px; block-size: 28px; padding: 0 8px; border-radius: var(--os-radius-sm);
+}
+:root[data-panel-vertical-align="start"] .os-panel[data-orientation="vertical"] .os-panel-left { align-self: start !important; padding-block-start: 8px; }
+:root[data-panel-vertical-align="start"] .os-panel[data-orientation="vertical"] :is(.os-panel-center, .os-panel-status):empty { display: none !important; }
+/* No translucency at all: panels, menus and the launcher are solid. */
+:root[data-shell-blur="false"] :is(.os-panel, .os-context-menu, .os-launcher, .os-dock.floating, .os-panel-center-dock-container, .oas-chrome, .oas-menu) {
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+}
+
+/* ==== Quick settings (OsQuickSettings in the system overlay's quick container) ==== */
+/* Toggles per row (quickSettings.columns, 2-4). */
+:root[data-qs-tiles] .os-quick-settings .os-quick-grid { grid-template-columns: repeat(var(--os-ux-qs-columns, 2), minmax(0, 1fr)); }
+/* Order of the sections: the battery/session row, now playing, sliders, toggles, the sub-view. */
+:root[data-qs-order="toggles-first"] .os-quick-settings .os-quick-grid { order: 1; }
+:root[data-qs-order="toggles-first"] .os-quick-settings .os-sliders-container { order: 2; }
+:root[data-qs-order="toggles-first"] .os-quick-settings .os-quick-media-card { order: 3; }
+:root[data-qs-order="toggles-first"] .os-quick-settings .os-quick-detail { order: 4; }
+:root[data-qs-session-row="bottom"] .os-quick-settings .os-quick-row {
+  order: 10; margin-block-start: 2px; padding-block-start: 10px;
+  border-block-start: 1px solid color-mix(in srgb, var(--os-border-color, currentColor) 70%, transparent);
+}
+/* Sliders: one card each instead of one shared block. */
+:root[data-qs-sliders="cards"] .os-quick-settings .os-sliders-container { background: transparent; padding: 0; gap: 8px; }
+:root[data-qs-sliders="cards"] .os-quick-settings .os-sliders-container > .slider-row {
+  padding: 10px 12px; border-radius: var(--os-radius-md);
+  background: color-mix(in srgb, var(--bs-body-color) 6%, transparent);
+}
+/* Pill toggles: fully rounded, the icon without its own circle. */
+:root[data-qs-tiles="pill"] .os-quick-settings :is(.grid-toggle-btn, .grid-split-btn) { block-size: 48px; border-radius: var(--os-radius-pill, 999px); }
+:root[data-qs-tiles="pill"] .os-quick-settings .split-main { min-block-size: 48px; padding-inline-start: 14px; }
+:root[data-qs-tiles="pill"] .os-quick-settings .toggle-icon { background: transparent !important; inline-size: 22px; }
+/* Square toggles: icon above a one-line name, centred. */
+:root[data-qs-tiles="square"] .os-quick-settings .grid-toggle-btn,
+:root[data-qs-tiles="square"] .os-quick-settings .split-main {
+  flex-direction: column; justify-content: center; gap: 6px; text-align: center; padding: 8px 4px;
+}
+:root[data-qs-tiles="square"] .os-quick-settings :is(.grid-toggle-btn, .grid-split-btn) { block-size: 72px; border-radius: var(--os-radius-sm); }
+:root[data-qs-tiles="square"] .os-quick-settings .split-main { min-block-size: 72px; }
+:root[data-qs-tiles="square"] .os-quick-settings .toggle-icon { background: transparent !important; }
+:root[data-qs-tiles="square"] .os-quick-settings .toggle-label { inline-size: 100%; white-space: nowrap; text-overflow: ellipsis; }
+:root[data-qs-tiles="square"] .os-quick-settings .toggle-label :is(br, small) { display: none; }
+:root[data-qs-tiles="square"] .os-quick-settings .split-arrow { padding-inline: 6px; }
+/* Modules: neutral rounded cards; only the icon's circle takes the accent when on. */
+:root[data-qs-tiles="module"] .os-quick-settings :is(.grid-toggle-btn, .grid-split-btn) {
+  block-size: 56px; border-radius: var(--os-radius-lg); box-shadow: none !important;
+}
+:root[data-qs-tiles="module"] .os-quick-settings :is(.grid-toggle-btn, .grid-split-btn).active {
+  background: color-mix(in srgb, var(--bs-body-color) 6%, transparent) !important; color: var(--os-text-primary) !important;
+}
+:root[data-qs-tiles="module"] .os-quick-settings :is(.grid-toggle-btn, .grid-split-btn).active .toggle-icon { background: var(--os-accent) !important; color: var(--os-on-accent, #fff); }
+:root[data-qs-tiles="module"] .os-quick-settings .grid-split-btn.active .split-divider { background: color-mix(in srgb, var(--bs-body-color) 15%, transparent); }
+
+/* ==== Notification centre (OsNotificationCenter in the overlay's calendar container) ==== */
+/* The calendar below or above the list: one narrow column instead of list + calendar side by side.
+   (The clock opens this same centre, so the calendar is always there.) */
+:root:is([data-nc-calendar="below"], [data-nc-calendar="above"]) .container-calendar {
+  inline-size: min(400px, calc(100vw - 16px)) !important; block-size: min(760px, calc(100vh - 16px)) !important;
+}
+:root:is([data-nc-calendar="below"], [data-nc-calendar="above"]) .os-notifications {
+  grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto;
+}
+:root:is([data-nc-calendar="below"], [data-nc-calendar="above"]) .os-notifications .os-notification-list {
+  border-inline-end: 0; border-block-end: 1px solid color-mix(in srgb, var(--os-border-color, currentColor) 70%, transparent);
+}
+:root:is([data-nc-calendar="below"], [data-nc-calendar="above"]) .os-notifications .calendar-host { block-size: auto; }
+:root[data-nc-calendar="above"] .os-notifications { grid-template-rows: auto minmax(0, 1fr); }
+:root[data-nc-calendar="above"] .os-notifications .calendar-host { order: -1; }
+:root[data-nc-calendar="above"] .os-notifications .os-notification-list { border-block-end: 0; border-block-start: 1px solid color-mix(in srgb, var(--os-border-color, currentColor) 70%, transparent); }
+
+@media (prefers-reduced-motion: reduce) {
+  :root .os-dock .os-dock-icon { animation: none !important; }
+  :root[data-dock-magnify="true"] .os-dock .os-dock-icon:hover,
+  :root[data-dock-magnify="true"] .os-dock .os-dock-icon:hover + .os-dock-icon,
+  :root[data-dock-magnify="true"] .os-dock .os-dock-icon:has(+ .os-dock-icon:hover) { transform: none; }
+}

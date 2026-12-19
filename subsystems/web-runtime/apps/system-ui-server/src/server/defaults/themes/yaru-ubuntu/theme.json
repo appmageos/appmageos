@@ -1,0 +1,271 @@
+{
+  "schemaVersion": 2,
+  "id": "yaru-ubuntu",
+  "name": "Yaru",
+  "description": "An Ubuntu-like desktop: a dark top bar with the clock in the middle, a dock down the left edge, round window buttons and a full-screen app grid.",
+  "looksLike": [
+    "ubuntu",
+    "gnome"
+  ],
+  "flagship": true,
+  "author": "AppMage Team",
+  "version": "1.0.0",
+  "gtkThemeLight": "Yaru",
+  "gtkThemeDark": "Yaru-dark",
+  "iconTheme": "Adwaita",
+  "cursorTheme": "Yaru",
+  "osPreset": "ubuntu",
+  "ux": {
+    "titlebar": {
+      "side": "right",
+      "buttons": [
+        "minimize",
+        "maximize",
+        "close"
+      ],
+      "shape": "circle",
+      "buttonSize": 24,
+      "colors": "neutral",
+      "glyphs": "always",
+      "closeHover": "none",
+      "title": "center",
+      "height": 40,
+      "gap": 10
+    },
+    "dock": {
+      "magnify": false,
+      "indicator": "dots",
+      "align": "start",
+      "fullHeight": true,
+      "appsButton": "none"
+    },
+    "launcher": {
+      "layout": "fullscreen-grid",
+      "align": "center",
+      "categories": false,
+      "bg": {
+        "light": "rgba(250, 250, 250, 0.97)",
+        "dark": "rgba(29, 29, 29, 0.97)"
+      },
+      "backdrop": "blur(16px)"
+    },
+    "panel": {
+      "bg": {
+        "light": "#f6f5f4",
+        "dark": "#000000"
+      },
+      "color": {
+        "light": "#1d1d1d",
+        "dark": "#ffffff"
+      },
+      "border-color": {
+        "light": "#deddda",
+        "dark": "#000000"
+      },
+      "radius": "0",
+      "shadow": {
+        "light": "0 4px 14px rgba(0, 0, 0, 0.1)",
+        "dark": "0 5px 18px rgba(0, 0, 0, 0.28)"
+      },
+      "button-color": {
+        "light": "#1d1d1d",
+        "dark": "#ffffff"
+      },
+      "button-hover-bg": {
+        "light": "rgba(0, 0, 0, 0.08)",
+        "dark": "rgba(255, 255, 255, 0.14)"
+      },
+      "buttons": "compact",
+      "verticalAlign": "start"
+    },
+    "motion": {
+      "window": {
+        "open": "zoom",
+        "close": "fade",
+        "minimize": "zoom",
+        "duration": 250
+      }
+    },
+    "widget": {
+      "radius": "var(--os-radius-md)",
+      "border-color": "color-mix(in srgb, var(--os-accent) 34%, var(--os-border-color))",
+      "bg": "color-mix(in srgb, var(--os-surface-overlay) 94%, var(--os-accent) 6%)"
+    },
+    "window": {
+      "chrome-bg": {
+        "light": "#ebebeb",
+        "dark": "#303030"
+      },
+      "chrome-border-color": {
+        "light": "#dadada",
+        "dark": "#1f1f1f"
+      },
+      "menu-radius": "12px",
+      "menu-shadow": "0 4px 16px rgba(0, 0, 0, 0.3)"
+    },
+    "quickSettings": {
+      "order": "sliders-first",
+      "sessionRow": "top",
+      "tiles": "pill",
+      "columns": 2,
+      "sliders": "block"
+    },
+    "notifications": {
+      "calendar": "side",
+      "group": "none"
+    },
+    "switcher": {
+      "style": "flat",
+      "scale": 0.75
+    },
+    "workspaceIndicator": "mono"
+  },
+  "tokens": {
+    "light": {
+      "--os-surface-0": "#fafafa",
+      "--os-surface-1": "#ffffff",
+      "--os-surface-2": "#f5f6f7",
+      "--os-surface-3": "#e2e2e2",
+      "--os-surface-overlay": "rgba(247, 247, 247, 0.95)",
+      "--os-surface-overlay-blur": "blur(10px)",
+      "--os-surface-tint": "rgba(233, 84, 32, 0.05)",
+      "--os-surface-image": "none",
+      "--os-border-width": "1px",
+      "--os-border-style": "solid",
+      "--os-border-color": "#dcdcdc",
+      "--os-border-image-source": "none",
+      "--os-border-image-slice": "0",
+      "--os-radius-xs": "3px",
+      "--os-radius-sm": "4px",
+      "--os-radius-md": "8px",
+      "--os-radius-lg": "12px",
+      "--os-radius-xl": "16px",
+      "--os-radius-pill": "999px",
+      "--os-font-display": "'Inter', 'Outfit', sans-serif",
+      "--os-font-heading-weight": "700",
+      "--os-text-transform-heading": "none",
+      "--os-cursor-url": "default",
+      "--os-shadow-sm": "0 1px 3px rgba(0, 0, 0, 0.1)",
+      "--os-shadow-md": "0 4px 12px rgba(0, 0, 0, 0.08)",
+      "--os-shadow-lg": "0 10px 28px rgba(0, 0, 0, 0.12)",
+      "--os-shadow-focus": "0 0 0 3px rgba(233, 84, 32, 0.35)",
+      "--os-shadow-glow": "none",
+      "--os-texture-surface": "none",
+      "--os-texture-blend": "normal",
+      "--os-texture-opacity": "0.0",
+      "--os-motion-duration-fast": "120ms",
+      "--os-motion-duration-base": "200ms",
+      "--os-motion-duration-slow": "320ms",
+      "--os-motion-easing-standard": "cubic-bezier(0.25, 0.46, 0.45, 0.94)",
+      "--os-motion-easing-spring": "cubic-bezier(0.175, 0.885, 0.32, 1.275)",
+      "--os-motion-scale-hover": "scale(1.025)",
+      "--os-motion-lift-hover": "translateY(-2px)",
+      "--os-accent-default": "#e95420",
+      "--os-icon-accent-default": "#1d1d1d",
+      "--os-text-primary": "#111111",
+      "--os-text-secondary": "#5e5e5e",
+      "--os-text-muted": "#9e9e9e",
+      "--os-window-controls-align": "right",
+      "--os-dock-style": "nested",
+      "--os-panel-position": "top",
+      "--os-dock-magnify": "false",
+      "--os-dock-bounce": "false",
+      "--os-overlay-transform-start": "translateX(-16px)",
+      "--os-overlay-transform-active": "translateX(0)",
+      "--os-overlay-transition": "transform 200ms ease, opacity 200ms ease"
+    },
+    "dark": {
+      "--os-surface-0": "#2c2c2c",
+      "--os-surface-1": "#242424",
+      "--os-surface-2": "#363636",
+      "--os-surface-3": "#1e1e1e",
+      "--os-surface-overlay": "rgba(44, 44, 44, 0.97)",
+      "--os-surface-overlay-blur": "blur(10px)",
+      "--os-surface-tint": "rgba(233, 84, 32, 0.05)",
+      "--os-surface-image": "none",
+      "--os-border-width": "1px",
+      "--os-border-style": "solid",
+      "--os-border-color": "#3d3d3d",
+      "--os-border-image-source": "none",
+      "--os-border-image-slice": "0",
+      "--os-radius-xs": "3px",
+      "--os-radius-sm": "4px",
+      "--os-radius-md": "8px",
+      "--os-radius-lg": "12px",
+      "--os-radius-xl": "16px",
+      "--os-radius-pill": "999px",
+      "--os-font-display": "'Inter', 'Outfit', sans-serif",
+      "--os-font-heading-weight": "700",
+      "--os-text-transform-heading": "none",
+      "--os-cursor-url": "default",
+      "--os-shadow-sm": "0 1px 3px rgba(0, 0, 0, 0.3)",
+      "--os-shadow-md": "0 4px 12px rgba(0, 0, 0, 0.4)",
+      "--os-shadow-lg": "0 12px 30px rgba(0, 0, 0, 0.5)",
+      "--os-shadow-focus": "0 0 0 3px rgba(233, 84, 32, 0.45)",
+      "--os-shadow-glow": "none",
+      "--os-texture-surface": "none",
+      "--os-texture-blend": "normal",
+      "--os-texture-opacity": "0.0",
+      "--os-motion-duration-fast": "120ms",
+      "--os-motion-duration-base": "200ms",
+      "--os-motion-duration-slow": "320ms",
+      "--os-motion-easing-standard": "cubic-bezier(0.25, 0.46, 0.45, 0.94)",
+      "--os-motion-easing-spring": "cubic-bezier(0.175, 0.885, 0.32, 1.275)",
+      "--os-motion-scale-hover": "scale(1.025)",
+      "--os-motion-lift-hover": "translateY(-2px)",
+      "--os-accent-default": "#e95420",
+      "--os-icon-accent-default": "#ffffff",
+      "--os-text-primary": "#f7f7f7",
+      "--os-text-secondary": "#dfdbd2",
+      "--os-text-muted": "#8b7e74",
+      "--os-window-controls-align": "right",
+      "--os-dock-style": "nested",
+      "--os-panel-position": "top",
+      "--os-dock-magnify": "false",
+      "--os-dock-bounce": "false",
+      "--os-overlay-transform-start": "translateX(-16px)",
+      "--os-overlay-transform-active": "translateX(0)",
+      "--os-overlay-transition": "transform 200ms ease, opacity 200ms ease"
+    }
+  },
+  "wallpaper": {
+    "kind": "images",
+    "mode": "slideshow",
+    "intervalMinutes": 30,
+    "items": [
+      {
+        "id": "ember-horizon",
+        "name": "Ember Horizon",
+        "file": "wallpapers/ember-horizon.webp",
+        "light": "wallpapers/ember-dawn.webp",
+        "dark": "wallpapers/ember-horizon.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage"
+      },
+      {
+        "id": "ember-dawn",
+        "name": "Ember Dawn",
+        "file": "wallpapers/ember-dawn.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "light"
+      },
+      {
+        "id": "amber-veil",
+        "name": "Amber Veil",
+        "file": "wallpapers/amber-veil.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "light"
+      },
+      {
+        "id": "aubergine-drift",
+        "name": "Aubergine Drift",
+        "file": "wallpapers/aubergine-drift.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "dark"
+      }
+    ]
+  }
+}

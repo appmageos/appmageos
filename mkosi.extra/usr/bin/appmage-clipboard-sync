@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+# Bridges the X11 clipboard (used by Xwayland apps, e.g. Wine) and the
+# native Wayland clipboard so copy/paste works across both. Event-driven
+# in both directions -- no polling loop, no periodic subprocess spawns:
+#   X11 -> Wayland: clipnotify blocks on the X server's XFixes
+#                    SelectionNotify event, only waking on an actual change.
+#   Wayland -> X11: wl-paste --watch is wl-clipboard's own event callback
+#                    mode, invoked by the compositor only on change.
+import base64
+import glob
+import os
+import shutil
+import subprocess
+import sys
+import threading
+
+runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "/run/user/1000")
+env_wl = {**os.environ, "WAYLAND_DISPLAY": os.environ.get("WAYLAND_DISPLAY", "wayland-1"), "XDG_RUNTIME_DIR": runtime_dir}
+
+
+def detect_x11_display():
+    # Wayfire (wlroots) starts Xwayland lazily and never exports DISPLAY into
+    # this session or the systemd/D-Bus activation environment, so a hardcoded
+    # ":0" is wrong whenever Xwayland picked a different number (or isn't up
+    # yet). Resolve it fresh on every use: honour an explicit DISPLAY, else
+    # fall back to whatever X socket the compositor has actually bound.
+    explicit = os.environ.get("DISPLAY")
+    if explicit:
+        return explicit
+    for path in sorted(glob.glob("/tmp/.X11-unix/X*")):
+        suffix = os.path.basename(path)[1:]
+        if suffix.isdigit():
+            return f":{suffix}"
+    return None
+
+
+def x11_env():
+    display = detect_x11_display()
+    if display is None:
+        return None
+    return {**os.environ, "DISPLAY": display}
+
+
+last_value = [""]
+lock = threading.Lock()
+stop_event = threading.Event()
+RETRY_SECONDS = 2
+
+
+def log(message):
+    print(f"appmage-clipboard-sync: {message}", file=sys.stderr, flush=True)
+
+
+def commands_available(commands, direction):
+    missing = [command for command in commands if shutil.which(command) is None]
+    if missing:
+        log(f"{direction} disabled; missing helper(s): {', '.join(missing)}")
+        return False
+    return True
+
+
+def retry_delay():
+    # An absent display/socket or a crashing helper must never turn this
+    # event-driven bridge into a busy loop. The stop event also keeps this
+    # delay interruptible for tests and orderly shutdown in the future.
+    stop_event.wait(RETRY_SECONDS)
+
+
+def decode_wayland_value(line):
+    return base64.b64decode(line.strip(), validate=True).decode(
+        "utf-8", errors="replace"
+    )
+
+
+def x11_to_wayland():
+    while True:
+        env_x11 = x11_env()
+        if env_x11 is None:
+            # Xwayland not up yet -- wait and re-probe, don't spin.
+            retry_delay()
+            continue
+        try:
+            notified = subprocess.run(
+                ["clipnotify", "-s", "clipboard"], env=env_x11, timeout=None
+            )
+            if notified.returncode != 0:
+                retry_delay()
+                continue
+            result = subprocess.run(
+                ["xclip", "-selection", "clipboard", "-o"],
+                capture_output=True,
+                text=True,
+                env=env_x11,
+                timeout=2,
+            )
+            if result.returncode != 0:
+                retry_delay()
+                continue
+            value = result.stdout
+        except (OSError, subprocess.SubprocessError):
+            retry_delay()
+            continue
+        with lock:
+            if value and value != last_value[0]:
+                last_value[0] = value
+                try:
+                    copied = subprocess.run(
+                        ["wl-copy"], input=value, text=True, env=env_wl, timeout=2
+                    )
+                    if copied.returncode != 0:
+                        retry_delay()
+                except (OSError, subprocess.SubprocessError):
+                    retry_delay()
+
+
+def watch_wayland_once():
+    # base64-encode each change to one line on this pipe so multi-line
+    # clipboard content (e.g. copied code) can't be split across reads.
+    try:
+        proc = subprocess.Popen(
+            ["wl-paste", "--watch", "bash", "-c", "base64 -w0; echo"],
+            stdout=subprocess.PIPE,
+            env=env_wl,
+        )
+        for line in proc.stdout:
+            try:
+                value = decode_wayland_value(line)
+            except (ValueError, UnicodeError):
+                continue
+            with lock:
+                if value and value != last_value[0]:
+                    last_value[0] = value
+                    env_x11 = x11_env()
+                    if env_x11 is None:
+                        continue
+                    try:
+                        target = subprocess.Popen(
+                            ["xclip", "-selection", "clipboard"],
+                            stdin=subprocess.PIPE,
+                            env=env_x11,
+                        )
+                        target.communicate(input=value.encode("utf-8"), timeout=2)
+                    except (OSError, subprocess.SubprocessError):
+                        retry_delay()
+        return proc.wait()
+    except (OSError, subprocess.SubprocessError):
+        return 1
+
+
+def wayland_to_x11():
+    while True:
+        watch_wayland_once()
+        retry_delay()
+
+
+def main():
+    x11_ready = commands_available(
+        ("clipnotify", "xclip", "wl-copy"), "X11 to Wayland synchronization"
+    )
+    wayland_ready = commands_available(
+        ("wl-paste", "bash", "base64", "xclip"),
+        "Wayland to X11 synchronization",
+    )
+
+    if x11_ready:
+        threading.Thread(target=x11_to_wayland, daemon=True).start()
+    if wayland_ready:
+        wayland_to_x11()
+    else:
+        # Keep the unit quiescent instead of creating a systemd restart loop.
+        stop_event.wait()
+
+
+if __name__ == "__main__":
+    main()

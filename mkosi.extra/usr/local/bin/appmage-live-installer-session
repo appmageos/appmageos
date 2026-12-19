@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Launch shell immediately on second 0 of session to map dark window on screen
+exec /usr/bin/shell \
+  --app-mode \
+  --client-decorated \
+  --fullscreen \
+  --app-id org.appmage.Installer \
+  --app-url http://127.0.0.1:7070/install

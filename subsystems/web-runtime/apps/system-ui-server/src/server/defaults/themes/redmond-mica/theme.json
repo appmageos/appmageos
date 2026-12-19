@@ -1,0 +1,259 @@
+{
+  "schemaVersion": 2,
+  "id": "redmond-mica",
+  "name": "Slate",
+  "description": "A Windows-like desktop: one taskbar along the bottom with the start button, square caption buttons on the right, a start menu above the taskbar and quick, crisp animations.",
+  "looksLike": [
+    "windows",
+    "microsoft"
+  ],
+  "flagship": true,
+  "author": "AppMage Team",
+  "version": "2.0.0",
+  "gtkThemeLight": "Adwaita",
+  "gtkThemeDark": "Adwaita-dark",
+  "iconTheme": "Adwaita",
+  "cursorTheme": "Adwaita",
+  "osPreset": "windows11",
+  "ux": {
+    "titlebar": {
+      "side": "right",
+      "buttons": [
+        "minimize",
+        "maximize",
+        "close"
+      ],
+      "shape": "square",
+      "buttonSize": 32,
+      "colors": "neutral",
+      "glyphs": "always",
+      "closeHover": "danger",
+      "title": "start",
+      "height": 32
+    },
+    "dock": {
+      "magnify": false,
+      "indicator": "bar",
+      "align": "center",
+      "appsButton": "none",
+      "iconScale": 0.5,
+      "tiles": "compact"
+    },
+    "launcher": {
+      "layout": "menu",
+      "align": "center",
+      "categories": false,
+      "pinned": true,
+      "recent": true,
+      "recommended": true,
+      "radius": "var(--os-radius-md)",
+      "bg": {
+        "light": "#f3f3f3",
+        "dark": "#242424"
+      }
+    },
+    "panel": {
+      "bg": {
+        "light": "#f3f3f3",
+        "dark": "#202020"
+      },
+      "border-color": {
+        "light": "#d5d5d5",
+        "dark": "#2b2b2b"
+      },
+      "radius": "0",
+      "shadow": "0 -4px 18px rgba(0, 0, 0, 0.16)"
+    },
+    "motion": {
+      "fast": "120ms",
+      "base": "200ms",
+      "window": {
+        "open": "zoom",
+        "close": "fade",
+        "minimize": "zoom",
+        "duration": 200
+      }
+    },
+    "widget": {
+      "radius": "var(--os-radius-md)",
+      "bg": "color-mix(in srgb, var(--os-surface-overlay) 92%, white 8%)"
+    },
+    "window": {
+      "chrome-bg": {
+        "light": "#f3f3f3",
+        "dark": "#202020"
+      },
+      "chrome-border-color": "transparent",
+      "menu-bg": {
+        "light": "rgba(249, 249, 249, 0.9)",
+        "dark": "rgba(44, 44, 44, 0.9)"
+      },
+      "menu-radius": "8px",
+      "menu-shadow": "0 8px 16px rgba(0, 0, 0, 0.14)",
+      "menu-backdrop": "blur(30px)"
+    },
+    "quickSettings": {
+      "order": "toggles-first",
+      "sessionRow": "bottom",
+      "tiles": "square",
+      "columns": 3,
+      "sliders": "block"
+    },
+    "notifications": {
+      "calendar": "below",
+      "group": "app"
+    },
+    "switcher": {
+      "style": "flat",
+      "scale": 0.85
+    }
+  },
+  "tokens": {
+    "light": {
+      "--os-surface-0": "#f6f8fc",
+      "--os-surface-1": "#ffffff",
+      "--os-surface-2": "color-mix(in srgb, var(--os-accent) 8%, #ffffff)",
+      "--os-surface-3": "color-mix(in srgb, var(--os-accent) 14%, #ffffff)",
+      "--os-surface-overlay": "rgba(246, 248, 252, 0.95)",
+      "--os-surface-overlay-blur": "blur(24px)",
+      "--os-surface-tint": "rgba(79, 70, 229, 0.08)",
+      "--os-surface-image": "none",
+      "--os-border-width": "0px",
+      "--os-border-style": "none",
+      "--os-border-color": "transparent",
+      "--os-border-image-source": "none",
+      "--os-border-image-slice": "0",
+      "--os-radius-xs": "6px",
+      "--os-radius-sm": "12px",
+      "--os-radius-md": "20px",
+      "--os-radius-lg": "28px",
+      "--os-radius-xl": "36px",
+      "--os-radius-pill": "999px",
+      "--os-font-display": "'Outfit', 'Inter', sans-serif",
+      "--os-font-heading-weight": "600",
+      "--os-text-transform-heading": "none",
+      "--os-cursor-url": "default",
+      "--os-shadow-sm": "0 1px 3px rgba(0, 0, 0, 0.02)",
+      "--os-shadow-md": "0 4px 16px rgba(0, 0, 0, 0.04)",
+      "--os-shadow-lg": "0 16px 40px rgba(0, 0, 0, 0.06)",
+      "--os-shadow-focus": "0 0 0 4px rgba(79, 70, 229, 0.28)",
+      "--os-shadow-glow": "none",
+      "--os-texture-surface": "none",
+      "--os-texture-blend": "normal",
+      "--os-texture-opacity": "0.0",
+      "--os-motion-duration-fast": "160ms",
+      "--os-motion-duration-base": "260ms",
+      "--os-motion-duration-slow": "420ms",
+      "--os-motion-easing-standard": "cubic-bezier(0.2, 0, 0, 1)",
+      "--os-motion-easing-spring": "cubic-bezier(0.1, 0.9, 0.2, 1)",
+      "--os-motion-scale-hover": "scale(1.025)",
+      "--os-motion-lift-hover": "translateY(-3px)",
+      "--os-accent-default": "#005fb8",
+      "--os-icon-accent-default": "#1a1a1a",
+      "--os-text-primary": "#1b1b1f",
+      "--os-text-secondary": "#44474f",
+      "--os-text-muted": "#74777f",
+      "--os-window-controls-align": "right",
+      "--os-dock-style": "nested",
+      "--os-panel-position": "bottom",
+      "--os-dock-magnify": "false",
+      "--os-dock-bounce": "false",
+      "--os-overlay-transform-start": "translateY(16px)",
+      "--os-overlay-transform-active": "translateY(0)",
+      "--os-overlay-transition": "transform 180ms ease-out, opacity 180ms ease"
+    },
+    "dark": {
+      "--os-surface-0": "#111318",
+      "--os-surface-1": "#1a1c22",
+      "--os-surface-2": "color-mix(in srgb, var(--os-accent) 8%, #1a1c22)",
+      "--os-surface-3": "color-mix(in srgb, var(--os-accent) 14%, #1a1c22)",
+      "--os-surface-overlay": "rgba(17, 19, 24, 0.95)",
+      "--os-surface-overlay-blur": "blur(24px)",
+      "--os-surface-tint": "rgba(59, 130, 246, 0.08)",
+      "--os-surface-image": "none",
+      "--os-border-width": "0px",
+      "--os-border-style": "none",
+      "--os-border-color": "transparent",
+      "--os-border-image-source": "none",
+      "--os-border-image-slice": "0",
+      "--os-radius-xs": "6px",
+      "--os-radius-sm": "12px",
+      "--os-radius-md": "20px",
+      "--os-radius-lg": "28px",
+      "--os-radius-xl": "36px",
+      "--os-radius-pill": "999px",
+      "--os-font-display": "'Outfit', 'Inter', sans-serif",
+      "--os-font-heading-weight": "600",
+      "--os-text-transform-heading": "none",
+      "--os-cursor-url": "default",
+      "--os-shadow-sm": "0 1px 3px rgba(0, 0, 0, 0.3)",
+      "--os-shadow-md": "0 6px 20px rgba(0, 0, 0, 0.4)",
+      "--os-shadow-lg": "0 18px 48px rgba(0, 0, 0, 0.5)",
+      "--os-shadow-focus": "0 0 0 4px rgba(59, 130, 246, 0.42)",
+      "--os-shadow-glow": "none",
+      "--os-texture-surface": "none",
+      "--os-texture-blend": "normal",
+      "--os-texture-opacity": "0.0",
+      "--os-motion-duration-fast": "160ms",
+      "--os-motion-duration-base": "260ms",
+      "--os-motion-duration-slow": "420ms",
+      "--os-motion-easing-standard": "cubic-bezier(0.2, 0, 0, 1)",
+      "--os-motion-easing-spring": "cubic-bezier(0.1, 0.9, 0.2, 1)",
+      "--os-motion-scale-hover": "scale(1.025)",
+      "--os-motion-lift-hover": "translateY(-3px)",
+      "--os-accent-default": "#60cdff",
+      "--os-icon-accent-default": "#ffffff",
+      "--os-text-primary": "#e2e2e6",
+      "--os-text-secondary": "#c4c6d0",
+      "--os-text-muted": "#8e9099",
+      "--os-window-controls-align": "right",
+      "--os-dock-style": "nested",
+      "--os-panel-position": "bottom",
+      "--os-dock-magnify": "false",
+      "--os-dock-bounce": "false",
+      "--os-overlay-transform-start": "translateY(16px)",
+      "--os-overlay-transform-active": "translateY(0)",
+      "--os-overlay-transition": "transform 180ms ease-out, opacity 180ms ease"
+    }
+  },
+  "wallpaper": {
+    "kind": "images",
+    "mode": "slideshow",
+    "intervalMinutes": 30,
+    "items": [
+      {
+        "id": "cobalt-wave",
+        "name": "Cobalt Wave",
+        "file": "wallpapers/cobalt-wave.webp",
+        "light": "wallpapers/cobalt-dawn.webp",
+        "dark": "wallpapers/cobalt-wave.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage"
+      },
+      {
+        "id": "cobalt-dawn",
+        "name": "Cobalt Dawn",
+        "file": "wallpapers/cobalt-dawn.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "light"
+      },
+      {
+        "id": "azure-glass",
+        "name": "Azure Glass",
+        "file": "wallpapers/azure-glass.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "light"
+      },
+      {
+        "id": "midnight-prism",
+        "name": "Midnight Prism",
+        "file": "wallpapers/midnight-prism.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "dark"
+      }
+    ]
+  }
+}

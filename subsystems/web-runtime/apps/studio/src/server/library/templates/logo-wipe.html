@@ -1,0 +1,55 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "logo-wipe",
+  "title": "Logo mark wipe",
+  "description": "A branded iris wipe: a night-violet disc carrying the brand's logo mark grows from (x, y) until it covers the frame exactly at the clip's midpoint, the mark pulses once, then the disc opens out as a ring and reveals the next shot. Hides the cut under it; for scene changes inside the brand. Centre it on a cut (at = cut − duration/2). Transparent before and after.",
+  "defaultDuration": 1.2,
+  "brand": true,
+  "params": {
+    "x": { "type": "number", "min": 0, "max": 1, "default": 0.5, "description": "Where the disc grows from (fraction of the width)" },
+    "y": { "type": "number", "min": 0, "max": 1, "default": 0.5, "description": "Where the disc grows from (fraction of the height)" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  .disc, .ring { position: absolute; left: var(--x); top: var(--y); border-radius: 50%; translate: -50% -50%; }
+  .disc { background: radial-gradient(circle, color-mix(in srgb, var(--brand-accent) 28%, var(--brand-deep)) 0%, var(--brand-deep) 45%, var(--brand-ink) 75%);
+          box-shadow: 0 0 calc(var(--u) * 60) color-mix(in srgb, var(--brand-accent) 70%, transparent);
+          animation: grow var(--half) cubic-bezier(.7, 0, .84, 0) both; }
+  @keyframes grow { from { width: 0; height: 0; } to { width: var(--cover); height: var(--cover); } }
+  /* The way out: a hole that opens, its outside filled by a huge shadow in the same night colour. */
+  /* forwards, not both: a backwards fill would show the opened ring (its frame-wide shadow) during the delay, darkening the first half. */
+  .ring { width: 0; height: 0; box-shadow: 0 0 0 var(--cover) var(--brand-ink), inset 0 0 calc(var(--u) * 40) var(--brand-accent);
+          opacity: 0; animation: open var(--half) cubic-bezier(.16, 1, .3, 1) var(--half) forwards; }
+  @keyframes open { from { opacity: 1; width: 0; height: 0; } to { opacity: 1; width: var(--cover); height: var(--cover); } }
+  .mark { position: absolute; left: 50%; top: 50%; width: calc(var(--u) * 230); aspect-ratio: 235 / 330;
+          filter: drop-shadow(0 0 calc(var(--u) * 40) color-mix(in srgb, var(--brand-accent) 85%, transparent)); translate: -50% -50%;
+          background: var(--brand-logo) left center / auto 100% no-repeat; opacity: 0; animation: mark var(--d) linear both; }
+  @keyframes mark { 0%, 30% { opacity: 0; transform: scale(.6); } 42% { opacity: 1; transform: scale(1.08); } 58% { opacity: 1; transform: scale(1); }
+                    68% { opacity: 0; transform: scale(1.6); } 100% { opacity: 0; } }
+</style>
+</head>
+<body>
+<div class="disc"></div>
+<div class="ring"></div>
+<div class="mark"></div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration } = studio.frame;
+  const p = studio.params, root = document.documentElement.style;
+  root.setProperty("--u", `${Math.min(W, H) / 1080}px`);
+  root.setProperty("--d", `${duration}s`);
+  root.setProperty("--half", `${duration / 2}s`);
+  root.setProperty("--x", `${p.x * 100}%`);
+  root.setProperty("--y", `${p.y * 100}%`);
+  // Twice the distance to the farthest corner: the disc covers the frame from any start point.
+  const fx = Math.max(p.x, 1 - p.x) * W, fy = Math.max(p.y, 1 - p.y) * H;
+  root.setProperty("--cover", `${2 * Math.hypot(fx, fy) + 4}px`);
+</script>
+</body>
+</html>

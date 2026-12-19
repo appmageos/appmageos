@@ -1,0 +1,129 @@
+#!/usr/bin/python3 -I
+"""appmage-home-layout <uid>: a person's standard folders and container storage pointer, made by them.
+
+Runs from appmage-home-data@<uid>.service on every login, after homed activated the home and
+before the account's user manager and session server start. Root never writes into a homed home
+(active or not): this drops to the person first, so every file is created by them through homed's
+own mapping. Writing into the inactive subvolume as root and chowning to the real UID left a mixed
+tree homed could not activate again (EOVERFLOW on .identity, seen 2026-12-17).
+
+Creates only what is missing, never replaces a link or a person's own file:
+  ~/Desktop ~/Documents ~/Downloads ~/Music ~/Pictures ~/Public ~/Templates ~/Videos
+  ~/.config/containers/storage.conf -> graphroot /var/lib/appmage/containers/<name>, when that
+  root-provisioned store exists and belongs to the person (user-home-persistence.md §0).
+Then the database folders (appmage_nocow_stores.py): No_COW, with existing databases rewritten once.
+Accounts whose home is not /home/<name> (greeter, system, live-mode service users) are skipped.
+"""
+import os
+import pwd
+import stat
+import subprocess
+import sys
+
+FOLDERS = ("Desktop", "Documents", "Downloads", "Music", "Pictures", "Public", "Templates", "Videos")
+CONTAINERS = "/var/lib/appmage/containers"
+
+
+def _mkdir(parent_fd, name):
+    try:
+        os.mkdir(name, 0o755, dir_fd=parent_fd)
+    except FileExistsError:
+        pass
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent_fd)
+
+
+def ensure_layout(home, name, uid, containers=CONTAINERS):
+    """Run as the person. Returns the list of what was created."""
+    created = []
+    home_fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        for folder in FOLDERS:
+            try:
+                os.mkdir(folder, 0o755, dir_fd=home_fd)
+                created.append(folder)
+            except FileExistsError:
+                pass
+        store = os.path.join(containers, name)
+        try:
+            info = os.lstat(store)
+        except FileNotFoundError:
+            return created
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+            return created
+        config_fd = _mkdir(home_fd, ".config")
+        try:
+            containers_fd = _mkdir(config_fd, "containers")
+        finally:
+            os.close(config_fd)
+        try:
+            try:
+                fd = os.open("storage.conf", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                             0o644, dir_fd=containers_fd)
+            except FileExistsError:
+                return created  # the person's own (or an earlier) configuration stays
+            with os.fdopen(fd, "w") as handle:
+                handle.write(f'[storage]\ndriver = "overlay"\ngraphroot = "{store}"\n')
+            created.append(".config/containers/storage.conf")
+        finally:
+            os.close(containers_fd)
+    finally:
+        os.close(home_fd)
+    return created
+
+
+def session_is_down(uid, run=subprocess.run):
+    """Nothing of this person's can have a database open: neither their user manager nor their session
+    server runs. Normal at login (this unit is ordered before both). Unsure counts as running."""
+    for unit in (f"user@{uid}.service", f"user-session-server@{uid}.service"):
+        try:
+            state = run(["/usr/bin/systemctl", "show", "--property=ActiveState", "--value", unit],
+                        capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if state not in ("inactive", "failed"):
+            return False
+    return True
+
+
+def ensure_databases(uid):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import appmage_nocow_stores as stores
+    import appmage_user_dirs
+    info = appmage_user_dirs.resolve(uid)
+    rewrite = session_is_down(uid)
+    budget = stores.Budget()
+    report = stores.ensure_stores(info, rewrite, create=info["layout"] == "home", budget=budget)
+    report += stores.ensure_cache(info["cache"], rewrite, budget=budget)
+    if report:
+        sys.stderr.write("appmage-home-layout: No_COW databases: "
+                         + ", ".join(f"{name} {result}" for name, result in report) + "\n")
+
+
+def main(argv):
+    if len(argv) != 2 or not argv[1].isdigit():
+        sys.stderr.write("usage: appmage-home-layout <uid>\n")
+        return 2
+    uid = int(argv[1])
+    try:
+        user = pwd.getpwuid(uid)
+    except KeyError:
+        return 0
+    if uid < 1000 or user.pw_dir != f"/home/{user.pw_name}" or not os.path.isdir(user.pw_dir):
+        return 0
+    if os.getuid() == 0:
+        os.execv("/usr/bin/setpriv", ["setpriv", f"--reuid={uid}", f"--regid={user.pw_gid}", "--init-groups",
+                                      "--reset-env", "--", sys.executable, "-I", os.path.abspath(argv[0]), str(uid)])
+    if os.getuid() != uid:
+        return 1
+    failed = 0
+    for step in (lambda: ensure_layout(user.pw_dir, user.pw_name, uid), lambda: ensure_databases(uid)):
+        try:
+            step()
+        except OSError as error:
+            sys.stderr.write(f"appmage-home-layout: {type(error).__name__} errno={error.errno}\n")
+            failed = 1
+    return failed
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

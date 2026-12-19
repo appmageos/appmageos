@@ -1,0 +1,15 @@
+#%PAM-1.0
+
+auth       requisite    pam_nologin.so
+# The live account "appmage" (sysusers.d/appmage-live.conf) has a public password, shown in every
+# admin prompt while trying AppMageOS. It must never sign in from another computer: remote desktop
+# is refused for it here, as SSH is in sshd_config.d/20-appmage-live-account.conf. Matched by name,
+# not uid (its uid differs per image: 947 on the 0.3.0 stick); the installer reserves the name
+# (USERNAME_RESERVED), and installed systems lock the account anyway.
+auth       requisite    pam_succeed_if.so user != appmage quiet
+auth       include      system-local-login
+account    requisite    pam_succeed_if.so user != appmage quiet
+account    include      system-local-login
+session    include      system-local-login
+# Login history at notice level (after pam_systemd, which sets the session).
+session    optional     pam_exec.so quiet /usr/lib/appmage/appmage-login-record

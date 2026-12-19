@@ -1,0 +1,29 @@
+[Unit]
+Description=AppMageOS remote media worker %i
+After=network-online.target
+# A session lives until it is explicitly closed. While the relay is unreachable (an AgentManager
+# restart, a network drop) the worker exits and comes back with growing delays, 1 s up to 30 s,
+# never hitting a start limit that would end the session for good (2026-12-04).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Wi-Fi power saving stays off while the session exists (appmage-remote-wifi-powersave).
+ExecStartPre=-/usr/lib/appmage/appmage-remote-wifi-powersave hold %i
+ExecStart=/usr/lib/appmage/appmage-remote-sessionctl media %i
+Restart=always
+RestartSec=1s
+RestartSteps=6
+RestartMaxDelaySec=30s
+KillMode=control-group
+# The remote microphone lives in the user's audio server; remove it after every stop, restart
+# or crash so a successor never finds a stale one.
+ExecStopPost=/usr/lib/appmage/appmage-remote-session-cleanup mic %i
+ExecStopPost=-/usr/lib/appmage/appmage-remote-wifi-powersave release %i
+# sessionctl exits 2 when the session's descriptor is gone: the session was closed, so the
+# worker must not come back (a closed session's unit used to restart forever).
+RestartPreventExitStatus=2
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

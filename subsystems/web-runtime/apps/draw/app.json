@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.Draw",
+  "kind": "app",
+  "name": "Draw",
+  "icon": "appmage-draw",
+  "category": "Graphics",
+  "pinned": false,
+  "aliases": ["paint", "sketch", "whiteboard", "diagram", "excalidraw"],
+  "mimeTypes": ["application/vnd.excalidraw+json"],
+  "launch": {
+    "mode": "component", "route": "/draw", "layout": "src/client/draw-layout.js",
+    "component": { "module": "src/client/components/OsDrawApp.js", "export": "OsDrawApp" },
+    "policy": "shared", "contextKey": "filePath"
+  },
+  "docs": "docs/index.md", "backend": { "mode": "none" }, "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsDrawApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsDrawApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/draw-layout.js"
+  ]
+}

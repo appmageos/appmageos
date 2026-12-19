@@ -1,0 +1,84 @@
+Give back the filter and mask buffers of pages nobody sees: 10 s after a page is hidden, and at once when it
+is kept for going back. Painted tiles stay. Only with WEBKIT_RELEASE_HIDDEN_PAGE_MEMORY set, so that one build
+can be measured with and without it. Ours; upstream frees memory of hidden processes only on macOS, and there
+only after 120 s and not for pages kept for going back.
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp
+@@ -53,9 +53,13 @@
+ namespace WebKit {
+ using namespace WebCore;
+ 
++// Long enough for switching to another tab and back.
++static constexpr Seconds releaseHiddenMemoryDelay { 10_s };
++
+ DrawingAreaCoordinatedGraphics::DrawingAreaCoordinatedGraphics(WebPage& webPage, const WebPageCreationParameters& parameters)
+     : DrawingArea(parameters.drawingAreaIdentifier, webPage)
+     , m_isPaintingSuspended(!(parameters.activityState & ActivityState::IsVisible))
++    , m_releaseHiddenMemoryTimer(RunLoop::mainSingleton(), "DrawingAreaCoordinatedGraphics::ReleaseHiddenMemoryTimer"_s, this, &DrawingAreaCoordinatedGraphics::releaseHiddenMemoryTimerFired)
+ {
+ }
+ 
+@@ -342,6 +346,19 @@
+         m_renderer->suspend();
+ 
+     m_isPaintingSuspended = true;
++
++    // Off by default, so one build can be measured with and without it.
++    static const bool releasesHiddenMemory = getenv("WEBKIT_RELEASE_HIDDEN_PAGE_MEMORY");
++    if (releasesHiddenMemory)
++        m_releaseHiddenMemoryTimer.startOneShot(releaseHiddenMemoryDelay);
++}
++
++void DrawingAreaCoordinatedGraphics::releaseHiddenMemoryTimerFired()
++{
++    // Nobody sees this page: give back what Skia only keeps for the next frame (filter and mask buffers).
++    // The painted tiles stay, so showing the page again does not repaint it.
++    if (m_isPaintingSuspended)
++        releaseMemory(Critical::Yes);
+ }
+ 
+ void DrawingAreaCoordinatedGraphics::resumePainting()
+@@ -353,6 +370,7 @@
+     }
+ 
+     m_isPaintingSuspended = false;
++    m_releaseHiddenMemoryTimer.stop();
+ 
+     if (m_renderer)
+         m_renderer->resume();
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h
+@@ -113,6 +113,7 @@
+ 
+     void suspendPainting();
+     void resumePainting();
++    void releaseHiddenMemoryTimerFired();
+ 
+     // Whether we're currently processing an UpdateGeometry message.
+     bool m_inUpdateGeometry { false };
+@@ -127,6 +128,7 @@
+     // Whether painting is suspended. We'll still keep track of the dirty region but we
+     // won't paint until painting has resumed again.
+     bool m_isPaintingSuspended { false };
++    RunLoop::Timer m_releaseHiddenMemoryTimer;
+ 
+     std::unique_ptr<FrameRenderer> m_renderer;
+ 
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.cpp
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+@@ -8917,6 +8917,15 @@
+     WebProcess::singleton().sendPrewarmInformation(m_mainFrame->url());
+ 
+     suspendForProcessSwap(WTF::move(completionHandler));
++
++#if PLATFORM(GTK)
++    // Kept only to go back to it: its content and painted tiles stay, its filter and mask buffers go.
++    static const bool releasesHiddenMemory = getenv("WEBKIT_RELEASE_HIDDEN_PAGE_MEMORY");
++    if (releasesHiddenMemory) {
++        if (RefPtr drawingArea = m_drawingArea)
++            drawingArea->releaseMemory(Critical::Yes);
++    }
++#endif
+ }
+ 
+ void WebPage::suspendWithFrameItem(BackForwardFrameItemIdentifier identifier, CompletionHandler<void(bool)>&& completionHandler)

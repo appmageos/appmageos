@@ -1,0 +1,64 @@
+--- a/Source/WebCore/platform/sql/SQLiteDatabase.cpp
++++ b/Source/WebCore/platform/sql/SQLiteDatabase.cpp
+@@ -188,7 +188,7 @@
+     }
+ 
+     if (filename != inMemoryPath()) {
+-        if (openMode != OpenMode::ReadOnly && !useWALJournalMode())
++        if (openMode != OpenMode::ReadOnly && !useWALJournalMode(options))
+             return false;
+ 
+         auto shmFileName = makeString(filename, "-shm"_s);
+@@ -262,7 +262,7 @@
+     LOG_ERROR("SQLite database failed to checkpoint: %s", lastErrorMsg());
+ }
+ 
+-bool SQLiteDatabase::useWALJournalMode()
++bool SQLiteDatabase::useWALJournalMode(OptionSet<OpenOptions> options)
+ {
+     m_useWAL = true;
+     {
+@@ -284,6 +284,12 @@
+ #endif
+     }
+ 
++    // Commits are still synced, and SQLite's automatic checkpoint still bounds the log at 1000 pages.
++    if (options.contains(OpenOptions::SkipCheckpointOnOpenAndClose)) {
++        sqlite3_db_config(m_db, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, nullptr);
++        return true;
++    }
++
+     // The database can be used even if checkpoint fails, e.g. when there are multiple open database connections.
+     checkpoint(CheckpointMode::Truncate);
+ 
+--- a/Source/WebCore/platform/sql/SQLiteDatabase.h
++++ b/Source/WebCore/platform/sql/SQLiteDatabase.h
+@@ -62,6 +62,8 @@
+     enum class OpenMode : uint8_t { ReadOnly, ReadWrite, ReadWriteCreate };
+     enum class OpenOptions : uint8_t {
+         CanSuspendWhileLocked = 1 << 0,
++        // Leave the write-ahead log in place on open and close. Each checkpoint waits for the disk twice.
++        SkipCheckpointOnOpenAndClose = 1 << 1,
+     };
+ 
+     WEBCORE_EXPORT bool open(const String& filename, OpenMode = OpenMode::ReadWriteCreate, OptionSet<OpenOptions> = { });
+@@ -174,7 +176,7 @@
+     static int authorizerFunction(void*, int, const char*, const char*, const char*, const char*);
+ 
+     void enableAuthorizer(bool enable) WTF_REQUIRES_LOCK(m_authorizerLock);
+-    bool useWALJournalMode();
++    bool useWALJournalMode(OptionSet<OpenOptions>);
+ 
+     int pageSize();
+ 
+--- a/Source/WebKit/NetworkProcess/storage/SQLiteStorageArea.cpp
++++ b/Source/WebKit/NetworkProcess/storage/SQLiteStorageArea.cpp
+@@ -170,7 +170,7 @@
+     auto database = makeUniqueRef<WebCore::SQLiteDatabase>();
+     if (shouldCreateParentDirectory == ShouldCreateParentDirectory::Yes)
+         FileSystem::makeAllDirectories(FileSystem::parentPath(path));
+-    bool opened = database->open(path, WebCore::SQLiteDatabase::OpenMode::ReadWriteCreate, WebCore::SQLiteDatabase::OpenOptions::CanSuspendWhileLocked);
++    bool opened = database->open(path, WebCore::SQLiteDatabase::OpenMode::ReadWriteCreate, { WebCore::SQLiteDatabase::OpenOptions::CanSuspendWhileLocked, WebCore::SQLiteDatabase::OpenOptions::SkipCheckpointOnOpenAndClose });
+     if (!opened)
+         return makeUnexpected(database->lastError());
+ 

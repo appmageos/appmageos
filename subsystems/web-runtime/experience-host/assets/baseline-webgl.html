@@ -1,0 +1,19 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>baseline-webgl</title>
+<style>html,body{margin:0;width:100%;height:100%;background:#222;}canvas{width:100%;height:100%;display:block;}</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+console.log(`[baseline-webgl] script start unix_ts=${(Date.now()/1000).toFixed(3)}`);
+const canvas = document.getElementById("c");
+const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
+function resize() { canvas.width = canvas.clientWidth; canvas.height = canvas.clientHeight; gl.viewport(0, 0, canvas.width, canvas.height); }
+window.addEventListener("resize", resize);
+resize();
+gl.clearColor(0.2, 0.4, 0.8, 1.0);
+gl.clear(gl.COLOR_BUFFER_BIT);
+console.log(`[baseline-webgl] first clear unix_ts=${(Date.now()/1000).toFixed(3)}`);
+// No render loop -- single static clear, matches "static scene" intent.
+</script>
+</body></html>

@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Everything below, the compositor and the login shell included, logs to memory:
+# a write to a slow USB stick would stop the screen. appmage-log-keeper copies
+# it to /var/log/appmage/login-shell.log about once a second.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+log_dir="$XDG_RUNTIME_DIR/appmage-log"
+if mkdir -p -m 0700 "$log_dir" && systemctl --user --no-block start appmage-log-keeper.service; then
+  exec >>"$log_dir/login-shell.log" 2>&1
+else
+  exec >>/var/log/appmage/login-shell.log 2>&1
+fi
+
+# Boot-timing instrumentation, common API: this script runs
+# as the unprivileged "greeter" account, not root -- journald-backed (see
+# appmage-boot-mark) sidesteps the /run/appmage (0700 root) permission
+# problem entirely and persists across reboot, unlike /tmp.
+# `just boot-timing-report` reads these back.
+/usr/lib/appmage/appmage-boot-mark greeter-compositor-start || true
+export G_MESSAGES_DEBUG=
+# no-portals: GTK otherwise makes a synchronous D-Bus call to the Settings
+# portal while it opens the display, and that call waits for
+# xdg-desktop-portal and its GTK backend to start (measured 2026-12-16: the
+# desktop shell sat 3.7 s in that call before its first frame). The login
+# shell uses no portal at all.
+export GDK_DEBUG=no-portals
+# GSK_RENDERER=gl was previously forced unconditionally, with no fallback --
+# on an environment with no GPU render node at all (a bare/2D-only virtual
+# display adapter, no KMS 3D support), that risks the login shell failing to
+# start rather than falling back to software rendering, since forcing a
+# specific renderer removes GTK4's own automatic fallback behavior. Read the
+# desktop.drm capability appmage-platform-capabilities (subsystems/
+# platform-capabilities, a Rust binary -- not a bespoke check here) already
+# wrote (readable by this unprivileged greeter account -- confirmed live,
+# /run/appmage itself is 0755) and only force `gl` when a render node is
+# actually present ("available"; "degraded" means a display-only node with
+# no 3D support, "unavailable" means no /dev/dri at all); otherwise leave
+# GSK_RENDERER unset so GTK4 negotiates its own (cairo/software) fallback.
+render_state="$(python3 -c '
+import json, sys
+try:
+    with open("/run/appmage/platform-capabilities.json", encoding="utf-8") as f:
+        data = json.load(f)
+    print(data["capabilities"]["desktop.drm"]["state"])
+except Exception:
+    pass
+' 2>/dev/null || true)"
+if [[ "$render_state" == "available" ]]; then
+  export GSK_RENDERER=gl
+else
+  /usr/lib/appmage/appmage-boot-mark "greeter-gsk-renderer-fallback-${render_state:-unknown}" || true
+fi
+export VK_ICD_FILENAMES=/nonexistent
+export DCONF_PROFILE=
+# Static greeter accounts do not always receive pam_systemd's environment when
+# greetd does not always provide pam_systemd's environment to its static user.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+# Confirmed live (2026-08-21): the static "greeter" account's passwd entry
+# sets HOME=/ (the root of the read-only EROFS filesystem, not a real
+# writable home) -- so without these, GLib's $HOME/.cache and
+# $HOME/.local/share fallback for /usr/bin/shell would try to create
+# /.cache on a filesystem mounted read-only. Same missing-env-var shape
+# as appmage-desktop-shell.service (see that unit's own comment), just
+# with EROFS instead of a slow persistent device as the failure mode.
+# Point at XDG_RUNTIME_DIR (already tmpfs, already scoped to this login
+# session) rather than any persistent path -- the greeter session is
+# wiped every boot by design, so its cache/data has no reason to survive
+# a reboot or occupy real disk.
+export XDG_CACHE_HOME="${XDG_RUNTIME_DIR}/cache"
+export XDG_DATA_HOME="${XDG_RUNTIME_DIR}/data"
+export XDG_CONFIG_HOME="${XDG_RUNTIME_DIR}/config"
+mkdir -p "${XDG_CACHE_HOME}" "${XDG_DATA_HOME}" "${XDG_CONFIG_HOME}"
+# Use the same compositor implementation as the desktop. A minimal dedicated
+# configuration starts only the kiosk layer-shell and avoids a second compositor
+# dependency in the immutable image.
+# Boot-timing only -- do NOT also exec the shell here. wayfire-login.ini's
+# own [autostart] (appmage_login_shell = /usr/bin/shell --login-mode)
+# already launches it once the compositor is actually ready. This subshell
+# used to ALSO exec the same command the moment the Wayland socket first
+# appeared, racing wayfire's own autostart -- two independent, unconditional
+# launch paths for the same single-instance GApplication on every login.
+# Confirmed live 2026-09-02: whichever exec won the race became the primary
+# instance (connect_activate fires, window #1 built); the loser's exec found
+# the app_id already registered on the session bus, sent it a D-Bus Activate
+# instead, and exited -- but that Activate makes the *primary* process's
+# connect_activate fire again, building window #2 in the SAME process. Two
+# windows, one process, on every single login, well before any credentials
+# are entered -- this is what was showing up as "two login screens".
+(
+  for _ in {1..300}; do
+    socket="$(find "${XDG_RUNTIME_DIR}" -maxdepth 1 -type s -name 'wayland-*' -print -quit 2>/dev/null || true)"
+    if [[ -n "$socket" ]]; then
+      /usr/lib/appmage/appmage-boot-mark greeter-compositor-socket || true
+      wayland_name="$(basename "$socket")"
+      systemctl --user import-environment WAYLAND_DISPLAY="${wayland_name}" XDG_CURRENT_DESKTOP="AppMageOS" XDG_SESSION_TYPE="wayland" || true
+      dbus-update-activation-environment --systemd WAYLAND_DISPLAY="${wayland_name}" XDG_CURRENT_DESKTOP="AppMageOS" XDG_SESSION_TYPE="wayland" || true
+      systemctl --user restart xdg-desktop-portal-wlr.service xdg-desktop-portal.service || true
+      break
+    fi
+    sleep 0.1
+  done
+) &
+
+# Same per-machine cursor decision as the desktop session: software
+# cursors on virtual GPUs, hardware cursors on physical ones. On QEMU's GL virtio GPU a
+# hardware cursor is shown upside down by QEMU (qemu#2315), and the viewer keeps that
+# image after login. HOME is unset so prepare only decides; it edits no config here.
+cursor_env=$(HOME= /usr/lib/appmage/appmage-compositor-prepare 2>/dev/null | grep '^WLR_NO_HARDWARE_CURSORS=' | tail -1)
+if [ "$cursor_env" = "WLR_NO_HARDWARE_CURSORS=0" ]; then
+  export WLR_NO_HARDWARE_CURSORS=0
+else
+  export WLR_NO_HARDWARE_CURSORS=1
+fi
+
+# Per-boot greeter secret (audit U2). The gateway mints a person's
+# session token for the greeter only after PAM succeeded *and* this secret is
+# presented; greetd.rs reads it from the environment. The file is root:greeter
+# 0640, written by user-session-runtime-key.service. Never logged or echoed.
+greeter_secret_file=/run/appmage-greeter-token/secret
+if [[ -r "$greeter_secret_file" ]]; then
+  APPMAGE_GREETER_TOKEN_SECRET="$(<"$greeter_secret_file")"
+  export APPMAGE_GREETER_TOKEN_SECRET
+else
+  /usr/lib/appmage/appmage-boot-mark greeter-token-secret-missing || true
+fi
+
+# The display scale people kept for this screen (sign-in-screen-scale.md). The helper prints a
+# configuration path only when it has a scale that fits a screen it knows. Anything else, a broken file or a
+# helper that hangs included, starts the normal configuration below.
+scaled_config="$(timeout -k 1 4 python3 -I /usr/lib/appmage/appmage_sign_in_scale.py --greeter-config "${XDG_CONFIG_HOME}/wayfire-login-scaled.ini" || true)"
+if [[ -n "$scaled_config" && -s "$scaled_config" ]]; then
+  exec wayfire -c "$scaled_config"
+fi
+
+exec wayfire -c /etc/greetd/wayfire-login.ini

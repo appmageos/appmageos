@@ -1,0 +1,4 @@
+# Keeps the profile extra-tree directory present for mkosi ExtraTrees=.
+# Release-specific overlay files go here (the sysupdate.d transfers that
+# used to live here were removed when the delta UpdateEngine
+# replaced systemd-sysupdate).

@@ -1,0 +1,47 @@
+schemaVersion: 1
+kind: action
+id: org.appmage.asset.validate
+version: 1.0.0
+owner:
+  app: org.appmage.creator
+  component: AssetEngineService
+maturity: preview
+description: Verify that one indexed cached asset still matches its content-addressed hash, without downloading or modifying it.
+inputSchema:
+  type: object
+  properties:
+    assetId: { type: string, minLength: 1, maxLength: 300 }
+  required: [assetId]
+  additionalProperties: false
+outputSchema:
+  type: object
+  properties:
+    assetId: { type: string }
+    ok: { const: true }
+    reason: { type: 'null' }
+  required: [assetId, ok, reason]
+  additionalProperties: false
+capabilities: [assets.integrity.read]
+effect: read
+permissions: []
+idempotency: idempotent
+retry: { classification: safe, maxAttempts: 1, backoffMs: 0 }
+timeout: { defaultMs: 5000, maximumMs: 15000 }
+preconditions: [Asset must already be indexed and cached; this action does not fetch it.]
+verification:
+  - kind: return-schema
+    description: The integrity verifier returns ok true only when the cached content hash matches.
+cancellation: cooperative
+redaction: { inputPaths: [], outputPaths: [] }
+implementation: { adapter: service, target: AssetEngineService.validate }
+source:
+  - root: system-ui
+    path: src/server/services/AssetEngineService.js
+    symbols: [validate]
+  - root: system-ui
+    path: src/server/automation/AutomationExecutionService.js
+    symbols: [run]
+docs: [/usr/share/doc/appmage/ai-agent/creating-and-sharing.md]
+tests:
+  - subsystems/web-runtime/apps/system-ui-server/tests/automation-system-actions.test.js
+  - subsystems/web-runtime/apps/system-ui-server/tests/automation-execution-service.test.js

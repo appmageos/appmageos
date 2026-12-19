@@ -1,0 +1,26 @@
+[Unit]
+Description=Keep disposable write traffic (cache, coredumps) off persistent storage
+# Originally gated to Persistent-USB installs
+# only (a legacy Bulk-Only-Transport USB stick with no command queueing
+# makes a single slow write, e.g. a multi-second fsync, block every other
+# process touching the same device) -- widened to run unconditionally on
+# every install mode, per
+# project/docs/architecture/specs/persistent-storage-backup-sync-security-foundation.md:
+# cache is disposable by definition regardless of what's backing /var, so
+# there was never a real reason to keep it off tmpfs on a real disk
+# install either. This unit keeps known-disposable, reconstructable
+# traffic (cache, coredumps) off persistent storage entirely by
+# redirecting it to tmpfs, rather than trying to make the backing device
+# tolerate the write pattern.
+DefaultDependencies=no
+RequiresMountsFor=/var
+After=appmage-persistent-storage.service
+Before=systemd-tmpfiles-setup.service systemd-journal-flush.service systemd-homed.service greetd.service local-fs.target multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/appmage-portable-write-policy.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=local-fs.target

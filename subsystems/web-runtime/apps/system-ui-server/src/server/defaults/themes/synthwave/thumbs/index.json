@@ -1,0 +1,21 @@
+{
+  "width": 640,
+  "items": {
+    "wallpapers/magenta-dawn.webp": {
+      "thumb": "thumbs/magenta-dawn.webp",
+      "source": "f87d942591f74a51d17d8f0697e7cd5ca618d3976418223d3c34359eabfe5a3d"
+    },
+    "wallpapers/magenta-ribbons.webp": {
+      "thumb": "thumbs/magenta-ribbons.webp",
+      "source": "403b2f5882e68b2a86d1c07f3dcebf2ecd9284f7eba78ace79651f017f7b94a4"
+    },
+    "wallpapers/neon-horizon.webp": {
+      "thumb": "thumbs/neon-horizon.webp",
+      "source": "d97cf8cb429b09f4e4e856c0b3bad7f6812613e117e902d7bad36ab9c6f9aae4"
+    },
+    "wallpapers/pastel-grid.webp": {
+      "thumb": "thumbs/pastel-grid.webp",
+      "source": "49bfdc1a758d558754aa9a3756f9c0cd57ae36ef0b5ac53271235e2a4f845c07"
+    }
+  }
+}

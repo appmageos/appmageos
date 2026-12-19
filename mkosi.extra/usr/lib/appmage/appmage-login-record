@@ -1,0 +1,37 @@
+#!/bin/sh
+# One notice-level journal line per sign-in and sign-out, so login history is kept on release
+# images, which store notice and above (structured-logging-standard.md, "Log and write budget").
+# Run by pam_exec (root) from the session stacks of greetd and appmage-remote. Records the account,
+# the seat or "remote", and the logind session; the journal adds the time. The environment can be
+# influenced by the user, so every value is cut to plain characters. Never fails a login.
+#   Read it: journalctl -t appmage-login
+case "${PAM_TYPE:-}" in
+  open_session) what="signed in"; event=session.signed-in ;;
+  close_session) what="signed out"; event=session.signed-out ;;
+  *) exit 0 ;;
+esac
+clean() { printf '%s' "$1" | tr -cd 'A-Za-z0-9_.@:-' | cut -c1-64; }
+user=$(clean "${PAM_USER:-}")
+# The login screen itself runs in a session of its own account.
+[ -n "$user" ] && [ "$user" != greeter ] || exit 0
+session=$(clean "${XDG_SESSION_ID:-}")
+if [ "${PAM_SERVICE:-}" = appmage-remote ]; then
+  where=remote
+  host=$(clean "${PAM_RHOST:-}")
+  # 0.0.0.0 is pam_session.c's "remote, address not known".
+  [ -z "$host" ] || [ "$host" = 0.0.0.0 ] || where="remote $host"
+else
+  where=$(clean "${XDG_SEAT:-local}")
+fi
+timeout 2 logger --journald 2>/dev/null <<RECORD
+MESSAGE=$user $what ($where)
+PRIORITY=5
+SYSLOG_FACILITY=10
+SYSLOG_IDENTIFIER=appmage-login
+APPMAGE_COMPONENT=login
+APPMAGE_EVENT=$event
+APPMAGE_USER=$user
+APPMAGE_WHERE=$where
+APPMAGE_LOGIN_SESSION=$session
+RECORD
+exit 0

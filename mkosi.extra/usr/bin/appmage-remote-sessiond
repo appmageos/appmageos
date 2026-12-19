@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CALLER_ENGINE="${REMOTE_STREAM_ENGINE:-}"
+if [[ -f /etc/default/appmage-streamd ]]; then
+  # shellcheck source=/dev/null
+  source /etc/default/appmage-streamd
+fi
+
+ENGINE="${CALLER_ENGINE:-${REMOTE_STREAM_ENGINE:-rust}}"
+
+if [[ "$ENGINE" == "rust" || "$ENGINE" == "streamd" ]]; then
+  exec /usr/bin/appmage-streamd "$@"
+else
+  exec /usr/bin/bun /usr/lib/appmage/remote-sessiond/main.js "$@"
+fi

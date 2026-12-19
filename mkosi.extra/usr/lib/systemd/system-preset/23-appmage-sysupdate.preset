@@ -1,0 +1,17 @@
+# A/B root+verity staging, boot counting, systemd-bless-boot
+# rollback. systemd-bless-boot.service itself needs no preset --
+# systemd-bless-boot-generator pulls it into boot-complete.target.wants/
+# automatically, only on a boot that has a tries-left counter to clear.
+#
+# systemd-boot-update keeps the boot loader itself current across a
+# kernel/systemd-boot version bump.
+enable systemd-boot-update.service
+
+# systemd-sysupdate.timer is NO LONGER the OS-update mechanism
+# (delta-upgrade-pipeline-latest §3): systemd-sysupdate has no chunked/
+# delta source type. The AppMageOS delta UpdateEngine
+# (appmage_dbus_server.system_update) owns release updates now, driven by
+# appmage-os-update-check.timer.
+disable systemd-sysupdate.timer
+enable appmage-os-update-check.timer
+enable appmage-os-update-postboot.service

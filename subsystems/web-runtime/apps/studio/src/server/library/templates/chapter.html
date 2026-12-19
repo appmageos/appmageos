@@ -1,0 +1,74 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "chapter",
+  "title": "Chapter separator",
+  "description": "Marks a change of chapter: slanted panels sweep in (0.5 s), hold the chapter title long enough to read, then sweep off (0.5 s). The frame is fully covered between the sweeps, so a cut placed anywhere in the hold is hidden; place it with the next chapter's first clip at offset -duration/2. Transparent before and after.",
+  "defaultDuration": 2.4,
+  "params": {
+    "title": { "type": "string", "maxLength": 40, "description": "Chapter title, e.g. \"Just ask\"" },
+    "eyebrow": { "type": "string", "maxLength": 40, "description": "Small line above, e.g. \"Chapter 2\"" },
+    "subtitle": { "type": "string", "maxLength": 80, "description": "One line below the title" },
+    "direction": { "type": "enum", "values": ["right", "left", "up", "down"], "default": "right", "description": "Direction the panels travel" },
+    "colors": { "type": "strings", "maxItems": 3, "default": ["#8b3dff", "#19c3ff", "#0b1220"], "description": "Panel colours, back to front (the front one holds behind the text)" },
+    "accent": { "type": "color", "default": "#19c3ff", "description": "Eyebrow and rule colour" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  .rot { position: absolute; left: 50%; top: 50%; width: var(--span); height: var(--span); transform: translate(-50%, -50%) rotate(var(--angle)); }
+  .panel { position: absolute; top: 0; bottom: 0; left: -10%; width: 120%; transform: translateX(-130%) skewX(-12deg);
+           animation: sweep-in var(--sweep) cubic-bezier(.7,0,.25,1) var(--in-delay) forwards,
+                      sweep-out var(--sweep) cubic-bezier(.75,0,.3,1) var(--out-delay) forwards; }
+  @keyframes sweep-in { from { transform: translateX(-130%) skewX(-12deg); } to { transform: translateX(0) skewX(-12deg); } }
+  @keyframes sweep-out { from { transform: translateX(0) skewX(-12deg); } to { transform: translateX(130%) skewX(-12deg); } }
+  .card { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 1.6vh; color: #fff;
+          font-family: "Inter", "Noto Sans", sans-serif; text-align: center; opacity: 0;
+          animation: text-in .35s cubic-bezier(.2,.7,.2,1) var(--text-in) forwards, text-out .25s ease-in var(--text-out) forwards; }
+  @keyframes text-in { from { opacity: 0; transform: translateY(2vh); } to { opacity: 1; transform: none; } }
+  @keyframes text-out { from { opacity: 1; } to { opacity: 0; transform: translateY(-1.5vh); } }
+  .eyebrow { font: 700 min(2.6vh, 2.6vw) "Inter", "Noto Sans", sans-serif; letter-spacing: .32em; text-transform: uppercase; color: var(--accent); }
+  .title { font: 800 min(11vh, 11vw)/1 "Inter", "Noto Sans", sans-serif; letter-spacing: -0.025em; }
+  .rule { width: min(9vh, 9vw); height: .5vh; border-radius: .25vh; background: var(--accent); }
+  .subtitle { font: 500 min(3.2vh, 3.2vw) "Inter", "Noto Sans", sans-serif; color: rgba(255,255,255,.78); max-width: 70vw; }
+</style>
+</head>
+<body>
+<div class="rot" id="rot"></div>
+<div class="card" id="card"></div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration } = studio.frame;
+  const p = studio.params, root = document.documentElement.style;
+  root.setProperty("--span", `${Math.hypot(W, H) * 1.2}px`);
+  root.setProperty("--angle", `${{ right: 0, left: 180, down: 90, up: -90 }[p.direction]}deg`);
+  root.setProperty("--accent", p.accent);
+  // Sweeps take 0.5 s (less on a very short clip); the hold is everything between them.
+  const sweep = Math.min(0.5, duration / 4);
+  root.setProperty("--sweep", `${sweep}s`);
+  const colors = p.colors.length ? p.colors : ["#0b1220"];
+  const lead = Math.min(0.07, sweep * 0.15);
+  colors.forEach((c, i) => {
+    const el = document.createElement("div");
+    el.className = "panel"; el.style.background = c;
+    const back = colors.length - 1 - i; // back panels lead on the way in and trail on the way out
+    el.style.setProperty("--in-delay", `${-back * lead}s`);
+    el.style.setProperty("--out-delay", `${duration - sweep + back * lead - (colors.length - 1) * lead}s`);
+    document.getElementById("rot").append(el);
+  });
+  const card = document.getElementById("card");
+  card.style.setProperty("--text-in", `${sweep * 0.8}s`);
+  card.style.setProperty("--text-out", `${Math.max(sweep, duration - sweep - 0.2)}s`);
+  const add = (cls, text) => { if (!text) return; const el = document.createElement("div"); el.className = cls; el.textContent = text; card.append(el); };
+  add("eyebrow", p.eyebrow);
+  add("title", p.title);
+  if (p.title && p.subtitle) { const r = document.createElement("div"); r.className = "rule"; card.append(r); }
+  add("subtitle", p.subtitle);
+  if (!card.childElementCount) card.remove();
+</script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+[Unit]
+Description=Stop the ClamAV daemon once it has sat idle
+Documentation=https://docs.clamav.net/manual/Usage/Configuration.html
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/appmage-clamav-idle-reaper
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+LockPersonality=yes

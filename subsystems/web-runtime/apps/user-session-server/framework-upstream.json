@@ -1,0 +1,8 @@
+{
+  "repository": "AppBuilder framework (a separate project)",
+  "revision": "afdbb38bcbf3e6b0ff2b016083f3be8b73b721c9",
+  "copiedAt": "2026-06-22",
+  "sourceFileCount": 981,
+  "excluded": ["node_modules", ".ab"],
+  "policy": "The complete upstream directory structure is retained. OS-specific changes are made in this copy and validated by scripts/check-sources.js."
+}

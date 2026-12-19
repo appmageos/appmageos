@@ -1,0 +1,45 @@
+# Full override of the package-shipped /usr/lib/systemd/system/incus.service
+# (not a .service.d/ drop-in): a drop-in's documented "assign empty to reset
+# an accumulating list directive" does NOT actually clear Requires= inherited
+# from the base unit file on this systemd version -- confirmed live
+# 2026-09-06 with a minimal from-scratch repro unit, not just on incus.service
+# itself. A full override is the only mechanism that deterministically wins,
+# since there's no partial-merge ambiguity: this file entirely replaces the
+# /usr/lib one, and /usr/lib/systemd/system/incus.service.d/appmage-init.conf
+# still applies on top of it exactly as before.
+#
+# The one actual change from upstream: Requires=network-online.target is
+# dropped entirely (After=network-online.target is kept -- soft ordering
+# only). Requires= is a HARD requirement: if network-online.target ever
+# fails or times out (e.g. a laptop that hasn't joined Wi-Fi yet at boot,
+# completely normal), incus.service itself was allowed to fail as a direct
+# consequence. Incus's own local daemon startup and default (local disk)
+# storage pool need no network reachability at all -- only specific
+# VM-networking features would ever benefit from it, and those come up
+# lazily whenever the network does. Confirmed live this was directly in
+# the critical boot chain gating graphical.target on real hardware.
+[Unit]
+Description=Incus Container Hypervisor
+After=network-online.target lxcfs.service
+Requires=lxcfs.service incus.socket
+Documentation=man:incusd(1)
+
+[Service]
+Environment=INCUS_UI=/usr/share/incus-ui
+Environment=HOME=/var/lib/incus
+Environment=INCUS_AGENT_PATH=/usr/lib/incus/agents
+ExecStart=/usr/lib/incus/incusd --group=incus-admin --logfile=/var/log/incus/incusd.log
+ExecStartPost=/usr/lib/incus/incusd waitready --timeout=600
+ExecStop=/usr/lib/incus/incusd shutdown
+KillMode=process
+TimeoutStartSec=600s
+TimeoutStopSec=30s
+Restart=on-failure
+Delegate=yes
+LimitNOFILE=1048576
+LimitNPROC=infinity
+LimitCORE=infinity
+TasksMax=infinity
+
+[Install]
+WantedBy=multi-user.target

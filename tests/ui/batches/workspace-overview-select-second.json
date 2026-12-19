@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "action": "wait", "selector": ".workspace-overview-card[data-index='1']", "state": "visible", "timeout": 10000 },
+    { "action": "click", "selector": ".workspace-overview-card[data-index='1']" }
+  ]
+}

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Scanner
+Comment=Scan documents and images
+Exec=/usr/bin/appmage-scanner %F
+Icon=appmage-scanner
+Terminal=false
+Categories=Graphics;Office;
+StartupNotify=true

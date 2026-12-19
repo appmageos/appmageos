@@ -1,0 +1,45 @@
+{
+  "description": "Root image size budget. Spec: project/docs/architecture/specs/image-size-and-partition-layout.md §4 and §6. Caps are apparent sizes of the root tree before partitioning (/var excluded), checked by mkosi.finalize; the floors are checked on the built image by scripts/check-image-size-budget.sh. The first caps are estimates from the 2026-12-13 audit; set them from the first build's size report (about 10% headroom) and raise one only in a reviewed change that says why the tree grew.",
+  "profiles": {
+    "release": {
+      "totalMiB": 5000,
+      "directoriesMiB": {
+        "/usr/share/appmage": 700,
+        "/usr/lib/appmage": 450,
+        "/usr/lib/firmware": 560,
+        "/usr/share/fonts": 320,
+        "/usr/share/locale": 48,
+        "/usr/share/i18n": 24,
+        "/usr/lib/locale": 64,
+        "/usr/share/doc": 16,
+        "/usr/bin": 1100,
+        "/usr/lib/incus": 160
+      }
+    },
+    "dev": {
+      "totalMiB": 4900,
+      "directoriesMiB": {
+        "/usr/share/appmage": 700,
+        "/usr/lib/appmage": 450,
+        "/usr/lib/firmware": 560,
+        "/usr/share/fonts": 320,
+        "/usr/share/locale": 48,
+        "/usr/share/i18n": 24,
+        "/usr/lib/locale": 64,
+        "/usr/share/doc": 16,
+        "/usr/bin": 1100,
+        "/usr/lib/incus": 160
+      }
+    }
+  },
+  "supportedInstallFloors": [
+    {
+      "release": "0.2.0",
+      "rootBytes": 5661839360,
+      "verityBytes": 44593152,
+      "source": "0.2.0 release image root A and A-verity (sfdisk -d); erase installs copy these sizes, coexist installs have A-verity >= this"
+    }
+  ],
+  "rootMarginFraction": 0.9,
+  "devMinFreeBytes": 1073741824
+}

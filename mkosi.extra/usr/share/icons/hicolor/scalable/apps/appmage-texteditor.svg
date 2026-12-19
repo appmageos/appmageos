@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Background: Deep malachite teal to vibrant mint (No orange, distinct from blue Files) -->
+    <linearGradient id="editor-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f766e"/>
+      <stop offset="50%" stop-color="#0d9488"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+
+    <!-- Specular rim highlight -->
+    <linearGradient id="editor-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.08"/>
+    </linearGradient>
+
+    <!-- Document page pearl white -->
+    <linearGradient id="page-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+
+    <!-- Stylus metallic gradient -->
+    <linearGradient id="stylus-body" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="50%" stop-color="#cbd5e1"/>
+      <stop offset="100%" stop-color="#64748b"/>
+    </linearGradient>
+
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#editor-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#editor-glow)" stroke-width="1.5"/>
+
+  <!-- Subtle ambient line tracks in background -->
+  <line x1="12" y1="20" x2="22" y2="20" stroke="#ffffff" stroke-width="1.2" opacity="0.2"/>
+  <line x1="12" y1="26" x2="18" y2="26" stroke="#ffffff" stroke-width="1.2" opacity="0.15"/>
+
+  <!-- 3D Document Sheet & Precision Stylus -->
+  <g>
+    <!-- Document Page with folded corner -->
+    <path d="M 14 14 L 38 14 L 46 22 L 46 50 C 46 52 44.5 53.5 42.5 53.5 L 17.5 53.5 C 15.5 53.5 14 52 14 50 Z" fill="url(#page-grad)"/>
+
+    <!-- Folded Corner Flap -->
+    <path d="M 38 14 L 38 22 L 46 22 Z" fill="#cbd5e1"/>
+
+    <!-- Multi-colored Syntax Code Lines (Cyan, Emerald, Violet, Pink - No Orange) -->
+    <!-- Line 1: Header / Keyword (Electric Cyan & Violet) -->
+    <rect x="19" y="21" width="7" height="2.5" rx="1.25" fill="#0284c7"/>
+    <rect x="28" y="21" width="6" height="2.5" rx="1.25" fill="#8b5cf6"/>
+
+    <!-- Line 2: Function / Method (Emerald Green) -->
+    <rect x="19" y="27" width="12" height="2.5" rx="1.25" fill="#10b981"/>
+    <rect x="33" y="27" width="8" height="2.5" rx="1.25" fill="#3b82f6"/>
+
+    <!-- Line 3: String / Token (Pink / Rose) -->
+    <rect x="23" y="33" width="15" height="2.5" rx="1.25" fill="#ec4899"/>
+
+    <!-- Line 4: Logic / Boolean (Cyan) -->
+    <rect x="23" y="39" width="10" height="2.5" rx="1.25" fill="#06b6d4"/>
+    <rect x="35" y="39" width="6" height="2.5" rx="1.25" fill="#8b5cf6"/>
+
+    <!-- Line 5: Closing Statement (Cobalt) -->
+    <rect x="19" y="45" width="8" height="2.5" rx="1.25" fill="#3b82f6"/>
+
+    <!-- Modern Angled Precision Stylus Pen -->
+    <g transform="translate(36, 32) rotate(-35) translate(-36, -32)">
+      <!-- Pen Body -->
+      <rect x="34" y="10" width="4.5" height="34" rx="2.25" fill="url(#stylus-body)"/>
+      <!-- Cyan Accent Grip Band -->
+      <rect x="34" y="35" width="4.5" height="3" fill="#06b6d4"/>
+      <!-- Stylus Cone Tip -->
+      <polygon points="34,44 38.5,44 36.25,50" fill="#1e293b"/>
+      <!-- Precision Tip Spark Dot -->
+      <circle cx="36.25" cy="50" r="0.8" fill="#38bdf8"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.Photos",
+  "kind": "app",
+  "name": "Photos",
+  "icon": "appmage-photos",
+  "category": "Graphics",
+  "pinned": false,
+  "aliases": ["gallery", "images", "pictures", "photo viewer", "pics"],
+  "mimeTypes": ["image/png", "image/jpeg", "image/webp", "image/bmp", "image/gif", "image/svg+xml", "image/avif", "image/vnd.microsoft.icon"],
+  "launch": {
+    "mode": "component",
+    "route": "/photos",
+    "layout": "src/client/photos-layout.js",
+    "component": { "module": "src/client/components/OsPhotosApp.js", "export": "OsPhotosApp" },
+    "policy": "singleton",
+    "contextKey": "filePath"
+  },
+  "docs": "docs/index.md",
+  "backend": { "mode": "none" },
+  "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsPhotosApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsPhotosApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/core/PhotoEditorModel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/photos-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/photo-editor-model.test.js"
+  ]
+}

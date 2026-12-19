@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ensure_subvolume() {
+  local path="$1" seed="${1}.seed"
+  if btrfs subvolume show "$path" >/dev/null 2>&1; then return; fi
+  if [[ -e "$path" && ! -d "$path" ]]; then
+    echo "Persistent storage path is not a directory: $path" >&2
+    exit 1
+  fi
+  if [[ -d "$path" && -n "$(find "$path" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+    mv "$path" "$seed"
+    btrfs subvolume create "$path" >/dev/null
+    cp -a "$seed"/. "$path"/
+    rm -rf "$seed"
+  else
+    rmdir "$path" 2>/dev/null || true
+    btrfs subvolume create "$path" >/dev/null
+  fi
+}
+
+# /var/lib/appmage is deliberately NOT handled here. appmage-initrd-etc-setup
+# (initrd stage, before switch-root) already converts it to a subvolume
+# before ever bind-mounting /etc from inside it -- doing it again here, in
+# host userspace after switch-root, previously raced the already-live /etc
+# bind mount and deleted its backing content (confirmed live 2026-08-16, see
+# the comment in appmage-initrd-etc-setup). This function's own early-return
+# for an already-existing subvolume makes it safe to still run this path
+# again defensively, but the real, ordering-safe home for it is initrd-side.
+install -d -m0755 /var /home
+if [[ "$(findmnt -n -o FSTYPE -T /var 2>/dev/null || true)" == "btrfs" ]]; then
+  for path in /var/home /var/log /var/cache /var/lib/extensions; do
+    install -d -m0755 "$(dirname "$path")"
+    created=false
+    btrfs subvolume show "$path" >/dev/null 2>&1 || created=true
+    ensure_subvolume "$path"
+    # /var/cache is persistent and No_COW from 0.3. +C only applies to files
+    # created after it, so set it on a subvolume made here; an older CoW one is recreated
+    # empty, once, by appmage-portable-write-policy.sh.
+    if [[ "$path" == /var/cache && "$created" == true ]]; then
+      chattr +C "$path" 2>/dev/null || true
+    fi
+  done
+else
+  # Keep a safe directory fallback for recovery environments without Btrfs.
+  install -d -m0755 /var/home /var/log /var/cache /var/lib/extensions
+fi
+
+if ! mountpoint -q /home && [[ -z "$(find /var/home -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+  cp -a /home/. /var/home/ 2>/dev/null || true
+fi
+
+install -d -m2755 /var/log/journal
+# No_COW before journald's first file: systemd orders the journal flush before tmpfiles'
+# journal-nocow.conf, so without this the first system.journal is CoW (2026-12-17).
+chattr +C /var/log/journal 2>/dev/null || true

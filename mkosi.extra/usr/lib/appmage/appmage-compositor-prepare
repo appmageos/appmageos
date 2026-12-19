@@ -1,0 +1,170 @@
+#!/bin/bash
+# Prepares a desktop session before Wayfire starts. Idempotent; run by
+# appmage-start-session and appmage-live-session for every login, on any machine.
+#
+# 1. Cursor mode. Software cursors (WLR_NO_HARDWARE_CURSORS=1) draw the pointer into
+#    every frame, so no screenshot, recording or remote stream can leave it out
+#. They are only needed on virtual GPUs (QEMU virtio/qxl/bochs, VMware,
+#    simpledrm), so physical GPUs get hardware cursors. Override with
+#    /etc/appmage/compositor-cursor containing "software" or "hardware".
+# 2. User wayfire.ini: make sure the not-unloadable `appmage-capture` plugin is listed
+#    (it must be present when Wayfire starts), and `appmage-a11y`, and drop
+#    the old global cursor export.
+# 3. New default shortcuts reach existing users: a [command] binding the
+#    shipped /etc/skel wayfire.ini has and the user's file lacks is added, unless its keys
+#    are already taken there. Each default is offered once (~/.local/state/appmage/
+#    wayfire-default-bindings), so a binding the person removed stays removed.
+#
+# 4. Web video on virtual GPUs: WebKit's GStreamer DMA-BUF video sink hands decoded
+#    H.264 frames (avdec_h264) to the GPU as DMA-BUFs, which virtio/virgl cannot import, so every
+#    H.264 video (screen recordings, the capture card, Files previews, the Browser) plays as a
+#    blank frame while VP9 and openh264 output happen to work. Virtual GPUs therefore get
+#    WEBKIT_GST_DMABUF_SINK_DISABLED=1 (WebKit copies frames through GL instead); physical GPUs
+#    keep the zero-copy sink with an explicit 0 ("0" leaves the sink on). Decided from the GPU
+#    driver alone, not from the cursor override.
+# 5. Images on virtual GPUs: WebKitGTK 2.53.1+ batches four or more raster images painted in one
+#    tile into a GPU atlas and, with GBM, fills it by CPU-mapping a linear DMA-BUF
+#    (SkiaGPUAtlas::uploadImages). On virtio/virgl those writes never reach the host texture, so
+#    rows of icons, favicons and logos draw as their background until a hover repaints one alone.
+#    Virtual GPUs get WEBKIT_DISABLE_DMABUF_ATLAS=1 (the atlas is uploaded through GL instead);
+#    physical GPUs keep the DMA-BUF atlas with an explicit 0 (WebKit only reads "1").
+#
+# Prints `WLR_NO_HARDWARE_CURSORS=<0|1>`, `WEBKIT_GST_DMABUF_SINK_DISABLED=<0|1>` and
+# `WEBKIT_DISABLE_DMABUF_ATLAS=<0|1>`; the caller exports all three.
+set -u
+
+physical_gpu() {
+  local card driver
+  # APPMAGE_DRM_ROOT: tests point this at a fake /sys/class/drm.
+  for card in "${APPMAGE_DRM_ROOT:-/sys/class/drm}"/card[0-9]*; do
+    [ -e "$card/device/driver" ] || continue
+    driver=$(basename "$(readlink -f "$card/device/driver")")
+    case "$driver" in
+      amdgpu|radeon|i915|xe|nouveau|nvidia|nvidia-drm|panfrost|panthor|msm|vc4|v3d|etnaviv|lima|mediatek-drm|rockchip-drm|tegra|imx-drm)
+        return 0 ;;
+    esac
+  done
+  return 1
+}
+
+mode=auto
+if [ -r /etc/appmage/compositor-cursor ]; then
+  mode=$(tr -d '[:space:]' < /etc/appmage/compositor-cursor)
+fi
+if physical_gpu; then video_dmabuf_disabled=0; else video_dmabuf_disabled=1; fi
+image_atlas_dmabuf_disabled=$video_dmabuf_disabled
+case "$mode" in
+  software) software=1 ;;
+  hardware) software=0 ;;
+  *) if physical_gpu; then software=0; else software=1; fi ;;
+esac
+
+ini="${HOME:-}/.config/wayfire.ini"
+if [ -n "${HOME:-}" ] && [ -f "$ini" ]; then
+  python3 - "$ini" <<'PY' || true
+import re, sys, os, tempfile
+path = sys.argv[1]
+text = open(path).read()
+orig = text
+# appmage-a11y (magnifier and colour filters) costs nothing until switched on,
+# and Settings > Accessibility and its Super+Alt zoom keys need it loaded.
+for required in ('appmage-capture', 'appmage-a11y'):
+    m = re.search(r'^plugins\s*=((?:[^\n]*\\\n)*[^\n]*)', text, re.M)
+    if m and not re.search(r'(^|\s)' + required + r'(\s|\\|$)', m.group(1)):
+        block = m.group(0)
+        text = text.replace(block, re.sub(r'appmage-remote', 'appmage-remote \\\\\n  ' + required, block, count=1)
+                            if 'appmage-remote' in block else block.rstrip() + ' ' + required, 1)
+text = text.replace(' && export WLR_NO_HARDWARE_CURSORS=1', '')
+if text != orig:
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+    with os.fdopen(fd, 'w') as f:
+        f.write(text)
+    st = os.stat(path)
+    os.chmod(tmp, st.st_mode & 0o777)
+    if os.geteuid() == 0:
+        os.chown(tmp, st.st_uid, st.st_gid)  # never hand a user's file to root
+    os.replace(tmp, path)
+PY
+fi
+
+skel_ini="${APPMAGE_WAYFIRE_SKEL:-/etc/skel/.config/wayfire.ini}"
+if [ -n "${HOME:-}" ] && [ -f "$ini" ] && [ -f "$skel_ini" ]; then
+  python3 - "$ini" "$skel_ini" "${HOME}/.local/state/appmage/wayfire-default-bindings" <<'PY' || true
+import os, re, sys, tempfile
+path, skel_path, state_path = sys.argv[1:4]
+
+def command_section(lines):
+    """(start, end) line indexes of the [command] body; None when there is none."""
+    start = None
+    for i, line in enumerate(lines):
+        head = re.match(r'^\s*\[(.+)\]\s*$', line)
+        if not head:
+            continue
+        if start is not None:
+            return start, i
+        if head.group(1) == 'command':
+            start = i + 1
+    return (start, len(lines)) if start is not None else None
+
+def options(lines):
+    out = {}
+    for line in lines:
+        kv = re.match(r'^\s*([\w-]+)\s*=\s*(.*?)\s*$', line)
+        if kv:
+            out[kv.group(1)] = kv.group(2)
+    return out
+
+def keys(value):
+    parts = value.split()
+    return ' '.join(sorted(p.lower() for p in parts)) if any(p.startswith(('KEY_', 'BTN_')) for p in parts) else None
+
+lines = open(path).read().split('\n')
+skel = open(skel_path).read().split('\n')
+mine_span, skel_span = command_section(lines), command_section(skel)
+if mine_span and skel_span:
+    mine = options(lines[mine_span[0]:mine_span[1]])
+    defaults = options(skel[skel_span[0]:skel_span[1]])
+    taken = {keys(v) for v in options(lines).values()} - {None}
+    try:
+        seen = set(open(state_path).read().split())
+    except OSError:
+        # First run: everything the user's file has now counts as already offered.
+        seen = {o[len('binding_'):] for o in mine if o.startswith('binding_')}
+    added = []
+    for option, value in defaults.items():
+        if not option.startswith('binding_'):
+            continue
+        name = option[len('binding_'):]
+        if name in seen or option in mine or keys(value) in taken:
+            seen.add(name)
+            continue
+        block = [f'{o} = {defaults[o]}' for o in (option, f'command_{name}', f'release_binding_{name}', f'repeatable_binding_{name}') if o in defaults]
+        added.extend([''] + block)
+        taken.add(keys(value))
+        seen.add(name)
+    if added:
+        end = mine_span[1]
+        while end > mine_span[0] and not lines[end - 1].strip():
+            end -= 1
+        lines[end:end] = added
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+        with os.fdopen(fd, 'w') as f:
+            f.write('\n'.join(lines))
+        st = os.stat(path)
+        os.chmod(tmp, st.st_mode & 0o777)
+        if os.geteuid() == 0:
+            os.chown(tmp, st.st_uid, st.st_gid)
+        os.replace(tmp, path)
+    os.makedirs(os.path.dirname(state_path), exist_ok=True)
+    with open(state_path, 'w') as f:
+        f.write('\n'.join(sorted(seen)) + '\n')
+    if os.geteuid() == 0:  # never leave root-owned files in a user's home
+        owner = os.stat(path)
+        for p in (state_path, os.path.dirname(state_path), os.path.dirname(os.path.dirname(state_path))):
+            os.chown(p, owner.st_uid, owner.st_gid)
+PY
+fi
+
+echo "WLR_NO_HARDWARE_CURSORS=$software"
+echo "WEBKIT_GST_DMABUF_SINK_DISABLED=$video_dmabuf_disabled"
+echo "WEBKIT_DISABLE_DMABUF_ATLAS=$image_atlas_dmabuf_disabled"

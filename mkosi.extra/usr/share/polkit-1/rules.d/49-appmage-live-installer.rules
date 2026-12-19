@@ -1,0 +1,26 @@
+// Grants this action to any account in "wheel" -- this OS's existing
+// admin trust boundary (real sudo rights: see
+// mkosi.extra/etc/sudoers.d/wheel, already passwordless for specific
+// scripts in appmage-users) -- rather than either a single hardcoded
+// username (too narrow: broke development-mode test accounts that
+// aren't literally named "appmage") or every local account
+// unconditionally (too broad: a genuinely unprivileged bystander
+// account on a persistent, not-yet-installed development machine could
+// otherwise call ExecutePlan and erase a disk with zero authentication
+// at all). The live "appmage" account is already a wheel member (see
+// appmage-live.conf's sysusers.d entries), so this changes nothing for
+// the real live-media path while still requiring no interactive
+// password from it. Non-wheel accounts still hit PolicyKit's normal
+// interactive-auth fallback, which is correct: an unprivileged account
+// SHOULD have to authenticate for this, same as it would for any other
+// admin action on this system.
+//
+// This is on top of, not instead of, appmage-installerd.service's own
+// ConditionPathExists=!installed.json (the service isn't reachable at
+// all once a system is actually installed) and DISK_INSTALL_ENABLED
+// plus execute-time re-validation inside the daemon itself.
+polkit.addRule(function(action, subject) {
+    if (action.id === "org.appmage.installer.execute" && subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});

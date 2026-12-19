@@ -1,0 +1,33 @@
+[Unit]
+Description=AppMageOS privileged D-Bus server
+After=dbus.service polkit.service local-fs.target appmage-platform-capabilities.service
+Wants=appmage-platform-capabilities.service
+Requires=dbus.service
+
+[Service]
+Type=dbus
+BusName=org.appmage.Root1
+ExecStart=/usr/lib/appmage/appmage-dbus-server.py
+# No APPMAGE_SUBSYSTEM_UPDATE_URL override here on purpose: it used to be
+# hardcoded to the QEMU-only dev gateway for every build profile (dev AND
+# release), which is simply wrong off a QEMU dev VM. Install and Update now
+# require their caller to pass the URL already resolved by
+# OSSupernet.getPortalUrl(); this service owns no independent default.
+Restart=on-failure
+RestartSec=2s
+UMask=0077
+# The D-Bus server must activate sysexts and bind mounts in PID 1's host mount namespace.
+# ProtectSystem/ProtectKernel*/ProtectControlGroups would create a private mount
+# namespace and make successful activation invisible to the desktop. Its API is
+# instead constrained to typed, validated operations and Polkit authorization.
+RestrictRealtime=yes
+SystemCallArchitectures=native
+# Core OS backend daemon, must never be an
+# systemd-oomd kill candidate -- see appmage-desktop-shell.service for
+# the full reasoning (ManagedOOMSwap=auto on -.slice is inherited
+# system-wide by default).
+ManagedOOMPreference=omit
+OOMScoreAdjust=-900
+
+[Install]
+WantedBy=multi-user.target

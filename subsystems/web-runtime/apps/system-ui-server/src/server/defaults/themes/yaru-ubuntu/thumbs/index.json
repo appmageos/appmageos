@@ -1,0 +1,21 @@
+{
+  "width": 640,
+  "items": {
+    "wallpapers/amber-veil.webp": {
+      "thumb": "thumbs/amber-veil.webp",
+      "source": "69eaec5b6cab98cd14a8015d123f4098cde5847e89ae1d185e21e6098fd61bcc"
+    },
+    "wallpapers/aubergine-drift.webp": {
+      "thumb": "thumbs/aubergine-drift.webp",
+      "source": "4e8419df2f4f78bf7936028429bc6ed4e8946ce484bda9eeb7735b7ac8166f09"
+    },
+    "wallpapers/ember-dawn.webp": {
+      "thumb": "thumbs/ember-dawn.webp",
+      "source": "6df5d28c763bd2dd79602284686ea8028972082c3a7ac114bcae46233b089fbb"
+    },
+    "wallpapers/ember-horizon.webp": {
+      "thumb": "thumbs/ember-horizon.webp",
+      "source": "b3d6a09c301324511e938e27f007ba0ba824e36992f15da427c8a0c1bd8a08b0"
+    }
+  }
+}

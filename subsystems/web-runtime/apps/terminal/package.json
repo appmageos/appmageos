@@ -1,0 +1,5 @@
+{
+  "name": "@appmage/terminal", "version": "0.2.0", "type": "module", "private": true,
+  "dependencies": { "@appmage/app-sdk": "file:../../packages/app-sdk" },
+  "scripts": { "test": "bun test tests ../system-ui-server/tests/terminal-panel-embedded-cwd.test.js ../system-ui-server/tests/terminal-rpc-restore-schema.test.js ../system-ui-server/tests/pty-session-close.test.js ../system-ui-server/tests/pty-session-restore.test.js ../system-ui-server/tests/pty-utf8-frames.test.js" }
+}

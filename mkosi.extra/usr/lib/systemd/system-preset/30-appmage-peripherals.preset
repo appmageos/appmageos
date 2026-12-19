@@ -1,0 +1,5 @@
+enable cups.socket
+enable avahi-daemon.service
+enable ipp-usb.service
+enable appmage-print-to-pdf.service
+enable qemu-guest-agent.service

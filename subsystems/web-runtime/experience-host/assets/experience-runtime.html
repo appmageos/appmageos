@@ -1,0 +1,621 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>AppMage Experience Runtime</title>
+<style>
+  /* background is set at runtime below (isOverlay-dependent) -- a
+     hardcoded "transparent" here made every non-overlay surfaceMode
+     invisible (see ExperienceRuntimeBridge.js's matching comment): the
+     native window's own background also defaults to transparent, so an
+     opaque WebGL canvas painting into a transparent page/window still had
+     nothing solid behind it for the compositor to show. */
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: black; }
+  #renderCanvas { width: 100%; height: 100%; display: block; touch-action: none; background: black; }
+</style>
+</head>
+<body>
+<canvas id="renderCanvas"></canvas>
+<script src="babylon.bundle.js"></script>
+<script src="frame-scheduler.js"></script>
+<script src="sdk/experience-context.js"></script>
+<script src="sdk/surface.js"></script>
+<script src="sdk/audio.js"></script>
+<script src="sdk/entity.js"></script>
+<script src="sdk/world.js"></script>
+<script src="sdk/entry-point.js"></script>
+<script src="sdk/prefab.js"></script>
+<script src="sdk/controller.js"></script>
+<script src="sdk/asset-set.js"></script>
+<script src="sdk/state.js"></script>
+<script src="sdk/module-loader.js"></script>
+<script src="library/manifest.js"></script>
+<script>
+  // Generic Experience Runtime host (Phase 1B, section 5's "runtime must
+  // NOT secretly depend on SolarSystem being built in"). Loads a project's
+  // manifest-declared entrypoint by convention (project/entrypoints/<id>.js)
+  // and instantiates it against the shared SDK loaded above. This file has
+  // no knowledge of solar systems, atoms, or any other specific content --
+  // it only knows EntryPoint/World/Entity/Component and the wire protocol.
+  //
+  // KNOWN SIMPLIFICATION (not yet real manifest parsing): resolves the
+  // entrypoint file by the fixed convention `{project}/entrypoints/{id}.js`
+  // rather than fetching and parsing experience.yaml's `entrypoints:` map.
+  // Real YAML manifest resolution is follow-up work, not done in this pass.
+  console.log(`[experience-runtime] script start unix_ts=${(Date.now() / 1000).toFixed(3)}`);
+
+  const { Engine, Scene, ArcRotateCamera, HemisphericLight, Vector3, Color3, Color4 } = window.AppMageBabylon;
+  const SchedulerNS = window.AppMageFrameScheduler;
+  const SDK = window.AppMageExperienceSDK;
+
+  const params = new URLSearchParams(window.location.search);
+  const sessionId = params.get("session") || "";
+  const mode = params.get("mode") || "bounded";
+  const isOverlay = mode === "overlay";
+  if (isOverlay) {
+    document.documentElement.style.background = "transparent";
+    document.body.style.background = "transparent";
+  }
+  const projectPath = params.get("project") || "default-project";
+  const entrypointId = params.get("entrypoint") || "default";
+  const schedulerParam = params.get("scheduler");
+
+  // Quality profiles (Phase 4 item 5) -- never mandatory for a project
+  // author (a project just reads ctx.qualityProfile/ctx.qualitySettings if
+  // it cares); the profile itself is chosen server-side by
+  // ExperienceRuntimeService.createSession (explicit override, or the
+  // existing T0-T4 hardware-tier detection, defaulting BALANCED) and
+  // arrives here as a plain URL param -- this sandboxed page never reads
+  // hardware-capability files itself.
+  const QUALITY_SETTINGS = {
+    LOW: { renderScale: 0.75, shadowsEnabled: false, particleDensity: 0.4 },
+    BALANCED: { renderScale: 1.0, shadowsEnabled: false, particleDensity: 1.0 },
+    HIGH: { renderScale: 1.0, shadowsEnabled: true, particleDensity: 1.5 },
+    CINEMATIC: { renderScale: 1.25, shadowsEnabled: true, particleDensity: 2.0 },
+  };
+  const qualityProfile = QUALITY_SETTINGS[params.get("quality")] ? params.get("quality") : "BALANCED";
+  const qualitySettings = QUALITY_SETTINGS[qualityProfile];
+
+  const canvas = document.getElementById("renderCanvas");
+  if (isOverlay) canvas.style.background = "transparent";
+  const engine = new Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true, alpha: isOverlay, audioEngine: true });
+  engine.setHardwareScalingLevel(1 / qualitySettings.renderScale);
+  const scene = new Scene(engine);
+  if (isOverlay) scene.clearColor = new Color4(0, 0, 0, 0);
+
+  const camera = new ArcRotateCamera("camera", Math.PI / 3, Math.PI / 2.8, 20, Vector3.Zero(), scene);
+  camera.attachControl(canvas, !isOverlay);
+  camera.lowerRadiusLimit = 1;
+  camera.upperRadiusLimit = 80;
+  new HemisphericLight("ambient", new Vector3(0, 1, 0), scene).intensity = 0.35;
+
+  const defaultSchedulerMode = isOverlay ? SchedulerNS.FrameSchedulerMode.ANIMATED : SchedulerNS.FrameSchedulerMode.STATIC;
+  const schedulerMode = SchedulerNS.FrameSchedulerMode[(schedulerParam || defaultSchedulerMode).toUpperCase()] || defaultSchedulerMode;
+  const scheduler = new SchedulerNS.ExperienceFrameScheduler(engine, scene, { mode: schedulerMode });
+
+  const moduleRegistry = new SDK.ModuleRegistry(projectPath);
+  const ctx = new SDK.ExperienceContext({
+    engine, scene, scheduler, babylon: window.AppMageBabylon, moduleRegistry,
+    emitToNative: (event, payload) => notifyNative("runtime.emit", { event, payload }),
+    postNativeOp: (op, payload) => notifyNative(op, payload),
+    isOverlay,
+    settleAfterGeometryChange: () => settleAfterGeometryChange(),
+  });
+  ctx.assets = new SDK.AssetSet(ctx);
+  ctx.qualityProfile = qualityProfile;
+  ctx.qualitySettings = qualitySettings;
+  // ctx.surface (Phase 5 SDK-abstraction pass): the one object a project
+  // touches for native window/input control -- mode transitions
+  // (bounded<->fullscreen), input mode (passthrough/regions/exclusive), and
+  // which specific rendered objects are interactive on an overlay surface.
+  // See sdk/surface.js's header for the full coordinate-semantics/mode-
+  // transition contract.
+  ctx.surface = new SDK.ExperienceSurface(ctx, { initialMode: mode });
+  // ctx.audio (2026-09-16 UX pass, item 4): the one object a project uses
+  // for sound cues/ambient tracks -- see sdk/audio.js's header for the
+  // no-autoplay/master-volume policy it enforces. Never plays anything on
+  // its own; a silent Experience stays silent until a project calls
+  // ctx.audio.play() itself.
+  ctx.audio = new SDK.ExperienceAudio(ctx);
+  const app = new SDK.ExperienceApplication(ctx);
+
+  let firstFrameLogged = false;
+  const originalRenderFn = scheduler._renderFn;
+  scheduler._renderFn = () => {
+    originalRenderFn();
+    app.update(engine.getDeltaTime() / 1000);
+    ctx.surface.update();
+    if (!firstFrameLogged) {
+      firstFrameLogged = true;
+      console.log(`[experience-runtime] first frame rendered unix_ts=${(Date.now() / 1000).toFixed(3)}`);
+    }
+  };
+
+  function notifyNative(op, payload) {
+    window.webkit?.messageHandlers?.experienceBridge?.postMessage(JSON.stringify({ op, sessionId, entrypoint: entrypointId, runtimeGeneration: 1, ...payload }));
+  }
+
+  // Bug found live (2026-09-15): per the surface-model spec, "overlay" mode
+  // should default to click-through (passthrough) input -- a decorative
+  // desktop annotation, not something that steals mouse/keyboard from
+  // whatever's underneath. Nothing ever actually called
+  // surface.setInputMode to establish that default; the native surface's
+  // own default (accept input over its whole anchored area) silently won,
+  // blocking the entire screen for every overlay-mode Experience. A
+  // project that genuinely wants exclusive/region input can still call
+  // ctx.surface.setInputMode("exclusive"|"regions") itself afterward.
+  if (isOverlay) ctx.surface.setInputMode("passthrough");
+
+  // Settle-window helper (found live, 2026-09-15 blank-window bug hunt): a
+  // single scheduler.invalidate() renders exactly one frame -- but that
+  // frame's buffer commit races ANY native window geometry change (initial
+  // map/configure at boot, OR a later async one like surface.
+  // enterFullscreen's window.fullscreen() call, confirmed live to reproduce
+  // the identical symptom well after boot's own settle window had already
+  // elapsed) and can get dropped. STATIC mode never renders again without
+  // another explicit invalidate(), so a dropped frame stays stuck forever.
+  // Briefly running a real settle-window of continuous frames (the same
+  // mechanism INTERACTIVE mode already has) covers the race without
+  // changing this Experience's actual requested idle behavior -- it drops
+  // back to whatever mode was active when called once the window elapses.
+  // Called once at boot, and again on every native `resize` event (a
+  // fullscreen toggle fires one of these) -- see the bottom of this file.
+  function settleAfterGeometryChange(durationMs = scheduler.settleMs + 100) {
+    const preSettleMode = scheduler.mode; // whatever mount() (or a previous settle call) already set -- must not be clobbered by the revert below
+    scheduler.setMode(SchedulerNS.FrameSchedulerMode.INTERACTIVE);
+    scheduler.invalidate();
+    setTimeout(() => {
+      // Only revert to the settle-window's own temporary INTERACTIVE mode
+      // -- if something else changed the mode again in the meantime,
+      // respect that instead of overwriting it.
+      if (scheduler.mode === SchedulerNS.FrameSchedulerMode.INTERACTIVE) {
+        scheduler.setMode(preSettleMode);
+      }
+    }, durationMs);
+  }
+
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = src;
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error(`Failed to load ${src}`));
+      document.head.appendChild(script);
+    });
+  }
+
+  // What belonged to the host before any entrypoint mounted (camera, default light...). An in-place entrypoint reload
+  // sweeps everything else out so the replacement starts from a clean scene instead of stacking duplicates.
+  let sceneBaseline = null;
+  // Materials/textures the PROJECT creates (Standard/PBR materials, plain and dynamic textures). Tracked precisely instead of
+  // sweeping "everything new": engine-internal shaders and render targets (edges, outlines, glow) also appear in
+  // scene.materials/textures and must survive a reload.
+  const projectOwned = { materials: new Set(), textures: new Set() };
+  scene.onNewMaterialAddedObservable.add((m) => { if (/^(Standard|PBR)Material$/.test(m.getClassName())) projectOwned.materials.add(m); });
+  // Only DynamicTextures (canvas textures a project draws itself: stars, checker floors, text planes) are swept as "project-owned".
+  // Plain `Texture`s are NOT tracked: the glTF loader and the engine create and share them (PBR's environment BRDF lookup, loader
+  // textures), and disposing one the next mount still uses leaves every mesh in the frustum drawing nothing (found by bisecting a
+  // blank anatomy scene after the first in-place reload). Textures belonging to meshes are freed with their materials anyway.
+  scene.onNewTextureAddedObservable.add((t) => { if (t.getClassName() === "DynamicTexture") projectOwned.textures.add(t); });
+  const snapshotScene = () => ({
+    meshes: new Set(scene.meshes), nodes: new Set(scene.transformNodes), lights: new Set(scene.lights), materials: new Set(scene.materials),
+    textures: new Set(scene.textures), layers: new Set(scene.effectLayers || []), clear: scene.clearColor ? scene.clearColor.clone() : null,
+  });
+  function sweepScene() {
+    if (!sceneBaseline) return;
+    const b = sceneBaseline;
+    // Remove only what the OLD entrypoint created: its effect layers, lights, meshes (with the materials/textures those
+    // meshes own) and transform nodes. Deliberately NOT a blanket "dispose every material/texture added since boot":
+    // the engine creates internal textures lazily (render targets for outlines/edges/effect layers) and deleting those
+    // degraded the replacement scene (missing ink edges, softer image).
+    for (const l of [...(scene.effectLayers || [])]) if (!b.layers.has(l)) l.dispose();
+    for (const m of scene.meshes.slice()) if (!b.meshes.has(m)) m.dispose(false, true);
+    for (const n of scene.transformNodes.slice()) if (!b.nodes.has(n)) n.dispose();
+    for (const l of scene.lights.slice()) if (!b.lights.has(l)) l.dispose();
+    for (const m of projectOwned.materials) { try { m.dispose(); } catch (_) { /* already disposed with its mesh */ } }
+    for (const t of projectOwned.textures) { try { t.dispose(); } catch (_) { /* already disposed */ } }
+    projectOwned.materials.clear(); projectOwned.textures.clear();
+    if (b.clear) scene.clearColor = b.clear.clone();
+  }
+
+  // Entrypoint scripts are classic scripts, so a second execution (a hot reload) would re-declare their top-level
+  // const/class and be rejected. Load each one wrapped in its own function scope (via a blob URL, so no eval/CSP issue):
+  // any entrypoint is then reloadable exactly as written, with no "remember to wrap your file" rule.
+  async function loadEntrypointScript(url) {
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) throw new Error(`Failed to load ${url} (${res.status})`);
+    const source = await res.text();
+    const wrapped = `(function () {\n${source}\n})();\n//# sourceURL=${url.split("?")[0]}`;
+    const blobUrl = URL.createObjectURL(new Blob([wrapped], { type: "text/javascript" }));
+    try { await loadScript(blobUrl); } finally { URL.revokeObjectURL(blobUrl); }
+  }
+
+  async function boot() {
+    try {
+      const entrypointUrl = `${projectPath}/src/entrypoints/${entrypointId}.js`;
+      await loadEntrypointScript(entrypointUrl);
+      const EntryPointClass = window.__appmageEntryPointClass;
+      if (!EntryPointClass) {
+        throw new Error(`Entrypoint script did not set window.__appmageEntryPointClass: ${entrypointUrl}`);
+      }
+      window.__appmageEntryPointClass = null; // consumed, avoid stale reuse on switchEntryPoint
+      // NOTE: a session CREATED with surfaceMode "fullscreen" gets the same
+      // layer-shell full-anchor geometry as "overlay" up front (see
+      // ExperienceRuntimeBridge.js's comment for why: real native
+      // window.fullscreen() on the layer-shell surface never reliably
+      // reached the screen). No separate geometry transition happens after
+      // boot in that case, so the standard settle window below is enough.
+      // A LIVE bounded<->fullscreen toggle mid-session (ctx.surface.
+      // setMode()) is a different, real xdg_toplevel window.fullscreen()
+      // call -- confirmed live (2026-09-15) to render correctly once the
+      // background/WebGPU/loader-overlay fixes above were in place; see
+      // sdk/surface.js's setMode() for the toplevel-only scope of this.
+      sceneBaseline = snapshotScene();
+      await app.loadEntryPoint(entrypointId, EntryPointClass);
+      settleAfterGeometryChange();
+      console.log(`[experience-runtime] project=${projectPath} entrypoint=${entrypointId} ready unix_ts=${(Date.now() / 1000).toFixed(3)}`);
+      notifyNative("runtime.ready", {});
+    } catch (err) {
+      console.error(`[experience-runtime] boot failed: ${err.message}`);
+      notifyNative("runtime.error", { message: String(err.message || err) });
+    }
+  }
+  boot();
+
+  // ---- Generic Runtime Bridge dispatcher (section 7/8) ----
+  // The ONLY entry point native code calls into this page through. Returns
+  // a JSON string matching {requestId, sessionId, ok, result|error} --
+  // never Babylon's raw internal object graph (World.describe()/
+  // Entity.describe() are the stable AppMage representations).
+  function stableResult(world) {
+    return world ? world.describe() : null;
+  }
+
+  // ---- runtime.reloadModule (hot module reload) ----
+  // Controlled replacement of ONE reloadable System's backing module --
+  // not generic frontend HMR. Transactional load-then-dispose: the
+  // replacement is constructed, initialize()'d, and (if state is
+  // compatible) has its state restored BEFORE the old instance is
+  // disposed, so a construction/init/state failure leaves the previous
+  // module fully operational and the World/session untouched. Only the
+  // final systems-map swap + old-instance dispose is a point of no return.
+  // ---- in-place entrypoint hot reload ----
+  // Re-load the entrypoint script (cache-busted), unmount the running one, mount the replacement in the SAME session /
+  // WebProcess / canvas, and hand it the state the old instance serialized. Transactional where it can be: a script that
+  // fails to load or does not define an EntryPoint leaves the old one untouched; a replacement whose mount() throws is
+  // rolled back by re-mounting the previous class with the saved state.
+  const entryGenerations = new Map();
+  ctx._entrypointInfo = () => app.currentEntryPointId ? { moduleId: `entrypoints/${app.currentEntryPointId}`, kind: "entrypoint", generation: entryGenerations.get(app.currentEntryPointId) || 1 } : null;
+  async function reloadEntryPoint(id, sessionId, cause) {
+    if (!id || id !== app.currentEntryPointId) {
+      const err = new Error(`Entrypoint is not the running one: ${id} (running: ${app.currentEntryPointId})`);
+      err.code = "MODULE_NOT_RELOADABLE";
+      throw err;
+    }
+    const OldClass = app.currentEntryPointClass;
+    const generation = (entryGenerations.get(id) || 1) + 1;
+    notifyNative("runtime.emit", { event: "module.reload.started", payload: { sessionId, moduleId: `entrypoints/${id}`, kind: "entrypoint", previousGeneration: generation - 1, cause: cause || null } });
+    const fail = (code, message, extra = {}) => {
+      notifyNative("runtime.emit", { event: "module.reload.failed", payload: { sessionId, moduleId: `entrypoints/${id}`, error: { code, message }, ...extra } });
+      const e = new Error(message); e.code = code; e.details = extra; throw e;
+    };
+    // 1. load the replacement script first -- nothing has been touched yet
+    window.__appmageEntryPointClass = null;
+    try { await loadEntrypointScript(`${projectPath}/src/entrypoints/${id}.js?generation=${generation}`); }
+    catch (err) { fail("MODULE_LOAD_FAILED", String(err.message || err)); }
+    const NewClass = window.__appmageEntryPointClass;
+    window.__appmageEntryPointClass = null;
+    if (!NewClass) fail("MODULE_NOT_DEFINED", "Entrypoint script did not set window.__appmageEntryPointClass (syntax error, or it threw before the last line)");
+    // 2. capture state from the running instance
+    let state = null, stateCaptured = false;
+    try { state = app.currentEntryPoint?.serializeState?.(ctx) ?? null; stateCaptured = state !== null; }
+    catch (err) { fail("STATE_CAPTURE_FAILED", String(err.message || err)); }
+    // 3. swap (point of no return, with rollback to the old class if the replacement cannot mount)
+    const remount = async (Klass) => {
+      await app.unloadCurrentEntryPoint();
+      sweepScene();
+      // What the OLD mount owned must not leak into the new one: its asset requirements (a stale "ready" record would swallow the
+      // new mount's require() and never call its onReady) and its event listeners (they would fire twice).
+      ctx.assets?.dispose?.();
+      ctx.events = new EventTarget();
+      await app.loadEntryPoint(id, Klass);
+      if (stateCaptured) app.currentEntryPoint?.restoreState?.(ctx, state);
+    };
+    try { await remount(NewClass); }
+    catch (err) {
+      let rolledBack = false;
+      try { await remount(OldClass); rolledBack = true; } catch (_) { /* the old one cannot come back either */ }
+      fail("ENTRYPOINT_MOUNT_FAILED", String(err.message || err), { rolledBack });
+    }
+    entryGenerations.set(id, generation);
+    settleAfterGeometryChange();
+    ctx.scheduler.invalidate();
+    const result = { moduleId: `entrypoints/${id}`, kind: "entrypoint", previousGeneration: generation - 1, generation, stateRestored: stateCaptured, cause: cause || null };
+    notifyNative("runtime.emit", { event: "module.reloaded", payload: { sessionId, ...result } });
+    return result;
+  }
+
+  async function reloadModule(moduleId, sessionId) {
+    if (!moduleId) {
+      const err = new Error("moduleId is required");
+      err.code = "BAD_REQUEST";
+      throw err;
+    }
+    if (moduleId.startsWith("entrypoints/")) return reloadEntryPoint(moduleId.slice("entrypoints/".length), sessionId);
+    // A helper module (anything loaded with ctx.loadModule that is not a registered System): load the new definition,
+    // then re-mount the entrypoint so every consumer picks it up. A definition that fails to load changes nothing.
+    if (!ctx._reloadableSystems.has(moduleId) && ctx.moduleRegistry?.get(moduleId)) {
+      try { await ctx.loadModule(moduleId); }
+      catch (err) { const e = new Error(String(err.message || err)); e.code = err.code || "MODULE_LOAD_FAILED"; throw e; }
+      return reloadEntryPoint(app.currentEntryPointId, sessionId, moduleId);
+    }
+    const systemName = ctx._reloadableSystems.get(moduleId);
+    if (!systemName) {
+      const err = new Error(`Module is not registered as reloadable: ${moduleId}`);
+      err.code = "MODULE_NOT_RELOADABLE";
+      throw err;
+    }
+    const world = app.world;
+    if (!world) {
+      const err = new Error("No active World to reload into");
+      err.code = "NO_ACTIVE_WORLD";
+      throw err;
+    }
+    const oldSystem = world.systems.get(systemName);
+    if (!oldSystem) {
+      const err = new Error(`System not found in active World: ${systemName}`);
+      err.code = "SYSTEM_NOT_FOUND";
+      throw err;
+    }
+    const oldModuleEntry = ctx.moduleRegistry?.get(moduleId);
+    const oldDefinition = oldModuleEntry?.definition || null;
+
+    const previousGenerationBefore = ctx.moduleRegistry?.get(moduleId)?.generation ?? null;
+    notifyNative("runtime.emit", {
+      event: "module.reload.started",
+      payload: { sessionId, moduleId, systemName, previousGeneration: previousGenerationBefore },
+    });
+
+    const fail = (code, message) => {
+      const failure = { code, message };
+      notifyNative("runtime.emit", {
+        event: "module.reload.failed",
+        payload: { sessionId, moduleId, systemName, error: failure },
+      });
+      const e = new Error(message);
+      e.code = code;
+      throw e;
+    };
+
+    // 1. Capture existing state via the OLD module definition's hook (the
+    // reloadable-module ABI -- see sdk/module-loader.js). Falls back to no
+    // captured state if this module never declared serializeState.
+    let capturedState = null;
+    let stateCaptured = false;
+    if (oldDefinition?.serializeState) {
+      try {
+        capturedState = oldDefinition.serializeState(oldSystem);
+        stateCaptured = true;
+      } catch (err) {
+        fail("STATE_CAPTURE_FAILED", String(err?.message || err));
+      }
+    }
+
+    // 2. Load the replacement module (cache-busted by ModuleRegistry).
+    let loaded;
+    try {
+      loaded = await ctx.loadModule(moduleId);
+    } catch (err) {
+      fail(err.code || "MODULE_LOAD_FAILED", String(err?.message || err));
+    }
+    const { definition: newDefinition, generation, previousGeneration } = loaded;
+
+    // 3. Construct + initialize the replacement BEFORE touching the old
+    // instance -- if this throws, the old module is still fully wired up.
+    let newSystem;
+    try {
+      newSystem = newDefinition.create(ctx);
+      newSystem.world = world;
+      newSystem.initialize?.();
+    } catch (err) {
+      fail("MODULE_INIT_FAILED", String(err?.message || err));
+    }
+
+    // 4. Attempt to restore state via the NEW module definition's hook.
+    // Incompatible state is NOT fatal to the reload -- the new module still
+    // takes over, just without carried-over state -- but it's reported
+    // structurally so the caller can judge it.
+    let stateRestored = false;
+    let stateIncompatible = false;
+    if (stateCaptured && newDefinition.restoreState) {
+      try {
+        newDefinition.restoreState(newSystem, capturedState);
+        stateRestored = true;
+      } catch {
+        stateIncompatible = true;
+      }
+    }
+
+    // 5. Point of no return: retire the old instance (via the OLD
+    // definition's dispose hook) and swap the new one into the World. A
+    // dispose failure on the OLD instance is a non-fatal warning here --
+    // the new instance is already live/functional, and rolling back would
+    // discard an already-working replacement.
+    let disposeFailed = false;
+    try {
+      oldDefinition?.dispose?.(oldSystem);
+    } catch {
+      disposeFailed = true;
+    }
+
+    world.installSystem(systemName, newSystem);
+    newSystem.start?.();
+    ctx.scheduler.invalidate();
+
+    const result = {
+      moduleId,
+      systemName,
+      previousGeneration: previousGeneration ?? previousGenerationBefore,
+      generation,
+      stateRestored,
+      stateIncompatible,
+      disposeFailed,
+    };
+    notifyNative("runtime.emit", { event: "module.reloaded", payload: { sessionId, ...result } });
+    return result;
+  }
+
+  window.__appmageRuntimeDispatch = async function (requestJson) {
+    let request;
+    try {
+      request = JSON.parse(requestJson);
+    } catch {
+      return JSON.stringify({ ok: false, error: { code: "BAD_REQUEST", message: "invalid JSON" } });
+    }
+    const { requestId, sessionId, operation, params: p = {} } = request;
+    const envelope = (ok, resultOrError) => JSON.stringify(
+      ok ? { requestId, sessionId, ok: true, result: resultOrError }
+         : { requestId, sessionId, ok: false, error: resultOrError }
+    );
+    try {
+      switch (operation) {
+        // ---- Reusable-library self-description (Phase 4 item 6) ----
+        // Distinct from runtime.getCapabilities/listSystems (which describe
+        // THIS session's live state) -- these describe what the LIBRARY
+        // offers to compose FROM, hand-authored metadata from
+        // library/manifest.js, so an agent doesn't need to read source
+        // files before building a world.
+        // The creation run check's "draws frames" proof -- frames this session rendered.
+        case "runtime.getFrameStats":
+          return envelope(true, { frameCount: ctx.scheduler.frameCount, mode: ctx.scheduler.mode });
+        case "runtime.getQualityProfile":
+          return envelope(true, { qualityProfile: ctx.qualityProfile, qualitySettings: ctx.qualitySettings });
+        case "runtime.capabilities":
+          return envelope(true, {
+            systems: window.AppMageLibraryManifest.systems.length,
+            controllers: window.AppMageLibraryManifest.controllers.length,
+            prefabs: window.AppMageLibraryManifest.prefabs.length,
+            // Surface self-description (Phase 5 item 6): so a caller never
+            // has to assume what this runtime build actually supports.
+            // Kept as observed CURRENT state (ctx.surface.getMode()/
+            // getInputMode()), not a static list -- "supportedModes"/
+            // "supportedInputModes"/"liveModeTransitions" below are the
+            // stable part of the contract; "mode"/"inputMode" are this
+            // session's live values.
+            surface: {
+              mode: ctx.surface.getMode(),
+              inputMode: ctx.surface.getInputMode(),
+              supportedModes: ["overlay", "bounded", "window", "presentation", "fullscreen"],
+              supportedInputModes: ["passthrough", "regions", "exclusive"],
+              // Which setMode() transitions are actually live (no new
+              // session) today -- see sdk/surface.js's setMode() for why.
+              liveModeTransitions: [["bounded", "fullscreen"], ["fullscreen", "bounded"], ["window", "fullscreen"], ["fullscreen", "window"], ["presentation", "fullscreen"], ["fullscreen", "presentation"]],
+              limitations: [
+                "Transitions into/out of \"overlay\" are not live -- overlay is a gtk4-layer-shell surface, a structurally different native window type from the toplevel windows bounded/window/presentation/fullscreen use. Switching to/from overlay requires destroySession + createSession with the new surfaceMode, which restarts the WebProcess.",
+                "\"regions\" input mode only has an effect while surface mode is \"overlay\" -- the click-through/passthrough concept this mode implements is meaningless on a normal toplevel window.",
+              ],
+            },
+          });
+        case "runtime.modules":
+          return envelope(true, [...window.AppMageLibraryManifest.systems, ...window.AppMageLibraryManifest.controllers, ...(window.AppMageLibraryManifest.helpers || [])].map((m) => m.id));
+        case "runtime.systems":
+          return envelope(true, window.AppMageLibraryManifest.systems);
+        case "runtime.prefabs":
+          return envelope(true, window.AppMageLibraryManifest.prefabs);
+        case "runtime.controllers":
+          return envelope(true, window.AppMageLibraryManifest.controllers);
+        case "asset.notifyReady":
+          ctx.assets?._onAssetReady(p);
+          return envelope(true, { acknowledged: true });
+        case "asset.progress":
+          ctx.assets?._onAssetProgress(p);
+          return envelope(true, { acknowledged: true });
+        case "runtime.getFidelity":
+          return envelope(true, app.world?.fidelityReport?.() || null);
+        case "runtime.getCredits":
+          return envelope(true, ctx.assets?.getCredits() || []);
+        case "runtime.getErrors":
+          return envelope(true, ctx.getErrors());
+        case "runtime.getReloadableModules":
+          return envelope(true, ctx.listReloadableModules());
+        case "runtime.reloadModule":
+          try {
+            return envelope(true, await reloadModule(p.moduleId, sessionId));
+          } catch (err) {
+            const structured = { code: err?.code || "RUNTIME_EXCEPTION", message: String(err?.message || err), stage: "reload", operation: p.moduleId, recoverable: true, retryable: true };
+            ctx.recordError(structured);
+            return envelope(false, structured);
+          }
+        case "runtime.getStatus":
+          return envelope(true, app.describe());
+        case "runtime.getEntryPoint":
+          return envelope(true, { entryPointId: app.currentEntryPointId });
+        case "runtime.getWorldState":
+          return envelope(true, stableResult(app.world));
+        case "runtime.listEntities":
+          return envelope(true, app.world ? app.world.listEntities() : []);
+        case "runtime.getEntity": {
+          const entity = app.world?.getEntity(p.id);
+          return entity ? envelope(true, entity.describe()) : envelope(false, { code: "ENTITY_NOT_FOUND", message: p.id });
+        }
+        case "runtime.listSystems":
+          return envelope(true, app.world ? [...app.world.systems.keys()] : []);
+        case "runtime.getMetrics":
+          return envelope(true, {
+            fps: engine.getFps(),
+            frameCount: scheduler.frameCount,
+            entityCount: app.world ? app.world.entities.size : 0,
+            schedulerMode: scheduler.mode,
+          });
+        case "runtime.getCapabilities":
+          return envelope(true, ctx.listCapabilities());
+        case "runtime.invoke": {
+          if (!ctx.hasCapability(p.method)) {
+            const structured = { code: "CAPABILITY_NOT_FOUND", message: p.method, stage: "invoke", operation: p.method, recoverable: true, retryable: false };
+            ctx.recordError(structured);
+            return envelope(false, structured);
+          }
+          // Bug found live (2026-09-16, "make Experience practical" pass):
+          // a capability returning a Promise (any `async` capability
+          // function) used to be returned UN-awaited -- JSON-serializing a
+          // pending Promise produces `{}`, silently discarding whatever it
+          // would have resolved to, with no error surfaced anywhere. Every
+          // capability registered before this pass happened to be
+          // synchronous, which is why this was never caught until an
+          // async one (a real fetch-based diagnostic) was added. `await`
+          // on a non-Promise value is a no-op, so this is safe for every
+          // existing synchronous capability too.
+          try {
+            const result = await ctx.invokeCapability(p.method, p.args || []);
+            return envelope(true, result);
+          } catch (err) {
+            const structured = { code: err?.code || "CAPABILITY_FAILED", message: String(err?.message || err), stage: "invoke", operation: p.method, recoverable: true, retryable: true };
+            ctx.recordError(structured);
+            return envelope(false, structured);
+          }
+        }
+        case "runtime.set":
+          ctx.state.set(p.key, p.value);
+          scheduler.invalidate();
+          return envelope(true, { key: p.key });
+        case "runtime.pause":
+          app.suspend();
+          return envelope(true, {});
+        case "runtime.resume":
+          app.resume();
+          scheduler.invalidate();
+          return envelope(true, {});
+        default:
+          return envelope(false, { code: "UNKNOWN_OPERATION", message: operation });
+      }
+    } catch (err) {
+      const structured = { code: "RUNTIME_EXCEPTION", message: String(err?.message || err), stage: "dispatch", operation, recoverable: true, retryable: true };
+      ctx.recordError?.(structured);
+      return envelope(false, structured);
+    }
+  };
+
+  window.addEventListener("resize", () => { engine.resize(); settleAfterGeometryChange(); });
+</script>
+</body>
+</html>

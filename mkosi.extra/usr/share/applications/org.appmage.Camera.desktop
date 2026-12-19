@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Camera
+Comment=Webcam and video capture
+Exec=/usr/bin/appmage-camera %F
+Icon=appmage-camera
+Terminal=false
+Categories=Graphics;AudioVideo;
+StartupNotify=true

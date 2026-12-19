@@ -1,0 +1,27 @@
+[Unit]
+Description=AppMageOS per-user VoIP engine
+Documentation=https://github.com/baresip/baresip
+After=pipewire.service wireplumber.service network-online.target
+Wants=pipewire.service wireplumber.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/baresip -4 -f %t/appmage/voip
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=2s
+RuntimeDirectory=appmage/voip
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%t/appmage/voip
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=default.target

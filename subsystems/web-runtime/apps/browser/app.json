@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.Browser",
+  "kind": "app",
+  "name": "Browser",
+  "icon": "appmage-browser",
+  "category": "Network",
+  "pinned": true,
+  "aliases": [
+    "chrome",
+    "firefox",
+    "safari",
+    "edge",
+    "internet",
+    "web",
+    "browser"
+  ],
+  "mimeTypes": [
+    "text/html",
+    "application/xhtml+xml",
+    "x-scheme-handler/http",
+    "x-scheme-handler/https"
+  ],
+  "launch": {
+    "mode": "component",
+    "route": "/browser",
+    "policy": "shared",
+    "contextKey": "url",
+    "width": 1200,
+    "height": 800,
+    "layout": "src/client/browser-layout.js",
+    "component": {
+      "module": "src/client/components/OsBrowserApp.js",
+      "export": "OsBrowserApp"
+    }
+  },
+  "docs": "docs/index.md",
+  "backend": {
+    "mode": "session",
+    "startPolicy": "session",
+    "sharedServices": [
+      "DesktopAppRegistryService",
+      "DesktopWindowService",
+      "KeyringService",
+      "MemoryPressureService"
+    ]
+  },
+  "permissions": [],
+  "contributions": [
+    {
+      "kind": "component",
+      "id": "new-tab",
+      "entry": {
+        "module": "src/client/components/OsBrowserNewTab.js",
+        "export": "OsBrowserNewTab"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "transient-panel",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/OsBrowserTransientPanel.js",
+        "export": "OsBrowserTransientPanel"
+      }
+    }
+  ],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/browser-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsBrowserApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsBrowserApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/OsBrowserBookmarksBar.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/OsBrowserBus.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/OsBrowserClearDataModal.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/OsBrowserDownloadsDrawer.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/OsBrowserFindBar.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/OsBrowserHistoryStore.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/OsBrowserNavGroup.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/OsBrowserNewTab.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/OsBrowserOmnibox.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/OsBrowserPasswordManager.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/OsBrowserSettingsStore.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/OsBrowserTlsCard.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/OsBrowserToolbar.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/OsBrowserTransientPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/core/BrowserCommandRegistry.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/core/BrowserDomain.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/core/BrowserFeature.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/panels/AuthPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/panels/BookmarksManagerPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/panels/ClearDataPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/panels/DownloadsPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/panels/FindPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/panels/HistoryPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/panels/OmniboxPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/panels/PermissionKinds.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/panels/PermissionPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/panels/SavePasswordPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/panels/ScriptDialogPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/panels/SettingsPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/panels/SiteInfoPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/browser/panels/SiteSettingsPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/server/rpc/OsBrowserRpc.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/server/services/BrowserControllerService.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/browser-agent-control.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/browser-app.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/browser-bus.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/browser-migration-bugs.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/browser-settings-menu-and-fixes.test.js"
+  ]
+}

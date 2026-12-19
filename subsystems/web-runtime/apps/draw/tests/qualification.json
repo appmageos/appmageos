@@ -1,0 +1,362 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Draw",
+  "operationInventory": {
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:99be40f1ab024dd797e47aa6798fac7a4f661abba7ca06e5ffe61e3ea889fc25",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/draw/src/client/DrawModel.js",
+        "digest": "sha256:719a5d353ae07d824f9fbd37afa2b592d5fe64dbe2e8cf19a7377488da8d1116"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/draw/src/client/DrawingGeometry.js",
+        "digest": "sha256:1b9cee4db4a52e8e2327de25b8dab3e24c130e707a3332d3449301d46b30428b"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "shared-new-tab",
+        "summary": "Create one blank document through the inherited app-shell new-tab command; verify document membership and active ID.",
+        "execution": { "kind": "semantic-command", "reference": "app.tab.new" },
+        "verification": { "kind": "semantic-state", "reference": "draw.tabs" },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "shared-select-tab",
+        "summary": "Select an exact current document through the inherited app-shell command; verify active document ID.",
+        "execution": { "kind": "semantic-command", "reference": "app.tab.select" },
+        "verification": { "kind": "semantic-state", "reference": "draw.tabs" },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "select-element",
+        "summary": "Select a stable document element ID or clear selection; verify the exact selected ID.",
+        "execution": { "kind": "semantic-command", "reference": "draw.selection.set" },
+        "verification": { "kind": "semantic-state", "reference": "draw.selection.set" },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "move-element",
+        "summary": "Move one exact element in document coordinates; verify coordinates, stable identity and undo/redo preservation.",
+        "execution": { "kind": "semantic-command", "reference": "draw.element.move" },
+        "verification": { "kind": "semantic-state", "reference": "draw.element.move" },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "set-tool",
+        "summary": "Switch active drawing tool (select, brush, line, arrow, rect, circle, triangle, text, eraser) with verified state assertion.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.tool.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.tool.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "set-style",
+        "summary": "Configure stroke color, stroke width, stroke opacity, stroke style, and fill color.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.style.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.style.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "set-zoom",
+        "summary": "Adjust canvas viewport zoom (in, out, reset, factor) with bounded scaling.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.zoom.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.zoom.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "pan-canvas",
+        "summary": "Translate canvas viewport pan coordinates or adjust by delta offsets.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.canvas.pan"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.canvas.pan"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "add-element",
+        "summary": "Add a geometric or raster vector element to the drawing document.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.element.add"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.element.add"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "undo",
+        "summary": "Undo the last drawing action on the whiteboard.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.undo"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.undo"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "redo",
+        "summary": "Redo the previously undone drawing action on the whiteboard.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.redo"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.redo"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "clear-canvas",
+        "summary": "Clear all elements from the drawing canvas after confirmation.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.canvas.clear"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.canvas.clear"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "export-png",
+        "summary": "Export the rendered canvas to PNG file with SHA-256 verification.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.export.png"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.export.png"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "export-json",
+        "summary": "Export the serialized document elements as JSON file with SHA-256 verification.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.export.json"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.export.json"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "document-new",
+        "summary": "Create a new empty untitled drawing document tab and make it active.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.document.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.document.new"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "document-open",
+        "summary": "Open an existing supported drawing file (.excalidraw, .json) in a tab.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.document.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.document.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "tab-select",
+        "summary": "Activate one document tab by tab id or relatively (next/previous).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.tab.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.tab.select"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "tab-close",
+        "summary": "Close one document tab by tab id, requiring discardChanges if dirty.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.tab.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.tab.close"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "document-save",
+        "summary": "Save active path-bound document tab with verified FileManager readback.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "document.save"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "document.save"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Invoke an arbitrary Draw menu leaf through generic live-menu dispatch.",
+        "reason": "The generic app.menu.invoke callback reports dispatch only and has no semantic verifier. Specific document and export actions are covered by verified commands; window close belongs to the global window lifecycle.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just",
+          "test-app",
+          "org.appmage.Draw"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js",
+          "subsystems/web-runtime/apps/draw/tests/helpers/draw-component-fixture.js",
+          "subsystems/web-runtime/apps/draw/tests/owned-tab-storage.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "shared-new-tab",
+          "shared-select-tab",
+          "select-element",
+          "move-element",
+          "set-tool",
+          "set-style",
+          "set-zoom",
+          "pan-canvas",
+          "add-element",
+          "undo",
+          "redo",
+          "clear-canvas",
+          "export-png",
+          "export-json",
+          "document-new",
+          "document-open",
+          "tab-select",
+          "tab-close",
+          "document-save"
+        ]
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-draw-live",
+          "{instance}",
+          "{uid}"
+        ],
+        "files": [
+          "scripts/just/test-draw-live.sh",
+          "scripts/test/draw-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/owned-tab-storage.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "shared-new-tab",
+          "shared-select-tab",
+          "select-element",
+          "move-element",
+          "set-tool",
+          "set-style",
+          "set-zoom",
+          "pan-canvas",
+          "add-element",
+          "undo",
+          "redo",
+          "clear-canvas",
+          "export-png",
+          "export-json",
+          "document-new",
+          "document-open",
+          "tab-select",
+          "tab-close",
+          "document-save"
+        ]
+      }
+    ]
+  }
+}

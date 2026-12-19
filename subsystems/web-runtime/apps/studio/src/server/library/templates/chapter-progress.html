@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "chapter-progress",
+  "title": "Chapter progress",
+  "description": "A slim bar at the top or bottom naming the video's chapters, with the current one lit and a fill showing progress through it. Keeps viewers oriented in longer walkthroughs and tutorials. Place one clip per chapter (same `chapters` list, a different `current`). Transparent.",
+  "defaultDuration": 8,
+  "params": {
+    "chapters": { "type": "strings", "maxItems": 8, "maxLength": 30, "required": true, "description": "Chapter names, in order" },
+    "current": { "type": "integer", "min": 0, "max": 7, "default": 0, "description": "Index of the chapter this clip covers" },
+    "edge": { "type": "enum", "values": ["top", "bottom"], "default": "top" },
+    "accent": { "type": "color", "default": "#19c3ff" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  :root { --u: calc(min(100vw, 100vh) / 1080); }
+  .bar { position: absolute; left: 50%; display: flex; gap: calc(10 * var(--u)); padding: calc(10 * var(--u));
+         border-radius: 999px; background: rgba(8,12,24,.72); backdrop-filter: blur(10px);
+         border: calc(1.5 * var(--u)) solid rgba(255,255,255,.12); box-shadow: 0 calc(10 * var(--u)) calc(30 * var(--u)) rgba(0,0,0,.35);
+         font: 600 calc(20 * var(--u)) "Inter", "Noto Sans", sans-serif; color: rgba(255,255,255,.55); opacity: 0;
+         animation: show .4s ease-out forwards .1s; }
+  .bar.top { top: calc(28 * var(--u)); transform: translate(-50%, calc(-12 * var(--u))); }
+  .bar.bottom { bottom: calc(28 * var(--u)); transform: translate(-50%, calc(12 * var(--u))); }
+  @keyframes show { to { opacity: 1; transform: translate(-50%, 0); } }
+  .chip { position: relative; overflow: hidden; padding: calc(8 * var(--u)) calc(20 * var(--u)); border-radius: 999px; white-space: nowrap; }
+  .chip.done { color: rgba(255,255,255,.8); }
+  .chip.now { color: #fff; background: rgba(255,255,255,.08); }
+  .fill { position: absolute; left: 0; bottom: 0; height: calc(3 * var(--u)); background: var(--accent); width: 0; box-shadow: 0 0 calc(10 * var(--u)) var(--accent); }
+</style>
+</head>
+<body>
+<div class="bar" id="bar"></div>
+<script>
+  const studio = window.__studio, p = studio.params;
+  document.documentElement.style.setProperty("--accent", p.accent);
+  const bar = document.getElementById("bar");
+  bar.classList.add(p.edge);
+  let fill = null;
+  p.chapters.forEach((name, i) => {
+    const c = document.createElement("div");
+    c.className = `chip ${i < p.current ? "done" : i === p.current ? "now" : ""}`;
+    c.textContent = name;
+    if (i === p.current) { fill = document.createElement("div"); fill.className = "fill"; c.append(fill); }
+    bar.append(c);
+  });
+  studio.onSeek((t, info) => { if (fill) fill.style.width = `${info.progress * 100}%`; });
+</script>
+</body>
+</html>

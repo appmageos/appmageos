@@ -1,0 +1,959 @@
+{
+  "about": "The user-facing settings the Assistant can change one at a time (OSConfigurationRpc.setSetting), with the words people use for them. Generated into the agent catalogue as setting:<group>.<key>. Every key of the group's defaults (src/server/defaults/<group>.json) is either described here or listed in internal with where it is changed instead; generation fails otherwise. A setting with optional: true may be absent from the defaults (the app has a fallback). Only groups the Settings app saves as-is belong here (no follow-up call needed for the change to take effect).",
+  "syncAbout": "What follows the person to their other computers (Settings > Online Accounts > Sync). A group's sync names its category (the person can turn a category off) or is false (this computer's own). Its described settings sync unless one says portable: false; alsoInternal adds internal keys that are still the person's (light or dark, desktop style). syncGroups adds groups the Assistant doesn't change one key at a time; all their keys sync. Display layout, audio and input devices, network, power, hardware and credentials are never in here.",
+  "syncGroups": {
+    "keyboard": {
+      "category": "keyboard"
+    }
+  },
+  "groups": {
+    "appearance": {
+      "sync": {
+        "category": "appearance",
+        "alsoInternal": [
+          "theme",
+          "themeId"
+        ]
+      },
+      "settings": {
+        "accent": {
+          "label": "Accent colour",
+          "type": "color",
+          "intents": [
+            "accent colour",
+            "accent color",
+            "highlight colour",
+            "change the main colour"
+          ]
+        },
+        "iconAccent": {
+          "label": "Icon colour",
+          "type": "color",
+          "optional": true,
+          "intents": [
+            "icon colour",
+            "icon color"
+          ]
+        },
+        "contrast": {
+          "label": "Contrast",
+          "type": "enum",
+          "values": [
+            "normal",
+            "high"
+          ],
+          "intents": [
+            "high contrast",
+            "turn on high contrast",
+            "contrast"
+          ]
+        },
+        "reducedMotion": {
+          "label": "Reduce motion (animations off when true)",
+          "type": "boolean",
+          "intents": [
+            "turn off animations",
+            "reduce motion",
+            "stop the animations",
+            "turn animations back on",
+            "the movement on screen makes me dizzy",
+            "less motion on screen"
+          ]
+        },
+        "solidify": {
+          "label": "Solid windows (0 = see-through glass, 100 = fully solid)",
+          "type": "integer",
+          "unit": "%",
+          "optional": true,
+          "min": 0,
+          "max": 100,
+          "intents": [
+            "less transparent",
+            "make the windows solid",
+            "reduce transparency",
+            "more see-through",
+            "how see-through are my windows",
+            "how transparent are the windows"
+          ]
+        },
+        "uiFont": {
+          "label": "Interface font",
+          "type": "string",
+          "maxLength": 200,
+          "intents": [
+            "change the font",
+            "system font",
+            "interface font"
+          ]
+        },
+        "contentFont": {
+          "label": "Document font",
+          "type": "string",
+          "maxLength": 200,
+          "intents": [
+            "document font",
+            "reading font"
+          ]
+        },
+        "terminalFont": {
+          "label": "Terminal font",
+          "type": "string",
+          "maxLength": 200,
+          "intents": [
+            "terminal font",
+            "monospace font"
+          ]
+        },
+        "uiFontSize": {
+          "label": "Interface text size",
+          "type": "integer",
+          "unit": " px",
+          "min": 11,
+          "max": 22,
+          "intents": [
+            "make the text bigger",
+            "make the text smaller",
+            "text size",
+            "font size",
+            "larger text"
+          ]
+        },
+        "contentFontSize": {
+          "label": "Document text size",
+          "type": "integer",
+          "unit": " px",
+          "min": 10,
+          "max": 32,
+          "intents": [
+            "document text size",
+            "reading text size"
+          ]
+        },
+        "terminalFontSize": {
+          "label": "Terminal text size",
+          "type": "integer",
+          "unit": " px",
+          "min": 9,
+          "max": 28,
+          "intents": [
+            "terminal text size",
+            "bigger terminal font"
+          ]
+        }
+      },
+      "internal": {
+        "version": "file format",
+        "theme": "light or dark: OSConfigurationRpc.setAppearanceTheme",
+        "themeId": "desktop style: OSConfigurationRpc.setDesktopStyle",
+        "wallpaper": "WallpaperRpc and os-cfg wallpaper",
+        "iconTheme": "follows the desktop style",
+        "cursorTheme": "follows the desktop style"
+      }
+    },
+    "display": {
+      "sync": false,
+      "settings": {
+        "scale": {
+          "label": "Display scale (how large everything on the screen is), set on every screen that is on",
+          "type": "enum",
+          "values": [
+            1,
+            1.25,
+            1.5,
+            1.75,
+            2
+          ],
+          "valueLabels": {
+            "1": "100%,100 percent,normal",
+            "1.25": "125%,125 percent",
+            "1.5": "150%,150 percent",
+            "1.75": "175%,175 percent",
+            "2": "200%,200 percent,double"
+          },
+          "each": "monitors",
+          "live": "displays",
+          "intents": [
+            "change display scale",
+            "set the display scale to 125 percent",
+            "make everything on the screen bigger",
+            "make the screen text and icons smaller",
+            "set scaling to 150%",
+            "zoom the whole desktop",
+            "what is my display scale"
+          ]
+        }
+      },
+      "internal": {
+        "monitors": "resolution, refresh rate, position, rotation and turning a screen on or off: the Display page in Settings (settings.panel.open display), which asks the person to keep the change",
+        "resolution": "older single-screen field, not used",
+        "orientation": "older single-screen field, not used",
+        "scale": "older single-screen field: the setting display.scale sets each screen's own scale",
+        "refreshRate": "older single-screen field, not used",
+        "worldClocks": "the clock's world clocks"
+      }
+    },
+    "locale": {
+      "sync": {
+        "category": "language"
+      },
+      "settings": {
+        "use24h": {
+          "label": "24-hour clock (false shows AM/PM)",
+          "type": "boolean",
+          "intents": [
+            "24 hour clock",
+            "show the time in 24 hour format",
+            "use am pm",
+            "12 hour clock"
+          ]
+        },
+        "language": {
+          "label": "Interface language of the desktop and apps (they redraw in it at once, no new login)",
+          "type": "enum",
+          "values": [
+            "en",
+            "es",
+            "hi",
+            "ta",
+            "ar"
+          ],
+          "valueLabels": {
+            "en": "English",
+            "es": "Spanish, Español",
+            "hi": "Hindi, हिन्दी",
+            "ta": "Tamil, தமிழ்",
+            "ar": "Arabic, العربية, right to left"
+          },
+          "intents": [
+            "switch the system language to tamil",
+            "change the system language",
+            "change the language of the desktop",
+            "interface language",
+            "display language",
+            "system language",
+            "set the language to spanish",
+            "put the computer in hindi",
+            "show everything in arabic",
+            "switch the language back to english",
+            "change the os language",
+            "translate the desktop",
+            "what language is the system in"
+          ]
+        },
+        "formats": {
+          "label": "Regional formats for dates, times, numbers, currency and measurements, as a locale of the country (en_IN.UTF-8 for India in English, en_GB.UTF-8 for the United Kingdom); the language stays the same",
+          "type": "string",
+          "optional": true,
+          "maxLength": 40,
+          "pattern": "^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$",
+          "intents": [
+            "use indian date format",
+            "show dates the british way",
+            "change the date format",
+            "regional format",
+            "number format",
+            "currency format",
+            "use metric units",
+            "change formats to india",
+            "date and number formats for my country"
+          ]
+        }
+      },
+      "internal": {}
+    },
+    "desktop-behavior": {
+      "sync": {
+        "category": "desktop"
+      },
+      "settings": {
+        "openInTabs": {
+          "label": "Open apps as tabs in one window",
+          "type": "boolean",
+          "intents": [
+            "open apps in tabs",
+            "stop opening apps in tabs",
+            "separate windows for apps"
+          ]
+        },
+        "miniPosition": {
+          "label": "Where mini windows sit",
+          "type": "enum",
+          "values": [
+            "top-left",
+            "top-center",
+            "top-right",
+            "middle-left",
+            "center",
+            "middle-right",
+            "bottom-left",
+            "bottom-center",
+            "bottom-right"
+          ],
+          "intents": [
+            "move mini windows",
+            "mini window position",
+            "where do mini windows go",
+            "where do small windows sit"
+          ]
+        },
+        "keepAppsReady": {
+          "portable": false,
+          "label": "Keep some apps ready in the background so they open instantly (the Assistant)",
+          "type": "boolean",
+          "intents": [
+            "keep apps ready",
+            "open the assistant instantly",
+            "stop keeping apps in the background",
+            "save memory by not keeping apps ready"
+          ]
+        },
+        "notReadyApps": {
+          "portable": false,
+          "label": "Apps not kept ready (comma-separated app ids)",
+          "type": "string",
+          "maxLength": 2000,
+          "intents": [
+            "don't keep the assistant ready",
+            "stop keeping an app ready"
+          ]
+        },
+        "snapToEdges": {
+          "label": "Snap windows to the screen edges and corners when dragging them",
+          "type": "boolean",
+          "intents": [
+            "snap windows to the edges",
+            "turn on window snapping",
+            "stop windows snapping to the edges",
+            "drag a window to the side to snap it"
+          ]
+        },
+        "snapToGrid": {
+          "label": "Snap windows to a grid when you move or resize them",
+          "type": "boolean",
+          "intents": [
+            "snap to grid",
+            "turn on snap to grid",
+            "turn off snap to grid",
+            "line windows up on a grid",
+            "stop windows jumping to the grid"
+          ]
+        },
+        "snapGrid": {
+          "label": "Grid size for snapping windows",
+          "type": "enum",
+          "values": [
+            "fine",
+            "medium",
+            "coarse"
+          ],
+          "intents": [
+            "make the snap grid finer",
+            "use a coarser snap grid",
+            "snap grid size"
+          ]
+        },
+        "isolateWorkspaces": {
+          "label": "Show only this workspace's windows in the dock and Alt+Tab, and give each workspace its own pinned apps (off: one dock for every workspace)",
+          "type": "boolean",
+          "intents": [
+            "show only this workspace's windows in the dock",
+            "isolate workspaces",
+            "dock per workspace",
+            "each workspace its own dock",
+            "show all windows in the dock",
+            "show windows from every workspace",
+            "one dock for all workspaces",
+            "alt tab only this workspace"
+          ]
+        },
+        "rememberSize": {
+          "label": "Reopen apps at their last size",
+          "type": "boolean",
+          "intents": [
+            "remember window sizes",
+            "open apps at the size I left them",
+            "stop remembering window sizes"
+          ]
+        },
+        "rememberPosition": {
+          "label": "Reopen apps where they were last",
+          "type": "boolean",
+          "intents": [
+            "remember where windows were",
+            "open apps where I left them",
+            "stop remembering window positions"
+          ]
+        },
+        "rememberWorkspace": {
+          "label": "Reopen apps on the workspace they were last on",
+          "type": "boolean",
+          "intents": [
+            "open apps on their last workspace",
+            "remember which workspace an app was on",
+            "stop moving apps to their old workspace"
+          ]
+        },
+        "reopenAppsOnLogin": {
+          "label": "Reopen the apps that were open after a restart or when you log in",
+          "type": "boolean",
+          "requires": [
+            "feature:reopenApps"
+          ],
+          "intents": [
+            "reopen my apps after a restart",
+            "restore my apps when I log in",
+            "open the apps I had open last time",
+            "don't reopen apps at login"
+          ]
+        },
+        "rememberAppState": {
+          "label": "Apps remember their own settings and view (like the calculator's mode and history)",
+          "type": "boolean",
+          "intents": [
+            "apps remember their settings",
+            "make apps remember how I left them",
+            "stop apps remembering their state"
+          ]
+        },
+        "frozenAppWaitSeconds": {
+          "label": "Seconds to wait before saying an app isn't responding (then: Wait or Reload)",
+          "type": "integer",
+          "unit": " s",
+          "min": 2,
+          "max": 60,
+          "intents": [
+            "wait longer before saying an app is frozen",
+            "how long before an app counts as not responding",
+            "frozen app wait time",
+            "stop asking so quickly about a frozen app"
+          ]
+        },
+        "frozenShellAutoReload": {
+          "label": "Reload the panel, dock and other desktop parts by themselves when they stop responding",
+          "type": "boolean",
+          "intents": [
+            "reload the panel when it freezes",
+            "fix frozen desktop parts automatically",
+            "don't reload the panel by itself"
+          ]
+        },
+        "frozenAppCrashReport": {
+          "label": "For developers: keep a crash report (core dump) when a frozen app is reloaded",
+          "type": "boolean",
+          "intents": [
+            "keep crash reports for frozen apps",
+            "save a core dump when an app freezes",
+            "stop saving crash reports for frozen apps"
+          ]
+        },
+        "showAssistantActions": {
+          "label": "Show what the Assistant does on screen (a short outline and a step strip with Undo)",
+          "type": "boolean",
+          "intents": [
+            "show what the assistant is doing",
+            "stop showing the assistant's actions",
+            "hide the assistant action strip",
+            "turn off the assistant highlights"
+          ]
+        }
+      },
+      "internal": {
+        "assistantPosition": "the Assistant's own placement: changed by the person in Settings",
+        "browserProcess": "\"own\" (default since 0.3) runs Browser windows in their own process (appmage-browser.service), \"shell\" in the desktop shell; a developer switch (OSConfigurationRpc.setSettings), read at each Browser launch"
+      }
+    },
+    "file-index": {
+      "sync": false,
+      "settings": {
+        "enabled": {
+          "label": "File search index (finds files and folders by name instantly)",
+          "type": "boolean",
+          "intents": [
+            "turn off file indexing",
+            "stop indexing my files",
+            "turn on file search",
+            "enable the file index"
+          ]
+        },
+        "showHidden": {
+          "label": "Include hidden files and folders in file search",
+          "type": "boolean",
+          "intents": [
+            "search hidden files",
+            "find dot files",
+            "include hidden folders in search"
+          ]
+        },
+        "recentFiles": {
+          "label": "Recent files (remember files you open and show them in the start menu's Recommended list)",
+          "type": "boolean",
+          "intents": [
+            "stop showing recent files",
+            "turn off recommended files in the start menu",
+            "don't remember files I open",
+            "stop remembering the files I open",
+            "turn off file history",
+            "show recent files in start",
+            "turn on recent files in the start menu"
+          ]
+        }
+      },
+      "internal": {
+        "includedFolders": "folders the index covers (empty = the whole home folder): FileIndexRpc.addFolder / removeFolder with list included, or Settings > File search",
+        "excludedFolders": "folders never indexed: FileIndexRpc.addFolder / removeFolder with list excluded, or Settings > File search"
+      }
+    },
+    "notifications": {
+      "sync": {
+        "category": "notifications"
+      },
+      "settings": {
+        "groupByApp": {
+          "label": "Group notifications by app (theme follows the desktop style's choice)",
+          "type": "enum",
+          "values": [
+            "theme",
+            "on",
+            "off"
+          ],
+          "intents": [
+            "group notifications by app",
+            "stack notifications by app",
+            "stop grouping notifications",
+            "show notifications in one list",
+            "ungroup notifications"
+          ]
+        },
+        "aiSummaries": {
+          "label": "Summaries of busy notification stacks, written by the Assistant's background model (sensitive notifications and left-out apps are never sent)",
+          "type": "boolean",
+          "intents": [
+            "turn off notification summaries",
+            "stop summarizing my notifications",
+            "turn on notification summaries",
+            "summarize busy notifications",
+            "don't send my notifications to the ai"
+          ]
+        }
+      },
+      "internal": {
+        "summaryExcludedApps": "apps whose notifications are never summarized or sent to a model: NotificationRpc.setSummaryExcluded, or Settings > Notifications"
+      }
+    },
+    "sounds": {
+      "sync": {
+        "category": "appearance"
+      },
+      "settings": {
+        "eventSounds": {
+          "label": "Notification and Assistant sounds (new messages, the Assistant listening, the camera shutter); calls and urgent alerts always sound",
+          "type": "boolean",
+          "intents": [
+            "turn off notification sounds",
+            "mute notification sounds",
+            "stop the notification ding",
+            "turn notification sounds back on",
+            "no sound when a message comes in",
+            "turn off the assistant chime"
+          ]
+        },
+        "feedbackSounds": {
+          "label": "Feedback sounds for what you do (sign in and out, volume changes, screenshots, devices and the charger plugged in or out)",
+          "type": "boolean",
+          "intents": [
+            "turn on feedback sounds",
+            "play a sound when i change the volume",
+            "click sounds",
+            "turn on system sounds",
+            "play a sound when i log in",
+            "turn off the volume tick",
+            "stop the feedback sounds",
+            "turn off ui sounds"
+          ]
+        },
+        "reduceSounds": {
+          "label": "Reduce sounds: only calls and urgent alerts make a sound",
+          "type": "boolean",
+          "intents": [
+            "reduce sounds",
+            "fewer sounds",
+            "only sounds for calls and alarms",
+            "the sounds are too much",
+            "make the computer quieter",
+            "quiet the system sounds",
+            "turn off reduce sounds",
+            "turn off all system sounds"
+          ]
+        }
+      },
+      "internal": {}
+    },
+    "accessibility": {
+      "sync": {
+        "category": "accessibility"
+      },
+      "settings": {
+        "magnifier": {
+          "label": "Magnifier: zoom in on the screen around the pointer (also Super+Alt+= and Super+Alt+-)",
+          "type": "boolean",
+          "intents": [
+            "turn on the magnifier",
+            "zoom in on the screen",
+            "magnify the screen",
+            "turn off the magnifier",
+            "stop zooming the screen",
+            "i can't see the screen well"
+          ]
+        },
+        "magnifierZoom": {
+          "label": "How much the magnifier zooms in (2 to 8 times)",
+          "type": "integer",
+          "unit": "×",
+          "min": 2,
+          "max": 8,
+          "requires": "magnifier",
+          "intents": [
+            "zoom in more",
+            "zoom in less",
+            "magnifier zoom level",
+            "how much is the screen zoomed",
+            "magnify the screen three times",
+            "make the magnifier bigger",
+            "magnify more"
+          ]
+        },
+        "magnifierFollow": {
+          "label": "What the magnifier follows: the pointer only, or also keyboard focus and the text cursor (a window switched to with the keyboard, and the caret while typing, stay centred until the pointer moves)",
+          "type": "enum",
+          "values": [
+            "pointer",
+            "focus"
+          ],
+          "requires": "magnifier",
+          "intents": [
+            "make the magnifier follow the keyboard",
+            "magnifier follows focus",
+            "zoom follows the focused window",
+            "make the magnifier follow where i type",
+            "follow the text cursor",
+            "magnifier follows the caret",
+            "make the magnifier follow the mouse",
+            "magnifier follows the pointer"
+          ]
+        },
+        "magnifierMode": {
+          "label": "Magnifier view: zoom the whole screen, or a lens (a bordered square around the pointer)",
+          "type": "enum",
+          "values": [
+            "full",
+            "lens"
+          ],
+          "requires": "magnifier",
+          "intents": [
+            "magnifier lens",
+            "use a magnifying glass",
+            "only magnify around the mouse",
+            "zoom the whole screen",
+            "full screen magnifier",
+            "turn off the lens"
+          ]
+        },
+        "magnifierLensSize": {
+          "label": "Lens size in pixels (200 to 800)",
+          "type": "integer",
+          "unit": " px",
+          "min": 200,
+          "max": 800,
+          "requires": "magnifier",
+          "intents": [
+            "make the lens bigger",
+            "make the lens smaller",
+            "lens size",
+            "bigger magnifying glass",
+            "make the lens as big as it goes",
+            "biggest magnifier lens"
+          ]
+        },
+        "colorFilter": {
+          "label": "Colour filter for the whole screen",
+          "type": "enum",
+          "values": [
+            "none",
+            "invert",
+            "grayscale",
+            "grayscale-inverted",
+            "protanopia",
+            "deuteranopia",
+            "tritanopia"
+          ],
+          "valueLabels": {
+            "none": "normal colours",
+            "invert": "inverted colours",
+            "grayscale": "black and white",
+            "grayscale-inverted": "inverted black and white",
+            "protanopia": "red weakness",
+            "deuteranopia": "green weakness",
+            "tritanopia": "blue-yellow weakness"
+          },
+          "intents": [
+            "invert the colours",
+            "make the screen black and white",
+            "greyscale",
+            "grayscale",
+            "colour blind mode",
+            "red green colour blindness",
+            "blue yellow colour blindness",
+            "turn off the colour filter",
+            "colour filters"
+          ]
+        },
+        "cursorSize": {
+          "label": "Pointer size",
+          "type": "enum",
+          "values": [
+            "normal",
+            "large",
+            "larger",
+            "largest"
+          ],
+          "valueLabels": {
+            "normal": "smallest, the usual size",
+            "largest": "as big as it goes"
+          },
+          "intents": [
+            "make the cursor bigger",
+            "make the mouse pointer bigger",
+            "large cursor",
+            "make the pointer smaller",
+            "normal cursor size",
+            "i can't find the mouse"
+          ]
+        },
+        "liveCaptions": {
+          "label": "Live captions: show what is being said as text on screen",
+          "type": "boolean",
+          "intents": [
+            "turn on live captions",
+            "show captions",
+            "caption what's playing",
+            "subtitles for everything",
+            "turn off live captions",
+            "stop the captions"
+          ]
+        },
+        "liveCaptionsSource": {
+          "label": "What live captions listen to",
+          "type": "enum",
+          "values": [
+            "system",
+            "microphone"
+          ],
+          "valueLabels": {
+            "system": "the computer's own sound",
+            "microphone": "people in the room, through the microphone"
+          },
+          "requires": "liveCaptions",
+          "intents": [
+            "caption the microphone",
+            "caption my computer's sound",
+            "caption what people around me say",
+            "captions from the speakers"
+          ]
+        },
+        "screenReader": {
+          "label": "Screen reader: read out what is on the screen and what you focus (Orca)",
+          "type": "boolean",
+          "intents": [
+            "turn on the screen reader",
+            "read the screen to me",
+            "read out loud what's on screen",
+            "i'm blind",
+            "turn on orca",
+            "narrator",
+            "turn off the screen reader",
+            "stop reading the screen"
+          ]
+        }
+      }
+    },
+    "power": {
+      "sync": false,
+      "settings": {
+        "allowSuspend": {
+          "label": "Allow suspend (sleep) on this computer: when off, Suspend is hidden and refused and idle suspend never happens. Absent = automatic: on for real hardware, off on a virtual machine or a computer with no display",
+          "type": "boolean",
+          "optional": true,
+          "intents": [
+            "allow suspend",
+            "stop this computer from sleeping",
+            "never let this computer sleep",
+            "turn off sleep",
+            "let the computer sleep",
+            "disable suspend",
+            "enable suspend"
+          ]
+        },
+        "keepAwakeRemote": {
+          "label": "Keep this computer awake while a remote session is connected",
+          "type": "boolean",
+          "intents": [
+            "keep awake during remote sessions",
+            "don't sleep while i'm connected remotely",
+            "stay awake for remote desktop",
+            "let it sleep during remote sessions"
+          ]
+        },
+        "dimWhenIdle": {
+          "label": "Dim the screen shortly before it turns off when idle",
+          "type": "boolean",
+          "intents": [
+            "dim the screen when idle",
+            "stop dimming the screen",
+            "don't dim the display"
+          ]
+        },
+        "screenOffMinutes": {
+          "label": "Turn the screen off after this many idle minutes (0 = never)",
+          "type": "integer",
+          "unit": " min",
+          "min": 0,
+          "max": 120,
+          "intents": [
+            "turn the screen off after",
+            "screen off timeout",
+            "blank the screen after",
+            "never turn the screen off",
+            "keep the screen on",
+            "screen timeout"
+          ]
+        },
+        "lockAfterScreenOff": {
+          "label": "Lock the screen when it turns off (and before suspend)",
+          "type": "boolean",
+          "intents": [
+            "lock when the screen turns off",
+            "automatic screen lock",
+            "stop locking automatically",
+            "don't lock when idle"
+          ]
+        },
+        "suspendOnBatteryMinutes": {
+          "label": "Suspend after this many idle minutes on battery (0 = never)",
+          "type": "integer",
+          "unit": " min",
+          "min": 0,
+          "max": 240,
+          "intents": [
+            "suspend after on battery",
+            "sleep after on battery",
+            "automatic suspend on battery",
+            "don't sleep on battery"
+          ]
+        },
+        "suspendOnAcMinutes": {
+          "label": "Suspend after this many idle minutes when plugged in (0 = never)",
+          "type": "integer",
+          "unit": " min",
+          "min": 0,
+          "max": 240,
+          "intents": [
+            "suspend when plugged in",
+            "sleep after when plugged in",
+            "automatic suspend when charging",
+            "never sleep when plugged in"
+          ]
+        },
+        "lidOnBattery": {
+          "label": "When the lid is closed on battery",
+          "type": "enum",
+          "values": [
+            "suspend",
+            "lock",
+            "nothing"
+          ],
+          "valueLabels": {
+            "suspend": "suspend, sleep",
+            "lock": "lock the screen",
+            "nothing": "do nothing, stay on"
+          },
+          "intents": [
+            "when i close the lid on battery",
+            "lid close action on battery",
+            "don't sleep when i close the lid on battery"
+          ]
+        },
+        "lidOnAc": {
+          "label": "When the lid is closed when plugged in",
+          "type": "enum",
+          "values": [
+            "suspend",
+            "lock",
+            "nothing"
+          ],
+          "valueLabels": {
+            "suspend": "suspend, sleep",
+            "lock": "lock the screen",
+            "nothing": "do nothing, stay on"
+          },
+          "intents": [
+            "when i close the lid plugged in",
+            "lid close action when charging",
+            "keep running with the lid closed",
+            "don't sleep when i close the lid"
+          ]
+        },
+        "powerButton": {
+          "label": "When the power button is pressed",
+          "type": "enum",
+          "values": [
+            "ask",
+            "suspend",
+            "poweroff",
+            "nothing"
+          ],
+          "valueLabels": {
+            "ask": "ask, show the power options",
+            "suspend": "suspend, sleep",
+            "poweroff": "shut down, power off",
+            "nothing": "do nothing"
+          },
+          "intents": [
+            "power button action",
+            "what the power button does",
+            "make the power button suspend",
+            "make the power button shut down",
+            "ignore the power button"
+          ]
+        },
+        "showBatteryPercent": {
+          "label": "Show the battery percentage in the panel",
+          "type": "boolean",
+          "intents": [
+            "show battery percentage",
+            "battery percent in the panel",
+            "hide the battery percentage"
+          ]
+        },
+        "lowBatteryWarning": {
+          "label": "Warn when the battery is low (10% and 5%)",
+          "type": "boolean",
+          "intents": [
+            "low battery warning",
+            "warn me when the battery is low",
+            "stop the low battery warnings"
+          ]
+        },
+        "autoPowerSaver": {
+          "label": "Switch to Power saver automatically when the battery is low (20%), and back when plugged in",
+          "type": "boolean",
+          "intents": [
+            "power saver at low battery",
+            "automatic battery saver",
+            "don't switch to power saver automatically"
+          ]
+        }
+      },
+      "internal": {}
+    }
+  }
+}

@@ -1,0 +1,26 @@
+#!/bin/bash
+# appmage-agent-root-wait <job-id> <timeout-seconds> <base64 description>
+#
+# The foreground command in the Assistant's terminal while one of its root
+# jobs runs. The root job itself is a transient unit started by Root1 with this terminal as
+# its stdin/stdout/stderr (it never becomes the controlling terminal). This waits for the
+# job's exit status, forwards Ctrl-C/TERM to it (through an OSC 633 "R" marker the session
+# server reads from this terminal), and exits with the job's exit code so the terminal
+# reports it like any other command. It reads nothing from the terminal: input goes to the
+# root job.
+set -u
+id=${1:?job id} limit=${2:?timeout} what=${3:-}
+[[ $id =~ ^[a-f0-9]{16,32}$ && $limit =~ ^[0-9]+$ ]] || { echo "appmage-agent-root-wait: bad arguments" >&2; exit 2; }
+status=/run/appmage/agent-root/status/$(id -u)/$id.json
+abandon=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/appmage/agent-root/$id.abandon
+[[ -n $what ]] && printf '\033[1;33m# As administrator:\033[0m %s\n' "$(printf %s "$what" | base64 -d 2>/dev/null | head -c 2000)"
+trap 'printf "\033]633;R;INT;%s\007" "$id"' INT
+trap 'printf "\033]633;R;TERM;%s\007" "$id"' TERM
+deadline=$((SECONDS + limit + 90))
+while [[ ! -f $status ]]; do
+  if [[ -f $abandon ]]; then rm -f -- "$abandon"; exit 126; fi
+  if (( SECONDS >= deadline )); then echo "appmage-agent-root-wait: no exit status from the root job" >&2; exit 124; fi
+  sleep 0.2 </dev/null
+done
+code=$(sed -n 's/.*"exitCode": *\(-\{0,1\}[0-9]\{1,\}\).*/\1/p' "$status")
+exit "${code:-1}"

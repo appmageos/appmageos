@@ -1,0 +1,4 @@
+{
+  "release": { "logMBPerHour": 20, "osStateMBPerHour": 64, "journalLinesPerHour": 600 },
+  "dev": { "logMBPerHour": 100, "osStateMBPerHour": 64, "journalLinesPerHour": 3000 }
+}

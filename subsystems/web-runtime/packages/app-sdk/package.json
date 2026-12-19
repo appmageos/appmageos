@@ -1,0 +1,91 @@
+{
+  "name": "@appmage/app-sdk",
+  "version": "0.2.0",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": {
+      "browser": "./src/client/index.js",
+      "default": "./index.js"
+    },
+    "./component": {
+      "browser": "./src/client/component.js",
+      "default": "./component.js"
+    },
+    "./hosting": {
+      "browser": "./src/client/hosting.js",
+      "default": "./hosting.js"
+    },
+    "./charts": {
+      "browser": "./src/client/charts.js",
+      "default": "./charts.js"
+    },
+    "./tasks": {
+      "browser": "./src/client/tasks.js",
+      "default": "./tasks.js"
+    },
+    "./surfaces": {
+      "browser": "./src/client/surfaces.js",
+      "default": "./surfaces.js"
+    },
+    "./voice": {
+      "browser": "./src/client/voice.js",
+      "default": "./voice.js"
+    },
+    "./appearance": {
+      "browser": "./src/client/appearance.js",
+      "default": "./appearance.js"
+    },
+    "./presets": {
+      "browser": "./src/client/presets.js",
+      "default": "./presets.js"
+    },
+    "./avatar-data": {
+      "browser": "./src/client/avatar-data.js",
+      "default": "./avatar-data.js"
+    },
+    "./resource-picker": {
+      "browser": "./src/client/resource-picker.js",
+      "default": "./resource-picker.js"
+    },
+    "./model-picker": {
+      "browser": "./src/client/model-picker.js",
+      "default": "./model-picker.js"
+    },
+    "./recovery-key": {
+      "browser": "./src/client/recovery-key.js",
+      "default": "./recovery-key.js"
+    },
+    "./timezone-picker": {
+      "browser": "./src/client/timezone-picker.js",
+      "default": "./timezone-picker.js"
+    },
+    "./region-formats": {
+      "browser": "./src/client/region-formats.js",
+      "default": "./region-formats.js"
+    },
+    "./download-status": {
+      "browser": "./src/client/download-status.js",
+      "default": "./download-status.js"
+    },
+    "./update-failure": {
+      "browser": "./src/client/update-failure.js",
+      "default": "./update-failure.js"
+    },
+    "./server": "./src/server/index.js",
+    "./compute": "./src/server/compute.js",
+    "./storage": "./src/server/storage.js",
+    "./app": {
+      "browser": "./src/client/app.js",
+      "default": "./src/client/app.js"
+    },
+    "./ui-controller": {
+      "browser": "./src/client/ui-controller.js",
+      "default": "./src/client/ui-controller.js"
+    },
+    "./app-shell": {
+      "browser": "./src/client/app-shell.js",
+      "default": "./src/client/app-shell.js"
+    }
+  }
+}

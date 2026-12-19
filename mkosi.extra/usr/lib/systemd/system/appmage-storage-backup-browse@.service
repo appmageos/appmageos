@@ -1,0 +1,28 @@
+[Unit]
+Description=AppMageOS read-only backup browser %i
+After=network-online.target appmage-dbus-server.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/lib/appmage/appmage-storage-backup-browse %i
+ExecReload=/bin/kill -USR1 $MAINPID
+Restart=no
+TimeoutStartSec=45s
+TimeoutStopSec=30s
+User=root
+Group=root
+UMask=0077
+NoNewPrivileges=yes
+PrivateDevices=no
+DeviceAllow=/dev/fuse rw
+CapabilityBoundingSet=CAP_SYS_ADMIN
+AmbientCapabilities=CAP_SYS_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictRealtime=yes
+SystemCallArchitectures=native
+LockPersonality=yes
+
+[Install]
+# Instances are opened explicitly and expire after inactivity; never enabled.

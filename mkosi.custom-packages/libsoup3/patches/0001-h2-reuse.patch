@@ -1,0 +1,90 @@
+--- a/libsoup/http2/soup-client-message-io-http2.c
++++ b/libsoup/http2/soup-client-message-io-http2.c
+@@ -248,6 +248,9 @@
+ soup_http2_message_data_can_be_restarted (SoupHTTP2MessageData *data,
+                                           GError               *error)
+ {
++        /* The Browser must surface the failure even for REFUSED_STREAM or GOAWAY. */
++        if (soup_appmage_h2_reuse () && !SOUP_METHOD_IS_IDEMPOTENT (soup_message_get_method (data->msg)))
++                return FALSE;
+         if (data->can_be_restarted)
+                 return TRUE;
+ 
+--- a/libsoup/soup-connection-manager.c
++++ b/libsoup/soup-connection-manager.c
+@@ -392,6 +392,7 @@
+         static int env_force_http1 = -1;
+         SoupMessage *msg = item->msg;
+         gboolean need_new_connection;
++        gboolean allow_established_h2;
+         SoupConnection *conn;
+         SoupSocketProperties *socket_props;
+         SoupHost *host;
+@@ -403,9 +404,10 @@
+         if (env_force_http1 == -1)
+                 env_force_http1 = g_getenv ("SOUP_FORCE_HTTP1") != NULL ? 1 : 0;
+ 
+-        need_new_connection =
+-                (soup_message_query_flags (msg, SOUP_MESSAGE_NEW_CONNECTION)) ||
+-                (soup_message_is_misdirected_retry (msg)) ||
++        need_new_connection = soup_message_query_flags (msg, SOUP_MESSAGE_NEW_CONNECTION) ||
++                              soup_message_is_misdirected_retry (msg);
++        allow_established_h2 = !need_new_connection && soup_appmage_h2_reuse ();
++        need_new_connection = need_new_connection ||
+                 (!soup_message_query_flags (msg, SOUP_MESSAGE_IDEMPOTENT) &&
+                  !SOUP_METHOD_IS_IDEMPOTENT (soup_message_get_method (msg)));
+ 
+@@ -424,11 +426,15 @@
+ 
+                         switch (soup_connection_get_state (conn)) {
+                         case SOUP_CONNECTION_IN_USE:
+-                                if (!need_new_connection && http_version == SOUP_HTTP_2_0 && soup_connection_get_owner (conn) == g_thread_self () && soup_connection_is_reusable (conn))
++                                if ((!need_new_connection || allow_established_h2) &&
++                                    http_version == SOUP_HTTP_2_0 &&
++                                    soup_connection_get_owner (conn) == g_thread_self () &&
++                                    soup_connection_is_reusable (conn))
+                                         return conn;
+                                 break;
+                         case SOUP_CONNECTION_IDLE:
+-                                if (!need_new_connection && soup_connection_is_idle_open (conn))
++                                if ((!need_new_connection || (allow_established_h2 && http_version == SOUP_HTTP_2_0)) &&
++                                    soup_connection_is_idle_open (conn))
+                                         return conn;
+                                 break;
+                         case SOUP_CONNECTION_CONNECTING:
+--- a/libsoup/soup-misc.h
++++ b/libsoup/soup-misc.h
+@@ -25,6 +25,13 @@
+ 					      GSourceFunc   function,
+ 					      gpointer      data);
+ GMainContext      *soup_thread_default_context (void);
++
++/* Only the dedicated Browser service opts in. */
++static inline gboolean
++soup_appmage_h2_reuse (void)
++{
++        return g_strcmp0 (g_getenv ("APPMAGE_SOUP_H2_REUSE"), "1") == 0;
++}
+ 
+ /* Misc utils */
+ 
+--- a/libsoup/soup-session.c
++++ b/libsoup/soup-session.c
+@@ -1327,6 +1327,8 @@
+ 
+         /* HTTP/2 messages may get the misdirected request status and MAY
+          * try a new connection */
++        if (soup_appmage_h2_reuse () && !SOUP_METHOD_IS_IDEMPOTENT (soup_message_get_method (msg)))
++                return;
+         if (!soup_message_is_misdirected_retry (msg)) {
+                 soup_message_set_is_misdirected_retry (msg, TRUE);
+                 soup_session_requeue_item (session,
+@@ -2757,7 +2759,7 @@
+ 	}
+ 
+         if (soup_message_get_status (msg) == SOUP_STATUS_MISDIRECTED_REQUEST)
+-                return TRUE;
++                return !soup_appmage_h2_reuse () || SOUP_METHOD_IS_IDEMPOTENT (soup_message_get_method (msg));
+ 
+ 	if (!soup_message_query_flags (msg, SOUP_MESSAGE_NO_REDIRECT)) {
+ 		return SOUP_SESSION_WOULD_REDIRECT_AS_GET (session, msg) ||

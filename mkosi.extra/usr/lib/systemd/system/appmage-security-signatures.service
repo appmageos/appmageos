@@ -1,0 +1,25 @@
+[Unit]
+Description=Refresh AppMageOS malware signatures
+Documentation=https://docs.clamav.net/manual/Usage/SignatureManagement.html
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/freshclam --quiet
+ExecStartPost=/usr/bin/systemctl try-restart clamav-daemon.socket
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/clamav /var/log/clamav /run/clamav
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+LockPersonality=yes

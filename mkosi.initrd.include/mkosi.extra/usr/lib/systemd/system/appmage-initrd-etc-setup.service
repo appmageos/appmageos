@@ -1,0 +1,16 @@
+[Unit]
+Description=Establish AppMageOS writable etc before switch-root
+DefaultDependencies=no
+Requires=sysroot.mount dev-disk-by\x2dpartlabel-var.device
+After=sysroot.mount dev-disk-by\x2dpartlabel-var.device
+Before=initrd-switch-root.target
+OnFailure=emergency.target
+OnFailureJobMode=replace-irreversibly
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/appmage-initrd-etc-setup
+RemainAfterExit=yes
+
+[Install]
+RequiredBy=initrd-root-fs.target

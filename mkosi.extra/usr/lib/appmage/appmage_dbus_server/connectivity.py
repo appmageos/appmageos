@@ -1,0 +1,369 @@
+"""The one answer to "can this machine reach the internet?"
+
+First-Run Experience and Connectivity spec §2. The image ships no
+NetworkManager, so Root1 runs its own probe:
+
+1. Pre-checks from local state only: a default route and a configured
+   resolver. Without them the state is ``unavailable`` at once.
+2. A plain-HTTP GET to a neutral endpoint that answers ``204 No Content``
+   (``PROBE_HTTP_URL``). A redirect, ``511`` or any other answer with a body
+   means a captive portal: ``blocked``, with ``captivePortalUrl`` from the
+   ``Location`` header (or the DHCP option 114 / RA portal URL systemd-networkd
+   learnt, which wins when present).
+3. HTTPS to OSPortal's liveness route (``/public/machine/health``). Success is
+   ``available``; slow, or an answer that is not OSPortal's, is ``degraded``.
+   The portal base comes from ``system_config.resolve_portal_url()``, the one
+   resolver (OSPortal URL Resolution spec, rule 2: a module of this same
+   daemon imports it). An unusable value makes the state ``unknown``.
+
+Why that plain-HTTP endpoint: step 2 must not be our own portal, or a portal
+outage would read as "no internet" and the Assistant could not tell
+``offline`` from ``portal-unreachable``. ``connectivity-check.ubuntu.com`` is
+the neutral, distribution-run endpoint NetworkManager uses on Ubuntu for this
+exact purpose: it answers 204 with an empty body over plain HTTP on IPv4 and
+IPv6, captive portals recognise and intercept it, and it is not an advertising
+or analytics service. Only the fixed URL and a fixed User-Agent are sent.
+
+The probe never runs on the D-Bus thread: ``ConnectivityMonitor`` runs it in a
+worker thread with a timeout on every connection and hands the result back to
+the GLib loop. While the state is not ``available`` it re-runs with backoff
+from 30 s to 5 min; while ``available`` it re-validates every 15 min. Network
+changes (iwd, networkd, resolved) and resume re-run it at once and reset the
+backoff.
+"""
+
+from __future__ import annotations
+
+import email.utils
+import http.client
+import json
+import socket
+import ssl
+import subprocess
+import threading
+import time
+import urllib.parse
+
+PROBE_HTTP_URL = "http://connectivity-check.ubuntu.com/"
+PORTAL_HEALTH_PATH = "/public/machine/health"
+USER_AGENT = "AppMageOS-Connectivity/1"
+HTTP_TIMEOUT = 5.0
+HTTPS_TIMEOUT = 6.0
+SLOW_HTTPS_SECONDS = 3.0
+MAX_BODY = 64 * 1024
+CLOCK_SKEW_SECONDS = 24 * 60 * 60
+BACKOFF_MIN_MS = 30_000
+BACKOFF_MAX_MS = 300_000
+AVAILABLE_RECHECK_MS = 15 * 60_000
+DEBOUNCE_MS = 1_500
+STATES = ("available", "degraded", "blocked", "unavailable", "unknown")
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def _safe_url(value, base=None):
+    """An http(s) URL without credentials, at most 2 KiB, or None."""
+    if not isinstance(value, str) or not value.strip() or len(value) > 2048:
+        return None
+    url = urllib.parse.urljoin(base, value.strip()) if base else value.strip()
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
+        return None
+    return url
+
+
+def _request(url, timeout, method="GET"):
+    """One bounded HTTP(S) request without following redirects.
+
+    Returns ``{"kind": "response", status, headers, body, elapsed}`` or
+    ``{"kind": "dns"|"tls"|"tls-time"|"timeout"|"unreachable", "error"}``.
+    """
+    parts = urllib.parse.urlsplit(url)
+    started = time.monotonic()
+    connection = None
+    try:
+        if parts.scheme == "https":
+            connection = http.client.HTTPSConnection(parts.hostname, parts.port or 443, timeout=timeout,
+                                                     context=ssl.create_default_context())
+        else:
+            connection = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=timeout)
+        path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        connection.request(method, path, headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache",
+                                                  "Connection": "close"})
+        response = connection.getresponse()
+        body = response.read(MAX_BODY)
+        return {"kind": "response", "status": response.status,
+                "headers": {key.lower(): value for key, value in response.getheaders()},
+                "body": body, "elapsed": time.monotonic() - started}
+    except socket.gaierror as error:
+        return {"kind": "dns", "error": type(error).__name__}
+    except ssl.SSLCertVerificationError as error:
+        text = str(getattr(error, "verify_message", "") or error).lower()
+        kind = "tls-time" if ("not yet valid" in text or "expired" in text) else "tls"
+        return {"kind": kind, "error": type(error).__name__}
+    except ssl.SSLError as error:
+        return {"kind": "tls", "error": type(error).__name__}
+    except (socket.timeout, TimeoutError) as error:
+        return {"kind": "timeout", "error": type(error).__name__}
+    except (OSError, http.client.HTTPException) as error:
+        return {"kind": "unreachable", "error": type(error).__name__}
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+
+def classify_http(result, probe_url=PROBE_HTTP_URL):
+    """Step 2: ``("ok"|"portal"|"inconclusive"|"dns"|"unreachable", portal_url)``."""
+    kind = result.get("kind")
+    if kind == "dns":
+        return "dns", None
+    if kind != "response":
+        return "unreachable", None
+    status = int(result.get("status") or 0)
+    if status == 204 and not result.get("body"):
+        return "ok", None
+    if status in {301, 302, 303, 307, 308}:
+        location = _safe_url(result.get("headers", {}).get("location"), probe_url)
+        return "portal", location or probe_url
+    if status == 511 or 200 <= status < 300:
+        # The portal served its own page in place of the empty 204: opening the
+        # probe URL in a browser shows that page again.
+        return "portal", probe_url
+    return "inconclusive", None
+
+
+def classify_https(result, slow_seconds=SLOW_HTTPS_SECONDS):
+    """Step 3: ``"ok"|"slow"|"foreign"|"tls"|"tls-time"|"dns"|"unreachable"``."""
+    kind = result.get("kind")
+    if kind != "response":
+        return {"timeout": "unreachable"}.get(kind, kind or "unreachable")
+    try:
+        body = json.loads(result.get("body") or b"null")
+    except (ValueError, UnicodeDecodeError):
+        body = None
+    if int(result.get("status") or 0) != 200 or not isinstance(body, dict) or body.get("ok") is not True:
+        return "foreign"
+    return "slow" if float(result.get("elapsed") or 0) > slow_seconds else "ok"
+
+
+def clock_suspect(http_result, https_kind, now=None):
+    """True when TLS rejected the portal's certificate as not yet valid or
+    expired, or a plain-HTTP answer's Date differs from ours by over a day."""
+    if https_kind == "tls-time":
+        return True
+    date = (http_result or {}).get("headers", {}).get("date")
+    if not date:
+        return False
+    try:
+        remote = email.utils.parsedate_to_datetime(date).timestamp()
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return False
+    return abs((now if now is not None else time.time()) - remote) > CLOCK_SKEW_SECONDS
+
+
+def decide(route, dns, http_kind, https_kind, portal_url=None, dhcp_portal=None):
+    """Combine the steps into ``(state, reason, captivePortalUrl)``."""
+    if not route:
+        return "unavailable", "no-route", None
+    if not dns:
+        return "unavailable", "no-dns", None
+    if http_kind == "portal":
+        return "blocked", "captive-portal", dhcp_portal or portal_url
+    if https_kind == "ok":
+        return "available", "internet-reachable", None
+    if https_kind == "slow":
+        return "degraded", "portal-slow", None
+    if https_kind == "unconfigured":
+        return ("available", "internet-reachable-portal-unknown", None) if http_kind == "ok" else ("unknown", "portal-url-unusable", None)
+    if http_kind == "ok":
+        # The internet answers; our portal does not (down, intercepted or a
+        # TLS problem). Features that need only the internet may proceed.
+        reason = {"tls-time": "portal-tls-clock", "tls": "portal-tls-failed",
+                  "foreign": "portal-answer-unexpected"}.get(https_kind, "portal-unreachable")
+        return "degraded", reason, None
+    if http_kind == "inconclusive":
+        return "degraded", "limited-connectivity", None
+    if dhcp_portal:
+        return "blocked", "captive-portal", dhcp_portal
+    if http_kind == "dns" and https_kind in {"dns", "unreachable"}:
+        return "unavailable", "dns-failed", None
+    return "unavailable", "internet-unreachable", None
+
+
+def networkd_captive_portal(run=subprocess.run):
+    """The portal URL networkd learnt from DHCPv4 option 114, DHCPv6 or an RA,
+    when it has one (systemd >= 254 reports it as ``CaptivePortal``)."""
+    try:
+        completed = run(["networkctl", "--json=short", "list"], capture_output=True, text=True, timeout=3, check=False)
+        data = json.loads(completed.stdout or "null")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    stack = [data]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            value = item.get("CaptivePortal")
+            url = _safe_url(value) if isinstance(value, str) else None
+            if url:
+                return url
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return None
+
+
+def portal_health_url(portal_base):
+    base = _safe_url(portal_base)
+    if not base:
+        return None
+    return base.rstrip("/") + PORTAL_HEALTH_PATH
+
+
+def run_probe(route, dns, portal_base, request=_request, dhcp_portal_reader=networkd_captive_portal,
+              probe_url=PROBE_HTTP_URL, now=None):
+    """One full probe; pure apart from the injected ``request``."""
+    if not route or not dns:
+        state, reason, portal = decide(route, dns, None, None)
+        return {"state": state, "reason": reason, "captivePortalUrl": portal, "clockSuspect": False}
+    http_result = request(probe_url, HTTP_TIMEOUT)
+    http_kind, location = classify_http(http_result, probe_url)
+    dhcp_portal = dhcp_portal_reader() if http_kind in {"portal", "dns", "unreachable"} else None
+    https_kind = None
+    if http_kind != "portal":
+        health = portal_health_url(portal_base)
+        https_kind = classify_https(request(health, HTTPS_TIMEOUT)) if health else "unconfigured"
+    state, reason, portal = decide(route, dns, http_kind, https_kind, location, dhcp_portal)
+    return {"state": state, "reason": reason, "captivePortalUrl": portal,
+            "clockSuspect": clock_suspect(http_result, https_kind, now)}
+
+
+class ConnectivityMonitor:
+    """Owns the connectivity state: schedules probes and publishes results.
+
+    ``facts()`` returns ``(route, dns)`` from local state; ``portal_base()``
+    returns the resolved OSPortal URL; ``on_change()`` runs on the GLib loop
+    after the published state changed. ``glib`` is injectable for tests.
+    """
+
+    def __init__(self, facts, portal_base, on_change, glib=None, probe=run_probe, clock=now_ms):
+        if glib is None:
+            from gi.repository import GLib as glib  # noqa: N813 - the module itself
+        self._glib, self._facts, self._portal_base = glib, facts, portal_base
+        self._on_change, self._probe, self._clock = on_change, probe, clock
+        self._lock = threading.Lock()
+        self._running = False
+        self._pending = False
+        self._timer = None
+        self._debounce = None
+        self._backoff = BACKOFF_MIN_MS
+        self._last_run = 0
+        self.generation = 0
+        self.state = {"state": "unknown", "reason": "not-probed", "captivePortalUrl": None,
+                      "clockSuspect": False, "since": clock(), "generation": 0}
+
+    def snapshot(self):
+        with self._lock:
+            return dict(self.state)
+
+    # ---- triggers (GLib loop) ------------------------------------------------
+
+    def network_changed(self, *_args, **_kwargs):
+        """iwd / networkd / resolved changed: re-probe soon, backoff reset."""
+        self._backoff = BACKOFF_MIN_MS
+        if self._debounce is not None:
+            self._glib.source_remove(self._debounce)
+        self._debounce = self._glib.timeout_add(DEBOUNCE_MS, self._debounced)
+
+    def _debounced(self):
+        self._debounce = None
+        self.start("network-changed")
+        return False
+
+    def resumed(self, sleeping, *_args, **_kwargs):
+        """login1 PrepareForSleep(false): the machine woke; check again."""
+        if not bool(sleeping):
+            self._backoff = BACKOFF_MIN_MS
+            self.start("resume")
+
+    def recheck(self, min_age_ms=10_000):
+        """An explicit request (PlatformRefresh): probe unless one just ran."""
+        if self._clock() - self._last_run >= min_age_ms:
+            self.start("requested")
+
+    # ---- probe ---------------------------------------------------------------
+
+    def start(self, _cause="scheduled"):
+        with self._lock:
+            if self._running:
+                self._pending = True
+                return False
+            self._running = True
+        if self._timer is not None:
+            self._glib.source_remove(self._timer)
+            self._timer = None
+        try:
+            route, dns = self._facts()
+        except Exception:
+            route, dns = True, True
+        try:
+            base = self._portal_base()
+        except Exception:
+            base = None
+        threading.Thread(target=self._worker, args=(route, dns, base), name="connectivity-probe", daemon=True).start()
+        return False
+
+    def _worker(self, route, dns, base):
+        try:
+            result = self._probe(route, dns, base)
+        except Exception:
+            result = {"state": "unknown", "reason": "probe-failed", "captivePortalUrl": None, "clockSuspect": False}
+        self._glib.idle_add(self._finish, result)
+
+    def _finish(self, result):
+        self.apply(result)
+        with self._lock:
+            self._running = False
+            again, self._pending = self._pending, False
+        if again:
+            self.start("pending")
+        else:
+            self._schedule()
+        return False
+
+    def apply(self, result):
+        """Publish a probe result; returns True when the state changed."""
+        state = result.get("state") if result.get("state") in STATES else "unknown"
+        published = {"state": state, "reason": str(result.get("reason") or "unknown"),
+                     "captivePortalUrl": result.get("captivePortalUrl") if state == "blocked" else None,
+                     "clockSuspect": bool(result.get("clockSuspect"))}
+        self._last_run = self._clock()
+        with self._lock:
+            current = self.state
+            changed = any(current[key] != published[key] for key in published)
+            if changed:
+                self.generation += 1
+                since = current["since"] if current["state"] == state else self._clock()
+                self.state = {**published, "since": since, "generation": self.generation}
+        if state == "available":
+            self._backoff = BACKOFF_MIN_MS
+        if changed:
+            self._on_change()
+        return changed
+
+    def _schedule(self):
+        if self.state["state"] == "available":
+            delay = AVAILABLE_RECHECK_MS
+        else:
+            delay = self._backoff
+            self._backoff = min(BACKOFF_MAX_MS, self._backoff * 2)
+        self._timer = self._glib.timeout_add(delay, self._timed)
+
+    def _timed(self):
+        self._timer = None
+        self.start("timer")
+        return False

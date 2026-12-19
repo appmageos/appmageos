@@ -1,0 +1,84 @@
+--- a/tests/http2-test.c
++++ b/tests/http2-test.c
+@@ -47,6 +47,53 @@
+ teardown_session (Test *test, gconstpointer data)
+ {
+         soup_test_session_abort_unref (test->session);
++}
++
++static gint submissions;
++
++static void
++do_post_reuse_test (Test *test, gconstpointer data)
++{
++        const char *path = data;
++        GError *error = NULL;
++        SoupMessage *msg = soup_message_new_from_uri (SOUP_METHOD_GET, base_uri);
++        GBytes *response = soup_test_session_async_send (test->session, msg, NULL, &error);
++        guint64 first_id;
++        GUri *uri;
++        GBytes *body;
++
++        g_assert_no_error (error);
++        g_assert_cmpuint (soup_message_get_http_version (msg), ==, SOUP_HTTP_2_0);
++        first_id = soup_message_get_connection_id (msg);
++        g_bytes_unref (response);
++        g_object_unref (msg);
++
++        g_atomic_int_set (&submissions, 0);
++        uri = g_uri_parse_relative (base_uri, path, SOUP_HTTP_URI_FLAGS, NULL);
++        msg = soup_message_new_from_uri (SOUP_METHOD_POST, uri);
++        g_uri_unref (uri);
++        if (!strcmp (path, "/once-fresh"))
++                soup_message_add_flags (msg, SOUP_MESSAGE_NEW_CONNECTION);
++        body = g_bytes_new_static ("once", 4);
++        soup_message_set_request_body_from_bytes (msg, "text/plain", body);
++        g_bytes_unref (body);
++        response = soup_test_session_async_send (test->session, msg, NULL, &error);
++        g_assert_cmpint (g_atomic_int_get (&submissions), ==, 1);
++        if (!strcmp (path, "/once-close")) {
++                g_assert_nonnull (error);
++                g_assert_null (response);
++                g_clear_error (&error);
++        } else {
++                g_assert_no_error (error);
++                g_assert_cmpint (soup_message_get_status (msg), ==,
++                                 !strcmp (path, "/once-421") ? 421 : 200);
++                g_bytes_unref (response);
++        }
++        if (!strcmp (path, "/once-fresh") || g_strcmp0 (g_getenv ("APPMAGE_SOUP_H2_REUSE"), "1") != 0)
++                g_assert_cmpuint (soup_message_get_connection_id (msg), !=, first_id);
++        else
++                g_assert_cmpuint (soup_message_get_connection_id (msg), ==, first_id);
++        g_object_unref (msg);
+ }
+ 
+ static void
+@@ -1709,6 +1756,15 @@
+                 soup_server_message_set_response (msg, "text/plain",
+                                                   SOUP_MEMORY_STATIC,
+                                                   query_str, strlen (query_str));
++        } else if (g_str_has_prefix (path, "/once-")) {
++                SoupMessageBody *body = soup_server_message_get_request_body (msg);
++                g_atomic_int_inc (&submissions);
++                g_assert_cmpmem (body->data, body->length, "once", 4);
++                if (!strcmp (path, "/once-close")) {
++                        g_socket_shutdown (soup_server_message_get_socket (msg), TRUE, TRUE, NULL);
++                        return;
++                }
++                soup_server_message_set_status (msg, !strcmp (path, "/once-421") ? 421 : 200, NULL);
+         } else if (strcmp (path, "/echo_post") == 0) {
+                 SoupMessageBody *request_body;
+ 
+@@ -1851,6 +1907,11 @@
+                     setup_session,
+                     do_multi_message_test,
+                     teardown_session);
++        g_test_add ("/http2/once/reuse", Test, "/once-reuse", setup_session, do_post_reuse_test, teardown_session);
++        g_test_add ("/http2/once/fresh", Test, "/once-fresh", setup_session, do_post_reuse_test, teardown_session);
++        g_test_add ("/http2/once/close", Test, "/once-close", setup_session, do_post_reuse_test, teardown_session);
++        if (g_strcmp0 (g_getenv ("APPMAGE_SOUP_H2_REUSE"), "1") == 0)
++                g_test_add ("/http2/once/421", Test, "/once-421", setup_session, do_post_reuse_test, teardown_session);
+         g_test_add ("/http2/post/async", Test, NULL,
+                     setup_session,
+                     do_post_async_test,

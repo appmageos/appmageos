@@ -1,0 +1,18 @@
+[Unit]
+# From 0.3 the account's cache is persistent (/var/cache/appmage/users/<uid>;
+# appmage_user_dirs.py decides). Once per login, after the home is active and the session
+# environment is written, before the user manager starts, it records where the cache is. Only when
+# the var file system is critically low (appmage_cache_policy.py low_space) does it empty this
+# account's cache, which is safe here because none of its apps runs yet. Never trims otherwise.
+Description=AppMageOS cache policy for UID %i
+DefaultDependencies=no
+After=systemd-homed.service appmage-home-data@%i.service appmage-portable-write-policy.service
+Before=user@%i.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/appmage/appmage-cache-policy login %i
+TimeoutStartSec=30s

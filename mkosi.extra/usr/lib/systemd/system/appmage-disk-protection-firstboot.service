@@ -1,0 +1,21 @@
+[Unit]
+Description=Set up automatic drive unlock again after a recovery-key startup
+Documentation=file:/usr/share/doc/appmage (disk-encryption-and-home-storage spec §5.8)
+# Protected installs only (state.json exists only on an installed var); a
+# live session, an unprotected or a 0.2 machine has nothing to do.
+ConditionPathExists=/var/lib/appmage/security/disk/state.json
+After=local-fs.target tpm2.target
+Wants=tpm2.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/appmage-disk-protection boot
+# §9 deadlines: the re-seal itself has 60 s; never blocks startup longer.
+TimeoutStartSec=90s
+ProtectSystem=strict
+# cryptsetup takes its header lock under /run/cryptsetup.
+ReadWritePaths=/var/lib/appmage/security -/run/appmage -/run/cryptsetup
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

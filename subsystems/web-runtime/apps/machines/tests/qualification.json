@@ -1,0 +1,1359 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Machines",
+  "operationInventory": {
+    "status": "partial",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:be5e672b4e99dca292b86637d07ad8e3bd6e98c3c13c06c0ea5cd0e5814ba0c3",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/MachinesHeader.js",
+        "digest": "sha256:a835c28a27f8a3727f60cc791b7b1aa1a92f4da8a36aec6c7d2fe6e68e2bd118"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/MachinesSidebar.js",
+        "digest": "sha256:c0f5bdb00e6cdd958bff178e41fcaf6c318a2a682762771b5381da5818dabc2c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/MachinesStatusStrip.js",
+        "digest": "sha256:2e951916ea362cc353f315a4de5d032d599da84d87cb42967773a6d4b8266ec9"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/cards/MachinesComponentCard.js",
+        "digest": "sha256:8aa668c6fc178769dd6e8509ae4c87aef691072a1b5fa3f118c3f654d3014a23"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/cards/MachinesWorkloadCard.js",
+        "digest": "sha256:7dd053aa71a10f578e8365d2e4b7545b233ed291e0f9b5670629fd8810f0a86f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/console/MachinesCapabilityBar.js",
+        "digest": "sha256:24028088de65b38250e78e56d62511d75b10b022fbda5e4039c15cd61195f409"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/console/MachinesConsoleView.js",
+        "digest": "sha256:fa369be455b650f68aae4f48e4d7814ed1b20e38019053c6923b0f8eb9e954d7"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/console/MachinesLogsView.js",
+        "digest": "sha256:6d53aacb27bb1e6f14ca3711d07e24ddb581ba277dc021472cb6d2ada3ffe2f2"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/console/MachinesMetricsView.js",
+        "digest": "sha256:89c7830c344b0979c58c2ad77e97911d8a2ba41bfd8ec2e6f6838abd8d8e7019"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/console/MachinesTerminalView.js",
+        "digest": "sha256:73269f8be78635873d8b6807396983f84fb1d7c7344ebcea58d9be88b26b9124"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/OsMachinesApp.js",
+        "digest": "sha256:be5e672b4e99dca292b86637d07ad8e3bd6e98c3c13c06c0ea5cd0e5814ba0c3"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/dialogs/MachinesBlueprintDeployDialog.js",
+        "digest": "sha256:4bd6d5230f55ec57f80e1b48e00869a77fc9c1a4d5111b4aa20b450baf9f02e4"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/dialogs/MachinesCreateBlueprintDialog.js",
+        "digest": "sha256:4c85af40ac4248bb5cc1eea001f732a0eeca213fa58e3773f956b3e76e9a1512"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/dialogs/MachinesCreateContainerDialog.js",
+        "digest": "sha256:136a225554fa73044239d34bbc9d1489e06e30671791563de5852bc10bd0fffc"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/dialogs/MachinesCreateEnvironmentDialog.js",
+        "digest": "sha256:2b04361b1100fe1c8b839c1c828b6f8ca6e3ac6137c7f628760de6e227ec2f40"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/dialogs/MachinesCreateResourceDialog.js",
+        "digest": "sha256:97d3adbe8fce705f0311143dd9bd73283732cffd8314e47b13179e6b1a18848d"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/dialogs/MachinesCreateSystemContainerDialog.js",
+        "digest": "sha256:028d17b9b8bd172ad85d394aa6a2e15ce3edddd39e0f54d851961c1dd9ea9e4b"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/dialogs/MachinesCreateVmDialog.js",
+        "digest": "sha256:53d8fbb4b2013ead1cc623146ac812b5405d2a74689562fc05252e9c32ebd786"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/dialogs/MachinesCreateWorkloadDialog.js",
+        "digest": "sha256:b9af3bb5e9c93a7c1e765cf6501cbe041124c72fef42672cd682fa911f5fdfcb"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/dialogs/MachinesEnvironmentPolicyDialog.js",
+        "digest": "sha256:7ef350f83cb3c34cd64993d1037cc5e88699a8e4386a1726c3c804e556eb7c5e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/dialogs/MachinesPullImageDialog.js",
+        "digest": "sha256:539bbe54144301697e358e480c9c251947f2f8d11671f61fe80fb9e6c0aa360d"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/views/MachinesBlueprintsView.js",
+        "digest": "sha256:9ba5cb739cf6524da786d062a59f61376a5a485bd21cdba8e02ac1962d5fb04e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/views/MachinesEnvironmentView.js",
+        "digest": "sha256:c0a8fa30f133b18e76481b9e4e6e3257cad1c2aa74588370703c8b88efa53249"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/views/MachinesImagesView.js",
+        "digest": "sha256:abb548b65e9d039dc7d0e0f8e18dd108ad08ae926f853c06c025f327f51dc385"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/views/MachinesLaunchpadView.js",
+        "digest": "sha256:7c810cdf1f7818346cc7f35a53e23bee6a602595f5da1371431e62caddf56a97"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/components/views/MachinesWorkloadView.js",
+        "digest": "sha256:647e6be040032e8fb273d7e681e0b35c63e7a3e337a4ad6055670ec1b9fda5bf"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/client/machines-layout.js",
+        "digest": "sha256:0d5bdfffa91c454527cc380fd285bf4df1a98287092e6eae56b60af27ec02c56"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/MachinesService.js",
+        "digest": "sha256:56fe85ad5b253b127da87874c84f4e1a32bbf9a5cae5c11c45cb6ed22bd5bc3e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/events/MachinesEventBus.js",
+        "digest": "sha256:7e1a6e471ed3dab2954f1e092850ff83c061d84333499fac73a38578d3342784"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/managers/BlueprintManager.js",
+        "digest": "sha256:398908249a4eb80ab1a3c78760d028a64a8392179dca8b5aa1f692e0a59437ab"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/managers/ComponentCatalog.js",
+        "digest": "sha256:a15e4bf4726bb1cfd75d53e1fcbf992bd4d3fdbd153bc45c9410dd12eb4479ea"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/managers/ComponentManager.js",
+        "digest": "sha256:3cafe7f9de0ba3b6932d1256513f4154057acc51a45e14084c6f8495f852eaed"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/managers/ConsoleManager.js",
+        "digest": "sha256:3f832b6429769fc6771af62ea1a647189e3c28112bbd0af6e8a0e51824fa5d05"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/managers/EnvironmentManager.js",
+        "digest": "sha256:a4e7f9426bd44679cda84e576acfc463abe05c57d67b2833ef5bfa5920e2b380"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/managers/ImageManager.js",
+        "digest": "sha256:d9681f8607a53a516d2e003514252c13a38d3bb2e0dcf971b3f0a7d418eeacb2"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/managers/MachinesAuthorization.js",
+        "digest": "sha256:6ba69a9f868f2ff81e5bed7596f98fab23a3229704fd23a5ef4b9a7db742b716"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/managers/MetricsManager.js",
+        "digest": "sha256:e49e21413a857d53f7b5861fcc4f037b9d78c0cea5c81c5bf3d309271f416a26"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/managers/OperationManager.js",
+        "digest": "sha256:2c11104be2538ed90b51cc5f74ed4c41a322bac82ec84109ba281cdf44fd544d"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/managers/ResourceManager.js",
+        "digest": "sha256:11fba30b66e4c1717b8015295a586dc13f14b4010deb0590a0abd59e3e6f8bae"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/managers/ScopeGuard.js",
+        "digest": "sha256:6448c852da19eeecc5d1fd58eb61238c3e12cbdbe9f2636d80ef05f6a2a2f9f4"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/managers/WorkloadDagResolver.js",
+        "digest": "sha256:8de584b35eff34bf40a7be58dec3def25ea4172b1e5495b76a2fa86ecb71d218"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/managers/WorkloadManager.js",
+        "digest": "sha256:08682e74787dcc50e9aeee7fecf6962a27fa75580c59f910e031d0d5ae043e04"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/services/machines/providers/BaseProvider.js",
+        "digest": "sha256:689d835d12f856c37fd96ef2293c59f52c4ce20f840677645d2a04d6a15c5a31"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/services/machines/providers/IncusGraphicsConfigurator.js",
+        "digest": "sha256:feeefccf6c9ac4f70aa85fe82e8545955e64f8431493f199606da456a771708e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/services/machines/providers/IncusProvider.js",
+        "digest": "sha256:c8971cf3ca8af3711b3300f61921fbd010a67f05dfc1301e9c91cd30f8754b2d"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/providers/PodmanProvider.js",
+        "digest": "sha256:54e3ace15131d9645ff0f5dd19edcfbdb329fc08ae9be39fb93b4f47cfc32afd"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/state/MachinesStateStore.js",
+        "digest": "sha256:26941ce8d6dd812248f331249489ab37d4a9276ad139102644768ef768580aaf"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/storage/MachinesMetadataStore.js",
+        "digest": "sha256:75e93868144af0919f383769b29eebc43db44fc99d5a34d11cffdfde1ac30e7e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/services/machines/types/MachinesTypes.js",
+        "digest": "sha256:8b7052c3b286ce7a595e023b60476397d698ab91bfc5768f5c6b19c01269af34"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/rpc/MachinesBlueprintRpc.js",
+        "digest": "sha256:d9946112bedce8e72873fe7c2c1749520c59e2ce19260c8646161be7d51db648"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/rpc/MachinesComponentRpc.js",
+        "digest": "sha256:2fe3f67c5c2334b49e4a4aa0bc4b636e22270d6c542b4607f3529ee711cce57f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/rpc/MachinesConsoleRpc.js",
+        "digest": "sha256:1d784c417aaa6b49b0610d18b09b94855f58de82404b3b82addf3a061ebce480"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/rpc/MachinesEnvironmentRpc.js",
+        "digest": "sha256:40703dd1d031a0a485b7147d2ed5c5b208f37d1d4c18f6a6ca323f51c85ca3c9"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/rpc/MachinesImageRpc.js",
+        "digest": "sha256:92edb399b3d01e120f810af44fae7a500f83d14684d50360ef2d2ad8baaca744"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/rpc/MachinesMetricsRpc.js",
+        "digest": "sha256:fb62a8332dbaeae4dcc3f7c67ffa3852371f11dfb03271775dba373af39de990"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/rpc/MachinesOperationRpc.js",
+        "digest": "sha256:6afec576cd827a5ee7ba7d2d9b5c15baf9ab6ff9ab23cd134009b112c569f855"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/rpc/MachinesResourceRpc.js",
+        "digest": "sha256:22fbd44ba79a86635fbd2c373629959af6bcdf555bc82908443436373bc6b4eb"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/machines/src/server/rpc/MachinesWorkloadRpc.js",
+        "digest": "sha256:a67d054b1d6f2d66513b0145249130d1604a1b215347512d4bd8f65f9f34b0b9"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "read-machines-state",
+        "summary": "Read whether Machines finished loading (and which collections failed), the active scope and tab, open tabs, counts and dialog state.",
+        "execution": {
+          "kind": "semantic-state",
+          "reference": "machines.state"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/read-machines-state.json"
+      },
+      {
+        "id": "list-environments",
+        "summary": "List environments as bounded id/name/state rows.",
+        "execution": {
+          "kind": "semantic-state",
+          "reference": "machines.inventory"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.inventory"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/list-environments.json"
+      },
+      {
+        "id": "list-workloads",
+        "summary": "List workloads as bounded id/name/state rows.",
+        "execution": {
+          "kind": "semantic-state",
+          "reference": "machines.inventory"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.inventory"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/list-workloads.json"
+      },
+      {
+        "id": "list-components",
+        "summary": "List components with health and provider status as bounded id/name/state rows.",
+        "execution": {
+          "kind": "semantic-state",
+          "reference": "machines.inventory"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.inventory"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/list-components.json"
+      },
+      {
+        "id": "list-resources",
+        "summary": "List shared resources as bounded id/name/state rows.",
+        "execution": {
+          "kind": "semantic-state",
+          "reference": "machines.inventory"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.inventory"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/list-resources.json"
+      },
+      {
+        "id": "list-blueprints",
+        "summary": "List blueprints as bounded id/name/state rows.",
+        "execution": {
+          "kind": "semantic-state",
+          "reference": "machines.inventory"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.inventory"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/list-blueprints.json"
+      },
+      {
+        "id": "list-images",
+        "summary": "List cached and catalog images as bounded id/name/state rows.",
+        "execution": {
+          "kind": "semantic-state",
+          "reference": "machines.inventory"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.inventory"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/list-images.json"
+      },
+      {
+        "id": "list-operations",
+        "summary": "List background operations as bounded id/name/state rows.",
+        "execution": {
+          "kind": "semantic-state",
+          "reference": "machines.inventory"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.inventory"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/list-operations.json"
+      },
+      {
+        "id": "select-scope",
+        "summary": "Switch the current tab to an environment, the Blueprints or Images catalog, or the launchpad.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.scope.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.scope.select"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/select-scope.json"
+      },
+      {
+        "id": "open-tab",
+        "summary": "Open a new launchpad tab.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.tab.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.tab.new"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/open-tab.json"
+      },
+      {
+        "id": "select-tab",
+        "summary": "Make an open tab active.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.tab.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.tab.select"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/select-tab.json"
+      },
+      {
+        "id": "close-tab",
+        "summary": "Close an open tab (never the last one).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.tab.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.tab.close"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/close-tab.json"
+      },
+      {
+        "id": "rename-tab",
+        "summary": "Give an open tab a custom title.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.tab.rename"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.tab.rename"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/rename-tab.json"
+      },
+      {
+        "id": "open-workload",
+        "summary": "Open one workload's detail in the current tab.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.workload.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.workload.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/open-workload.json"
+      },
+      {
+        "id": "open-component-view",
+        "summary": "Open a component's overview, display, terminal, logs or metrics surface.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.component.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.component.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/open-component-view.json",
+        "limitations": "Verifies that the surface is mounted for the exact component; display and terminal session content belong to the Console and Terminal services."
+      },
+      {
+        "id": "refresh",
+        "summary": "Re-read every collection from the owning services.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.refresh"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.refresh"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/refresh.json"
+      },
+      {
+        "id": "create-environment",
+        "summary": "Create an environment and switch to it.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.environment.create"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.environment.create"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/create-environment.json"
+      },
+      {
+        "id": "delete-environment",
+        "summary": "Delete an empty, non-default environment (confirm required).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.environment.delete"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.environment.delete"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/delete-environment.json",
+        "limitations": "A non-empty environment is refused; there is no implicit cascade."
+      },
+      {
+        "id": "update-environment-policies",
+        "summary": "Set an environment's lifecycle defaults and resource quotas.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.environment.policies.update"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.environment.policies.update"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/update-environment-policies.json",
+        "limitations": "Quotas are stored intent; the service does not enforce them."
+      },
+      {
+        "id": "create-workload",
+        "summary": "Create an empty workload in an environment.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.workload.create"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.workload.create"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/create-workload.json"
+      },
+      {
+        "id": "start-workload",
+        "summary": "Start a workload's components in dependency order.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.workload.start"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.workload.start"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/start-workload.json",
+        "limitations": "Needs a working OCI/Incus engine and provisioned components."
+      },
+      {
+        "id": "stop-workload",
+        "summary": "Stop a workload's components in reverse dependency order.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.workload.stop"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.workload.stop"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/stop-workload.json",
+        "limitations": "Needs a working OCI/Incus engine and provisioned components."
+      },
+      {
+        "id": "delete-workload",
+        "summary": "Delete a workload and all its components (confirm required).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.workload.delete"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.workload.delete"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/delete-workload.json"
+      },
+      {
+        "id": "save-workload-blueprint",
+        "summary": "Save a workload as a reusable blueprint.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.workload.blueprint.save"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.workload.blueprint.save"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/save-workload-blueprint.json"
+      },
+      {
+        "id": "create-component",
+        "summary": "Create a VM, system container or application container component.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.component.create"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.component.create"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/create-component.json",
+        "limitations": "Provisioning is asynchronous; installed proof uses an already-cached OCI image. VM and system-container creation needs Incus and a downloaded image and is not exercised by the installed script."
+      },
+      {
+        "id": "start-component",
+        "summary": "Start one component.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.component.start"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.component.start"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/start-component.json",
+        "limitations": "Needs a working engine; installed proof uses an owned container from an already-cached image."
+      },
+      {
+        "id": "stop-component",
+        "summary": "Stop one component.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.component.stop"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.component.stop"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/stop-component.json",
+        "limitations": "Needs a working engine; installed proof uses an owned container from an already-cached image."
+      },
+      {
+        "id": "restart-component",
+        "summary": "Restart one component.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.component.restart"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.component.restart"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/restart-component.json",
+        "limitations": "Needs a working engine; installed proof uses an owned container from an already-cached image."
+      },
+      {
+        "id": "pause-component",
+        "summary": "Freeze one running component.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.component.pause"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.component.pause"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/pause-component.json",
+        "limitations": "Needs a working engine; installed proof uses an owned container from an already-cached image."
+      },
+      {
+        "id": "unpause-component",
+        "summary": "Resume one frozen component.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.component.unpause"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.component.unpause"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/unpause-component.json",
+        "limitations": "Needs a working engine; installed proof uses an owned container from an already-cached image."
+      },
+      {
+        "id": "reset-component",
+        "summary": "Reset a component to its clean baseline (confirm required).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.component.reset"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.component.reset"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/reset-component.json",
+        "limitations": "Needs a working engine; installed proof uses an owned container from an already-cached image."
+      },
+      {
+        "id": "delete-component",
+        "summary": "Delete a component and its engine instance (confirm required).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.component.delete"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.component.delete"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/delete-component.json",
+        "limitations": "Needs a working engine; installed proof uses an owned container from an already-cached image."
+      },
+      {
+        "id": "update-component-hardware",
+        "summary": "Set a component's CPU cores and/or memory.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.component.hardware.update"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.component.hardware.update"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/update-component-hardware.json",
+        "limitations": "The result's applied flag is the engine's own answer; a stopped or absent instance may report not applied."
+      },
+      {
+        "id": "read-component-logs",
+        "summary": "Read a component's most recent log lines (bounded; private data).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.component.logs.read"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MachinesComponentRpc.getLogs"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/read-component-logs.json",
+        "limitations": "A read-only query: verified by comparison with the owning RPC rather than by a state change."
+      },
+      {
+        "id": "send-terminal-input",
+        "summary": "Run printable text in a running component's open terminal as the user (confirm required; output is not returned).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.terminal.input.send"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.terminal.input.send"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/send-terminal-input.json",
+        "limitations": "Arbitrary execution inside an owned instance. Verified only as accepted by the Terminal service; the installed script confirms a computed marker through the Terminal service. Terminal output is never returned to agents."
+      },
+      {
+        "id": "set-console-autoscale",
+        "summary": "Turn the VM display's auto-scale on or off.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.console.autoscale.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.console.autoscale.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/set-console-autoscale.json",
+        "limitations": "Needs a running VM with its display open; verified from the viewer's own status."
+      },
+      {
+        "id": "set-console-fullscreen",
+        "summary": "Enter or leave fullscreen for the VM display window.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.console.fullscreen.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.console.fullscreen.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/set-console-fullscreen.json",
+        "limitations": "Verified only from the window system's confirmed fullscreen state; a refusing compositor leaves it unverified."
+      },
+      {
+        "id": "set-console-cursor-capture",
+        "summary": "Capture or release the VM display's keyboard and mouse in the native viewer.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.console.cursor-capture.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.console.cursor-capture.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/set-console-cursor-capture.json",
+        "limitations": "Verified only by the viewer's SPICE grab state read back from status; a capture SPICE does not confirm fails verification."
+      },
+      {
+        "id": "set-console-hud-pin",
+        "summary": "Pin or unpin the display's fullscreen HUD.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.console.hud-pin.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.console.hud-pin.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/set-console-hud-pin.json",
+        "limitations": "A presentation state of this window, not a native window pin; verified from the view, bar and rendered button."
+      },
+      {
+        "id": "send-console-key",
+        "summary": "Send a named key combination to the VM display.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.console.key.send"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.console.key.send"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/send-console-key.json",
+        "limitations": "Dispatch evidence only: the combination was queued on the SPICE inputs channel; the guest's reaction is not observable."
+      },
+      {
+        "id": "take-console-screenshot",
+        "summary": "Capture a PNG of the VM display into the per-user screenshot directory.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.console.screenshot.take"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.console.screenshot.take"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/take-console-screenshot.json",
+        "limitations": "Verified by reading the file back (regular file, PNG header, reported size); the image is never returned."
+      },
+      {
+        "id": "reconnect-console",
+        "summary": "Reconnect the open VM display.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.console.reconnect"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.console.reconnect"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/reconnect-console.json",
+        "limitations": "Verified by the viewer reporting a connected, active display."
+      },
+      {
+        "id": "create-resource",
+        "summary": "Create a shared volume, mount or network resource.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.resource.create"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.resource.create"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/create-resource.json",
+        "limitations": "Resources are stored intent; the engine does not yet realise them."
+      },
+      {
+        "id": "delete-resource",
+        "summary": "Delete a non-external resource (confirm required).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.resource.delete"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.resource.delete"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/delete-resource.json"
+      },
+      {
+        "id": "create-blueprint",
+        "summary": "Save a new blueprint of named components.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.blueprint.create"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.blueprint.create"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/create-blueprint.json"
+      },
+      {
+        "id": "deploy-blueprint",
+        "summary": "Apply a blueprint into an environment as a new workload.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.blueprint.deploy"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.blueprint.deploy"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/deploy-blueprint.json"
+      },
+      {
+        "id": "delete-blueprint",
+        "summary": "Delete a blueprint (confirm required).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.blueprint.delete"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.blueprint.delete"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/delete-blueprint.json"
+      },
+      {
+        "id": "pull-image",
+        "summary": "Start pulling an OCI, VM or system-container image.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.image.pull"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.image.pull"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/pull-image.json",
+        "limitations": "Downloads data: installed proof needs an approved budget (--pull). Completion is read from the operation."
+      },
+      {
+        "id": "cancel-operation",
+        "summary": "Cancel a running background operation.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.operation.cancel"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.operation.cancel"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/cancel-operation.json",
+        "limitations": "Deterministic live proof needs a pull still running when the cancel arrives (--cancel-pull)."
+      },
+      {
+        "id": "delete-image",
+        "summary": "Delete a cached image (confirm required).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.image.delete"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "machines.image.delete"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/delete-image.json",
+        "limitations": "Only an image the run itself pulled is deleted."
+      },
+      {
+        "id": "list-boxes",
+        "summary": "Read Box access and installed apps without waking guests.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.box.inventory"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MachinesComponentRpc.listBoxes"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/list-boxes.json"
+      },
+      {
+        "id": "list-box-recoveries",
+        "summary": "List scanned Box homes available for recovery.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.box.recoveries"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MachinesComponentRpc.listBoxRecoveries"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/list-box-recoveries.json"
+      },
+      {
+        "id": "configure-box",
+        "summary": "Set idle suspension or change a stopped Box project grant.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.box.configure"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MachinesComponentRpc.listBoxes"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/configure-box.json",
+        "limitations": "Requires an isolated Android fixture."
+      },
+      {
+        "id": "create-box",
+        "summary": "Create a private Ubuntu Box.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.box.create"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MachinesComponentRpc.listBoxes"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/create-box.json",
+        "limitations": "Needs the explicit --box fixture budget and a working rootless engine."
+      },
+      {
+        "id": "open-box",
+        "summary": "Start a Linux Box.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.box.open"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MachinesComponentRpc.listBoxes"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/open-box.json",
+        "limitations": "Needs the explicit --box fixture budget and a working rootless engine."
+      },
+      {
+        "id": "close-box",
+        "summary": "Stop and delete an owned Linux Box.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "machines.box.close"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MachinesComponentRpc.listBoxes"
+        },
+        "permission": "process-write",
+        "test": "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Machines/close-box.json",
+        "limitations": "Needs the explicit --box fixture budget and a working rootless engine."
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Invoke an arbitrary Machines menu leaf through generic live-menu dispatch.",
+        "reason": "The generic app.menu.invoke callback reports dispatch only and has no semantic verifier; the menu's real outcomes are covered by the specific verified commands.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "node",
+          "--import",
+          "subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "--test",
+          "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+          "scripts/test/machines-live-wrapper.test.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-agent-control.test.js",
+          "scripts/test/machines-live-wrapper.test.mjs"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "read-machines-state",
+          "list-environments",
+          "list-workloads",
+          "list-components",
+          "list-resources",
+          "list-blueprints",
+          "list-images",
+          "list-operations",
+          "select-scope",
+          "open-tab",
+          "select-tab",
+          "close-tab",
+          "rename-tab",
+          "open-workload",
+          "open-component-view",
+          "refresh",
+          "create-environment",
+          "delete-environment",
+          "update-environment-policies",
+          "create-workload",
+          "start-workload",
+          "stop-workload",
+          "delete-workload",
+          "save-workload-blueprint",
+          "create-component",
+          "start-component",
+          "stop-component",
+          "restart-component",
+          "pause-component",
+          "unpause-component",
+          "reset-component",
+          "delete-component",
+          "update-component-hardware",
+          "read-component-logs",
+          "send-terminal-input",
+          "set-console-autoscale",
+          "set-console-fullscreen",
+          "set-console-cursor-capture",
+          "set-console-hud-pin",
+          "send-console-key",
+          "take-console-screenshot",
+          "reconnect-console",
+          "create-resource",
+          "delete-resource",
+          "create-blueprint",
+          "deploy-blueprint",
+          "delete-blueprint",
+          "pull-image",
+          "cancel-operation",
+          "delete-image"
+        ]
+      },
+      {
+        "id": "host-backend",
+        "kind": "host",
+        "argv": [
+          "bun",
+          "test",
+          "subsystems/web-runtime/apps/machines/tests/machines-3col-workspace.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-acceptance-matrix.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-alpine-presets.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-backend-fixes.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-catalog-and-taskrunner.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-creation-flows.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-dag-resolver.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-event-bus.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-graphics-configurator.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-hardware-and-lifecycle.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-managers.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-metadata-store.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-rpc.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-service.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-state-store.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-types.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/installer-machines-agent-rpc-contract.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/os-cfg-machines-cli.test.js"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/machines/tests/machines-3col-workspace.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-acceptance-matrix.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-alpine-presets.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-backend-fixes.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-catalog-and-taskrunner.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-creation-flows.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-dag-resolver.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-event-bus.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-graphics-configurator.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-hardware-and-lifecycle.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-managers.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-metadata-store.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-rpc.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-service.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-state-store.test.js",
+          "subsystems/web-runtime/apps/machines/tests/machines-types.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/installer-machines-agent-rpc-contract.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/os-cfg-machines-cli.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative"
+        ],
+        "jobs": [
+          "create-environment",
+          "delete-environment",
+          "update-environment-policies",
+          "create-workload",
+          "start-workload",
+          "stop-workload",
+          "delete-workload",
+          "save-workload-blueprint",
+          "create-component",
+          "delete-component",
+          "update-component-hardware",
+          "create-resource",
+          "delete-resource",
+          "create-blueprint",
+          "deploy-blueprint",
+          "delete-blueprint",
+          "pull-image",
+          "cancel-operation",
+          "delete-image",
+          "list-environments",
+          "list-workloads",
+          "list-components",
+          "list-images",
+          "list-operations"
+        ]
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-machines-live",
+          "{instance}",
+          "{uid}",
+          "--pull",
+          "docker.io/library/alpine:3.20",
+          "--vm-preset",
+          "alpine"
+        ],
+        "files": [
+          "scripts/just/test-machines-live.sh",
+          "scripts/test/machines-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "read-machines-state",
+          "list-environments",
+          "list-workloads",
+          "list-components",
+          "list-resources",
+          "list-blueprints",
+          "list-images",
+          "list-operations",
+          "select-scope",
+          "open-tab",
+          "select-tab",
+          "close-tab",
+          "rename-tab",
+          "open-workload",
+          "open-component-view",
+          "refresh",
+          "create-environment",
+          "delete-environment",
+          "update-environment-policies",
+          "create-workload",
+          "start-workload",
+          "stop-workload",
+          "delete-workload",
+          "save-workload-blueprint",
+          "create-component",
+          "start-component",
+          "stop-component",
+          "restart-component",
+          "pause-component",
+          "unpause-component",
+          "reset-component",
+          "delete-component",
+          "update-component-hardware",
+          "read-component-logs",
+          "send-terminal-input",
+          "set-console-autoscale",
+          "set-console-fullscreen",
+          "set-console-cursor-capture",
+          "set-console-hud-pin",
+          "send-console-key",
+          "take-console-screenshot",
+          "reconnect-console",
+          "create-resource",
+          "delete-resource",
+          "create-blueprint",
+          "deploy-blueprint",
+          "delete-blueprint",
+          "pull-image",
+          "cancel-operation",
+          "delete-image"
+        ]
+      }
+    ]
+  }
+}

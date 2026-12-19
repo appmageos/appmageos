@@ -1,0 +1,3 @@
+#!/bin/sh
+# Boot step for appmage-account-identity-upgrade.service.
+exec python3 -I -c 'import sys; sys.path.insert(0, "/usr/lib/appmage"); from appmage_dbus_server.account_identity_upgrade import main; sys.exit(main())'

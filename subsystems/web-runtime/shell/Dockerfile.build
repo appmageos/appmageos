@@ -1,0 +1,30 @@
+FROM archlinux@sha256:a1f78e6a19f19d0f6cd9bf35ec59de31fe0bdeff6a94e968be0276ca255f14cd
+
+ARG APPMAGE_BUILDER_SOURCE_SHA256
+LABEL org.appmage.builder.source-sha256=$APPMAGE_BUILDER_SOURCE_SHA256
+
+# Resolve packages from one immutable Arch Linux Archive snapshot.
+RUN printf 'Server = https://archive.archlinux.org/repos/2026/11/30/$repo/os/$arch\n' > /etc/pacman.d/mirrorlist && \
+    pacman -Syu --noconfirm \
+    rust \
+    gtk4 \
+    webkitgtk-6.0 \
+    gst-plugins-good \
+    gst-plugins-bad \
+    gst-libav \
+    libnice \
+    spice-gtk \
+    gtk4-layer-shell \
+    pkgconf \
+    clang \
+    llvm \
+    git \
+    make \
+    meson \
+    ninja \
+    glm \
+    wayfire
+
+# Set required environment variables for bindgen
+ENV LIBCLANG_PATH=/usr/lib
+WORKDIR /workspace

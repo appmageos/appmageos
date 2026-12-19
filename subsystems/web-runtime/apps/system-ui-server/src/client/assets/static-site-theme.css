@@ -1,0 +1,59 @@
+/* framework/client/public/assets/static-site-theme.css */
+/* This file provides the core variables for light and dark themes,
+   mirroring the main app's themes.css but intended for static sites. */
+
+:root, [data-bs-theme="light"] {
+  --bs-primary: #4f46e5;
+  --bs-primary-rgb: 79, 70, 229;
+  --bs-primary-contrast: #ffffff;
+  --bs-secondary: #475569;
+  --bs-secondary-rgb: 71, 85, 105;
+  --bs-secondary-contrast: #ffffff;
+  --bs-success: #10b981;
+  --bs-success-rgb: 16, 185, 129;
+  --bs-info: #06b6d4;
+  --bs-info-rgb: 6, 182, 212;
+  --bs-warning: #f59e0b;
+  --bs-warning-rgb: 245, 158, 11;
+  --bs-danger: #ef4444;
+  --bs-danger-rgb: 239, 68, 68;
+  --bs-body-bg: #f8fafc;
+  --bs-body-color: #334155;
+  --bs-body-color-rgb: 51, 65, 85;
+  --bs-secondary-bg: #ffffff;
+  --bs-tertiary-bg: #f1f5f9;
+  --bs-heading-color: #0f172a;
+  --bs-emphasis-color: #0f172a;
+  --bs-secondary-color: #64748b;
+  --bs-border-color: #e2e8f0;
+  --bs-link-color: #4f46e5;
+  --bs-link-hover-color: #3730a3;
+}
+
+[data-bs-theme="dark"] {
+  --bs-primary: #3b82f6;
+  --bs-primary-rgb: 59, 130, 246;
+  --bs-primary-contrast: #ffffff;
+  --bs-secondary: #64748b;
+  --bs-secondary-rgb: 100, 116, 139;
+  --bs-secondary-contrast: #ffffff;
+  --bs-success: #10b981;
+  --bs-success-rgb: 16, 185, 129;
+  --bs-info: #06b6d4;
+  --bs-info-rgb: 6, 182, 212;
+  --bs-warning: #f59e0b;
+  --bs-warning-rgb: 245, 158, 11;
+  --bs-danger: #ef4444;
+  --bs-danger-rgb: 239, 68, 68;
+  --bs-body-bg: #08090c;
+  --bs-body-color: #cbd5e1;
+  --bs-body-color-rgb: 203, 213, 225;
+  --bs-secondary-bg: #10121a;
+  --bs-tertiary-bg: #181c26;
+  --bs-heading-color: #f1f5f9;
+  --bs-emphasis-color: #f8fafc;
+  --bs-secondary-color: #64748b;
+  --bs-border-color: #333a4d;
+  --bs-link-color: #60a5fa;
+  --bs-link-hover-color: #93c5fd;
+}

@@ -1,0 +1,1 @@
+export default { defaultRoute:"/camera", defaultRoutes:{public:"/camera",user:"/camera",entry:"/camera"}, layers:{base:{template:'<main id="camera-app-host" class="appmage-shell-root shell-route"></main>',components:[{name:"camera-app",type:"OsCameraApp",container:"camera-app-host"},{name:"os-theme-selector",type:"OSThemeSelector",container:"camera-app-host"}]}} };

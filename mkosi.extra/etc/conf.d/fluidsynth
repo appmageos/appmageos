@@ -1,0 +1,3 @@
+# fluidsynth configuration for AppMageOS
+# Route audio through pipewire to prevent locking physical ALSA device.
+OTHER_OPTS='-a pipewire'

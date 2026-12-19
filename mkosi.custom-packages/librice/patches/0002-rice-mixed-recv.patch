@@ -1,0 +1,178 @@
+--- a/rice-io/src/capi.rs
++++ b/rice-io/src/capi.rs
+@@ -568,4 +568,5 @@
+ #[derive(Debug)]
+ struct RiceSocketsInner {
++    prefer_tcp: bool,
+     udp_sockets: HashMap<SocketAddr, UdpSocketTask>,
+     tcp_sockets: HashMap<(SocketAddr, SocketAddr), TcpSocketTask>,
+@@ -606,4 +607,5 @@
+     let ret = Arc::new(RiceSockets {
+         inner: Mutex::new(RiceSocketsInner {
++            prefer_tcp: false,
+             udp_sockets: Default::default(),
+             tcp_sockets: Default::default(),
+@@ -1094,55 +1096,65 @@
+         let mut inner = sockets.inner.lock().unwrap();
+         let data = core::slice::from_raw_parts_mut(data, len);
+-        for (&local_addr, udp) in inner.udp_sockets.iter_mut() {
+-            match udp.inner.socket.get_ref().recv_from(data) {
+-                Ok((len, from)) => {
+-                    udp.readable.semaphore_guard.lock().unwrap().take();
+-                    *ret = RiceIoRecv::Data(RiceIoData {
+-                        transport: RiceTransportType::Udp,
+-                        from: mut_override(RiceAddress::new(from).into_c_full()),
+-                        to: mut_override(RiceAddress::new(local_addr).into_c_full()),
+-                        len,
+-                    });
+-                    break;
+-                }
+-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+-                    continue;
+-                }
+-                Err(e) => {
+-                    warn!("Failed to receive data for UDP socket {local_addr:?}: {e}");
+-                }
+-            }
+-        }
+-
+-        for (&(local_addr, remote_addr), tcp) in inner.tcp_sockets.iter_mut() {
+-            use std::io::Read;
+-            match tcp.inner.socket.get_ref().read(data) {
+-                Ok(len) => {
+-                    tcp.readable.semaphore_guard.lock().unwrap().take();
+-                    if len == 0 {
+-                        *ret = RiceIoRecv::Closed(RiceIoClosed {
+-                            transport: RiceTransportType::Tcp,
+-                            from: mut_override(RiceAddress::new(remote_addr).into_c_full()),
+-                            to: mut_override(RiceAddress::new(local_addr).into_c_full()),
+-                        });
+-                        break;
++        // Report one read per call. Rotate priority so either transport
++        // makes progress when both have data waiting.
++        for tcp_first in [inner.prefer_tcp, !inner.prefer_tcp] {
++            if tcp_first {
++                for (&(local_addr, remote_addr), tcp) in inner.tcp_sockets.iter_mut() {
++                    use std::io::Read;
++                    match tcp.inner.socket.get_ref().read(data) {
++                        Ok(len) => {
++                            tcp.readable.semaphore_guard.lock().unwrap().take();
++                            if len == 0 {
++                                *ret = RiceIoRecv::Closed(RiceIoClosed {
++                                    transport: RiceTransportType::Tcp,
++                                    from: mut_override(RiceAddress::new(remote_addr).into_c_full()),
++                                    to: mut_override(RiceAddress::new(local_addr).into_c_full()),
++                                });
++                                break;
++                            }
++                            *ret = RiceIoRecv::Data(RiceIoData {
++                                transport: RiceTransportType::Tcp,
++                                from: mut_override(RiceAddress::new(remote_addr).into_c_full()),
++                                to: mut_override(RiceAddress::new(local_addr).into_c_full()),
++                                len,
++                            });
++                            break;
++                        }
++                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
++                            continue;
++                        }
++                        Err(e) => {
++                            warn!(
++                                "Failed to receive data for TCP socket {local_addr:?} -> {remote_addr:?}: {e}"
++                            );
++                        }
+                     }
+-                    *ret = RiceIoRecv::Data(RiceIoData {
+-                        transport: RiceTransportType::Tcp,
+-                        from: mut_override(RiceAddress::new(remote_addr).into_c_full()),
+-                        to: mut_override(RiceAddress::new(local_addr).into_c_full()),
+-                        len,
+-                    });
+-                    break;
+                 }
+-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+-                    continue;
+-                }
+-                Err(e) => {
+-                    warn!(
+-                        "Failed to receive data for TCP socket {local_addr:?} -> {remote_addr:?}: {e}"
+-                    );
++            } else {
++                for (&local_addr, udp) in inner.udp_sockets.iter_mut() {
++                    match udp.inner.socket.get_ref().recv_from(data) {
++                        Ok((len, from)) => {
++                            udp.readable.semaphore_guard.lock().unwrap().take();
++                            *ret = RiceIoRecv::Data(RiceIoData {
++                                transport: RiceTransportType::Udp,
++                                from: mut_override(RiceAddress::new(from).into_c_full()),
++                                to: mut_override(RiceAddress::new(local_addr).into_c_full()),
++                                len,
++                            });
++                            break;
++                        }
++                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
++                            continue;
++                        }
++                        Err(e) => {
++                            warn!("Failed to receive data for UDP socket {local_addr:?}: {e}");
++                        }
++                    }
+                 }
+             }
++            if !matches!(*ret, RiceIoRecv::WouldBlock) {
++                inner.prefer_tcp = !tcp_first;
++                break;
++            }
+         }
+
+@@ -1466,2 +1478,50 @@
+     }
+ }
++// Include in rice-io/src/capi.rs for the pinned library regression.
++#[test]
++fn mixed_tcp_eof_preserves_udp() {
++    use std::io::Read;
++    use std::net::{TcpListener, TcpStream, UdpSocket};
++    use std::time::Duration;
++
++    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++    let mut tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
++    let (remote, _) = listener.accept().unwrap();
++    drop(remote);
++    tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
++    assert_eq!(tcp.read(&mut [0]).unwrap(), 0, "TCP EOF is pending");
++
++    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
++    udp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
++    let dest = udp.local_addr().unwrap();
++    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
++    sender.send_to(b"frame", udp.local_addr().unwrap()).unwrap();
++    assert_eq!(udp.peek_from(&mut [0; 16]).unwrap().0, 5);
++
++    unsafe {
++        let sockets = rice_sockets_new();
++        let u = RiceUdpSocket { socket: Async::new(udp).unwrap() };
++        let t = RiceTcpSocket { socket: Async::new(tcp).unwrap() };
++        assert!(rice_sockets_add_udp(sockets, Arc::into_raw(Arc::new(u)).cast_mut()));
++        assert!(rice_sockets_add_tcp(sockets, Arc::into_raw(Arc::new(t)).cast_mut()));
++        let mut buf = [0; 16];
++        let mut recv = RiceIoRecv::WouldBlock;
++        rice_sockets_recv(sockets, buf.as_mut_ptr(), buf.len(), &mut recv);
++        assert!(matches!(recv, RiceIoRecv::Data(ref d) if d.len == 5 && &buf[..5] == b"frame"),
++            "TCP EOF overwrote an already received UDP datagram");
++        rice_recv_clear(&mut recv);
++        sender.send_to(b"next", dest).unwrap();
++        rice_sockets_recv(sockets, buf.as_mut_ptr(), buf.len(), &mut recv);
++        let RiceIoRecv::Closed(ref closed) = recv else { panic!("missing EOF") };
++        let removed = rice_sockets_remove_tcp(sockets, closed.to, closed.from);
++        assert!(!removed.is_null());
++        rice_tcp_socket_unref(removed);
++        rice_recv_clear(&mut recv);
++        rice_sockets_recv(sockets, buf.as_mut_ptr(), buf.len(), &mut recv);
++        assert!(matches!(recv, RiceIoRecv::Data(ref d) if d.len == 4 && &buf[..4] == b"next"));
++        rice_recv_clear(&mut recv);
++        rice_sockets_recv(sockets, buf.as_mut_ptr(), buf.len(), &mut recv);
++        assert!(matches!(recv, RiceIoRecv::WouldBlock));
++        rice_sockets_unref(sockets);
++    }
++}

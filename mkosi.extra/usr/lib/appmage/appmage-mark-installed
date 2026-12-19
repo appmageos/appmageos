@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Writes the installed-state marker to /var, preventing live mode on all
+# subsequent boots. The initrd detects this file in the btrfs state partition
+# and mounts /var directly instead of creating a tmpfs.
+#
+# This script is called:
+#   - By appmage-installerd after a successful disk installation (targeting
+#     the newly created btrfs /var partition via a temporary mount).
+#   - By the dev-reset-to-live script in reverse (delete the marker).
+#
+# Usage: appmage-mark-installed [/path/to/var]
+#   If a path is given, writes the marker under that directory.
+#   Otherwise writes to the live /var.
+
+VAR_ROOT="${1:-/var}"
+
+# World-readable, not root-only: every regular user's own desktop session
+# (InstallerService.isInstalled() and everything that depends on it -- app
+# registry visibility, dock/desktop reconciliation, installer auto-launch)
+# needs to read this marker directly, unprivileged. It's a status flag, not
+# sensitive data -- readability grants no write/tamper capability. Confirmed
+# live 2026-08-19: 0600/0700 silently made every one of those unprivileged
+# reads fail with EACCES, which isInstalled() treats as "not installed" (its
+# documented safe-default on any read error) -- so the installer kept
+# reappearing and auto-launching on a fully installed system, crashing every
+# time since appmage-installerd.service correctly refuses to run once
+# installed.
+install -d -m 0755 "${VAR_ROOT}/lib/appmage/provisioning"
+
+tmp="${VAR_ROOT}/lib/appmage/provisioning/installed.json.tmp"
+printf '{"schemaVersion":1,"installedAt":%d,"installedFrom":"%s"}\n' \
+  "$(date +%s)" \
+  "${APPMAGE_INSTALL_SOURCE:-disk}" \
+  > "$tmp"
+chmod 0644 "$tmp"
+mv "$tmp" "${VAR_ROOT}/lib/appmage/provisioning/installed.json"
+sync -f "${VAR_ROOT}/lib/appmage/provisioning/installed.json"

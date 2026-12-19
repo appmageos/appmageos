@@ -1,0 +1,21 @@
+{
+  "width": 640,
+  "items": {
+    "wallpapers/azure-glass.webp": {
+      "thumb": "thumbs/azure-glass.webp",
+      "source": "47db0e62609cde53e32bd2495f107a2d89314c5d07a4d1c5d89d1e44566797bf"
+    },
+    "wallpapers/cobalt-dawn.webp": {
+      "thumb": "thumbs/cobalt-dawn.webp",
+      "source": "35a131bff148547c2d64f88225d212f902ca63008521021f9eb6b0c335e86032"
+    },
+    "wallpapers/cobalt-wave.webp": {
+      "thumb": "thumbs/cobalt-wave.webp",
+      "source": "6c7280f0df979bf6c53dc8368e8586009c2f656ff5b627b399c07e0a2e4e5601"
+    },
+    "wallpapers/midnight-prism.webp": {
+      "thumb": "thumbs/midnight-prism.webp",
+      "source": "5d9714ac60b8d83562afc05873490c60c222040ac3db66a1576886be98b35778"
+    }
+  }
+}

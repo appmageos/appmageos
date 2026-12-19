@@ -1,0 +1,1 @@
+export default { defaultRoute:"/studio", defaultRoutes:{public:"/studio",user:"/studio",entry:"/studio"}, layers:{base:{template:'<main id="studio-app-host" class="appmage-shell-root shell-route"></main>',components:[{name:"studio-app",type:"OsStudioApp",container:"studio-app-host"},{name:"os-theme-selector",type:"OSThemeSelector",container:"studio-app-host"}]}} };

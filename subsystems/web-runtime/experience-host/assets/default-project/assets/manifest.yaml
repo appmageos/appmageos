@@ -1,0 +1,14 @@
+# Project asset requirements -- references only, never binary assets.
+# The Asset Engine (OS-level, not part of this project) owns discovery,
+# download, caching, and provenance. Entries here are populated by
+# AssetSet.require() calls made from entrypoints/systems at runtime; this
+# file is the durable record of what a project needs, not a cache.
+#
+# Shape (once populated):
+#   requirements:
+#     - logicalId: sports-car
+#       type: model
+#       tags: [car, sports]
+#       style: realistic
+#       resolvedRef: asset://sha256/<hash>   # filled in once resolved
+requirements: []

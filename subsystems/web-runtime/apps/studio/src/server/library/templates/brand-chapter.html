@@ -1,0 +1,88 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "brand-chapter",
+  "title": "Brand chapter card",
+  "description": "Chapter card in the brand kit: the full logo small in the top corner, a large outlined chapter number, a gradient rule that draws itself, the chapter title and one line, on the brand's night background. Fades up from and back to black (0.35 s each), so place it over a gap in the picture between chapters, or let the next scene start at its end. Hold at least 2.5 s so the title can be read.",
+  "defaultDuration": 3,
+  "brand": true,
+  "params": {
+    "accent": { "type": "color", "description": "The chapter's accent, in place of the brand's (its glows, gradient and marks)" },
+    "number": { "type": "string", "maxLength": 4, "description": "Chapter number as shown, e.g. \"02\"" },
+    "title": { "type": "string", "required": true, "maxLength": 48, "description": "Chapter title, e.g. \"Talk to it\"" },
+    "subtitle": { "type": "string", "maxLength": 90, "description": "One line under the title" },
+    "eyebrow": { "type": "string", "maxLength": 30, "default": "Chapter", "description": "Small spaced word next to the number" },
+    "logo": { "type": "boolean", "default": true, "description": "The full logo, small, in the top corner" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  .bg { position: absolute; inset: 0; background: radial-gradient(120% 90% at 15% 20%, var(--brand-deep) 0%, var(--brand-ink) 65%);
+        animation: fade .35s ease-out 0s both, fade-out .35s ease-in var(--out) forwards; }
+  .sweep { position: absolute; inset: -20% -60%; background: linear-gradient(105deg, transparent 42%, rgba(167, 139, 250, .10) 50%, transparent 58%);
+           animation: sweep var(--d) cubic-bezier(.4, 0, .2, 1) both; }
+  @keyframes sweep { from { transform: translateX(-30%); } to { transform: translateX(30%); } }
+  .card { position: absolute; inset: 0; display: grid; align-content: center; padding-inline: var(--pad); gap: calc(var(--u) * 20);
+          animation: fade-out .35s ease-in var(--out) forwards; }
+  .corner-logo { position: absolute; inset-block-start: calc(var(--u) * 56); inset-inline-start: var(--pad); width: calc(var(--u) * 250);
+                 aspect-ratio: 930 / 330; background: var(--brand-logo) center / contain no-repeat; opacity: 0;
+                 animation: logo .8s cubic-bezier(.16, 1, .3, 1) .2s both, fade-out .35s ease-in var(--out) forwards; }
+  @keyframes logo { from { opacity: 0; transform: translateY(calc(var(--u) * -10)); } to { opacity: .95; transform: none; } }
+  .row { display: flex; align-items: baseline; gap: calc(var(--u) * 26); }
+  .num { font: 700 var(--num)/.9 var(--brand-font-display); color: transparent; -webkit-text-stroke: calc(var(--u) * 2.4) var(--brand-lilac);
+         letter-spacing: -.02em; opacity: 0; animation: num .8s cubic-bezier(.16, 1, .3, 1) .15s both; }
+  @keyframes num { from { opacity: 0; transform: translateX(calc(var(--u) * -40)); } to { opacity: .9; transform: none; } }
+  .eyebrow { font: 600 calc(var(--u) * 26) var(--brand-font-text); letter-spacing: .36em; text-transform: uppercase; color: var(--brand-accent2);
+             opacity: 0; animation: rise .6s cubic-bezier(.2, .8, .2, 1) .35s both; }
+  .rule { height: calc(var(--u) * 5); border-radius: calc(var(--u) * 3); background: var(--brand-gradient); width: var(--rule);
+          transform-origin: 0 50%; animation: draw .7s cubic-bezier(.65, 0, .35, 1) .4s both; }
+  :root[dir=rtl] .rule { transform-origin: 100% 50%; }
+  @keyframes draw { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+  .title { font: 700 var(--title)/1.04 var(--brand-font-display); letter-spacing: -.02em; color: var(--brand-text); max-width: 84vw;
+           opacity: 0; animation: title .8s cubic-bezier(.16, 1, .3, 1) .55s both; }
+  @keyframes title { from { opacity: 0; transform: translateY(calc(var(--u) * 28)); filter: blur(calc(var(--u) * 10)); } to { opacity: 1; transform: none; filter: blur(0); } }
+  .sub { font: 500 calc(var(--u) * 36)/1.35 var(--brand-font-text); color: var(--brand-muted); max-width: 70vw; opacity: 0;
+         animation: rise .7s cubic-bezier(.2, .8, .2, 1) .8s both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(calc(var(--u) * 18)); } to { opacity: 1; transform: none; } }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes fade-out { from { opacity: 1; } to { opacity: 0; } }
+</style>
+</head>
+<body>
+<div class="bg"><div class="sweep"></div></div>
+<div class="corner-logo" id="corner-logo"></div>
+<div class="card" id="card"></div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration } = studio.frame;
+  const p = studio.params, root = document.documentElement.style;
+  // a chapter accent: the brand's accent and gradient take its colour for this graphic
+  if (p.accent) {
+    root.setProperty("--brand-accent", p.accent);
+    root.setProperty("--brand-lilac", `color-mix(in srgb, ${p.accent} 70%, #fff)`);
+    root.setProperty("--brand-gradient", `linear-gradient(120deg, ${p.accent}, color-mix(in srgb, ${p.accent} 45%, var(--brand-accent2)))`);
+  }
+  const vertical = H > W * 1.1, u = Math.min(W, H) / 1080;
+  root.setProperty("--u", `${u}px`);
+  root.setProperty("--d", `${duration}s`);
+  root.setProperty("--out", `${Math.max(0.4, duration - 0.35)}s`);
+  root.setProperty("--pad", `${W * (vertical ? 0.09 : 0.12)}px`);
+  root.setProperty("--num", `${(vertical ? 150 : 170) * u}px`);
+  root.setProperty("--rule", `${(vertical ? 220 : 300) * u}px`);
+  root.setProperty("--title", `${Math.min((vertical ? 104 : 118) * u, (W * (vertical ? 0.82 : 0.76)) / Math.max(5, p.title.length * 0.52))}px`);
+  if (p.logo === false) document.getElementById("corner-logo").remove();
+  const card = document.getElementById("card");
+  const el = (cls, text, parent = card) => { const e = document.createElement("div"); e.className = cls; if (text) e.textContent = text; parent.append(e); return e; };
+  const row = el("row");
+  if (p.number) el("num", p.number, row);
+  if (p.eyebrow) el("eyebrow", p.eyebrow, row);
+  el("rule");
+  el("title", p.title);
+  if (p.subtitle) el("sub", p.subtitle);
+</script>
+</body>
+</html>

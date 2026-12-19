@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+import json
+import pathlib
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "mkosi.extra/usr/lib/appmage"))
+from appmage_dbus_server.platform import PlatformOperations
+
+
+class PlatformStateTests(unittest.TestCase):
+    def test_worker_refresh_idle_source_is_strictly_one_shot(self):
+        platform=PlatformOperations.__new__(PlatformOperations)
+        platform.refresh=mock.Mock(return_value={"truthy":"payload"})
+        self.assertFalse(platform._refresh_idle())
+        platform.refresh.assert_called_once_with()
+
+    def test_provider_probe_targets_only_validated_https_origins(self):
+        platform=PlatformOperations.__new__(PlatformOperations)
+        records=[{"provider":"s3","endpoint":"https://s3.example.test"},
+                 {"provider":"s3","endpoint":"http://unsafe.example"},
+                 {"provider":"google-drive"},{"provider":"microsoft-drive"}]
+        platform.service=types.SimpleNamespace(storage_accounts=types.SimpleNamespace(store=types.SimpleNamespace(list=lambda:records)))
+        self.assertEqual([("graph.microsoft.com",443),("s3.example.test",443),("www.googleapis.com",443)],platform._probe_origins())
+
+    def test_generations_change_only_when_operational_facts_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            static = root / "static.json"
+            static.write_text(json.dumps({"schemaVersion": 1, "capabilities": {
+                "storage.rclone": {"state": "available"}}}))
+            events = []
+            service = types.SimpleNamespace(
+                bus=types.SimpleNamespace(add_signal_receiver=lambda *a, **k: None),
+                log=types.SimpleNamespace(event=lambda *a, **k: None),
+                PlatformStateChanged=lambda payload: events.append(json.loads(payload)),
+            )
+            with mock.patch.object(PlatformOperations, "_network", return_value=(["eth0"], True, True)), \
+                 mock.patch.object(PlatformOperations, "_internet", return_value=("available", "connectivity-full")):
+                platform = PlatformOperations(service, static, root / "state.json")
+                first = platform.refresh()
+                second = platform.refresh()
+            self.assertEqual(first["generation"], second["generation"])
+            self.assertEqual("available", second["operational"]["storage.objectAccounts"]["state"])
+            self.assertIn("security.signatures",second["operational"])
+            self.assertIn("security.scanner",second["operational"])
+            self.assertIn("firewall.policy",second["operational"])
+            self.assertIn("supernet.gateway",second["operational"])
+            self.assertEqual([], events)
+
+    def test_a_changed_snapshot_is_a_new_generation(self):
+        # 0.3.0 test laptop, 2026-12-18: the GPU came after the boot snapshot; the refreshed snapshot said
+        # desktop.drm available, but the generation stayed and sessions kept refusing Boxes.
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            static = root / "static.json"
+            snapshot = lambda drm: static.write_text(json.dumps({"schemaVersion": 1, "capabilities": {
+                "storage.rclone": {"state": "available", "usable": True},
+                "desktop.drm": {"state": "available" if drm else "unavailable", "usable": drm}}}))
+            service = types.SimpleNamespace(
+                bus=types.SimpleNamespace(add_signal_receiver=lambda *a, **k: None),
+                log=types.SimpleNamespace(event=lambda *a, **k: None),
+                PlatformStateChanged=lambda payload: None,
+            )
+            with mock.patch.object(PlatformOperations, "_network", return_value=(["eth0"], True, True)), \
+                 mock.patch.object(PlatformOperations, "_internet", return_value=("available", "connectivity-full")):
+                platform = PlatformOperations(service, static, root / "state.json")
+                snapshot(False)
+                before = platform.refresh()
+                snapshot(True)
+                after = platform.refresh()
+            self.assertGreater(after["generation"], before["generation"])
+            self.assertTrue(after["static"]["capabilities"]["desktop.drm"]["usable"])
+
+    def test_missing_static_snapshot_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = types.SimpleNamespace(
+                bus=types.SimpleNamespace(add_signal_receiver=lambda *a, **k: None),
+                log=types.SimpleNamespace(event=lambda *a, **k: None),
+            )
+            with mock.patch.object(PlatformOperations, "_network", return_value=([], False, False)), \
+                 mock.patch.object(PlatformOperations, "_internet", return_value=("unknown", "manager-state-unavailable")):
+                state = PlatformOperations(service, pathlib.Path(directory) / "missing", pathlib.Path(directory) / "state").refresh()
+            self.assertEqual("unknown", state["operational"]["storage.objectAccounts"]["state"])
+
+
+if __name__ == "__main__": unittest.main()

@@ -1,0 +1,100 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "callout",
+  "title": "Callout",
+  "description": "Points at something on screen: a pulsing marker at `target`, a connector line that draws itself, and a label that pops in. The label is placed on the roomier side and kept inside the frame. Transparent; lay it over video. `target` is a fraction of the frame (use element boxes from os-cfg ui to aim it).",
+  "defaultDuration": 3.5,
+  "params": {
+    "text": { "type": "string", "required": true, "maxLength": 80, "description": "Label text" },
+    "detail": { "type": "string", "maxLength": 140, "description": "Smaller second line" },
+    "target": { "type": "point", "required": true, "description": "Point to mark, as fractions of the frame" },
+    "side": { "type": "enum", "values": ["auto", "left", "right", "above", "below"], "default": "auto" },
+    "accent": { "type": "color", "default": "#19c3ff" },
+    "exit": { "type": "boolean", "default": true }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  :root { --u: calc(min(100vw, 100vh) / 1080); }
+  .marker { position: absolute; width: 0; height: 0; }
+  .dot { position: absolute; left: calc(-9 * var(--u)); top: calc(-9 * var(--u)); width: calc(18 * var(--u)); height: calc(18 * var(--u));
+         border-radius: 50%; background: var(--accent); box-shadow: 0 0 calc(18 * var(--u)) var(--accent);
+         transform: scale(0); animation: pop .45s cubic-bezier(.2,1.6,.4,1) forwards .05s; }
+  .ring { position: absolute; left: calc(-34 * var(--u)); top: calc(-34 * var(--u)); width: calc(68 * var(--u)); height: calc(68 * var(--u));
+          border-radius: 50%; border: calc(3 * var(--u)) solid var(--accent); opacity: 0;
+          animation: pulse 1.6s ease-out infinite; }
+  .ring.b { animation-delay: .8s; }
+  svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  path { fill: none; stroke: var(--accent); stroke-width: calc(3 * var(--u)); stroke-linecap: round;
+         stroke-dasharray: var(--len); stroke-dashoffset: var(--len); animation: draw .55s cubic-bezier(.6,0,.2,1) forwards .3s;
+         filter: drop-shadow(0 0 calc(6 * var(--u)) var(--accent)); }
+  .label { position: absolute; padding: calc(18 * var(--u)) calc(26 * var(--u)); border-radius: calc(18 * var(--u));
+           background: rgba(10, 16, 30, .82); border: calc(2 * var(--u)) solid color-mix(in srgb, var(--accent) 60%, transparent);
+           box-shadow: 0 calc(16 * var(--u)) calc(40 * var(--u)) rgba(0,0,0,.45), 0 0 calc(30 * var(--u)) color-mix(in srgb, var(--accent) 25%, transparent);
+           backdrop-filter: blur(8px); color: #fff; max-width: 40vw;
+           font-family: "Inter", "Noto Sans", "Noto Sans Arabic", "Noto Sans Tamil", "Noto Sans Devanagari", sans-serif;
+           opacity: 0; transform: scale(.6); animation: pop .5s cubic-bezier(.2,1.5,.4,1) forwards .75s; }
+  .text { font-size: calc(40 * var(--u)); font-weight: 700; line-height: 1.15; }
+  .detail { margin-top: calc(6 * var(--u)); font-size: calc(26 * var(--u)); font-weight: 500; color: color-mix(in srgb, var(--accent) 40%, white); }
+  .all { position: absolute; inset: 0; }
+  .all.exit { animation: out .4s ease-in forwards; animation-delay: var(--exit-at); }
+  @keyframes pop { to { opacity: 1; transform: scale(1); } }
+  @keyframes pulse { 0% { opacity: .9; transform: scale(.3); } 100% { opacity: 0; transform: scale(1.6); } }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+  @keyframes out { to { opacity: 0; } }
+</style>
+</head>
+<body>
+<div class="all" id="all">
+  <svg><path id="line"></path></svg>
+  <div class="marker" id="marker"><div class="ring"></div><div class="ring b"></div><div class="dot"></div></div>
+  <div class="label" id="label"><div class="text" id="text"></div><div class="detail" id="detail"></div></div>
+</div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration } = studio.frame;
+  const p = studio.params;
+  const root = document.documentElement.style;
+  root.setProperty("--accent", p.accent);
+  root.setProperty("--exit-at", `${Math.max(1.4, duration - 0.4)}s`);
+  if (p.exit) document.getElementById("all").classList.add("exit");
+  document.getElementById("text").textContent = p.text;
+  if (p.detail) document.getElementById("detail").textContent = p.detail; else document.getElementById("detail").remove();
+
+  const tx = p.target.x * W, ty = p.target.y * H, u = Math.min(W, H) / 1080;
+  const marker = document.getElementById("marker");
+  marker.style.left = `${tx}px`; marker.style.top = `${ty}px`;
+
+  // Place the label on the roomier side, then keep it inside a safe margin.
+  const label = document.getElementById("label");
+  const lw = label.offsetWidth, lh = label.offsetHeight, gap = 150 * u, margin = 40 * u;
+  let side = p.side;
+  if (side === "auto") {
+    const room = { left: tx, right: W - tx, above: ty, below: H - ty };
+    side = W >= H ? (room.right >= room.left ? "right" : "left") : (room.below >= room.above ? "below" : "above");
+  }
+  let lx, ly;
+  if (side === "right") { lx = tx + gap; ly = ty - gap * 0.6 - lh / 2; }
+  if (side === "left") { lx = tx - gap - lw; ly = ty - gap * 0.6 - lh / 2; }
+  if (side === "below") { lx = tx - lw / 2; ly = ty + gap; }
+  if (side === "above") { lx = tx - lw / 2; ly = ty - gap - lh; }
+  lx = Math.min(Math.max(lx, margin), W - margin - lw);
+  ly = Math.min(Math.max(ly, margin), H - margin - lh);
+  label.style.left = `${lx}px`; label.style.top = `${ly}px`;
+  label.style.transformOrigin = side === "left" ? "right center" : side === "right" ? "left center" : side === "above" ? "center bottom" : "center top";
+
+  // Connector: from the marker to the nearest edge midpoint of the label, with a soft bend.
+  const anchors = [[lx, ly + lh / 2], [lx + lw, ly + lh / 2], [lx + lw / 2, ly], [lx + lw / 2, ly + lh]];
+  const [ax, ay] = anchors.reduce((best, a) => Math.hypot(a[0] - tx, a[1] - ty) < Math.hypot(best[0] - tx, best[1] - ty) ? a : best);
+  const mx = (tx + ax) / 2, my = Math.min(ty, ay) - 30 * u;
+  const line = document.getElementById("line");
+  line.setAttribute("d", `M ${tx} ${ty} Q ${mx} ${my} ${ax} ${ay}`);
+  root.setProperty("--len", `${Math.ceil(line.getTotalLength()) + 2}`);
+</script>
+</body>
+</html>

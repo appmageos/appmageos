@@ -1,0 +1,3 @@
+enable appmage-live-storage-prepare.service
+enable appmage-portable-write-policy.service
+enable appmage-cache-trim.timer

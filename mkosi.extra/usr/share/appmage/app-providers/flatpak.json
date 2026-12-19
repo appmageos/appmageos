@@ -1,0 +1,10 @@
+{
+  "id": "flatpak",
+  "apiVersion": 1,
+  "name": "Flatpak",
+  "icon": "box-seam",
+  "executable": "flatpak",
+  "supportsRepositories": true,
+  "installScope": "user"
+}
+

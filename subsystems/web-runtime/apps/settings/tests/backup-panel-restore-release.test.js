@@ -1,0 +1,60 @@
+// A restore that never reaches the person's files isn't a restore. After a clean scan
+// Backup & Restore offers "Put restored files back" (a new Restored folder) and "Replace
+// originals", both human-only. On the old code a plain home restore showed nothing at all (the
+// panel only looked at Box-home restores) and a clean scan only pointed at Machines.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { ownGlobals } from "./helpers/own-globals.js";
+
+ownGlobals({ window: {} });
+
+const restoreId = "11111111-2222-4333-8444-555555555555";
+function shellFor(metadata, calls = []) {
+  const plan = { backupId: "b1", label: "Home", repositoryState: "ready", state: "idle", reason: "restore-staged",
+    sources: [{ classId: "user-home", assignedUid: 1000 }], snapshots: [] };
+  return {
+    t: (k) => k, escapeHtml: (s) => s, log: { warn() {} }, activePanelInstance: null, elevationToken: "tok",
+    showStatus() {}, ensureElevated: async () => "admin",
+    rpc: async (method, payload) => {
+      calls.push([method, payload]);
+      if (method === "StorageRpc.listBackups") return [plan];
+      if (method === "DesktopSessionRpc.getSessionState") return { uid: 1000 };
+      if (method === "TaskRunnerRpc.listTasks") return [{ id: restoreId, systemJob: true, type: "storage.backup.restore-stage", status: "completed",
+        metadata: { backupId: "b1", boxHomes: [], stagedEntries: 3, ...metadata } }];
+      return [];
+    },
+  };
+}
+const container = () => ({ innerHTML: "", querySelector: () => null, querySelectorAll: () => [] });
+
+test("a home restore is offered for scanning, then put back with human-only controls", async () => {
+  const { default: BackupPanel } = await import("../src/client/components/panels/BackupPanel.js");
+  const pending = container(); await new BackupPanel().render(shellFor({ securityState: "pending-scan" }), pending);
+  assert.match(pending.innerHTML, /data-action="scan"/);
+
+  const clean = container(); await new BackupPanel().render(shellFor({ securityState: "clean" }), clean);
+  const buttons = clean.innerHTML.match(/<button[^>]*data-action="release"[^>]*>/g) || [];
+  assert.equal(buttons.length, 2);
+  assert.ok(buttons.every((b) => b.includes("data-human-only")));
+  assert.match(buttons.join(""), /data-mode="folder"/);
+  assert.match(buttons.join(""), /data-mode="replace"/);
+
+  const done = container(); await new BackupPanel().render(shellFor({ securityState: "clean", releasedAt: 1, releasedTo: [{ folder: "Restored 2026-12-16" }] }), done);
+  assert.doesNotMatch(done.innerHTML, /data-action="release"/);
+  assert.match(done.innerHTML, /Restored 2026-12-16/);
+});
+
+test("putting files back asks first and sends the chosen mode", async () => {
+  const { default: BackupPanel } = await import("../src/client/components/panels/BackupPanel.js");
+  const calls = []; const shell = shellFor({ securityState: "clean" }, calls);
+  const panel = new BackupPanel(); await panel.render(shell, container());
+  let asked = null;
+  globalThis.window.AppMageDialog = { confirm: async (text, options) => { asked = options; return true; } };
+  await panel.action("b1", "release", "replace", { disabled: false });
+  assert.equal(asked.isDestructive, true);
+  assert.deepEqual(calls.find(([m]) => m === "StorageRpc.releaseBackupRestore")[1], { restoreId, mode: "replace" });
+  globalThis.window.AppMageDialog = { confirm: async () => false };
+  calls.length = 0;
+  await panel.action("b1", "release", "folder", { disabled: false });
+  assert.equal(calls.some(([m]) => m === "StorageRpc.releaseBackupRestore"), false, "cancelled: nothing sent");
+});

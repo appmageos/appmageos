@@ -1,0 +1,203 @@
+{
+  "schemaVersion": 2,
+  "id": "aero",
+  "name": "Crystal",
+  "description": "A glassy, sky-blue taskbar desktop with the start button on the left, in the spirit of early-2010s desktops.",
+  "looksLike": [],
+  "author": "AppMage Team",
+  "version": "1.1.0",
+  "gtkThemeLight": "Adwaita",
+  "gtkThemeDark": "Adwaita-dark",
+  "iconTheme": "Adwaita",
+  "cursorTheme": "Adwaita",
+  "osPreset": "redmond",
+  "ux": {
+    "titlebar": {
+      "side": "right",
+      "buttons": [
+        "minimize",
+        "maximize",
+        "close"
+      ],
+      "shape": "square",
+      "buttonSize": 30,
+      "colors": "neutral",
+      "glyphs": "always",
+      "closeHover": "danger",
+      "title": "start",
+      "height": 30
+    },
+    "dock": {
+      "indicator": "bar",
+      "align": "start"
+    },
+    "launcher": {
+      "layout": "menu",
+      "align": "start",
+      "categories": true,
+      "pinned": true,
+      "recent": true,
+      "bg": {
+        "light": "rgba(248, 252, 255, 0.96)",
+        "dark": "rgba(15, 23, 42, 0.94)"
+      }
+    },
+    "panel": {
+      "bg": {
+        "light": "linear-gradient(180deg, rgba(230, 244, 255, 0.93), rgba(174, 210, 239, 0.88))",
+        "dark": "linear-gradient(180deg, rgba(36, 58, 84, 0.93), rgba(16, 30, 48, 0.9))"
+      },
+      "border-color": {
+        "light": "rgba(46, 112, 166, 0.45)",
+        "dark": "rgba(120, 180, 230, 0.35)"
+      },
+      "shadow": "inset 0 1px rgba(255, 255, 255, 0.8), 0 -2px 18px rgba(25, 75, 120, 0.24)"
+    },
+    "motion": {
+      "window": {
+        "open": "fade",
+        "close": "fade",
+        "minimize": "zoom",
+        "duration": 250
+      }
+    },
+    "widget": {
+      "radius": "var(--os-radius-md)",
+      "bg": "color-mix(in srgb, var(--os-surface-overlay) 92%, white 8%)"
+    },
+    "window": {
+      "chrome-backdrop": "blur(12px)",
+      "menu-radius": "6px"
+    }
+  },
+  "tokens": {
+    "light": {
+      "--os-surface-0": "#e8eef7",
+      "--os-surface-1": "#ffffff",
+      "--os-surface-2": "#edf3fb",
+      "--os-surface-3": "#dce7f5",
+      "--os-surface-overlay": "rgba(248, 252, 255, 0.9)",
+      "--os-panel-bg": "rgba(205, 226, 244, 0.86)",
+      "--os-surface-overlay-blur": "blur(24px) saturate(200%)",
+      "--os-surface-tint": "rgba(255, 255, 255, 0.2)",
+      "--os-surface-image": "none",
+      "--os-border-width": "1px",
+      "--os-border-style": "solid",
+      "--os-border-color": "rgba(255, 255, 255, 0.45)",
+      "--os-border-image-source": "none",
+      "--os-border-image-slice": "0",
+      "--os-radius-xs": "4px",
+      "--os-radius-sm": "8px",
+      "--os-radius-md": "14px",
+      "--os-radius-lg": "20px",
+      "--os-radius-xl": "28px",
+      "--os-radius-pill": "999px",
+      "--os-font-display": "'Outfit', 'Inter', sans-serif",
+      "--os-font-heading-weight": "600",
+      "--os-text-transform-heading": "none",
+      "--os-cursor-url": "default",
+      "--os-shadow-sm": "0 2px 8px rgba(0, 0, 0, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.75)",
+      "--os-shadow-md": "0 8px 32px rgba(0, 0, 0, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.75)",
+      "--os-shadow-lg": "0 16px 48px rgba(0, 0, 0, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.75)",
+      "--os-shadow-focus": "0 0 0 3px rgba(0, 122, 255, 0.35)",
+      "--os-shadow-glow": "0 0 8px rgba(0, 122, 255, 0.15)",
+      "--os-texture-surface": "none",
+      "--os-texture-blend": "normal",
+      "--os-texture-opacity": "0.0",
+      "--os-motion-duration-fast": "160ms",
+      "--os-motion-duration-base": "260ms",
+      "--os-motion-duration-slow": "420ms",
+      "--os-motion-easing-standard": "cubic-bezier(0.25, 0.8, 0.25, 1)",
+      "--os-motion-easing-spring": "cubic-bezier(0.25, 1.25, 0.5, 1)",
+      "--os-motion-scale-hover": "scale(1.025)",
+      "--os-motion-lift-hover": "translateY(-3px)",
+      "--os-accent-default": "#007aff",
+      "--os-text-primary": "#0f172a",
+      "--os-text-secondary": "#334155",
+      "--os-text-muted": "#64748b",
+      "--os-window-controls-align": "left",
+      "--os-dock-style": "nested",
+      "--os-panel-position": "bottom",
+      "--os-dock-magnify": "true",
+      "--os-dock-bounce": "true",
+      "--os-overlay-transform-start": "scale(0.95) translateY(12px)",
+      "--os-overlay-transform-active": "scale(1) translateY(0)",
+      "--os-overlay-transition": "transform 200ms cubic-bezier(0.1, 0.9, 0.2, 1), opacity 200ms ease"
+    },
+    "dark": {
+      "--os-surface-0": "#0b0f19",
+      "--os-surface-1": "rgba(15, 23, 42, 0.55)",
+      "--os-surface-2": "rgba(30, 41, 59, 0.6)",
+      "--os-surface-3": "rgba(51, 65, 85, 0.65)",
+      "--os-surface-overlay": "rgba(15, 23, 42, 0.65)",
+      "--os-surface-overlay-blur": "blur(24px) saturate(220%)",
+      "--os-surface-tint": "rgba(255, 255, 255, 0.08)",
+      "--os-surface-image": "none",
+      "--os-border-width": "1px",
+      "--os-border-style": "solid",
+      "--os-border-color": "rgba(255, 255, 255, 0.15)",
+      "--os-border-image-source": "none",
+      "--os-border-image-slice": "0",
+      "--os-radius-xs": "4px",
+      "--os-radius-sm": "8px",
+      "--os-radius-md": "14px",
+      "--os-radius-lg": "20px",
+      "--os-radius-xl": "28px",
+      "--os-radius-pill": "999px",
+      "--os-font-display": "'Outfit', 'Inter', sans-serif",
+      "--os-font-heading-weight": "600",
+      "--os-text-transform-heading": "none",
+      "--os-cursor-url": "default",
+      "--os-shadow-sm": "0 2px 8px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.2)",
+      "--os-shadow-md": "0 8px 32px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.2)",
+      "--os-shadow-lg": "0 18px 48px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.2)",
+      "--os-shadow-focus": "0 0 0 3px rgba(10, 132, 255, 0.45)",
+      "--os-shadow-glow": "0 0 8px rgba(10, 132, 255, 0.2)",
+      "--os-texture-surface": "none",
+      "--os-texture-blend": "normal",
+      "--os-texture-opacity": "0.0",
+      "--os-motion-duration-fast": "160ms",
+      "--os-motion-duration-base": "260ms",
+      "--os-motion-duration-slow": "420ms",
+      "--os-motion-easing-standard": "cubic-bezier(0.25, 0.8, 0.25, 1)",
+      "--os-motion-easing-spring": "cubic-bezier(0.25, 1.25, 0.5, 1)",
+      "--os-motion-scale-hover": "scale(1.025)",
+      "--os-motion-lift-hover": "translateY(-3px)",
+      "--os-accent-default": "#0a84ff",
+      "--os-text-primary": "#f8fafc",
+      "--os-text-secondary": "#cbd5e1",
+      "--os-text-muted": "#475569",
+      "--os-window-controls-align": "left",
+      "--os-dock-style": "nested",
+      "--os-panel-position": "bottom",
+      "--os-dock-magnify": "true",
+      "--os-dock-bounce": "true",
+      "--os-overlay-transform-start": "scale(0.95) translateY(12px)",
+      "--os-overlay-transform-active": "scale(1) translateY(0)",
+      "--os-overlay-transition": "transform 200ms cubic-bezier(0.1, 0.9, 0.2, 1), opacity 200ms ease"
+    }
+  },
+  "wallpaper": {
+    "kind": "images",
+    "mode": "slideshow",
+    "items": [
+      {
+        "id": "crystal-sky",
+        "name": "Crystal Sky",
+        "file": "wallpapers/crystal-sky.webp",
+        "light": "wallpapers/crystal-sky.webp",
+        "dark": "wallpapers/crystal-night.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage"
+      },
+      {
+        "id": "crystal-night",
+        "name": "Crystal Night",
+        "file": "wallpapers/crystal-night.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "dark"
+      }
+    ]
+  }
+}

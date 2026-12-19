@@ -1,0 +1,11 @@
+{
+  "name": "@appmage/app-sdk",
+  "version": "1.0.0",
+  "description": "The SDK an installed (external) app's backend sees inside its sandbox at /srv/node_modules/@appmage/app-sdk. Not the trusted in-process server SDK of the OS's own apps.",
+  "type": "module",
+  "private": true,
+  "exports": {
+    "./server": "./server.js",
+    "./protocol": "./protocol.js"
+  }
+}

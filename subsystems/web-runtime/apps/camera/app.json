@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1, "id": "org.appmage.Camera", "kind": "app",
+  "name": "Camera", "icon": "appmage-camera", "category": "Graphics",
+  "aliases": ["webcam", "video camera", "cam"], "pinned": false,
+  "launch": {"mode": "component", "route": "/camera", "layout": "src/client/camera-layout.js",
+    "component": {"module": "src/client/components/OsCameraApp.js", "export": "OsCameraApp"},
+    "policy": "shared", "width": 960, "height": 720},
+  "docs": "docs/index.md", "backend": {"mode": "none"}, "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/camera-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsCameraApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsCameraApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/camera/core/CameraCommandRegistry.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/camera/core/CameraDomain.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/camera/core/CameraFeature.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/camera-agent-control.test.js"
+  ]
+}

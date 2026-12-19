@@ -1,0 +1,59 @@
+schemaVersion: 1
+kind: action
+id: org.appmage.window.list
+version: 1.0.0
+owner:
+  app: org.appmage.desktop
+  component: DesktopWindowService
+maturity: preview
+description: List the current user's tracked compositor windows without changing window state.
+inputSchema:
+  type: object
+  additionalProperties: false
+outputSchema:
+  type: array
+  items:
+    type: object
+capabilities:
+  - desktop.windows.read
+effect: read
+permissions: []
+idempotency: idempotent
+retry:
+  classification: safe
+  maxAttempts: 2
+  backoffMs: 100
+timeout:
+  defaultMs: 1000
+  maximumMs: 3000
+preconditions: []
+verification:
+  - kind: return-schema
+    description: The returned value is an array of normalized window records.
+cancellation: cooperative
+redaction:
+  inputPaths: []
+  outputPaths:
+    - "/*/title"
+implementation:
+  adapter: service
+  target: DesktopWindowService.listWindows
+source:
+  - root: system-ui
+    path: src/server/services/DesktopWindowService.js
+    symbols:
+      - listWindows
+  - root: system-ui
+    path: src/server/rpc/DesktopWindowRpc.js
+    symbols:
+      - listWindows
+  - root: system-ui
+    path: src/server/automation/AutomationExecutionService.js
+    symbols:
+      - planningEnvironment
+      - run
+docs:
+  - /usr/share/doc/appmage/ai-agent/ui-and-rpc-automation.md
+tests:
+  - subsystems/web-runtime/apps/system-ui-server/tests/automation-system-actions.test.js
+  - subsystems/web-runtime/apps/system-ui-server/tests/automation-execution-service.test.js

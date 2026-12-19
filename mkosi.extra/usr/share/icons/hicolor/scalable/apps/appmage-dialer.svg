@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Background: Lush emerald to vibrant spring green -->
+    <linearGradient id="phone-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="50%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#22c55e"/>
+    </linearGradient>
+
+    <!-- Specular rim highlight -->
+    <linearGradient id="phone-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.05"/>
+    </linearGradient>
+
+    <!-- Handset pearl white gradient -->
+    <linearGradient id="handset-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f0fdf4"/>
+    </linearGradient>
+
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#phone-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#phone-glow)" stroke-width="1.5"/>
+
+  <!-- Modern Centered 3D Handset & Audio Waves -->
+  <g>
+    <!-- Ergonomic Modern Phone Handset - Perfectly Centered -->
+    <g transform="translate(30, 33)">
+      <!-- Handset Path: symmetric around center, pointing diagonally -->
+      <path d="M -13 6 C -14.5 4.5 -14.5 2 -13 -0.5 L -9 -4.5 C -7.5 -6 -5 -6 -3.5 -4.5 L -1.5 -2.5 C 1.5 0.5 4.5 3.5 7.5 6.5 L 9.5 4.5 C 11 3 13.5 3 15 4.5 L 19 8.5 C 20.5 10 20.5 12.5 19 14 C 15 18 8 18 -2 8 C -12 -2 -12 -9 -8 -13" fill="none"/>
+      <!-- Filled Handset -->
+      <path d="M -12 1 C -10.5 -0.5 -8 -0.5 -6.5 1 L -3.5 4 C -2 5.5 -2 8 -3.5 9.5 L -5 11 C -2.5 15.5 1.5 19.5 6 22 L 7.5 20.5 C 9 19 11.5 19 13 20.5 L 16 23.5 C 17.5 25 17.5 27.5 16 29 C 11.5 33.5 2 33.5 -7 24.5 C -16 15.5 -16 6 -11.5 1.5 Z" transform="translate(-2, -15)" fill="url(#handset-grad)"/>
+
+      <!-- Speaker Cavities -->
+      <ellipse cx="-10" cy="-6" rx="2" ry="1.5" transform="rotate(45, -10, -6)" fill="#10b981" opacity="0.8"/>
+      <ellipse cx="11" cy="15" rx="2" ry="1.5" transform="rotate(45, 11, 15)" fill="#10b981" opacity="0.8"/>
+    </g>
+
+    <!-- Translucent Radiating Audio Soundwaves (Top Right, optically balanced) -->
+    <path d="M 38 18 A 12 12 0 0 1 46 26" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" opacity="0.85"/>
+    <path d="M 42 14 A 18 18 0 0 1 52 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" opacity="0.5"/>
+  </g>
+</svg>

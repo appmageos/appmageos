@@ -1,0 +1,10 @@
+{
+  "closeBehavior": "keep-until-logout",
+  "restoreLastSession": false,
+  "renderer": "auto",
+  "scrollback": 10000,
+  "fontSize": 13,
+  "cursorBlink": true,
+  "defaultProfile": "default",
+  "tabsOrientation": "horizontal"
+}

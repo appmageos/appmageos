@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Background: Deep violet to vivid fuchsia to sky blue (No orange) -->
+    <linearGradient id="draw-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6d28d9"/>
+      <stop offset="50%" stop-color="#c026d3"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+
+    <!-- Specular rim highlight -->
+    <linearGradient id="draw-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.08"/>
+    </linearGradient>
+
+    <!-- Artboard pearl white -->
+    <linearGradient id="canvas-plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+
+    <!-- Vector curve gradient: Magenta to Cyan -->
+    <linearGradient id="vector-grad" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#d946ef"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+
+    <!-- Stylus gradient -->
+    <linearGradient id="stylus-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="50%" stop-color="#94a3b8"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#draw-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#draw-glow)" stroke-width="1.5"/>
+
+  <!-- Subtle ambient grid in background -->
+  <circle cx="32" cy="32" r="22" fill="none" stroke="#ffffff" stroke-width="1" opacity="0.12"/>
+
+  <!-- 3D Artboard & Vector Drawing Elements -->
+  <g>
+    <!-- Main Drawing Artboard Canvas -->
+    <rect x="12" y="14" width="40" height="38" rx="7" fill="url(#canvas-plate)"/>
+
+    <!-- Subtle Artboard Inner Grid Lines -->
+    <line x1="12" y1="26" x2="52" y2="26" stroke="#e2e8f0" stroke-width="1"/>
+    <line x1="12" y1="38" x2="52" y2="38" stroke="#e2e8f0" stroke-width="1"/>
+    <line x1="25" y1="14" x2="25" y2="52" stroke="#e2e8f0" stroke-width="1"/>
+    <line x1="39" y1="14" x2="39" y2="52" stroke="#e2e8f0" stroke-width="1"/>
+
+    <!-- Dynamic Vector Bezier S-Curve (Magenta to Cyan) -->
+    <path d="M 18 43 C 21 24, 38 48, 43 23" fill="none" stroke="url(#vector-grad)" stroke-width="3.5" stroke-linecap="round"/>
+
+    <!-- Vector Tangent Handle Guide Line -->
+    <line x1="18" y1="43" x2="24" y2="31" stroke="#a855f7" stroke-width="1.2" stroke-dasharray="2 1.5"/>
+    <circle cx="24" cy="31" r="2" fill="#d946ef"/>
+
+    <!-- Vector Anchor Nodes (Cyan & Magenta Diamonds) -->
+    <rect x="16.5" y="41.5" width="3.5" height="3.5" fill="#06b6d4" stroke="#ffffff" stroke-width="0.8"/>
+    <rect x="41.5" y="21.5" width="3.5" height="3.5" fill="#06b6d4" stroke="#ffffff" stroke-width="0.8"/>
+
+    <!-- Precision Digital Stylus Tool (Angled, drawing at end node) -->
+    <g transform="translate(43, 23) rotate(40)">
+      <!-- Pen Body -->
+      <rect x="-2.5" y="-28" width="5" height="24" rx="2.5" fill="url(#stylus-grad)"/>
+      <!-- Cyan Grip Accent Ring -->
+      <rect x="-2.5" y="-9" width="5" height="2.5" fill="#06b6d4"/>
+      <!-- Cone Nib -->
+      <polygon points="-2.5,-4 2.5,-4 0,0" fill="#0f172a"/>
+      <!-- Glowing Active Contact Spark -->
+      <circle cx="0" cy="0" r="1.5" fill="#38bdf8"/>
+    </g>
+  </g>
+</svg>

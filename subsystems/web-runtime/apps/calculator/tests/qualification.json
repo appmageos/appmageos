@@ -1,0 +1,218 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Calculator",
+  "operationInventory": {
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:43c1964c8adae78217d151ad009f76588cc84fd7579f9af67eab20e343460a3a",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/calculator/src/client/CalculatorModel.js",
+        "digest": "sha256:a18b118b744b35b54b234085a7c34b0f901f12610f6651fd9302b2cb6045321a"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/calculator/src/client/CalculatorShortcutManager.js",
+        "digest": "sha256:616995b98afc0f66b707d2f0423757af4219794a3e898bce7eb4097fe2a3ebe8"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "edit-expression",
+        "summary": "Edit digits, operators, functions, decimal, sign and backspace through the same keypad executor.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calculator.input"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calculator.input"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calculator/tests/calculator-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Calculator/edit-expression.json"
+      },
+      {
+        "id": "calculate-expression",
+        "summary": "Enter a bounded arithmetic/scientific expression and inspect its finite display result and history record.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calculator.evaluate"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calculator.evaluate"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calculator/tests/calculator-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Calculator/calculate-expression.json"
+      },
+      {
+        "id": "clear-display",
+        "summary": "Reset the current formula and display to zero without deleting history.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calculator.clear"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calculator.clear"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calculator/tests/calculator-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Calculator/clear-display.json"
+      },
+      {
+        "id": "set-scientific-view",
+        "summary": "Set scientific keypad visibility to an exact boolean state.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calculator.scientific.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calculator.scientific.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calculator/tests/calculator-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Calculator/set-scientific-view.json"
+      },
+      {
+        "id": "set-history-view",
+        "summary": "Set history tape visibility to an exact boolean state.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calculator.history.set-visible"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calculator.history.set-visible"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calculator/tests/calculator-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Calculator/set-history-view.json"
+      },
+      {
+        "id": "list-history",
+        "summary": "Inspect at most 30 current local history entries with formula/result evidence.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calculator.history.list"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calculator.history.list"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/calculator/tests/calculator-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Calculator/list-history.json"
+      },
+      {
+        "id": "select-history-entry",
+        "summary": "Select an exact current history entry by index plus unchanged formula/result, not index alone.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calculator.history.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calculator.history.select"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calculator/tests/calculator-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Calculator/select-history-entry.json"
+      },
+      {
+        "id": "clear-history",
+        "summary": "Delete the local history tape after explicit scope confirmation and verify it is empty.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calculator.history.clear"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calculator.history.clear"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calculator/tests/calculator-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Calculator/clear-history.json"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Invoke an arbitrary Calculator menu leaf through generic live-menu dispatch.",
+        "reason": "The generic app.menu.invoke callback reports dispatch only and has no semantic verifier. Specific View toggles are covered by verified commands; window close belongs to the global window lifecycle.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just",
+          "test-app",
+          "org.appmage.Calculator"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/calculator/tests/calculator-agent-control.test.js",
+          "subsystems/web-runtime/apps/calculator/tests/calculator-layout.test.js",
+          "subsystems/web-runtime/apps/calculator/package.json",
+          "scripts/app-package-tools.mjs"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "edit-expression",
+          "calculate-expression",
+          "clear-display",
+          "set-scientific-view",
+          "set-history-view",
+          "list-history",
+          "select-history-entry",
+          "clear-history"
+        ]
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-calculator-live",
+          "{instance}",
+          "{uid}"
+        ],
+        "files": [
+          "scripts/just/test-calculator-live.sh",
+          "scripts/test/calculator-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "edit-expression",
+          "calculate-expression",
+          "clear-display",
+          "set-scientific-view",
+          "set-history-view",
+          "list-history",
+          "select-history-entry",
+          "clear-history"
+        ]
+      }
+    ]
+  }
+}

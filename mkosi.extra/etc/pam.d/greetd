@@ -1,0 +1,37 @@
+#%PAM-1.0
+# Override of the distro-stock /etc/pam.d/greetd (which just included
+# system-login) -- that stack was designed for a text-terminal login and
+# was never adapted for a graphical desktop session. In particular
+# pam_motd.so has no silencing option at all and prints the MOTD banner
+# straight to the session's controlling terminal (that VT's own fbcon
+# buffer, tty7 here) on every single login; pam_mail/pam_lastlog2 are the
+# same class of thing even though they already carry `quiet`/`silent`.
+# Confirmed live 2026-09-02 as the real source of the "console" text
+# visibly flashing during the DRM-master gap between the greeter's and
+# desktop's Wayfire instances (setterm-blanking that VT helped with stale
+# buffer content but can't suppress a PAM module actively writing new text
+# into it moments later) -- nobody reads a terminal MOTD or "last login"
+# banner on a graphical desktop anyway.
+#
+# Everything else here is copied verbatim from system-login's session stack
+# (auth/account/password are untouched, still routed through
+# system-local-login -> system-auth, so pam_systemd_home/pam_faillock/etc
+# are all unaffected): only pam_lastlog2, pam_motd and pam_mail are dropped.
+auth       required     pam_securetty.so
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+
+session    optional     pam_loginuid.so
+session    optional     pam_keyinit.so       force revoke
+session    include      system-auth
+session    optional     pam_umask.so
+-session   optional     pam_systemd.so
+session    required     pam_env.so
+# Boot splash handoff (runs as root, after greetd set up the VT and before
+# the session's compositor opens the display): Plymouth drops DRM master but
+# leaves its last frame on screen until Wayfire's first frame. A no-op once
+# Plymouth is gone. See /usr/lib/appmage/appmage-plymouth-handoff.
+session    optional     pam_exec.so          quiet type=open_session /usr/lib/appmage/appmage-plymouth-handoff deactivate
+# Login history at notice level (after pam_systemd, which sets the seat and session).
+session    optional     pam_exec.so          quiet /usr/lib/appmage/appmage-login-record

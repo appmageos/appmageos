@@ -1,0 +1,9 @@
+[Unit]
+Description=AppMageOS Wake Word Streaming Detection Server
+After=pipewire.service wireplumber.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/appmage-wakeword-server
+Restart=on-failure
+RestartSec=2s

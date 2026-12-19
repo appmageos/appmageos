@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1, "id": "org.appmage.TaskManager", "kind": "app",
+  "name": "Resources", "icon": "appmage-taskmanager", "category": "System",
+  "aliases": ["task manager", "taskmgr", "top", "htop", "process", "processes", "system monitor", "activity monitor"],
+  "pinned": false,
+  "launch": {"mode": "component", "route": "/task-manager", "layout": "src/client/task-manager-layout.js",
+    "component": {"module": "src/client/components/OsTaskManagerApp.js", "export": "OsTaskManagerApp"},
+    "policy": "singleton"},
+  "docs": "docs/index.md", "backend": {"mode": "none"}, "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsTaskManagerApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsTaskManagerApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/task-manager/core/TaskManagerCommandRegistry.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/task-manager/core/TaskManagerDomain.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/task-manager/core/TaskManagerFeature.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/task-manager-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/task-manager-agent-control.test.js"
+  ]
+}

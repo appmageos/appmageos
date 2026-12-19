@@ -1,0 +1,144 @@
+Use 8x antialiasing (MSAA) only for canvas. Upstream WebKit 70b9cf361204 (329741@main,
+https://bugs.webkit.org/show_bug.cgi?id=334674), newer than 2.54.3 and adapted to it:
+the spare canvas surfaces that upstream also changes don't exist in 2.54.3.
+Without it every CSS filter (blur, drop-shadow) is drawn into buffers of nine times the
+normal size. On an AMD laptop with 7 GB, one click on our website created 7 to 9 GB of
+them and the page froze for 4 to 15 seconds (2026-12-17).
+--- a/Source/WebCore/platform/graphics/ImageBuffer.h
++++ b/Source/WebCore/platform/graphics/ImageBuffer.h
+@@ -75,6 +75,10 @@
+ #if ENABLE(RE_DYNAMIC_CONTENT_SCALING)
+     DynamicContentScalingResourceCache dynamicContentScalingResourceCache;
+ #endif
++#if USE(SKIA)
++    // A buffer drawn into a canvas, e.g. for a canvas filter, is accelerated and uses MSAA like the canvas.
++    bool isDrawnIntoCanvas { false };
++#endif
+     ProcessIdentity resourceOwner;
+ 
+     ImageBufferCreationContext() = default;
+--- a/Source/WebCore/platform/graphics/skia/GraphicsContextSkia.cpp
++++ b/Source/WebCore/platform/graphics/skia/GraphicsContextSkia.cpp
+@@ -33,6 +33,7 @@
+ #include "FontRenderOptions.h"
+ #include "GLContext.h"
+ #include "ImageBuffer.h"
++#include "ImageBufferSkiaAcceleratedBackend.h"
+ #include "IntRect.h"
+ #include "NativeImage.h"
+ #include "NotImplemented.h"
+@@ -1067,6 +1068,21 @@
+     m_canvas.drawDRRect(SkRRect::MakeRect(outerRect), innerRRect, paint);
+ }
+ 
++RefPtr<ImageBuffer> GraphicsContextSkia::createImageBuffer(const FloatSize& size, float resolutionScale, const DestinationColorSpace& colorSpace, std::optional<RenderingMode> renderingMode, std::optional<RenderingMethod> renderingMethod, ImageBufferFormat pixelFormat) const
++{
++    // A buffer drawn into an accelerated canvas (e.g. for a canvas filter or layer) is accelerated and uses
++    // MSAA like the canvas, so that its content is antialiased like the rest of the canvas. The buffers of a
++    // CPU canvas are created like other buffers, even when an accelerated one is requested.
++    if (m_renderingPurpose == RenderingPurpose::Canvas && m_renderingMode == RenderingMode::Accelerated && renderingMode.value_or(renderingModeForCompatibleBuffer()) == RenderingMode::Accelerated) {
++        ImageBufferCreationContext creationContext;
++        creationContext.isDrawnIntoCanvas = true;
++        if (auto imageBuffer = ImageBuffer::create<ImageBufferSkiaAcceleratedBackend>(size, resolutionScale, colorSpace, pixelFormat, RenderingPurpose::Unspecified, creationContext))
++            return imageBuffer;
++    }
++
++    return GraphicsContext::createImageBuffer(size, resolutionScale, colorSpace, renderingMode, renderingMethod, pixelFormat);
++}
++
+ // FIXME: Make this a GraphicsContextSkia static function, and use it throughout WebCore.
+ static sk_sp<SkSurface> createAcceleratedSurface(const IntSize& size)
+ {
+@@ -1079,7 +1095,8 @@
+ 
+     auto imageInfo = SkImageInfo::Make(size.width(), size.height(), kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+     SkSurfaceProps properties = FontRenderOptions::singleton().createSurfaceProps();
+-    auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kNo, imageInfo, PlatformDisplay::sharedDisplay().msaaSampleCount(), kTopLeft_GrSurfaceOrigin, &properties);
++    // No MSAA: the surface is only used to draw an image into a pattern tile.
++    auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kNo, imageInfo, 0, kTopLeft_GrSurfaceOrigin, &properties);
+     if (!surface || !surface->getCanvas())
+         return nullptr;
+ 
+--- a/Source/WebCore/platform/graphics/skia/GraphicsContextSkia.h
++++ b/Source/WebCore/platform/graphics/skia/GraphicsContextSkia.h
+@@ -83,6 +83,8 @@
+     void strokePath(const Path&) final;
+     void clearRect(const FloatRect&) final;
+ 
++    RefPtr<ImageBuffer> createImageBuffer(const FloatSize&, float resolutionScale = 1, const DestinationColorSpace& = DestinationColorSpace::SRGB(), std::optional<RenderingMode> = std::nullopt, std::optional<RenderingMethod> = std::nullopt, ImageBufferFormat = { PixelFormat::BGRA8 }) const final;
++
+     void drawNativeImage(const NativeImage&, const FloatRect&, const FloatRect&, ImagePaintingOptions) final;
+     void drawPattern(const NativeImage&, const FloatRect& destRect, const FloatRect& srcRect, const AffineTransform&, const FloatPoint& phase, const FloatSize& spacing, ImagePaintingOptions) final;
+     void drawRect(const FloatRect&, float) final;
+--- a/Source/WebCore/platform/graphics/skia/ImageBufferSkiaAcceleratedBackend.cpp
++++ b/Source/WebCore/platform/graphics/skia/ImageBufferSkiaAcceleratedBackend.cpp
+@@ -104,8 +104,10 @@
+     if (backendSize.isEmpty())
+         return nullptr;
+ 
+-    // We always want to accelerate the canvas when Accelerated2DCanvas setting is true, even if skia CPU is enabled.
+-    if (parameters.purpose != RenderingPurpose::Canvas && !ProcessCapabilities::canUseAcceleratedBuffers())
++    // We always want to accelerate the canvas when Accelerated2DCanvas setting is true, even if skia CPU is enabled,
++    // and the buffers drawn into it too.
++    bool isForCanvas = parameters.purpose == RenderingPurpose::Canvas || creationContext.isDrawnIntoCanvas;
++    if (!isForCanvas && !ProcessCapabilities::canUseAcceleratedBuffers())
+         return nullptr;
+ 
+ #if !PLATFORM(WIN)
+@@ -121,9 +123,13 @@
+     RELEASE_ASSERT(grContext);
+ 
+     auto imageInfo = SkImageInfo::Make(backendSize.width(), backendSize.height(), kRGBA_8888_SkColorType, kPremul_SkAlphaType, parameters.colorSpace.platformColorSpace());
+-    auto msaaSampleCount = PlatformDisplay::sharedDisplay().msaaSampleCount();
++    // Only canvas, and the buffers drawn into a canvas (e.g. for canvas filters), use MSAA. Layer tiles are
++    // painted without it, so the other buffers, which hold the same kind of content (e.g. the source and
++    // result images of CSS filters), don't need it either. A multisampled surface takes sample count + 1
++    // times the memory of a regular one.
++    auto msaaSampleCount = isForCanvas ? PlatformDisplay::sharedDisplay().msaaSampleCount() : 0;
+     uint32_t flags = 0;
+-    if (parameters.purpose == RenderingPurpose::Canvas && msaaSampleCount && shouldEnableDynamicMSAA()) {
++    if (msaaSampleCount && shouldEnableDynamicMSAA()) {
+         flags |= SkSurfaceProps::kDynamicMSAA_Flag;
+         msaaSampleCount = 1;
+     }
+@@ -132,7 +138,9 @@
+     if (!surface || !surface->getCanvas())
+         return nullptr;
+ 
+-    return create(parameters, creationContext, WTF::move(surface));
++    auto backend = create(parameters, creationContext, WTF::move(surface));
++    backend->m_usesMSAA = msaaSampleCount > 0;
++    return backend;
+ }
+ 
+ std::unique_ptr<ImageBufferSkiaAcceleratedBackend> ImageBufferSkiaAcceleratedBackend::create(const Parameters& parameters, const ImageBufferCreationContext&, sk_sp<SkSurface>&& surface)
+@@ -304,15 +312,14 @@
+     replayCanvasRecordingContextIfNeeded();
+ 
+     auto* grContext = this->grContext();
++    auto& display = PlatformDisplay::sharedDisplay();
++    ASSERT(!grContext || grContext == display.skiaGrContext());
+ 
+-    // If we're using MSAA, we need to flush the surface before calling makeImageSnapshot(),
++    // If the surface uses MSAA, we need to flush it before calling makeImageSnapshot(),
+     // because that call doesn't force the MSAA resolution, which can produce outdated results
+     // in the resulting SkImage.
+-    auto& display = PlatformDisplay::sharedDisplay();
+-    if (grContext && display.msaaSampleCount() > 0 && display.skiaGLContext()->makeContextCurrent()) {
+-        ASSERT(grContext == display.skiaGrContext());
++    if (grContext && m_usesMSAA && display.skiaGLContext()->makeContextCurrent())
+         grContext->flush(m_surface.get());
+-    }
+ 
+     return NativeImage::create(m_surface->makeImageSnapshot(), grContext);
+ }
+--- a/Source/WebCore/platform/graphics/skia/ImageBufferSkiaAcceleratedBackend.h
++++ b/Source/WebCore/platform/graphics/skia/ImageBufferSkiaAcceleratedBackend.h
+@@ -76,6 +76,7 @@
+ #endif
+ 
+     bool m_hasActiveRecording : 1 { false };
++    bool m_usesMSAA : 1 { false };
+     SkPictureRecorder m_pictureRecorder;
+     std::unique_ptr<SkiaSwitchableCanvas> m_switchableCanvas;
+     std::unique_ptr<GraphicsContextSkia> m_canvasRecordingContext;

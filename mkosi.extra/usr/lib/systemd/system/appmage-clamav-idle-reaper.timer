@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically check whether the idle ClamAV daemon can be stopped
+
+[Timer]
+OnActiveSec=5min
+OnUnitActiveSec=5min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

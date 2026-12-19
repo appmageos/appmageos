@@ -1,0 +1,82 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "brand-title",
+  "title": "Brand title card",
+  "description": "Title card in the document's brand kit: the full logo (mark and wordmark; or the mark alone), a spaced kicker, a large gradient title rising in word by word and a subtitle, over the brand's night background with two slow light glows. Holds still long enough to read; fades out over the last 0.5 s. Transparent background lays it over video.",
+  "defaultDuration": 4,
+  "brand": true,
+  "params": {
+    "title": { "type": "string", "required": true, "maxLength": 60, "description": "Main title, e.g. \"AppMageOS\"" },
+    "kicker": { "type": "string", "maxLength": 40, "description": "Small spaced line above the title" },
+    "subtitle": { "type": "string", "maxLength": 90, "description": "One line under the title" },
+    "logo": { "type": "enum", "values": ["full", "mark", "none"], "default": "full", "description": "Above the kicker: the full logo (mark and wordmark), the mark alone, or none (true/false still mean full/none)" },
+    "background": { "type": "enum", "values": ["brand", "transparent"], "default": "brand" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  .bg { position: absolute; inset: 0; background: var(--brand-ink); overflow: hidden; animation: fade-out .5s ease-in var(--out) forwards; }
+  .glow { position: absolute; width: 90vmax; height: 90vmax; border-radius: 50%; filter: blur(8vmax); opacity: .55; }
+  .g1 { background: radial-gradient(circle, var(--brand-accent) 0%, transparent 62%); left: -38vmax; top: -40vmax; animation: drift1 var(--d) linear both; }
+  .g2 { background: radial-gradient(circle, var(--brand-accent2) 0%, transparent 60%); right: -44vmax; bottom: -52vmax; opacity: .38; animation: drift2 var(--d) linear both; }
+  @keyframes drift1 { from { transform: translate(0, 0); } to { transform: translate(6vmax, 4vmax); } }
+  @keyframes drift2 { from { transform: translate(0, 0); } to { transform: translate(-5vmax, -3vmax); } }
+  .card { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; text-align: center; padding: 0 8vw;
+          gap: calc(var(--u) * 18); animation: fade-out .5s ease-in var(--out) forwards; }
+  .mark { width: calc(var(--u) * 96); height: calc(var(--u) * 135); background: var(--brand-logo) left center / auto 100% no-repeat;
+          opacity: 0; animation: rise .7s cubic-bezier(.2, .8, .2, 1) .1s both; margin-bottom: calc(var(--u) * 6); }
+  .logo-full { width: var(--logo-w); aspect-ratio: 930 / 330; background: var(--brand-logo) center / contain no-repeat;
+               opacity: 0; animation: logo 1s cubic-bezier(.16, 1, .3, 1) .05s both; margin-bottom: calc(var(--u) * 10); }
+  @keyframes logo { from { opacity: 0; transform: scale(.94); filter: blur(calc(var(--u) * 12)); } to { opacity: 1; transform: none; filter: blur(0); } }
+  .kicker { font: 600 calc(var(--u) * 28) var(--brand-font-text); letter-spacing: .34em; text-transform: uppercase; color: var(--brand-accent2);
+            margin-inline-start: .34em; opacity: 0; animation: rise .6s cubic-bezier(.2, .8, .2, 1) .25s both; }
+  .title { font: 700 var(--title)/1.02 var(--brand-font-display); letter-spacing: -.02em; color: var(--brand-text); }
+  .title .word { display: inline-block; background: var(--brand-gradient); -webkit-background-clip: text; background-clip: text; color: transparent;
+                 padding: 0 .02em .08em; opacity: 0; animation: word .9s cubic-bezier(.16, 1, .3, 1) var(--at) both; }
+  @keyframes word { from { opacity: 0; transform: translateY(.35em); filter: blur(calc(var(--u) * 14)); } to { opacity: 1; transform: none; filter: blur(0); } }
+  .sub { font: 500 calc(var(--u) * 36)/1.35 var(--brand-font-text); color: var(--brand-muted); max-width: 70vw; opacity: 0;
+         animation: rise .7s cubic-bezier(.2, .8, .2, 1) var(--sub-at) both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(calc(var(--u) * 22)); } to { opacity: 1; transform: none; } }
+  @keyframes fade-out { from { opacity: 1; } to { opacity: 0; } }
+</style>
+</head>
+<body>
+<div class="bg" id="bg"><div class="glow g1"></div><div class="glow g2"></div></div>
+<div class="card" id="card"></div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration } = studio.frame;
+  const p = studio.params, root = document.documentElement.style;
+  const u = Math.min(W, H) / 1080;
+  root.setProperty("--u", `${u}px`);
+  root.setProperty("--d", `${duration}s`);
+  root.setProperty("--out", `${Math.max(0.5, duration - 0.5)}s`);
+  // The title shrinks for long titles and narrow frames so it never leaves the frame.
+  const chars = p.title.length;
+  root.setProperty("--title", `${Math.min(150 * u, (W * 0.84) / Math.max(4, chars * 0.56))}px`);
+  if (p.background === "transparent") document.getElementById("bg").remove();
+  const card = document.getElementById("card");
+  const el = (cls, text) => { const e = document.createElement("div"); e.className = cls; if (text) e.textContent = text; card.append(e); return e; };
+  // The full logo by default: the full AppMageOS logo, never a partial or text-only one.
+  const logo = p.logo === false || p.logo === "none" ? null : p.logo === "mark" ? "mark" : "logo-full";
+  root.setProperty("--logo-w", `${Math.min(W * (H > W * 1.1 ? 0.7 : 0.34), 640 * u)}px`);
+  if (logo) el(logo);
+  if (p.kicker) el("kicker", p.kicker);
+  const title = el("title");
+  const words = p.title.split(/\s+/).filter(Boolean);
+  words.forEach((w, i) => {
+    const s = document.createElement("span"); s.className = "word"; s.textContent = w;
+    s.style.setProperty("--at", `${0.45 + i * 0.12}s`);
+    title.append(s);
+    if (i < words.length - 1) title.append(document.createTextNode(" "));
+  });
+  root.setProperty("--sub-at", `${0.75 + words.length * 0.12}s`);
+  if (p.subtitle) el("sub", p.subtitle);
+</script>
+</body>
+</html>

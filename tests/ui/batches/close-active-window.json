@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "action": "wait", "selector": "[data-action='win-close']", "state": "visible", "timeout": 10000 },
+    { "action": "click", "selector": "[data-action='win-close']" }
+  ]
+}

@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Run one Cloud Drive mount from an opaque, root-owned drive record."""
+import os, pathlib, pwd, signal, socket, subprocess, sys, tempfile, time
+from appmage_storage_server.drives import DriveStore,eligible_user_uids
+from appmage_storage_server.store import AccountStore
+from appmage_storage_server.secrets import SecretStore
+from appmage_storage_server.providers import rclone_config
+
+if len(sys.argv)!=2 or ":" not in sys.argv[1]: raise SystemExit("drive UUID and UID required")
+drive_id,uid_text=sys.argv[1].rsplit(":",1);assigned_uid=int(uid_text)
+drive=DriveStore().get(drive_id)
+allowed=(drive["assignmentMode"]=="all-users" and assigned_uid in eligible_user_uids()) or assigned_uid in drive["assignedUids"]
+if not allowed:raise SystemExit("user is not assigned to Cloud Drive")
+account=AccountStore().get(drive["accountId"])
+if account.get("health") not in {"usable","degraded"}: raise SystemExit("storage account is not usable")
+gid=pwd.getpwuid(assigned_uid).pw_gid
+user_root=pathlib.Path("/run/appmage/cloud-drives")/str(assigned_uid)
+user_root.mkdir(parents=True,exist_ok=True);os.chmod(user_root,0o711)
+mount=user_root/drive["driveId"]
+# A killed FUSE process can leave an unreachable mountpoint (ENOTCONN). The
+# unit owns this path exclusively, so detach any stale mount before reuse.
+subprocess.run(["/usr/bin/fusermount3","-uz",str(mount)],check=False,
+               stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+mount.mkdir(exist_ok=True);os.chmod(mount,0o700)
+secret=SecretStore().get(account["accountId"])
+runtime=pathlib.Path("/run/appmage/storage"); runtime.mkdir(parents=True,exist_ok=True,mode=0o700)
+fd,config=tempfile.mkstemp(prefix=f"drive-{drive['driveId']}.",suffix=".conf",dir=runtime)
+try:
+    os.fchmod(fd,0o600); os.write(fd,rclone_config(account,secret).encode()); os.close(fd); fd=-1
+    remote="remote:" + ("/".join(x for x in [account["bucket"],account.get("prefix","")] if x) if account["provider"] in {"s3","backblaze-b2"} else "")
+    supports_changes=account["provider"] in {"google-drive","microsoft-drive"}
+    # The worker mounts as root, so without --allow-other the kernel blocks
+    # every non-root uid -- including the very user the drive belongs to.
+    # Isolation is still enforced per entry by --uid/--gid/--dir-perms 0700/
+    # --file-perms 0600 and the 0711 per-user parent directory (a shared
+    # drive additionally lists eligible uids in --gid's group).
+    command=["/usr/bin/rclone","mount",remote,str(mount),"--config",config,"--vfs-cache-mode",drive["cacheMode"],
+             "--cache-dir",f"/var/lib/appmage/storage/vfs/{drive['driveId']}/{assigned_uid}/cache","--dir-cache-time","2m" if supports_changes else "1m",
+             "--poll-interval","30s" if supports_changes else "0","--allow-other","--dir-perms","0700","--file-perms","0600",
+             "--umask","077","--uid",str(assigned_uid),"--gid",str(gid)]
+    process=subprocess.Popen(command)
+    for signum in (signal.SIGTERM,signal.SIGINT,signal.SIGHUP): signal.signal(signum,lambda s,f: process.send_signal(s))
+    for _attempt in range(150):
+        if process.poll() is not None: raise SystemExit(process.returncode)
+        if os.path.ismount(mount):
+            address=os.environ.get("NOTIFY_SOCKET")
+            if address:
+                with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as notifier:
+                    notifier.connect("\0"+address[1:] if address.startswith("@") else address);notifier.sendall(b"READY=1\nSTATUS=Cloud Drive mounted")
+            break
+        time.sleep(.1)
+    else:
+        process.terminate();process.wait(timeout=10);raise SystemExit("FUSE mount readiness timed out")
+    raise SystemExit(process.wait())
+finally:
+    if fd>=0: os.close(fd)
+    pathlib.Path(config).unlink(missing_ok=True)

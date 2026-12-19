@@ -1,0 +1,54 @@
+PipeWire 'pipewire-0' [1.6.8, user@host, cookie:3012236801]
+ └─ Clients:
+        33. pipewire                            [1.6.8, user@host, pid:9413]
+        38. WirePlumber                         [1.6.8, user@host, pid:12400]
+        43. pipewire                            [1.6.8, user@host, pid:9415]
+        52. WirePlumber [client]                [1.6.8, user@host, pid:12400]
+        62. WirePlumber [client]                [1.6.8, user@host, pid:12400]
+        73. wpctl                               [1.6.8, user@host, pid:12751]
+        75. python3.14                          [1.6.8, user@host, pid:11359]
+        80. pactl                               [1.6.8, user@host, pid:9512]
+        81. xdg-desktop-portal                  [1.6.8, user@host, pid:9730]
+        82. xdg-desktop-portal-wlr              [1.6.8, user@host, pid:9761]
+
+Audio
+ ├─ Devices:
+ │      46. Built-in Audio                      [alsa]
+ │      51. OnePlus Bullets Wireless Z2         [bluez5]
+ │  
+ ├─ Sinks:
+ │      45. Built-in Audio Analog Stereo        [vol: 1.00]
+ │  *   96. OnePlus Bullets Wireless Z2         [vol: 0.45]
+ │  
+ ├─ Sources:
+ │      44. Built-in Audio Analog Stereo        [vol: 1.00]
+ │  
+ ├─ Filters:
+ │    - echo-cancel-9413-29                                         
+ │      34. echo-cancel-capture                                          [Stream/Input/Audio]
+ │      35. echo-cancel-source                                           [Audio/Source]
+ │      36. echo-cancel-sink                                             [Audio/Sink]
+ │      37. echo-cancel-playback                                         [Stream/Output/Audio]
+ │    - loopback-12400-18                                           
+ │  *   87. bluez_input.00:11:22:33:44:55                                [Audio/Source]
+ │      92. bluez_capture_internal.00:11:22:33:44:55                     [Stream/Input/Audio/Internal]
+ │  
+ └─ Streams:
+        70. appmage-media-playback                                      
+             74. output_FR       > OnePlus Bullets Wireless Z2:playback_FR	[active]
+             95. output_FL       > OnePlus Bullets Wireless Z2:playback_FL	[active]
+
+Video
+ ├─ Devices:
+ │  
+ ├─ Sinks:
+ │  
+ ├─ Sources:
+ │  
+ ├─ Filters:
+ │  
+ └─ Streams:
+
+Settings
+ └─ Default Configured Devices:
+         0. Audio/Sink    bluez_output.00_11_22_33_44_55.1

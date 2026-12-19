@@ -1,0 +1,61 @@
+[Unit]
+Description=AppMageOS desktop shell
+After=graphical-session-pre.target
+Wants=appmage-session-agent.service
+Wants=appmage-log-keeper.service
+After=appmage-log-keeper.service
+# Confirmed live (2026-08-19): this unit had no ordering against uwsm's own
+# environment-wait step at all, so it could (and reliably did, every single
+# live boot) start before WAYLAND_DISPLAY was actually exported into
+# systemd's user-manager environment -- wayfire's own [autostart] plugin
+# fires `systemctl --user start` for this unit as soon as wayfire itself is
+# ready, which races ahead of uwsm's separate env-export sequencing rather
+# than waiting for it. GDK then fell back trying (and failing) to open an
+# X11 display ("Failed to open display"), crashing the shell process on its
+# first attempt every boot, paid for via Restart=on-failure's RestartSec=1
+# delay -- this was the single largest piece of the Plymouth-to-live-desktop
+# gap after the installed.json poll fix.
+After=wayland-session-waitenv.service
+PartOf=graphical-session.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# The environment this shell shares with the Browser's own process
+# (appmage-browser.service): FONTCONFIG_FILE, XDG_CACHE_HOME, XDG_DATA_HOME,
+# RUST_BACKTRACE and the sandbox rule live in one drop-in installed for both,
+# 50-appmage-web-shell.conf (source: systemd/appmage-web-shell.conf).
+ExecStart=/usr/bin/shell
+# First frame before portals: GTK makes a synchronous D-Bus call to the
+# Settings portal while it opens the display, and that call waits for
+# xdg-desktop-portal and its GTK backend to start. Measured on a live boot
+# (2026-12-16): the shell started at 28.9 s and reached desktop::run at
+# 32.6 s, the moment the portal finished starting. The desktop shell takes
+# its look from its own CSS and pages, picks files through the resource
+# picker, and reaches the camera/screen-cast portals through WebKit and the
+# permission store directly, none of which go through GDK's portal switch.
+# Only this unit: the Browser (appmage-browser.service) keeps portals.
+Environment=GDK_DEBUG=no-portals
+Restart=on-failure
+RestartSec=1
+# In memory, never on the disk: a write to a file on a slow USB stick made the
+# main thread wait for seconds. appmage-log-keeper copies it to ~/shell-desktop.log.
+StandardOutput=append:%t/appmage-log/shell-desktop.log
+StandardError=append:%t/appmage-log/shell-desktop.log
+# ManagedOOMSwap=auto on -.slice is inherited system-
+# wide, so without this, systemd-oomd could pick the desktop shell itself
+# as its kill target if it happened to be the top swap consumer when
+# SwapUsedLimit is crossed -- confirmed via reading the actual inheritance
+# behavior, not assumed safe. `omit` excludes this unit from ever being a
+# kill candidate under any inherited policy (swap or memory-pressure),
+# without needing to also set ManagedOOMMemoryPressure= here.
+# OOMScoreAdjust: a user manager cannot set a value below its own (100; it
+# lacks CAP_SYS_RESOURCE), so the -900 this used to ask for was never applied
+# (live on a test laptop 2026-12-07: shell and wayfire ran at 100). 100 is the floor and
+# is set on purpose. The shell's WebKitWebProcess children inherit it, so the
+# shell itself raises each web process to 500 (src/web_process_oom.rs): under
+# a global OOM the kernel kills the biggest page, not the session's plumbing
+# (wayland-session-bindpid@, dbus-broker; see their oom-protect drop-ins).
+ManagedOOMPreference=omit
+OOMScoreAdjust=100

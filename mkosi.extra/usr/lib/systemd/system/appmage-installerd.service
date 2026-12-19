@@ -1,0 +1,49 @@
+[Unit]
+Description=AppMageOS privileged installer service
+# Only run on uninstalled systems. Once installed.json exists in /var the
+# installer is permanently disabled on that installation.
+ConditionPathExists=!/var/lib/appmage/provisioning/installed.json
+After=dbus.service polkit.service local-fs.target
+Requires=dbus.service
+
+[Service]
+Type=dbus
+BusName=org.appmage.Installer1
+ExecStart=/usr/lib/appmage/appmage-installerd.py
+Restart=on-failure
+RestartSec=2s
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+# Needs the whole of /var, not just /var/lib/appmage and /var/home:
+# ensure_var_subvolumes() touches every path in VAR_SUBVOLUME_PATHS
+# (var/log, var/cache, var/lib/extensions, var/lib/flatpak, ...), and even
+# a rename confined to /var/lib/appmage itself needs write access to its
+# parent /var/lib to relink the directory entry (confirmed live: EROFS on
+# the promote-to-subvolume rename during portable-profile setup).
+ReadWritePaths=/etc /var /run/appmage
+# systemd-repart needs two places under /run that may not exist on a
+# fresh live boot: /run/cryptsetup (cryptsetup's LUKS header locks) and
+# /run/systemd/mount-root (its "(sd-copy)" child mkdir_p()s it and mounts the new
+# file system there to copy files in: src/repart/repart.c, systemd 257-262; not
+# /run/systemd/mount-rootfs, which is PID 1's own). ProtectSystem=strict leaves
+# /run read-only. RuntimeDirectory= creates both before the sandbox and makes them
+# writable; Preserve keeps them across restarts. Found 2026-12-17 on an end-to-end test VM:
+# repart failed "Failed to create mount point: Read-only file system", and an
+# earlier ExecStartPre=+mkdir + ReadWritePaths= on the right path failed the
+# whole unit ("Failed to set up mount namespacing: ... No such file or
+# directory"): ReadWritePaths= of a missing path breaks every exec, even '+' ones.
+RuntimeDirectory=cryptsetup systemd/mount-root
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+PrivateTmp=yes
+PrivateDevices=no
+RestrictRealtime=yes
+SystemCallArchitectures=native
+# Never an OOM kill candidate -- see
+# appmage-desktop-shell.service for the full reasoning.
+ManagedOOMPreference=omit
+OOMScoreAdjust=-900
+
+[Install]
+WantedBy=multi-user.target

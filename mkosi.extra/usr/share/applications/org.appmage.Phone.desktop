@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Dialer
+Comment=Make and receive calls
+Icon=appmage-phone
+Exec=appmage-launch org.appmage.Phone %U
+Categories=Network;Telephony;
+MimeType=x-scheme-handler/tel;x-scheme-handler/sip;x-scheme-handler/sips;
+NoDisplay=false

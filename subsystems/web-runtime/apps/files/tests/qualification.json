@@ -1,0 +1,569 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Files",
+  "operationInventory": {
+    "status": "pending",
+    "scope": "local core/search/navigation, archive formats and isolated drawer have reviewed installed slices; exhaustive remaining jobs and native/account gates pending",
+    "jobs": [
+      {
+        "id": "toggle-terminal-drawer",
+        "summary": "Show or hide the window-owned terminal drawer through the same status-link/menu executor. Opening uses the current folder once; hide preserves the shell, owner-window close retires it. Verification checks bounded state and exact owned PTY existence; no descendant, automatic folder-follow or output-content claim.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.terminal.set-open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.terminal.set-open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-terminal-drawer.test.js"
+      },
+      {
+        "id": "read-state",
+        "summary": "Read the bounded Files state: tabs, current path, load phase, history, view, sort, hidden-file and panel settings, selection count. Never lists file names.",
+        "execution": {
+          "kind": "semantic-state",
+          "reference": "files.state"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.state"
+        },
+        "permission": "read-only",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      },
+      {
+        "id": "read-entries",
+        "summary": "Read a bounded page (at most 100) of the current folder's loaded entries: name, path, folder flag, size, modified time, selected.",
+        "execution": {
+          "kind": "semantic-state",
+          "reference": "files.entries"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.entries"
+        },
+        "permission": "read-only",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      },
+      {
+        "id": "navigate",
+        "summary": "Open a folder in the active tab by canonical absolute path (or ~ / ~/sub). Verified by the completed listing of that exact folder in the same tab.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.navigate"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.navigate"
+        },
+        "permission": "read-only",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-navigation.test.js"
+      },
+      {
+        "id": "history-step",
+        "summary": "Go back or forward in the tab's history, or up to the parent folder.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.history.go"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.history.go"
+        },
+        "permission": "read-only",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-navigation.test.js"
+      },
+      {
+        "id": "refresh",
+        "summary": "Reload the current folder; verified by a newer completed listing.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.refresh"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.refresh"
+        },
+        "permission": "read-only",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      },
+      {
+        "id": "set-view",
+        "summary": "Switch between icon, grid (details) and tree views.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.view.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.view.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      },
+      {
+        "id": "set-sort",
+        "summary": "Sort the folder by name, size, type or date, ascending or descending.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.sort.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.sort.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      },
+      {
+        "id": "set-hidden",
+        "summary": "Show or hide dot-files. Verified against an independent listing with the same setting.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.hidden.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.hidden.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      },
+      {
+        "id": "set-panels",
+        "summary": "Show or hide the preview panel and sidebar, widen the preview, or choose the right-hand tab (preview or properties).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.panels.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.panels.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      },
+      {
+        "id": "new-tab",
+        "summary": "Open a new tab (at the current folder, or at the given path).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.tab.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.tab.new"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      },
+      {
+        "id": "select-tab",
+        "summary": "Activate one tab by exact id.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.tab.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.tab.select"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      },
+      {
+        "id": "close-tab",
+        "summary": "Close one tab by exact id (the last tab cannot be closed).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.tab.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.tab.close"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      },
+      {
+        "id": "set-selection",
+        "summary": "Select exactly the given entries of the current folder (paths, at most 200) or all/none.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.selection.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.selection.set"
+        },
+        "permission": "read-only",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      },
+      {
+        "id": "read-entry",
+        "summary": "Read one entry's metadata (kind, size, modified time) and, for files up to 8 MB, its SHA-256 digest when digest is true. Never returns file content.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.entry.read"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.entry.read"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      },
+      {
+        "id": "create-entry",
+        "summary": "Create an empty file or a folder with an exact name in the current folder (or parentPath). Never replaces an existing entry. Confirmed by listing the parent.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.entry.create"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.entry.create"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      },
+      {
+        "id": "rename-entry",
+        "summary": "Rename one entry within its folder. Refuses when the new name exists unless onConflict is 'replace'. Confirmed by the old name being gone and the new one present with the same size and digest.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.entry.rename"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.entry.rename"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/files-backend-conflict.test.js"
+      },
+      {
+        "id": "copy-or-move",
+        "summary": "Copy or move up to 50 entries into a folder. Refuses name collisions unless onConflict is 'replace'. Runs as a background task; confirmed by the destination entries (with matching SHA-256 for files up to 8 MB) and, for moves, the sources be",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.entry.transfer"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.entry.transfer"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/files-transfer-worker.test.js"
+      },
+      {
+        "id": "trash-entries",
+        "summary": "Move up to 50 entries to the Trash (reversible). Protected folders (home and the standard folders) are refused. Confirmed by the sources being gone and new Trash entries appearing.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.entry.trash"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.entry.trash"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/files-backend-conflict.test.js"
+      },
+      {
+        "id": "restore-from-trash",
+        "summary": "Restore up to 50 Trash entries to their original locations. Refuses when the original location is occupied. Confirmed by the original reappearing and the Trash entry going away.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.entry.restore"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.entry.restore"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/files-backend-conflict.test.js"
+      },
+      {
+        "id": "delete-permanently",
+        "summary": "DESTRUCTIVE and irreversible. Permanently delete up to 50 named entries. Protected folders are refused. Emptying the whole Trash is not available. Confirmed by the sources being gone.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.entry.delete"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.entry.delete"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      },
+      {
+        "id": "search",
+        "summary": "Search the current folder/tab by filename or content regex. Admission is not completion: read phase, then inspect the exact backend search record and bounded results. Failed or truncated searches are not exhaustive success. Content snippets require opt-in; clear restores folder listing.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.search.start"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.search.inspect"
+        },
+        "permission": "local-read",
+        "test": "subsystems/web-runtime/apps/files/tests/files-search.test.js"
+      },
+      {
+        "id": "inspect-search",
+        "summary": "Read the exact owned search record and its bounded results (filenames; content snippets only on opt-in); a failed or truncated search is never reported as exhaustive.",
+        "execution": {
+          "kind": "semantic-state",
+          "reference": "files.search.inspect"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.search.inspect"
+        },
+        "permission": "local-read",
+        "test": "subsystems/web-runtime/apps/files/tests/files-search.test.js"
+      },
+      {
+        "id": "cancel-search",
+        "summary": "Cancel the exact running search, then inspect its backend record and current search phase. Cancellation admission is not completion; the owned native search child must retire before cancellation is complete.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.search.cancel"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.search.state"
+        },
+        "permission": "local-read",
+        "test": "subsystems/web-runtime/apps/files/tests/files-search.test.js"
+      },
+      {
+        "id": "clear-search",
+        "summary": "Clear the owned search and restore the folder listing.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.search.clear"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.search.state"
+        },
+        "permission": "local-read",
+        "test": "subsystems/web-runtime/apps/files/tests/files-search.test.js"
+      },
+      {
+        "id": "compress-archive",
+        "summary": "Create a new zip, tar.gz or tar.xz archive from entries of one folder; an existing archive is refused unless replace is explicit; confirmed by the owning task result and the archive listing.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.archive.compress"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.archive.compress"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      },
+      {
+        "id": "extract-archive",
+        "summary": "Extract an archive into a folder; every top-level entry is published with the conflict policy and reports its own result; confirmed by the owning task and the entries in the target.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.archive.extract"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.archive.extract"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "remaining-search-navigation-bindings",
+        "reason": "PARTIAL GAP: search/filter/cancellation, navigation/tab/view/sort, menu and keyboard rename/Trash/Restore, internal copy/cut/paste, empty-folder creation and ZIP/archive formats have reviewed installed slices. Remaining refresh/hidden/panel/selection bindings and native decisions are tracked separately; no whole Files qualification."
+      },
+      {
+        "id": "open-with-and-associations",
+        "reason": "PARTIAL GAP: virtual archive browse/read/cache replacement/range preview and exact positive JSON-member Open With have installed evidence. Ordinary menu Open With remains intermittent; Set Default/Other Application and association changes require separate verification/approval. Archive mutation and exhaustive association workflows are not claimed."
+      },
+      {
+        "id": "cloud-drives-mounts-and-permissions",
+        "reason": "PARTIAL GAP: ordinary rwx permission editing and safe same-inode RPC validation have reviewed host/installed evidence. Ownership changes, cloud drive folders and mounts remain separate supported jobs without exhaustive installed proof. Existing special-bit targets are explicitly refused, never silently rewritten."
+      },
+      {
+        "id": "embedded-terminal-panel",
+        "reason": "PARTIAL GAP: show/hide and bounded state are now a supported mapped job with installed real status/menu and owner-window lifecycle proof. Files-specific typing/output/resize and safe automatic folder-follow remain outside that slice; ordinary Terminal behavior is retained, not falsely claimed fully qualified."
+      },
+      {
+        "id": "generic-menu-dispatch",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true,
+        "reason": "Generic menu invocation is not the target file state; every supported job above has its own verified command."
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "bun",
+          "test",
+          "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+          "subsystems/web-runtime/apps/files/tests/files-terminal-drawer.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/terminal-panel-embedded-cwd.test.js",
+          "subsystems/web-runtime/apps/files/tests/files-inline-create-empty.test.js",
+          "subsystems/web-runtime/apps/files/tests/files-search.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-agent-file-operations.test.js",
+          "subsystems/web-runtime/apps/files/tests/files-agent-navigation.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-backend-conflict.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-transfer-worker.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-transfer-real-device.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/file-manager.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/file-manager-rpc-ownership.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-archive-worker.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-virtual-archive.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-virtual-cache-lib.test.js"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+          "subsystems/web-runtime/apps/files/tests/files-terminal-drawer.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/terminal-panel-embedded-cwd.test.js",
+          "subsystems/web-runtime/apps/files/tests/files-inline-create-empty.test.js",
+          "subsystems/web-runtime/apps/files/tests/files-search.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-agent-file-operations.test.js",
+          "subsystems/web-runtime/apps/files/tests/files-agent-navigation.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-backend-conflict.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-transfer-worker.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-transfer-real-device.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/file-manager.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/file-manager-rpc-ownership.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-archive-worker.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-virtual-archive.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-virtual-cache-lib.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "toggle-terminal-drawer",
+          "read-state",
+          "read-entries",
+          "navigate",
+          "history-step",
+          "refresh",
+          "set-view",
+          "set-sort",
+          "set-hidden",
+          "set-panels",
+          "new-tab",
+          "select-tab",
+          "close-tab",
+          "set-selection",
+          "read-entry",
+          "create-entry",
+          "rename-entry",
+          "copy-or-move",
+          "trash-entries",
+          "restore-from-trash",
+          "delete-permanently",
+          "search",
+          "inspect-search",
+          "cancel-search",
+          "clear-search",
+          "compress-archive",
+          "extract-archive"
+        ]
+      },
+      {
+        "id": "installed-drawer",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-files-live",
+          "{instance}",
+          "{uid}",
+          "drawer"
+        ],
+        "files": [
+          "scripts/just/test-files-live.sh",
+          "scripts/test/files-drawer-live.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "toggle-terminal-drawer"
+        ]
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-files-live",
+          "{instance}",
+          "{uid}"
+        ],
+        "files": [
+          "scripts/just/test-files-live.sh",
+          "scripts/test/files-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/files-virtual-cache-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "read-state",
+          "read-entries",
+          "navigate",
+          "history-step",
+          "refresh",
+          "set-view",
+          "set-sort",
+          "set-hidden",
+          "set-panels",
+          "new-tab",
+          "select-tab",
+          "close-tab",
+          "set-selection",
+          "read-entry",
+          "create-entry",
+          "rename-entry",
+          "copy-or-move",
+          "trash-entries",
+          "restore-from-trash",
+          "delete-permanently",
+          "search",
+          "inspect-search",
+          "cancel-search",
+          "clear-search",
+          "compress-archive",
+          "extract-archive"
+        ]
+      }
+    ]
+  }
+}

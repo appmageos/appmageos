@@ -1,0 +1,2 @@
+# AppMage mesh: off until the administrator turns it on (Root1 MeshSetEnabled).
+disable appmage-meshd.service

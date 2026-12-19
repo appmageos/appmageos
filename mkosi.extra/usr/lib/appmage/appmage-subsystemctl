@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+command_name="${1:-list}"
+subsystem="${2:-}"
+
+supported_subsystem() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9-]*$ && "$1" != android && "$1" != windows ]]
+}
+
+validate_subsystem() {
+  supported_subsystem "$1" || { echo '{"error":"unsupported subsystem"}' >&2; exit 2; }
+}
+
+discover_subsystems() {
+  {
+    find /var/lib/appmage/subsystems/archive -maxdepth 1 -name 'appmage-*.payload.json' -printf '%f\n' 2>/dev/null |
+      sed -E 's/^appmage-(.*)\.payload\.json$/\1/'
+    find /var/lib/extensions /var/lib/appmage/extension-state -name 'appmage-*.raw' -printf '%f\n' 2>/dev/null |
+      sed -E 's/^appmage-(.*)\.raw$/\1/'
+    find /usr/lib/appmage -maxdepth 1 -type f -name 'appmage-*-runtime' -printf '%f\n' 2>/dev/null |
+      sed -E 's/^appmage-(.*)-runtime$/\1/'
+  } | sort -u | while IFS= read -r candidate; do
+    if supported_subsystem "$candidate"; then printf '%s\n' "$candidate"; fi
+  done
+}
+
+installed() {
+  test -f "/var/lib/appmage/subsystems/archive/appmage-$1.raw.zst" ||
+    test -f "/var/lib/extensions/appmage-$1.raw" ||
+    test -f "/var/lib/appmage/extension-state/$1/disabled/appmage-$1.raw"
+}
+
+enabled() {
+  test -f "/var/lib/extensions/appmage-$1.raw"
+}
+
+status_json() {
+  local name="$1" is_installed=false is_enabled=false pending=false runtime_ready=false runtime_reason="extension-disabled" runtime_json helper
+  installed "$name" && is_installed=true
+  if enabled "$name"; then is_enabled=true; fi
+  test -e "/var/lib/appmage/extension-state/$name.pending-reboot" && pending=true
+  helper="/usr/lib/appmage/appmage-${name}-runtime"
+  if [[ "$is_enabled" == true && -x "$helper" ]]; then
+    runtime_json="$($helper status 2>/dev/null || true)"
+    [[ -n "$runtime_json" ]] || runtime_json='{}'
+    runtime_ready="$(jq -r '.ready // false' <<<"$runtime_json")"
+    runtime_reason="$(jq -r '.reason // "health-check-failed"' <<<"$runtime_json")"
+    if systemctl is-active --quiet "appmage-${name}-bootstrap.service"; then
+      runtime_ready=false
+      runtime_reason="initializing"
+    elif systemctl is-failed --quiet "appmage-${name}-bootstrap.service"; then
+      runtime_ready=false
+      runtime_reason="initialization-failed"
+    fi
+  elif [[ "$is_enabled" == true ]]; then
+    runtime_reason="runtime-not-installed"
+  fi
+  printf '{"id":"%s","installed":%s,"enabled":%s,"pendingReboot":%s,"runtimeReady":%s,"runtimeReason":"%s"}\n' \
+    "$name" "$is_installed" "$is_enabled" "$pending" "$runtime_ready" "$runtime_reason"
+}
+
+refresh_extensions() {
+  systemd-sysext refresh >&2
+  systemctl daemon-reload >&2
+  systemctl reload dbus.service >&2 || systemctl kill -s HUP dbus.service >&2
+  # A sysext merge/refresh changes the root mount namespace, but each
+  # already-running user-session-server keeps the namespace it was started
+  # in — its own DesktopAppRegistryService.refresh() correctly re-scans
+  # /usr/share/applications on every call, but through a stale view, so a
+  # subsystem's newly-appeared .desktop file never showed up
+  # in the launcher/dock without a full session restart.
+  #
+  # Restarting user-session-server was tried and reverted: it also owns
+  # window/session state, so restarting it silently closed App Center and
+  # any other open app windows out from under the user mid-install — worse
+  # than the problem it fixed. Instead, write a fresh listing of the only
+  # two directories actually affected by a sysext remount
+  # (/usr/share/applications, /usr/local/share/applications — every other
+  # applicationDirs entry DesktopAppRegistryService scans lives under /var
+  # or $HOME, neither touched by systemd-sysext) to plain writable state
+  # under /var/lib/appmage, which is unaffected by the mount-namespace
+  # staleness problem. This script already runs as root with a live view
+  # right after the refresh above; the unprivileged backend reads this
+  # manifest instead of live-scanning /usr itself. No restart, no
+  # escalated privilege needed anywhere else, works regardless of who
+  # triggered the subsystem operation.
+  write_desktop_files_manifest
+}
+
+write_desktop_files_manifest() {
+  local manifest="/var/lib/appmage/desktop-files-manifest.json"
+  local tmp="${manifest}.tmp.$$"
+  mkdir -p /var/lib/appmage
+  python3 - "$tmp" <<'PYEOF'
+import json, sys, pathlib
+
+dirs = ["/usr/share/applications", "/usr/local/share/applications"]
+out = {}
+for d in dirs:
+    p = pathlib.Path(d)
+    entry = {}
+    if p.is_dir():
+        for f in sorted(p.glob("*.desktop")):
+            try:
+                entry[f.name] = f.read_text(errors="replace")
+            except OSError:
+                continue
+    out[d] = entry
+
+pathlib.Path(sys.argv[1]).write_text(json.dumps(out))
+PYEOF
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$manifest"
+}
+
+start_runtime() {
+  local name="$1"
+  "/usr/lib/appmage/appmage-${name}-runtime" start >&2
+}
+
+decompress_atomic() {
+  local source="$1" destination="$2" temporary
+  temporary="${destination}.new"
+  zstd -q -t "$source"
+  rm -f "$temporary"
+  zstd -q -d -f "$source" -o "$temporary"
+  chmod 0644 "$temporary"
+  mv -f "$temporary" "$destination"
+}
+
+activate() {
+  local name="$1" archive="/var/lib/appmage/subsystems/archive" state="/var/lib/appmage/extension-state/$1"
+  mkdir -p /var/lib/extensions "$state/disabled"
+  if [[ -f "$archive/appmage-$name.raw.zst" ]]; then
+    decompress_atomic "$archive/appmage-$name.raw.zst" "/var/lib/extensions/appmage-$name.raw"
+  elif [[ -f "$state/disabled/appmage-$name.raw" ]]; then
+    mv -f "$state/disabled/appmage-$name.raw" "/var/lib/extensions/appmage-$name.raw"
+  fi
+  [[ -s "/var/lib/extensions/appmage-$name.raw" ]] || { echo '{"error":"extension image is not installed"}' >&2; exit 3; }
+}
+
+case "$command_name" in
+  list)
+    first=true
+    printf '['
+    while IFS= read -r discovered; do
+      [[ -n "$discovered" ]] || continue
+      if [[ "$first" == true ]]; then first=false; else printf ','; fi
+      status_json "$discovered" | tr -d '\n'
+    done < <(discover_subsystems)
+    printf ']\n'
+    ;;
+  status)
+    validate_subsystem "$subsystem"
+    status_json "$subsystem"
+    ;;
+  enable)
+    validate_subsystem "$subsystem"
+    installed "$subsystem" || { echo '{"error":"extension image is not downloaded"}' >&2; exit 3; }
+    activate "$subsystem"
+    refresh_extensions
+    status_json "$subsystem"
+    ;;
+  disable)
+    validate_subsystem "$subsystem"
+    /usr/lib/appmage/appmage-${subsystem}-runtime stop >/dev/null 2>&1 || true
+    mkdir -p "/var/lib/appmage/extension-state/$subsystem/disabled"
+    [[ ! -f "/var/lib/extensions/appmage-$subsystem.raw" ]] || mv -f "/var/lib/extensions/appmage-$subsystem.raw" "/var/lib/appmage/extension-state/$subsystem/disabled/"
+    refresh_extensions
+    status_json "$subsystem"
+    ;;
+  start|stop)
+    validate_subsystem "$subsystem"
+    if [[ "$command_name" == start ]]; then start_runtime "$subsystem"
+    else
+      systemctl stop "appmage-${subsystem}-bootstrap.service" 2>/dev/null || true
+      "/usr/lib/appmage/appmage-${subsystem}-runtime" stop >&2
+    fi
+    status_json "$subsystem"
+    ;;
+  reset)
+    validate_subsystem "$subsystem"
+    "/usr/lib/appmage/appmage-${subsystem}-runtime" reset
+    ;;
+  uninstall)
+    validate_subsystem "$subsystem"
+    # Best-effort stop/disable first — a subsystem left running or activated
+    # must never block its own removal. Any single step failing (already
+    # stopped, never activated, no bootstrap unit, etc.) is expected, not
+    # fatal, so every step here is tolerant of its own absence.
+    systemctl stop "appmage-${subsystem}-bootstrap.service" 2>/dev/null || true
+    systemctl reset-failed "appmage-${subsystem}-bootstrap.service" 2>/dev/null || true
+    "/usr/lib/appmage/appmage-${subsystem}-runtime" stop >/dev/null 2>&1 || true
+    rm -f "/var/lib/extensions/appmage-$subsystem.raw"
+    rm -rf "/var/lib/appmage/extension-state/$subsystem" "/var/lib/appmage/extension-state/$subsystem.pending-reboot"
+    rm -f "/var/lib/appmage/subsystems/archive/appmage-$subsystem".*
+    rm -rf "/var/lib/appmage/subsystems/$subsystem"
+    refresh_extensions
+    status_json "$subsystem"
+    ;;
+  *)
+    echo "Usage: appmage-subsystemctl {list|status|enable|disable|start|stop|reset|uninstall} [subsystem-id]" >&2
+    exit 2
+    ;;
+esac

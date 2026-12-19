@@ -1,0 +1,15 @@
+[Unit]
+Description=AppMageOS clipboard history
+# Replaces ~/.config/systemd/user/appmage-cliphist.service, which waited on default.target before
+# the session had WAYLAND_DISPLAY and so never ran. Started with the graphical session instead.
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/wl-paste --watch /usr/lib/appmage/appmage-clipboard-store
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Compatibility entry point for the Arch systemd 261 package, whose unit files
+# still invoke systemd-hwdb while the binary is not shipped.
+case "${1:-}" in
+  update) shift; exec /usr/bin/udevadm hwdb --update "$@" ;;
+  query) shift; modalias="${1:-}"; shift || true; exec /usr/bin/udevadm hwdb --test="$modalias" "$@" ;;
+  --help|-h) exec /usr/bin/udevadm hwdb --help ;;
+  --version|-V) exec /usr/bin/udevadm hwdb --version ;;
+  *) exec /usr/bin/udevadm hwdb "$@" ;;
+esac

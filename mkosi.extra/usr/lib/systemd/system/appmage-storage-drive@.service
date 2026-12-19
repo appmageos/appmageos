@@ -1,0 +1,28 @@
+[Unit]
+Description=AppMageOS Cloud Drive %i
+After=network-online.target appmage-platform-capabilities.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/lib/appmage/appmage-storage-drive %i
+Restart=on-failure
+# A stop (SIGTERM) after rclone unmounts is a clean exit, not a failure.
+SuccessExitStatus=143 SIGTERM
+RestartSec=5s
+TimeoutStopSec=30s
+TimeoutStartSec=30s
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=yes
+PrivateDevices=no
+DeviceAllow=/dev/fuse rw
+CapabilityBoundingSet=CAP_SYS_ADMIN
+AmbientCapabilities=CAP_SYS_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+# Instances are reconciled from root-owned desired state and never enabled directly.

@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Typed command-line client for org.appmage.Root1."""
+import json
+import os
+import sys
+import uuid
+import dbus
+
+def valid_subsystem_id(value):
+    return value and all(ch.islower() or ch.isdigit() or ch == "-" for ch in value)
+
+def valid_job_id(value):
+    try:
+        return str(uuid.UUID(value)) == value
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+def valid_account_id(value):
+    return bool(value and isinstance(value, str) and (valid_job_id(value) or (len(value) <= 128 and all(ch.isalnum() or ch in "_.-" for ch in value))))
+
+def fail(message):
+    print(message, file=sys.stderr)
+    raise SystemExit(2)
+
+args = sys.argv[1:]
+command = args[0] if args else "list"
+if command in {"remote-agent-enroll", "remote-agent-migrate", "remote-agent-clear"}:
+    pass
+elif command == "machine-lost-lock":
+    if len(args) != 1:
+        fail("Usage: appmage-rootctl machine-lost-lock")
+elif args == ["job-list", "--restores"]:
+    pass
+elif command in {"job-list", "job-watch"}:
+    if len(args) != 1:
+        fail("Usage: appmage-rootctl job-list")
+elif command in {"system-update-check", "system-update-status", "system-update-apply",
+                 "system-update-start", "system-update-cancel", "system-update-history",
+                 "system-update-mark-boot-result"}:
+    if len(args) != 1:
+        fail(f"Usage: appmage-rootctl {command}")
+elif command == "system-update-finalize-result":
+    if len(args) != 2:
+        fail("Usage: appmage-rootctl system-update-finalize-result <json>")
+elif command == "system-portal-get":
+    if len(args) != 1:
+        fail("Usage: appmage-rootctl system-portal-get")
+elif command == "system-portal-set":
+    if len(args) != 2:
+        fail("Usage: appmage-rootctl system-portal-set <url|''>")
+elif command in {"platform-state", "platform-refresh", "platform-watch"}:
+    if len(args) != 1:
+        fail(f"Usage: appmage-rootctl {command}")
+elif command in {"disk-inventory", "disk-refresh"}:
+    if len(args) != 1: fail(f"Usage: appmage-rootctl {command}")
+elif command == "disk-protection-status":
+    # Whether this computer's drive is encrypted; the recovery key has no rootctl command
+    # (a machine secret, human-only: Settings > Security).
+    if len(args) != 1: fail("Usage: appmage-rootctl disk-protection-status")
+elif command == "firewall-get":
+    if len(args)!=1:fail("Usage: appmage-rootctl firewall-get")
+elif command == "remote-login-get":
+    if len(args) != 1: fail("Usage: appmage-rootctl remote-login-get")
+elif command in {"interaction-list","interaction-watch"}:
+    if len(args)!=1:fail(f"Usage: appmage-rootctl {command}")
+elif command == "interaction-get":
+    if len(args)!=2 or not valid_job_id(args[1]):fail("Usage: appmage-rootctl interaction-get <request-id>")
+elif command == "security-event-list":
+    if len(args)!=1:fail("Usage: appmage-rootctl security-event-list")
+elif command == "security-event-get":
+    if len(args)!=2 or not valid_job_id(args[1]):fail("Usage: appmage-rootctl security-event-get <event-id>")
+elif command == "security-event-delete":
+    if len(args)!=2 or not valid_job_id(args[1]):fail("Usage: appmage-rootctl security-event-delete <event-id>")
+elif command == "security-event-release":
+    if len(args)!=2 or not valid_job_id(args[1]):fail("Usage: appmage-rootctl security-event-release <event-id>")
+elif command == "security-config-get":
+    if len(args)!=1:fail("Usage: appmage-rootctl security-config-get")
+elif command == "security-config-set":
+    if len(args)!=2:fail("Usage: appmage-rootctl security-config-set <json>")
+elif command == "storage-account-list":
+    if len(args) != 1: fail("Usage: appmage-rootctl storage-account-list")
+elif command == "storage-account-get":
+    if len(args) != 2 or not valid_account_id(args[1]): fail("Usage: appmage-rootctl storage-account-get <account-id>")
+elif command == "storage-account-sync-state":
+    if len(args) != 2: fail("Usage: appmage-rootctl storage-account-sync-state <json>")
+elif command == "storage-drive-list":
+    if len(args) != 1: fail("Usage: appmage-rootctl storage-drive-list")
+elif command in {"storage-drive-get","storage-drive-refresh"}:
+    if len(args) != 2 or not valid_job_id(args[1]): fail(f"Usage: appmage-rootctl {command} <drive-id>")
+elif command == "sync-policy-list":
+    if len(args) != 1: fail("Usage: appmage-rootctl sync-policy-list")
+elif command == "sync-policy-get":
+    if len(args) != 2 or not valid_job_id(args[1]): fail("Usage: appmage-rootctl sync-policy-get <policy-id>")
+elif command == "home-sync-list":
+    if len(args) != 1: fail("Usage: appmage-rootctl home-sync-list")
+elif command == "home-sync-get":
+    if len(args) != 2 or not valid_job_id(args[1]): fail("Usage: appmage-rootctl home-sync-get <home-sync-id>")
+elif command == "backup-list":
+    if len(args) != 1: fail("Usage: appmage-rootctl backup-list")
+elif command == "backup-get":
+    if len(args) != 2 or not valid_job_id(args[1]): fail("Usage: appmage-rootctl backup-get <backup-id>")
+elif command in {"job-get", "job-cancel"}:
+    if len(args) != 2 or not valid_job_id(args[1]):
+        fail(f"Usage: appmage-rootctl {command} <job-id>")
+elif command != "list" and (len(args) < 2 or not valid_subsystem_id(args[1])):
+    fail("A valid subsystem id is required.")
+
+if command in {"platform-watch","interaction-watch","job-watch"}:
+    import dbus.mainloop.glib
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+proxy = dbus.SystemBus().get_object("org.appmage.Root1", "/org/appmage/Root1")
+api = dbus.Interface(proxy, "org.appmage.Root1")
+if command in {"platform-watch","interaction-watch","job-watch"}:
+    # The proxy listens to the Root1 process that answered first. When Root1 restarts, its signals
+    # come from a new process this watcher never hears, and the session kept old state forever
+    # (a 0.3.0 test laptop, 2026-12-19). Exit instead: the session starts a new watcher, which reads the state again.
+    def _root1_owner(owner, first=[]):
+        if not first: first.append(owner); return
+        if owner != first[0]:
+            sys.stdout.flush(); os._exit(75)
+    dbus.SystemBus().watch_name_owner("org.appmage.Root1", _root1_owner)
+try:
+    if command == "remote-agent-enroll" and len(args) == 3:
+        with open(args[1], encoding="utf-8") as config_file, open(args[2], encoding="utf-8") as token_file:
+            result = api.RemoteAgentEnroll(config_file.read(), token_file.read(), timeout=30)
+    elif command == "remote-agent-migrate" and len(args) == 1:
+        result = api.RemoteAgentMigrate(timeout=30)
+    elif command == "remote-agent-clear" and len(args) == 1:
+        result = api.RemoteAgentClear(timeout=30)
+    elif command == "machine-lost-lock" and len(args) == 1:
+        result = api.MachineLostLock(timeout=60)
+    elif command == "job-list":
+        result = api.JobList(timeout=30)
+        if args[1:]:
+            records = json.loads(str(result))
+            result = json.dumps([job for job in records if job["kind"] in {
+                "storage.backup.restore-stage", "security.scan-restore", "storage.backup.restore-release"
+            }])
+    elif command == "job-get" and len(args) == 2:
+        result = api.JobGet(args[1], timeout=30)
+    elif command == "job-cancel" and len(args) == 2:
+        result = api.JobCancel(args[1], timeout=30)
+    elif command == "job-watch" and len(args) == 1:
+        from gi.repository import GLib
+        def changed(job_id):
+            try:
+                payload=str(api.JobGet(str(job_id),timeout=30));json.loads(payload);print(payload,flush=True)
+            except dbus.DBusException:
+                pass
+        api.connect_to_signal("JobChanged",changed)
+        GLib.MainLoop().run()
+        raise SystemExit(0)
+    elif command == "platform-state" and len(args) == 1:
+        result = api.PlatformGetState(timeout=30)
+    elif command == "platform-refresh" and len(args) == 1:
+        result = api.PlatformRefresh(timeout=30)
+    elif command == "platform-watch" and len(args) == 1:
+        from gi.repository import GLib
+        def changed(payload):
+            json.loads(str(payload));print(str(payload),flush=True)
+        print(str(api.PlatformGetState(timeout=30)),flush=True)
+        api.connect_to_signal("PlatformStateChanged",changed)
+        GLib.MainLoop().run()
+        raise SystemExit(0)
+    elif command == "disk-inventory" and len(args) == 1:
+        result = api.DiskInventoryGet(timeout=30)
+    elif command == "disk-protection-status" and len(args) == 1:
+        result = api.DiskProtectionStatus(timeout=30)
+    elif command == "disk-refresh" and len(args) == 1:
+        result = api.DiskInventoryRefresh(timeout=30)
+    elif command == "firewall-get" and len(args)==1:
+        result=api.FirewallGet(timeout=30)
+    elif command == "remote-login-get" and len(args) == 1:
+        result = api.RemoteLoginGet(timeout=30)
+    elif command == "interaction-list" and len(args)==1:
+        result=api.InteractionList(timeout=30)
+    elif command == "interaction-watch" and len(args)==1:
+        from gi.repository import GLib
+        def interaction_changed(_payload):print(str(api.InteractionList(timeout=30)),flush=True)
+        print(str(api.InteractionList(timeout=30)),flush=True)
+        api.connect_to_signal("InteractionChanged",interaction_changed)
+        GLib.MainLoop().run()
+        raise SystemExit(0)
+    elif command == "interaction-get" and len(args)==2:
+        result=api.InteractionGet(args[1],timeout=30)
+    elif command == "security-event-list" and len(args)==1:
+        result=api.SecurityEventList(timeout=30)
+    elif command == "security-event-get" and len(args)==2:
+        result=api.SecurityEventGet(args[1],timeout=30)
+    elif command == "security-event-delete" and len(args)==2:
+        result=api.SecurityEventDelete(args[1],timeout=30)
+    elif command == "security-event-release" and len(args)==2:
+        result=api.SecurityEventRelease(args[1],timeout=30)
+    elif command == "security-config-get" and len(args)==1:
+        result=api.SecurityConfigGet(timeout=30)
+    elif command == "security-config-set" and len(args)==2:
+        result=api.SecurityConfigSet(args[1],timeout=30)
+    elif command == "storage-account-list" and len(args) == 1:
+        result = api.StorageAccountList(timeout=30)
+    elif command == "storage-account-get" and len(args) == 2:
+        result = api.StorageAccountGet(args[1], timeout=30)
+    elif command == "storage-account-sync-state" and len(args) == 2:
+        result = api.StorageAccountSyncState(args[1], timeout=30)
+    elif command == "storage-drive-list" and len(args) == 1:
+        result = api.StorageDriveList(timeout=30)
+    elif command == "storage-drive-get" and len(args) == 2:
+        result = api.StorageDriveGet(args[1], timeout=30)
+    elif command == "storage-drive-refresh" and len(args) == 2:
+        result = api.StorageDriveRefresh(args[1], timeout=30)
+    elif command == "sync-policy-list" and len(args) == 1:
+        result = api.SyncPolicyList(timeout=30)
+    elif command == "sync-policy-get" and len(args) == 2:
+        result = api.SyncPolicyGet(args[1], timeout=30)
+    elif command == "home-sync-list" and len(args) == 1:
+        result = api.HomeSyncList(timeout=30)
+    elif command == "home-sync-get" and len(args) == 2:
+        result = api.HomeSyncGet(args[1], timeout=30)
+    elif command == "backup-list" and len(args) == 1:
+        result = api.BackupList(timeout=30)
+    elif command == "backup-get" and len(args) == 2:
+        result = api.BackupGet(args[1], timeout=30)
+    elif command == "list" and len(args) == 1:
+        result = api.List(timeout=30)
+    elif command == "status" and len(args) == 2:
+        result = api.Status(args[1], timeout=30)
+    elif command == "install" and len(args) == 3:
+        result = api.Install(args[1], args[2], timeout=1800)
+    elif command == "update" and len(args) == 3:
+        result = api.Update(args[1], args[2], timeout=1800)
+    elif command == "uninstall" and len(args) == 2:
+        result = api.Uninstall(args[1], timeout=180)
+    elif command in {"enable", "disable"} and len(args) == 2:
+        result = api.SetEnabled(args[1], command == "enable", timeout=1800)
+    elif command in {"start", "stop", "unfreeze"} and len(args) == 2:
+        result = api.Control(args[1], command, timeout=1800)
+    elif command == "reset" and len(args) == 2:
+        result = api.Reset(args[1], timeout=1800)
+    elif command == "system-update-check" and len(args) == 1:
+        result = api.CheckForUpdate(timeout=1800)
+    elif command == "system-update-status" and len(args) == 1:
+        result = api.UpdateStatus(timeout=30)
+    elif command == "system-update-apply" and len(args) == 1:
+        result = api.ApplyPendingUpdate(timeout=30)
+    elif command == "system-update-start" and len(args) == 1:
+        result = api.StartUpdate(timeout=60)
+    elif command == "system-update-cancel" and len(args) == 1:
+        result = api.CancelUpdate(timeout=30)
+    elif command == "system-update-history" and len(args) == 1:
+        result = api.GetUpdateHistory(timeout=30)
+    elif command == "system-update-mark-boot-result" and len(args) == 1:
+        result = api.SystemUpdateMarkBootResult(timeout=60)
+    elif command == "system-update-finalize-result" and len(args) == 2:
+        result = api.SystemUpdateFinalizeResult(args[1], timeout=30)
+    elif command == "system-portal-get" and len(args) == 1:
+        result = api.GetPortalUrl(timeout=15)
+    elif command == "system-portal-set" and len(args) == 2:
+        result = api.SetPortalUrl(args[1], timeout=15)
+    else:
+        fail("Usage: appmage-rootctl {list|status|install|update|uninstall|enable|disable|start|stop|unfreeze|reset|job-list|job-get|job-cancel|storage-account-list|storage-account-get|storage-drive-list|storage-drive-get|remote-agent-enroll|remote-agent-migrate|remote-agent-clear|machine-lost-lock|system-update-check|system-update-status|system-update-apply} [arguments]")
+    json.loads(str(result))
+    print(str(result))
+except dbus.DBusException as error:
+    print(error.get_dbus_message(), file=sys.stderr)
+    raise SystemExit(1)

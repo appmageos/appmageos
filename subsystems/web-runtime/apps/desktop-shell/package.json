@@ -1,0 +1,16 @@
+{
+  "name": "@appmage/desktop-shell",
+  "version": "0.2.0",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@appmage/app-sdk": "file:../../packages/app-sdk"
+  },
+  "devDependencies": {
+    "@pixiv/three-vrm": "3.6.1",
+    "three": "0.180.0"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 tests/*.test.js"
+  }
+}

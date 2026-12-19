@@ -1,0 +1,14 @@
+[Unit]
+Description=Provision the default AppMageOS homed user
+After=home.mount systemd-homed.service
+Requires=home.mount systemd-homed.service
+Before=greetd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/ensure-default-homed-user
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+

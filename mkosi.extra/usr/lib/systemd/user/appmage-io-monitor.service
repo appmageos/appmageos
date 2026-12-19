@@ -1,0 +1,8 @@
+[Unit]
+Description=Diagnostic-only I/O and resource stall monitor (TASK-107)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/appmage-io-monitor.sh

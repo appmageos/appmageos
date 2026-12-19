@@ -1,0 +1,23 @@
+[Unit]
+Description=AppMageOS remote input broker %i
+Before=appmage-remote-media@%i.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/appmage/appmage-remote-sessionctl input %i
+Restart=on-failure
+RestartSec=1s
+RestartMode=direct
+# Input must stay responsive even while a software encoder is briefly CPU
+# bound in a VM without hardware video encoding.
+Nice=-5
+NoNewPrivileges=yes
+PrivateTmp=yes
+# The compositor sockets live below /run/user/<uid>. Keep them visible while
+# preventing the broker from modifying user homes.
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/run/appmage/remote-sessions/%i
+
+[Install]
+WantedBy=multi-user.target

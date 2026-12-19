@@ -1,0 +1,75 @@
+#!/usr/bin/python3
+"""Refresh a live account's wayfire.ini from the shipped defaults, keeping its display layout.
+
+Usage: appmage-wayfire-ini-from-skel <user wayfire.ini> <skel wayfire.ini>
+
+The live session always starts from the current /etc/skel defaults (appmage-live-session: a
+live home can outlive a boot, and a stale copy once pinned an old config forever). But the
+person's display settings live in that same file: Settings > Display writes one [output:<name>]
+section per monitor (Display.js). Copying skel over it threw the chosen scale away at every
+session start (seen 2026-12-17 on a test VM: a 200% scale came back at the skel's 125%). So the
+file becomes skel, minus skel's own [output:*] sections, plus the person's [output:*] sections.
+With no saved sections, skel's file is used as it ships. Idempotent; never fails the login.
+"""
+import logging
+import os
+import re
+import sys
+import tempfile
+
+LOG = logging.getLogger("appmage-wayfire-ini-from-skel")
+HEADER = re.compile(r"^\s*\[(.+)\]\s*$")
+
+
+def split_sections(text):
+    """[(name or None for the preamble, lines)] in file order."""
+    sections = [(None, [])]
+    for line in text.split("\n"):
+        head = HEADER.match(line)
+        if head:
+            sections.append((head.group(1).strip(), [line]))
+        else:
+            sections[-1][1].append(line)
+    return sections
+
+
+def is_output(name):
+    return bool(name) and name.startswith("output:")
+
+
+def merged(user_text, skel_text):
+    saved = [lines for name, lines in split_sections(user_text) if is_output(name)]
+    if not saved:
+        return skel_text
+    kept = [lines for name, lines in split_sections(skel_text) if not is_output(name)]
+    body = "\n".join("\n".join(lines) for lines in kept).rstrip("\n")
+    outputs = "\n\n".join("\n".join(lines).strip("\n") for lines in saved)
+    return f"{body}\n\n{outputs}\n"
+
+
+def main(argv):
+    if len(argv) != 3:
+        LOG.error("usage: appmage-wayfire-ini-from-skel <user wayfire.ini> <skel wayfire.ini>")
+        return 2
+    user_path, skel_path = argv[1], argv[2]
+    try:
+        skel_text = open(skel_path, encoding="utf-8").read()
+    except OSError:
+        return 0
+    try:
+        user_text = open(user_path, encoding="utf-8").read()
+    except OSError:
+        user_text = ""
+    text = merged(user_text, skel_text)
+    directory = os.path.dirname(user_path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, user_path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

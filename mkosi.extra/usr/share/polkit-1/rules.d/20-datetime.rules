@@ -1,0 +1,12 @@
+// Native systemd configuration APIs remain the policy owners. Local
+// administrators may change machine locale identity without a second prompt;
+// the Settings RPC still applies its own role/elevation policy where required.
+polkit.addRule(function(action, subject) {
+    if ((action.id == "org.freedesktop.timedate1.set-timezone" ||
+         action.id == "org.freedesktop.timedate1.set-time" ||
+         action.id == "org.freedesktop.timedate1.set-local-rtc" ||
+         action.id == "org.freedesktop.hostname1.set-static-hostname") &&
+        (subject.user == "appmage" || subject.isInGroup("wheel"))) {
+        return polkit.Result.YES;
+    }
+});

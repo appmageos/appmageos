@@ -1,0 +1,21 @@
+[Unit]
+Description=AppMageOS early offline platform capability snapshot
+DefaultDependencies=no
+After=local-fs.target
+Before=appmage-dbus-server.service user-session-gateway.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/appmage-platform-capabilities
+TimeoutStartSec=3s
+RemainAfterExit=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=-/run/appmage
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

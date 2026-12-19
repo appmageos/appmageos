@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.Studio",
+  "kind": "app",
+  "name": "Studio",
+  "icon": "appmage-studio",
+  "category": "AudioVideo",
+  "pinned": false,
+  "aliases": ["video editor", "video", "render", "presentation", "screencast", "youtube", "promo video", "captions"],
+  "agentCommandCategories": ["studio"],
+  "launch": {
+    "mode": "component",
+    "route": "/studio",
+    "layout": "src/client/studio-layout.js",
+    "component": { "module": "src/client/components/OsStudioApp.js", "export": "OsStudioApp" },
+    "policy": "shared",
+    "contextKey": "project",
+    "width": 1180,
+    "height": 760
+  },
+  "docs": "docs/index.md",
+  "backend": {
+    "mode": "session",
+    "startPolicy": "session",
+    "sharedServices": ["AIAgentService", "OSConfigurationService", "CaptureService", "DesktopAppRegistryService"]
+  },
+  "permissions": []
+}

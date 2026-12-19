@@ -1,0 +1,33 @@
+schemaVersion: 1
+kind: action
+id: org.appmage.terminal.new-tab
+version: 1.0.0
+owner: { app: org.appmage.Terminal, component: OsTerminalApp }
+maturity: preview
+description: Create a Terminal tab through its stable semantic command and verify its new live session is active.
+inputSchema: { type: object, additionalProperties: false }
+outputSchema:
+  type: object
+  required: [dispatched, verification, state]
+  additionalProperties: false
+  properties:
+    dispatched: { const: true }
+    verification: { type: object }
+    state: { type: [object, "null"] }
+capabilities: [terminal.tabs.write]
+effect: local-write
+permissions: []
+idempotency: non-idempotent
+retry: { classification: never, maxAttempts: 1, backoffMs: 0 }
+timeout: { defaultMs: 5000, maximumMs: 15000 }
+preconditions: [The exact live Terminal target is ready.]
+verification:
+  - { kind: ui-state, description: The new live PTY session ID exists and is active on the same Terminal panel. }
+cancellation: cooperative
+redaction: { inputPaths: [], outputPaths: [] }
+implementation: { adapter: semantic-ui, target: "command:terminal.new-tab" }
+source:
+  - { root: system-ui, path: src/client/components/OsTerminalApp.js, symbols: [installAgentNewTabCommand] }
+  - { root: system-ui, path: src/server/services/UiControllerService.js, symbols: [executeSemantic] }
+docs: [/usr/share/doc/appmage/ai-agent/ui-and-rpc-automation.md]
+tests: [subsystems/web-runtime/apps/system-ui-server/tests/terminal-agent-control.test.js]

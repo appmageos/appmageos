@@ -1,0 +1,59 @@
+#!/usr/bin/python3
+"""Print an OS session token for the account running this program.
+
+A desktop session normally receives its token from the greeter after PAM. A
+session that starts without one -- the live image's autologin, or a greeter
+that could not mint -- asks the gateway for its own. The gateway identifies the
+caller by the kernel UID of this connection and only ever issues a token for
+that same account, so this grants nothing the account does not already have.
+
+Prints the token on stdout and nothing else; exits 1 when none could be had.
+Never logs the token.
+"""
+import json
+import os
+import pwd
+import sys
+import time
+import urllib.error
+import urllib.request
+
+GATEWAY = "http://127.0.0.1:7070/rpc"
+
+
+def request_token(username):
+    body = json.dumps({
+        "v": 1,
+        "id": 1,
+        "method": "AuthRpc.issueGreetdSessionToken",
+        "params": {"username": username},
+    }).encode()
+    req = urllib.request.Request(GATEWAY, data=body, method="POST",
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=5) as response:
+        payload = json.loads(response.read())
+    return (payload.get("result") or {}).get("sessionToken")
+
+
+def main():
+    username = pwd.getpwuid(os.getuid()).pw_name
+    deadline = time.monotonic() + float(os.environ.get("APPMAGE_SESSION_TOKEN_WAIT_S", "20"))
+    while True:
+        try:
+            token = request_token(username)
+            if token:
+                sys.stdout.write(token)
+                return 0
+            return 1
+        except urllib.error.HTTPError:
+            # The gateway answered and refused: waiting will not change that.
+            return 1
+        except (OSError, ValueError):
+            # Gateway not listening yet (early autologin): retry briefly.
+            if time.monotonic() >= deadline:
+                return 1
+            time.sleep(0.25)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

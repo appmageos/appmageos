@@ -1,0 +1,73 @@
+schemaVersion: 1
+release: "later-creator-delivery"
+maturity: draft
+artifactKinds:
+  - { kind: web-app, status: planned, notes: Existing AppBuilder paths require stable os-cfg adapters. }
+  - { kind: framework-component, status: planned, notes: Component templates and semantic inspection are not yet public. }
+  - { kind: static-site, status: planned, notes: Existing AppBuilder build path requires normalization. }
+  - { kind: docs-site, status: planned, notes: Documentation generation requires a creator adapter. }
+  - { kind: browser-game, status: planned, notes: Input/audio/performance templates are not yet qualified. }
+  - { kind: visual-asset, status: planned, notes: Metadata and validation schema now exist. }
+  - { kind: audio-asset, status: planned, notes: Metadata and validation schema now exist. }
+  - { kind: theme, status: planned, notes: Existing theme facilities require creator actions. }
+  - { kind: applet, status: planned, notes: Packaging contract is not implemented. }
+  - { kind: widget, status: planned, notes: Packaging contract is not implemented. }
+  - { kind: config-profile, status: planned, notes: Packaging contract is not implemented. }
+  - { kind: automation, status: preview, notes: Read-only typed catalog discovery is implemented. }
+  - { kind: extension, status: planned, notes: Native/subsystem review boundary is not frozen. }
+  - { kind: project-template, status: planned, notes: Context-aware templates are not implemented. }
+jobs:
+  - id: creator.project.initialize
+    artifactKind: project-template
+    phase: discover
+    priority: essential
+    status: partial
+    evidence: { discovery: os-cfg projects workspace create, schema: CreatorProjectManifestSchema, action: null, guide: agent.create, source: ProjectWorkspaceStore.js, tests: project-workspace-store.test.js, permissions: user-local-write, releaseImage: null }
+  - id: creator.app.scaffold
+    artifactKind: web-app
+    phase: build
+    priority: essential
+    status: planned
+    evidence: { discovery: os-cfg create inventory --kind web-app --phase build, schema: CreatorProjectManifestSchema, action: null, guide: agent.create, source: null, tests: null, permissions: user-local-write, releaseImage: null }
+  - id: creator.app.test
+    artifactKind: web-app
+    phase: test
+    priority: essential
+    status: planned
+    evidence: { discovery: os-cfg create inventory --kind web-app --phase test, schema: null, action: null, guide: agent.create, source: null, tests: null, permissions: user-execution, releaseImage: null }
+  - id: creator.app.package
+    artifactKind: web-app
+    phase: package
+    priority: essential
+    status: planned
+    evidence: { discovery: os-cfg create inventory --kind web-app --phase package, schema: CreatorPackageManifestSchema, action: null, guide: agent.create, source: null, tests: null, permissions: user-local-write, releaseImage: null }
+  - id: creator.game.scaffold
+    artifactKind: browser-game
+    phase: build
+    priority: essential
+    status: planned
+    evidence: { discovery: os-cfg create inventory --kind browser-game --phase build, schema: CreatorProjectManifestSchema, action: null, guide: agent.create, source: null, tests: null, permissions: user-local-write, releaseImage: null }
+  - id: creator.game.test
+    artifactKind: browser-game
+    phase: test
+    priority: essential
+    status: planned
+    evidence: { discovery: os-cfg create inventory --kind browser-game --phase test, schema: null, action: null, guide: agent.create, source: null, tests: null, permissions: user-execution, releaseImage: null }
+  - id: creator.asset.validate
+    artifactKind: visual-asset
+    phase: test
+    priority: essential
+    status: partial
+    evidence: { discovery: os-cfg create inventory --kind visual-asset --phase test, schema: CreatorAssetMetadataSchema, action: 'system:org.appmage.asset.validate', guide: agent.create, source: CreatorSchemas.js, tests: creator-schemas.test.js, permissions: read, releaseImage: null }
+  - id: creator.docs.validate
+    artifactKind: docs-site
+    phase: test
+    priority: essential
+    status: partial
+    evidence: { discovery: just check-agent-docs, schema: runtime-agent-frontmatter, action: null, guide: agent.create, source: check-agent-runtime-docs.mjs, tests: os-cfg-agent-docs.test.js, permissions: read, releaseImage: null }
+  - id: creator.share.plan
+    artifactKind: web-app
+    phase: share
+    priority: essential
+    status: planned
+    evidence: { discovery: os-cfg create inventory --kind web-app --phase share, schema: CreatorPackageManifestSchema, action: null, guide: agent.create, source: null, tests: null, permissions: external-write-review, releaseImage: null }

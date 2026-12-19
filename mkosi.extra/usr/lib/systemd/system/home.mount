@@ -1,0 +1,15 @@
+[Unit]
+Description=Persistent AppMageOS home storage
+ConditionKernelCommandLine=!systemd.volatile=state
+Requires=appmage-persistent-storage.service
+After=appmage-persistent-storage.service
+Before=systemd-homed.service
+
+[Mount]
+What=/var/home
+Where=/home
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target

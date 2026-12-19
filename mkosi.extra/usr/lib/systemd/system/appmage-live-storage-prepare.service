@@ -1,0 +1,13 @@
+[Unit]
+Description=Prepare ephemeral or persistent AppMageOS live storage
+DefaultDependencies=no
+Before=appmage-persistent-storage.service systemd-tmpfiles-setup.service systemd-journal-flush.service systemd-homed.service greetd.service appmage-installerd.service local-fs.target multi-user.target
+ConditionPathExists=/run/appmage/live-var-size
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/appmage-live-storage-prepare
+RemainAfterExit=yes
+
+[Install]
+WantedBy=local-fs.target

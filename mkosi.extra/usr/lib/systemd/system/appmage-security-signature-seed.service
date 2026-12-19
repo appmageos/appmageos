@@ -1,0 +1,48 @@
+[Unit]
+Description=Seed mutable malware signatures from the immutable image
+# Originally WantedBy=multi-user.target with Before=sockets.target
+# clamav-daemon.socket -- that combination, plus clamav-daemon.socket.d's
+# own After=appmage-security-signature-seed.service, formed a real
+# ordering cycle through basic.target (fixed 2026-09-06), and even once
+# fixed, directly ordering this Before=sockets.target meant graphical.target
+# couldn't be reached until this ~100-200MB signature copy finished --
+# measured 12s+ on real hardware reading off a live USB medium, confirmed
+# live directly gating login. Now timer-triggered (see
+# appmage-security-signature-seed.timer) instead of WantedBy=multi-user.target,
+# so it's not part of the synchronous boot transaction at all; correctness
+# (ClamAV's socket actually starting once signatures exist, whenever that
+# ends up being) is handled by appmage-clamav-signatures-ready.path instead
+# of a boot-blocking ordering dependency.
+DefaultDependencies=no
+# systemd-tmpfiles-setup.service is what actually creates /var/lib/clamav
+# (see /usr/lib/tmpfiles.d/clamav.conf) -- DefaultDependencies=no drops the
+# implicit ordering after it that a normal service gets via sysinit.target,
+# so it needs to be explicit here too, or this could race tmpfiles on a
+# cold boot and fail to write into a not-yet-created directory.
+After=local-fs.target systemd-tmpfiles-setup.service
+ConditionPathExists=/usr/share/appmage/security/signatures/main.cvd
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/appmage-security-seed-signatures
+RemainAfterExit=yes
+UMask=0022
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ReadOnlyPaths=/usr/share/appmage/security/signatures
+ReadWritePaths=/var/lib/clamav
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+LockPersonality=yes
+
+# No [Install] section -- this is triggered directly by
+# appmage-security-signature-seed.timer's Unit=, not by target enrollment.

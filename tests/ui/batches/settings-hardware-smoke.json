@@ -1,0 +1,9 @@
+{
+  "steps": [
+    { "action": "wait", "selector": "[data-tab='hardware']", "state": "visible", "timeout": 30000 },
+    { "action": "click", "selector": "[data-tab='hardware']" },
+    { "action": "wait", "selector": ".settings-device-panel", "state": "visible", "timeout": 30000 },
+    { "action": "text", "selector": ".settings-device-panel h2" },
+    { "action": "count", "selector": ".settings-network-row" }
+  ]
+}

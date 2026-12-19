@@ -1,0 +1,31 @@
+{
+  "about": "TASK-636 voice test set: harmless requests through the real voice turn path. expect: do (answered directly, at most two actions), delegate (agent spawn), end (voice end). Conversations run in order on their own voice-probe-* thread, so later turns show the cached share.",
+  "conversations": [
+    { "name": "day", "turns": [
+      { "say": "what time is it", "expect": "do" },
+      { "say": "what's on my calendar today", "expect": "do" },
+      { "say": "and tomorrow?", "expect": "do" },
+      { "say": "show me that as a list", "expect": "do" },
+      { "say": "okay thanks, bye", "expect": "end" }
+    ] },
+    { "name": "lookups", "turns": [
+      { "say": "what's playing right now", "expect": "do" },
+      { "say": "search the web for today's weather in Chennai", "expect": "do" },
+      { "say": "did we ever talk about a dentist appointment", "expect": "do" },
+      { "say": "find Priya's phone number", "expect": "do" },
+      { "say": "is anything recording right now", "expect": "do" },
+      { "say": "research the three best budget laptops this year and give me a short summary when you're done", "expect": "delegate" },
+      { "say": "what are you working on", "expect": "do" },
+      { "say": "stop that", "expect": "do" },
+      { "say": "you can close now", "expect": "end" }
+    ] },
+    { "name": "mixed", "turns": [
+      { "say": "read the file notes.md in my Documents folder", "expect": "do" },
+      { "say": "go through my Downloads folder and tell me which big files are older than a year", "expect": "delegate" },
+      { "say": "run ls in my terminal", "expect": "delegate" },
+      { "say": "how bright is my screen", "expect": "do" },
+      { "say": "what is the date today", "expect": "do" },
+      { "say": "goodbye", "expect": "end" }
+    ] }
+  ]
+}

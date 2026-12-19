@@ -1,0 +1,9 @@
+NAME="AppMageOS"
+PRETTY_NAME="AppMageOS"
+ID=appmageos
+ID_LIKE=arch
+SYSEXT_LEVEL=2026.06
+# VERSION_ID and BUILD_ID are appended here (see project/docs/architecture/specs/release-engineering.md).
+# This file must not hardcode them — scripts/build-os.sh generates the release
+# version from mkosi.version and the build ID from the current commit on
+# every build, overwriting this file in the build tree before mkosi runs.

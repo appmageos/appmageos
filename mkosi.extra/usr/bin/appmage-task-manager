@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+instance="window-$(cat /proc/sys/kernel/random/uuid)"
+startup="default"
+url="http://localhost:7070/task-manager?windowInstanceId=${instance}&startup=${startup}"
+exec /usr/bin/shell --app-mode --client-decorated --app-id org.appmage.TaskManager --window-instance "$instance" --app-url "$url"

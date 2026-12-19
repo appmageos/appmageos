@@ -1,0 +1,6 @@
+/* The link page: nothing but the preview (the chrome is preview-chrome.css, shared with Studio). */
+:root { color-scheme: dark; }
+html, body { margin: 0; block-size: 100%; background: #000; overflow: hidden; }
+.sp-app, .sp-app.pc-stage { position: fixed; inset: 0; } /* over .pc-stage's relative */
+/* notes for assistive technology and automation only: never over the video */
+.sp-note { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; margin: 0; }

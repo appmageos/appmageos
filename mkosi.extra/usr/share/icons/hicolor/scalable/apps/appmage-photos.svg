@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Background: Vivid sky to cyan-emerald gradient -->
+    <linearGradient id="photos-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="50%" stop-color="#0d9488"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+
+    <!-- Specular rim highlight -->
+    <linearGradient id="photos-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.05"/>
+    </linearGradient>
+
+    <!-- Frame white gradient -->
+    <linearGradient id="photo-frame" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+
+    <!-- Sky inset -->
+    <linearGradient id="sky-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="60%" stop-color="#7dd3fc"/>
+      <stop offset="100%" stop-color="#fef08a"/>
+    </linearGradient>
+
+    <!-- Mountain front & back gradients -->
+    <linearGradient id="mount-back" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#64748b"/>
+      <stop offset="100%" stop-color="#334155"/>
+    </linearGradient>
+    <linearGradient id="mount-front" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+
+    <!-- Sun glow -->
+    <radialGradient id="sun-glow" cx="40%" cy="40%" r="60%">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="60%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </radialGradient>
+
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#photos-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#photos-glow)" stroke-width="1.5"/>
+
+  <!-- 3D Photo Picture Canvas -->
+  <g>
+    <!-- Photo Frame Card (tilted slightly) -->
+    <rect x="11" y="11" width="42" height="42" rx="7" fill="url(#photo-frame)"/>
+
+    <!-- Inset Viewport with Mountains & Sun -->
+    <g transform="translate(14, 14)">
+      <clipPath id="photo-clip">
+        <rect width="36" height="36" rx="4"/>
+      </clipPath>
+      <rect width="36" height="36" rx="4" fill="url(#sky-grad)"/>
+
+      <g clip-path="url(#photo-clip)">
+        <!-- Radiant Sun -->
+        <circle cx="26" cy="11" r="5" fill="url(#sun-glow)"/>
+
+        <!-- Back Mountain Peak -->
+        <polygon points="12,36 24,18 36,36" fill="url(#mount-back)"/>
+        <polygon points="24,18 20,24 24,23 28,24" fill="#ffffff"/>
+
+        <!-- Front Left Mountain Peak -->
+        <polygon points="-4,36 12,14 28,36" fill="url(#mount-front)"/>
+        <polygon points="12,14 7,22 12,20 17,22" fill="#ffffff"/>
+      </g>
+    </g>
+  </g>
+</svg>

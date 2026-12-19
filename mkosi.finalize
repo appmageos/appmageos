@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Runs after RemoveFiles= and before repart writes partitions (mkosi order:
+# postinst -> remove_files -> finalize -> make_disk). Prunes what a glob cannot
+# express (/usr/share/doc except appmage, locales of non-UI languages) and fails
+# the build when the root tree is over mkosi.size-budget.json, with a
+# per-directory report. Spec: project/docs/architecture/specs/
+# image-size-and-partition-layout.md §1, §2 and §4.2. Needs no loop device and
+# no sudo; skips the initrd and other subimages itself.
+set -euo pipefail
+exec python3 "$SRCDIR/scripts/image-size-guard.py" finalize \
+    --root "$BUILDROOT" --budget "$SRCDIR/mkosi.size-budget.json"

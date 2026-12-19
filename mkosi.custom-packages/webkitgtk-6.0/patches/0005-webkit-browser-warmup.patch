@@ -1,0 +1,31 @@
+--- a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
++++ b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
+@@ -3598,6 +3598,28 @@
+     getPage(webView).loadRequest(URL({ }, String::fromUTF8(uri)));
+ }
+ 
++// Optional Browser-only ABI. Keep upstream request construction, proxy
++// selection and network session ownership in WebKit.
++extern "C" WEBKIT_API void webkit_web_view_appmage_preconnect(WebKitWebView* webView, const char* uri)
++{
++    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
++    if (!uri || webkitWebViewIsEphemeral(webView))
++        return;
++    URL url({ }, String::fromUTF8(uri));
++    if (!url.isValid() || !url.protocolIs("https"_s) || url.protocolHostAndPort() != String::fromUTF8(uri))
++        return;
++    getPage(webView).preconnectTo(ResourceRequest { WTF::move(url) });
++}
++
++extern "C" WEBKIT_API void webkit_web_view_appmage_prewarm(WebKitWebView* webView)
++{
++    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
++    if (webkitWebViewIsEphemeral(webView))
++        return;
++    auto& page = getPage(webView);
++    page.configuration().processPool().prewarmProcess(&page.websiteDataStore());
++}
++
+ /**
+  * webkit_web_view_load_html:
+  * @web_view: a #WebKitWebView

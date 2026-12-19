@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.PrintQueue",
+  "kind": "app",
+  "name": "Print Queue",
+  "icon": "printer",
+  "category": "System",
+  "aliases": ["printers", "print", "spooler"],
+  "pinned": false,
+  "launch": {
+    "mode": "component", "route": "/print-queue",
+    "layout": "src/client/print-queue-layout.js",
+    "component": {"module": "src/client/components/OsPrintQueueApp.js", "export": "OsPrintQueueApp"},
+    "policy": "shared", "width": 900, "height": 650
+  },
+  "docs": "docs/index.md",
+  "backend": {"mode": "none"},
+  "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsPrintQueueApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsPrintQueueApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/print-queue/core/PrintQueueCommandRegistry.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/print-queue/core/PrintQueueDomain.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/print-queue/core/PrintQueueFeature.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/print-queue-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/print-queue-agent-control.test.js"
+  ]
+}

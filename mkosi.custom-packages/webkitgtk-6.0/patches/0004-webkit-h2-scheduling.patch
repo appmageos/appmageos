@@ -1,0 +1,95 @@
+--- a/Source/WebKit/NetworkProcess/NetworkLoadScheduler.h
++++ b/Source/WebKit/NetworkProcess/NetworkLoadScheduler.h
+@@ -93,6 +93,7 @@
+     void maybePrunePreconnectInfo(PendingPreconnectMap::iterator&);
+ 
+     HashSet<String> m_http1XOrigins;
++    HashSet<String> m_http2Origins;
+ };
+ 
+ }
+--- a/Source/WebKit/NetworkProcess/NetworkLoadScheduler.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkLoadScheduler.cpp
+@@ -28,6 +28,7 @@
+ 
+ #include "Logging.h"
+ #include "NetworkLoad.h"
++#include <glib.h>
+ #include <WebCore/ResourceError.h>
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/WeakHashSet.h>
+@@ -35,13 +36,25 @@
+ 
+ namespace WebKit {
+ 
+-static constexpr size_t maximumActiveCountForLowPriority = 2;
++static constexpr size_t lowPriorityLimit(const char* value, bool isHTTP2)
++{
++    if (!isHTTP2 || !value || !value[0] || value[1])
++        return 2;
++    return value[0] == '4' ? 4 : value[0] == '6' ? 6 : 2;
++}
++
++static size_t configuredHTTP2Limit()
++{
++    static const size_t limit = lowPriorityLimit(g_getenv("APPMAGE_H2_LOW_PRIORITY"), true);
++    return limit;
++}
+ static constexpr size_t maximumTrackedHTTP1XOrigins = 128;
+ 
+ class NetworkLoadScheduler::HostContext {
+     WTF_MAKE_TZONE_ALLOCATED(NetworkLoadScheduler::HostContext);
+ public:
+     HostContext() = default;
++    void setLimit(size_t limit) { m_limit = limit; }
+     ~HostContext();
+ 
+     void schedule(NetworkLoad&);
+@@ -50,7 +63,8 @@
+ 
+ private:
+     void start(NetworkLoad&);
+-    bool shouldDelayLowPriority() const { return m_activeLoads.computeSize() >= maximumActiveCountForLowPriority; }
++    bool shouldDelayLowPriority() const { return m_activeLoads.computeSize() >= m_limit; }
++    size_t m_limit { 2 };
+ 
+     WeakHashSet<NetworkLoad> m_activeLoads;
+     WeakListHashSet<NetworkLoad> m_pendingLoads;
+@@ -135,6 +149,19 @@
+ void NetworkLoadScheduler::unschedule(NetworkLoad& load, const WebCore::NetworkLoadMetrics* metrics)
+ {
+     bool isMainFrameMainResource = load.currentRequest().isTopSite();
++    // Each NetworkSession owns its scheduler. Never learn a redirected
++    // response protocol for the initial origin or share it across ports.
++    if (configuredHTTP2Limit() > 2 && metrics && load.url().protocolIsInHTTPFamily()) {
++        auto origin = load.url().protocolHostAndPort();
++        if (origin == load.currentRequest().url().protocolHostAndPort()) {
++            if (metrics->protocol == "h2"_s) {
++                if (m_http2Origins.size() >= 128 && !m_http2Origins.contains(origin))
++                    m_http2Origins.remove(m_http2Origins.random());
++                m_http2Origins.add(origin);
++            } else
++                m_http2Origins.remove(origin);
++        }
++    }
+     if (isMainFrameMainResource)
+         unscheduleMainResourceLoad(load, metrics);
+     else
+@@ -300,10 +327,12 @@
+     if (!pageContext)
+         return nullptr;
+ 
+-    auto host = load.url().host().toString();
+-    return pageContext->ensure(host, [&] {
++    auto key = configuredHTTP2Limit() > 2 ? load.url().protocolHostAndPort() : load.url().host().toString();
++    auto* context = pageContext->ensure(key, [&] {
+         return makeUnique<HostContext>();
+     }).iterator->value.get();
+-}
+-
+-}
++    context->setLimit(m_http2Origins.contains(key) ? configuredHTTP2Limit() : 2);
++    return context;
++}
++
++}

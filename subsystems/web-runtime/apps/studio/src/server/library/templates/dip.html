@@ -1,0 +1,41 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "dip",
+  "title": "Dip to colour",
+  "description": "A calm transition: the frame fades to a solid colour, holds, and fades back, hiding the cut in the middle. Gentler than a wipe; for changes of place or time. Centre it on a cut (at = cut - duration/2).",
+  "defaultDuration": 1.2,
+  "params": {
+    "color": { "type": "color", "default": "#05070d", "description": "Colour to dip through" },
+    "hold": { "type": "number", "min": 0, "max": 5, "default": 0.2, "description": "Seconds fully covered" },
+    "text": { "type": "string", "maxLength": 40, "description": "Optional word shown while covered" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  .cover { position: absolute; inset: 0; background: var(--color); opacity: 0; }
+  .word { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; opacity: 0;
+          font: 700 min(8vh, 8vw) "Inter", "Noto Sans", sans-serif; letter-spacing: -0.01em; }
+</style>
+</head>
+<body>
+<div class="cover" id="cover"></div><div class="word" id="word"></div>
+<script>
+  const studio = window.__studio, p = studio.params;
+  document.documentElement.style.setProperty("--color", p.color);
+  const D = studio.frame.duration, hold = Math.min(p.hold, D * 0.8), fade = (D - hold) / 2;
+  const cover = document.getElementById("cover"), word = document.getElementById("word");
+  if (p.text) word.textContent = p.text; else word.remove();
+  const smooth = k => k * k * (3 - 2 * k);
+  studio.onSeek(t => {
+    const k = t < fade ? t / fade : t < fade + hold ? 1 : Math.max(0, (D - t) / fade);
+    cover.style.opacity = smooth(Math.min(1, Math.max(0, k)));
+    if (p.text) word.style.opacity = Math.max(0, (smooth(Math.min(1, Math.max(0, k))) - 0.6) / 0.4);
+  });
+</script>
+</body>
+</html>

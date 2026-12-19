@@ -1,0 +1,28 @@
+# Takes the platform capability snapshot again when a GPU render node appears
+# (udev: 71-appmage-platform-capabilities.rules). The boot snapshot
+# (appmage-platform-capabilities.service, after local-fs.target) can run before
+# the GPU driver has made /dev/dri: on a test laptop running 0.3.0, amdgpu was still starting
+# ~100 s into boot, desktop.drm stayed "no-dri-device" and every Windows and
+# Android Box install was refused ("Box requires desktop.drm"), 2026-12-18.
+# Root1 (appmage_dbus_server/platform.py) reads it on each platform refresh.
+[Unit]
+Description=AppMageOS platform capability snapshot after a GPU appeared
+DefaultDependencies=no
+After=appmage-platform-capabilities.service local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/appmage-platform-capabilities
+# Root1 reads the file only when it refreshes its platform state: ask it now, so sessions get the new
+# state at once. "-": before Root1 runs (early boot) it reads the file when it starts anyway.
+ExecStartPost=-/usr/lib/appmage/appmage-rootctl platform-refresh
+# The answer is the whole platform state: not for the journal.
+StandardOutput=null
+TimeoutStartSec=20s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=-/run/appmage
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native

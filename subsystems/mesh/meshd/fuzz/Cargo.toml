@@ -1,0 +1,26 @@
+[package]
+name = "appmage-meshd-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+appmage-meshd = { path = ".." }
+
+[[bin]]
+name = "map_decoder"
+path = "fuzz_targets/map_decoder.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "frames"
+path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+
+[workspace]

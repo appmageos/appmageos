@@ -1,0 +1,29 @@
+[Unit]
+Description=AppMageOS Box capacity reservations
+Requires=appmage-box-capacity.socket
+After=appmage-box-capacity.socket
+
+[Service]
+Type=exec
+DynamicUser=yes
+User=appmage-box-budget
+SupplementaryGroups=appmage-box-capacity
+# Old clients keep a shared lock until their operation ends. Activation
+# waits for them before this worker admits anything on its empty ledger.
+TimeoutStartSec=infinity
+ExecStartPre=/usr/bin/flock --exclusive /run/appmage-box-capacity.sock.lock /usr/bin/true
+ExecStart=/usr/bin/bun /usr/share/appmage/web-runtime/apps/machines/src/server/services/machines/boxes/BoxCapacityServer.js
+Environment=NODE_ENV=production
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+CapabilityBoundingSet=
+UMask=0077

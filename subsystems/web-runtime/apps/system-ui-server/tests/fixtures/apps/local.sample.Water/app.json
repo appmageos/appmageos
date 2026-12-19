@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "id": "local.sample.Water",
+  "name": "Water Tracker",
+  "kind": "app",
+  "icon": "droplet",
+  "permissions": [
+    "notifications"
+  ],
+  "launch": {
+    "mode": "component",
+    "component": {
+      "module": "src/client/components/WaterApp.js",
+      "export": "WaterApp"
+    }
+  },
+  "backend": {
+    "mode": "proxy",
+    "entry": "src/server/main.js"
+  },
+  "commands": [
+    {
+      "id": "add-water",
+      "title": "Add water",
+      "description": "Log a drink of water in millilitres; answers today's total.",
+      "intents": [
+        "log a glass of water",
+        "I drank some water"
+      ],
+      "risk": "local-write",
+      "handler": "backend",
+      "input": {
+        "type": "object",
+        "properties": {
+          "ml": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000
+          }
+        },
+        "required": [
+          "ml"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "today",
+      "title": "Today's water",
+      "description": "How much water was logged today, against the daily goal.",
+      "intents": [
+        "how much water did I drink today"
+      ],
+      "risk": "read",
+      "handler": "backend"
+    },
+    {
+      "id": "probe-sandbox",
+      "title": "Sandbox probe",
+      "description": "Test only: reports what the backend can reach.",
+      "risk": "read",
+      "handler": "backend"
+    },
+    {
+      "id": "save-slowly",
+      "title": "Save slowly",
+      "description": "Test only: holds a session-end activity (unsaved work) for the given seconds, then releases it.",
+      "risk": "local-write",
+      "handler": "backend",
+      "input": {
+        "type": "object",
+        "properties": {
+          "seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30
+          }
+        },
+        "required": [
+          "seconds"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "remember-token",
+      "title": "Remember token",
+      "description": "Test only: keeps a token in this app's own keyring scope.",
+      "risk": "local-write",
+      "handler": "backend",
+      "input": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "show-today",
+      "title": "Show today",
+      "description": "Show today's log in the app window.",
+      "risk": "read",
+      "handler": "frontend"
+    }
+  ]
+}

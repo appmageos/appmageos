@@ -1,0 +1,18 @@
+[Match]
+Name=wl*
+
+[Network]
+DHCP=yes
+# iwd moving between access points of one network drops the carrier for a moment; without
+# this networkd drops the address and starts DHCP again on every such move.
+# systemd.network(5) recommends a short timespan for exactly this case.
+IgnoreCarrierLoss=3s
+IPv6AcceptRA=yes
+LLMNR=yes
+MulticastDNS=yes
+
+[DHCPv4]
+RouteMetric=600
+
+[DHCPv6]
+RouteMetric=600

@@ -1,0 +1,39 @@
+schemaVersion: 1
+kind: action
+id: org.appmage.text-editor.save
+version: 1.0.0
+owner: { app: org.appmage.TextEditor, component: OsTextEditorApp }
+maturity: preview
+description: Save one already-path-bound Text Editor tab through its semantic command and verify on-disk read-back.
+inputSchema:
+  type: object
+  additionalProperties: false
+  required: [filePath]
+  properties:
+    filePath: { type: string, minLength: 1, maxLength: 4096, pattern: '^/' }
+outputSchema:
+  type: object
+  required: [dispatched, verification, state]
+  additionalProperties: false
+  properties:
+    dispatched: { const: true }
+    verification: { type: object }
+    state: { type: [object, "null"] }
+capabilities: [document.save]
+effect: local-write
+permissions: []
+idempotency: idempotent
+retry: { classification: safe, maxAttempts: 1, backoffMs: 0 }
+timeout: { defaultMs: 5000, maximumMs: 15000 }
+preconditions: [The exact live Text Editor target has an active loaded document tab whose recordId equals the approved filePath.]
+verification:
+  - { kind: ui-state, description: The existing Save callback succeeded, FileManager RPC read-back matched the editor content, and the same live tab remains clean. }
+cancellation: cooperative
+redaction: { inputPaths: [], outputPaths: [] }
+implementation: { adapter: semantic-ui, target: "command:document.save" }
+source:
+  - { root: system-ui, path: src/client/components/OsTextEditorApp.js, symbols: [saveAgentActiveDocument, verifyAgentSave] }
+  - { root: system-ui, path: src/client/components/app-shell/OsAppShellBase.js, symbols: [saveFile] }
+  - { root: system-ui, path: src/server/services/UiControllerService.js, symbols: [executeSemantic] }
+docs: [/usr/share/doc/appmage/ai-agent/ui-and-rpc-automation.md]
+tests: [subsystems/web-runtime/apps/system-ui-server/tests/text-editor-agent-find.test.js]

@@ -1,0 +1,13 @@
+--- a/Source/WebCore/Modules/mediastream/RTCPeerConnection.cpp
++++ b/Source/WebCore/Modules/mediastream/RTCPeerConnection.cpp
+@@ -555,7 +555,9 @@
+             if (!serverURL.hasOpaquePath())
+                 return Exception { ExceptionCode::SyntaxError, "STUN/TURN URL should be opaque-path"_s };
+             if (serverURL.protocolIs("turn"_s) || serverURL.protocolIs("turns"_s)) {
+-                if (serverURL.hasQuery() && !!serverURL.query().findIgnoringASCIICase("?transport="_s))
++                if (serverURL.hasQuery()
++                    && !equalIgnoringASCIICase(serverURL.query(), "transport=udp"_s)
++                    && !equalIgnoringASCIICase(serverURL.query(), "transport=tcp"_s))
+                     return Exception { ExceptionCode::SyntaxError, "Invalid TURN URL query string"_s };
+                 if (server.credential.isNull() || server.username.isNull())
+                     return Exception { ExceptionCode::InvalidAccessError, "TURN/TURNS server requires both username and credential"_s };

@@ -1,0 +1,15 @@
+[Unit]
+Description=AppMageOS remote Wayfire session %i
+After=user-session-gateway.service
+Requires=user-session-gateway.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/appmage/appmage-remote-sessionctl session %i
+Restart=no
+KillMode=control-group
+# The private desktop's sink and any remote microphone: removed even when this is killed.
+ExecStopPost=/usr/lib/appmage/appmage-remote-session-cleanup all %i
+
+[Install]
+WantedBy=multi-user.target

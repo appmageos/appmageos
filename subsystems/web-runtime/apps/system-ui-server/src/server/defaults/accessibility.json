@@ -1,0 +1,12 @@
+{
+  "magnifier": false,
+  "magnifierZoom": 2,
+  "magnifierFollow": "pointer",
+  "magnifierMode": "full",
+  "magnifierLensSize": 400,
+  "colorFilter": "none",
+  "cursorSize": "normal",
+  "liveCaptions": false,
+  "liveCaptionsSource": "system",
+  "screenReader": false
+}

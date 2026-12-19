@@ -1,0 +1,16 @@
+#!/bin/sh
+# systemd user-environment generator (installed as
+# /usr/lib/systemd/user-environment-generators/61-appmage-flatpak-exports), ordered after Flatpak's
+# own 60-flatpak. The account's Flatpak user installation is FLATPAK_USER_DIR from the one resolver
+# (/run/appmage/user-dirs/<uid>.env, appmage_user_dirs.py), not ~/.local/share/flatpak. 60-flatpak
+# runs `flatpak --print-updated-env` without that variable, so the user manager's XDG_DATA_DIRS named
+# ~/.local/share/flatpak/exports/share and user-installed Flatpaks had no launcher entries or icons
+# (found on a fresh install, 2026-12-17). This re-runs the same Flatpak command with the real
+# location; its XDG_DATA_DIRS replaces 60-flatpak's.
+f="${APPMAGE_USER_DIRS_ENV:-/run/appmage/user-dirs/$(id -u).env}"   # the variable is for tests
+[ -r "$f" ] || exit 0
+dir=$(sed -n 's/^FLATPAK_USER_DIR=//p' "$f")
+[ -n "$dir" ] || exit 0
+command -v flatpak >/dev/null 2>&1 || exit 0
+GIO_USE_VFS=local FLATPAK_USER_DIR="$dir" flatpak --print-updated-env 2>/dev/null | grep '^XDG_DATA_DIRS='
+exit 0

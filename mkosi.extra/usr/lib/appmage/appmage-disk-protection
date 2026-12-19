@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""appmage-disk-protection boot: the first-boot / after-recovery re-seal (spec §5.8).
+
+Run every boot by appmage-disk-protection-firstboot.service. On a protected
+install (state.json encrypted: true) it re-binds the TPM2 slot to this
+machine's current PCR 12 (and the signed PCR 11 policy; never PCR 7), with the stored recovery key as the unlock
+key, when:
+
+- the initrd unlocked var with the recovery key (/run/appmage/var-unlock.json
+  method "recovery": a firmware update, a TPM reset, a disk move ...), or
+- this is the first boot after install and the initrd did not unlock through
+  the TPM;
+
+never when the machine was reported lost (state.json "lost"): then an
+administrator turns automatic unlock back on in Settings.
+
+It records lastRecoveryBootAt and a pending notice for administrators
+(resealNotice: "done" | "failed"), which Settings › Security shows once.
+Unprotected, live and 0.2 machines: nothing to do, exit 0.
+The key is never read into this process: systemd-cryptenroll reads the file.
+"""
+
+import json
+import logging
+import pathlib
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # /usr/lib/appmage
+import appmage_disk_protection as disk  # noqa: E402
+
+LOG = logging.getLogger("appmage-disk-protection")
+
+
+def var_backing_device(run=subprocess.run, mapper="var"):
+    """The LUKS partition under /dev/mapper/var (cryptsetup status)."""
+    result = run(["cryptsetup", "status", mapper], capture_output=True, text=True, timeout=30, check=False)
+    if result.returncode != 0:
+        return None
+    for line in (result.stdout or "").splitlines():
+        key, _, value = line.strip().partition(":")
+        if key.strip() == "device" and value.strip().startswith("/dev/"):
+            return value.strip()
+    return None
+
+
+def boot(var_root="/var", run=subprocess.run, now=None, lock_dir=None):
+    state = disk.read_state(var_root)
+    if not state.get("encrypted"):
+        return 0
+    method = disk.var_unlock_method()
+    now = int(now or time.time())
+    # Report lost (Root1) takes the same lock: the re-seal and the TPM2 wipe never interleave,
+    # and state.json is read again under the lock so a "lost" written meanwhile is never
+    # overwritten with stale state or followed by a new TPM2 slot (§5.6).
+    with disk.state_lock(lock_dir):
+        state = disk.read_state(var_root)
+        if not state.get("encrypted"):
+            return 0
+        update = {}
+        if method == "recovery":
+            update["lastRecoveryBootAt"] = now
+        if not disk.reseal_needed(state, method):
+            if method == "tpm2" and not state.get("firstBootResealDone"):
+                update["firstBootResealDone"] = True
+            if update:
+                disk.write_state(var_root, {**state, **update})
+            return 0
+        device = var_backing_device(run)
+        try:
+            if not device:
+                raise disk.DiskProtectionError("reseal", "no /dev/mapper/var", code="RESEAL_FAILED")
+            disk.reseal(device, var_root, run)
+        except disk.DiskProtectionError as error:
+            LOG.error("automatic unlock could not be set up again (%s)", error.code)
+            disk.write_state(var_root, {**state, **update, "resealNotice": "failed", "resealFailedAt": now})
+            return 1
+        LOG.info("automatic unlock set up again (unlocked with %s)", method or "unknown")
+        disk.write_state(var_root, {**state, **update, "firstBootResealDone": True, "resealNotice": "done",
+                                    "resealedAt": now})
+        return 0
+
+
+def main(argv):
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(name)s: %(message)s")
+    if argv[1:] != ["boot"]:
+        LOG.error("usage: appmage-disk-protection boot")
+        return 2
+    try:
+        return boot()
+    except OSError as error:
+        disk.log_failure("disk-protection boot", error)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

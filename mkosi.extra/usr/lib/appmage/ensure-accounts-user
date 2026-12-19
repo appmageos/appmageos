@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+install -d -m 0755 /var/lib/AccountsService/users
+cat > /var/lib/AccountsService/users/appmage <<'EOF'
+[User]
+Language=en_US.UTF-8
+Session=hyprland
+XSession=hyprland
+SystemAccount=false
+EOF
+chmod 0600 /var/lib/AccountsService/users/appmage

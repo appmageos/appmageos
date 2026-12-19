@@ -1,0 +1,27 @@
+[Unit]
+Description=AppMageOS Incus VM Runtime Permissions Watcher
+Documentation=man:incus(1)
+# Deliberately NOT After=incus.service/incus.socket: this script only
+# mkdir's /run/incus itself and inotify-watches it for whatever shows up
+# later -- it never talks to incus.service directly and works fine
+# whether incus is already up, still starting, or not running yet. The
+# After= here used to chain this unit (and therefore multi-user.target/
+# graphical.target, since this is WantedBy=multi-user.target) to
+# incus.service's full, sometimes slow (10s+), startup for no reason --
+# confirmed live 2026-09-06 this was a real ~12s chunk of every boot on
+# real hardware.
+# Wants=incus.socket enables on-demand socket activation so incus.service
+# does not consume ~100MB+ RAM at boot when no containers/VMs exist.
+Wants=incus.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/appmage/appmage-incus-permission-watch
+Restart=always
+RestartSec=3s
+KillMode=control-group
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

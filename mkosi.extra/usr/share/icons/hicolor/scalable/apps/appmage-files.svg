@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Background Gradient: Deep rich tech blue -->
+    <linearGradient id="files-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="50%" stop-color="#0369a1"/>
+      <stop offset="100%" stop-color="#0c4a6e"/>
+    </linearGradient>
+
+    <!-- Outer rim glow -->
+    <linearGradient id="files-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.1"/>
+    </linearGradient>
+
+    <!-- Folder back tab -->
+    <linearGradient id="folder-tab" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+
+    <!-- Folder front body -->
+    <linearGradient id="folder-front" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#e0f2fe" stop-opacity="0.9"/>
+    </linearGradient>
+
+    <!-- Folder accent sheet -->
+    <linearGradient id="folder-sheet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#files-bg)"/>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="13" fill="none" stroke="url(#files-glow)" stroke-width="1.5"/>
+
+  <!-- Folder Graphic Unit -->
+  <g>
+    <!-- Back Folder Tab -->
+    <path d="M12 21 C12 18.8 13.8 17 16 17 L25 17 C27 17 28.5 18 29.5 19.5 L31.5 22 L48 22 C50.2 22 52 23.8 52 26 L52 45 C52 47.2 50.2 49 48 49 L16 49 C13.8 49 12 47.2 12 45 Z" fill="url(#folder-tab)"/>
+
+    <!-- Document sheet peeking from folder -->
+    <rect x="20" y="21" width="24" height="18" rx="2" fill="#ffffff" opacity="0.9"/>
+    <line x1="24" y1="26" x2="34" y2="26" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round"/>
+    <line x1="24" y1="30" x2="38" y2="30" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round"/>
+    <line x1="24" y1="34" x2="30" y2="34" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round"/>
+
+    <!-- Front Folder Body with Angle -->
+    <path d="M12 28 C12 26.3 13.3 25 15 25 L49 25 C50.7 25 52 26.3 52 28 L51 45 C51 47.2 49.2 49 47 49 L17 49 C14.8 49 13 47.2 13 45 Z" fill="url(#folder-sheet)"/>
+
+    <!-- Bottom Accent Line -->
+    <rect x="22" y="32" width="20" height="2" rx="1" fill="#ffffff" opacity="0.85"/>
+  </g>
+</svg>

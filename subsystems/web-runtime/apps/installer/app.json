@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.Installer",
+  "name": "Installer",
+  "icon": "appmage-installer",
+  "category": "System",
+  "pinned": false,
+  "aliases": [
+    "setup",
+    "install",
+    "installer"
+  ],
+  "kind": "app",
+  "launch": {
+    "mode": "component",
+    "route": "/install",
+    "layout": "src/client/install-layout.js",
+    "component": {
+      "module": "src/client/components/OsInstallerApp.js",
+      "export": "OsInstallerApp"
+    },
+    "policy": "singleton",
+    "allowElevatedLaunch": true,
+    "elevatedScopes": [
+      "installer.execute"
+    ],
+    "width": 1040,
+    "height": 760
+  },
+  "backend": {
+    "mode": "session",
+    "sharedServices": [
+      "AccountSyncService",
+      "AppCenterService",
+      "AppMageAccountService",
+      "NetworkService",
+      "OSNotificationService"
+    ]
+  },
+  "permissions": [],
+  "docs": "docs/index.md",
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsInstallerApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsInstallerApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/installer/CoexistencePanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/installer/DiskTargetSelector.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/installer/NetworkSelector.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/installer/TimezonePicker.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/installer/featureShowcase.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/installer/format.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/install-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/server/rpc/InstallerRpc.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/server/services/InstallerService.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/installer-coexist-ui.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/installer-regressions.test.js"
+  ]
+}

@@ -1,0 +1,41 @@
+Subject: [PATCH 1/1] rice-io: release an owned TCP socket through the C ABI
+
+Local AppMageOS patch for 0.4.3. Neither this release nor upstream
+aa768b330 supplies a TCP counterpart to rice_udp_socket_unref.
+rice_sockets_remove_tcp returns Arc::into_raw. Give C callers a matching
+release and check the transferred reference in the TCP round-trip test.
+
+--- a/rice-io/src/capi.rs
++++ b/rice-io/src/capi.rs
+@@ -145,6 +145,14 @@
+ #[derive(Debug)]
+ pub struct RiceTcpSocket {
+     socket: Async<TcpStream>,
++}
++
++/// Release one owned TCP socket reference, including a non-null removal result.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rice_tcp_socket_unref(tcp: *mut RiceTcpSocket) {
++    unsafe {
++        Arc::decrement_strong_count(tcp);
++    }
+ }
+ 
+ /// Retrieve the local address of a connected TCP socket.
+@@ -1442,8 +1450,14 @@
+             let addr = rice_tcp_socket_remote_addr(tcp);
+             assert_eq!(rice_address_cmp(addr, remote_addr), 0);
+             rice_address_free(addr);
+-            let tcp = Arc::from_raw(tcp);
+-            drop(tcp);
++            // Retain one observer while releasing the reference returned by remove.
++            Arc::increment_strong_count(tcp);
++            let observer = Arc::from_raw(tcp);
++            let before = Arc::strong_count(&observer);
++            assert!(before >= 2);
++            rice_tcp_socket_unref(tcp);
++            assert!(Arc::strong_count(&observer) < before);
++            drop(observer);
+ 
+             rice_address_free(local_addr);
+             rice_address_free(remote_addr);

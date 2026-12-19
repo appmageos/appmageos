@@ -1,0 +1,48 @@
+--- a/Source/WebCore/Modules/mediastream/gstreamer/GStreamerIceStream.cpp
++++ b/Source/WebCore/Modules/mediastream/gstreamer/GStreamerIceStream.cpp
+@@ -183,29 +183,35 @@
+ 
+     auto turnConfigs = webkitGstWebRTCIceAgentGetTurnConfigs(agent.get());
+     Vector<GUniquePtr<RiceAddress>> turnAddresses;
++    Vector<const RiceAddress*> turnAddressValues;
++    Vector<RiceTurnConfig*> turnConfigValues;
+     if (!turnConfigs.isEmpty()) {
+         for (const auto& [addressString, protocol] : gatherResult.turnAddresses) {
+             GUniquePtr<RiceAddress> address(rice_address_new_from_string(addressString.ascii().data()));
+             if (!address) [[unlikely]]
+                 continue;
+ 
++            // Rice borrows each socket and consumes one config per pair.
++            for (const auto& config : turnConfigs) {
++                if (!config || rice_turn_config_get_client_transport(config.get()) != fromRTCIceProtocol(protocol))
++                    continue;
++                GUniquePtr<RiceAddress> server(rice_turn_config_get_addr(config.get()));
++                if (!server || rice_address_get_family(server.get()) != rice_address_get_family(address.get()))
++                    continue;
++                if (auto* copy = rice_turn_config_copy(config.get())) {
++                    turnAddressValues.append(address.get());
++                    turnConfigValues.append(copy);
++                }
++            }
+             turnAddresses.append(WTF::move(address));
+         }
+     }
+ 
+-    Vector<const RiceAddress*> turnAddressValues;
+-    for (const auto& addr : turnAddresses)
+-        turnAddressValues.append(addr.get());
+     auto turnAddressDataStorage = turnAddressValues.span();
+-
+-    Vector<RiceTurnConfig*> turnConfigValues;
+-    for (auto& config : turnConfigs)
+-        turnConfigValues.append(rice_turn_config_copy(config.get()));
+-
+-    auto turnConfigDataStorage = turnConfigValues.releaseBuffer();
++    auto turnConfigDataStorage = turnConfigValues.span();
+ 
+     GRefPtr component = adoptGRef(rice_stream_get_component(stream->priv->riceStream.get(), 1));
+-    auto error = rice_component_gather_candidates(component.get(), riceAddressValues.size(), addressDataStorage.data(), riceTransportStorage.data(), turnAddressDataStorage.size(), turnAddressDataStorage.data(), turnConfigDataStorage.span().data());
++    auto error = rice_component_gather_candidates(component.get(), riceAddressValues.size(), addressDataStorage.data(), riceTransportStorage.data(), turnAddressDataStorage.size(), turnAddressDataStorage.data(), turnConfigDataStorage.data());
+     webkitGstWebRTCIceAgentWakeup(agent.get());
+     return (error == RICE_ERROR_SUCCESS || error == RICE_ERROR_ALREADY_IN_PROGRESS);
+ }

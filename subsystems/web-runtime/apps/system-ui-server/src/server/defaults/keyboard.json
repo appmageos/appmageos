@@ -1,0 +1,32 @@
+{
+  "terminal": "<super> KEY_ENTER",
+  "dialer": "<super> KEY_P",
+  "files": "<super> KEY_E",
+  "launcher": "<super> KEY_R",
+  "quick_settings": "<super> KEY_S",
+  "notifications": "<super> KEY_N",
+  "tasks": "<super> <shift> KEY_P",
+  "lock": "<super> KEY_L",
+  "logout": "<super> <shift> KEY_L",
+  "screenshot": "<super> <shift> KEY_S",
+  "reboot": "<super> <ctrl> KEY_R",
+  "shutdown": "<super> <ctrl> KEY_Q",
+  "show_desktop": "<super> KEY_D",
+  "workspace_left": "<ctrl> <alt> KEY_LEFT",
+  "workspace_right": "<ctrl> <alt> KEY_RIGHT",
+  "workspace_overview": "<super> KEY_W",
+  "desktopShortcuts": {
+    "dialer": ["Meta+P"],
+    "toggleLauncher": ["Meta", "Meta+A", "Meta+Space"],
+    "toggleQuickSettings": ["Meta+S"],
+    "closeOverlay": ["Escape"],
+    "lock": ["Meta+L"],
+    "closeWindow": ["Alt+F4"],
+    "minimizeWindow": ["Meta+M"],
+    "maximizeWindow": ["Meta+ArrowUp"],
+    "snapLeft": ["Meta+ArrowLeft"],
+    "snapRight": ["Meta+ArrowRight"],
+    "switchNext": ["Alt+Tab", "Meta+Tab"],
+    "switchPrevious": ["Alt+Shift+Tab", "Meta+Shift+Tab"]
+  }
+}

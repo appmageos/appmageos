@@ -1,0 +1,35 @@
+{
+  "description": "Every package file that may enter an OS image from .runtime/custom-packages (mkosi PackageDirectories=). The build fails on any other file there, or on a name, version or sha256 mismatch (scripts/check-custom-package-allowlist.py; spec: project/docs/architecture/specs/image-size-and-partition-layout.md §7). Adding an entry is the approval record and needs maintainer sign-off. The WebKit/libsoup3/Rice digests must match scripts/just/webkit-admission.py. An entry with \"required\": true is named in mkosi.conf, so its file must be present.",
+  "packages": [
+    {
+      "file": "appmage-librice-0.4.3-3-x86_64.pkg.tar.zst",
+      "name": "appmage-librice",
+      "version": "0.4.3-3",
+      "sha256": "2e584331b33c12c3f3bec6541d1be9ed3d2453a4422927a1e681185e6bfe9bd1",
+      "approval": "Admitted (job 38de53eb4224) on 2026-12-16 after the approved 1.9 rebuild passed ice-edge on a test laptop"
+    },
+    {
+      "file": "libsoup3-3.8.1-1.1-x86_64.pkg.tar.zst",
+      "name": "libsoup3",
+      "version": "3.8.1-1.1",
+      "sha256": "5d11b9c66d4e7c2e0370fe5c4455619d2ffc65883864a103a2932b74032ece26",
+      "approval": "Admitted (job 38de53eb4224) on 2026-12-16 after the approved 1.9 rebuild passed ice-edge on a test laptop"
+    },
+    {
+      "file": "webkitgtk-6.0-2.54.5-1.1-x86_64.pkg.tar.zst",
+      "name": "webkitgtk-6.0",
+      "version": "2.54.5-1.1",
+      "sha256": "19e5c34cec420309483732c50d968b14c3928fb701b5aa491e1364eb7297083a",
+      "approval": "Admitted (job 94dac77169e6) on 2026-12-18 after a manual check on a test laptop (full-screen video, four heavy sites, signing out and in); filters no longer use 8x antialiasing (0015), 0018 stays off"
+    },
+    {
+      "file": "python-pyclip-0.7.0-6.2-any.pkg.tar.zst",
+      "name": "python-pyclip",
+      "version": "0.7.0-6.2",
+      "sha256": "41e6356fcfedb41df78f2a9d8bb9b33f2fe8ef0816ac1e34c9d8aa853ba910f2",
+      "required": true,
+      "source_date_epoch": 1797384619,
+      "approval": "Built on 2026-12-16: AUR python-pyclip at f193dc5a built from mkosi.custom-packages/python-pyclip in appmage-shell-builder, with its licence and provenance.json. Copying from Android to the host needs it; approved for shipping. mkosi.conf lists it, so it is required."
+    }
+  ]
+}

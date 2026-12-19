@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Boot-timing instrumentation, common API: journald-backed
+# (see appmage-boot-mark), persists across reboot, and journald's socket
+# is reachable regardless of privilege level -- this account (uid 959,
+# not root) previously couldn't write to /run/appmage (0700 root:root),
+# which is exactly the class of problem this sidesteps entirely.
+# `just boot-timing-report` reads these back.
+/usr/lib/appmage/appmage-boot-mark live-session-start || true
+
+# See appmage-start-session's matching comment for the full history
+# (GSK_RENDERER=gl -- current GTK folded the temporary "ngl" name back
+# into "gl" and warns when "ngl" is requested); VK_ICD_FILENAMES
+# fixes GTK4's own Vulkan probe failing against QEMU's virtio-gpu).
+# WEBKIT_DISABLE_DMABUF_RENDERER=1 was also set here for a while but
+# confirmed live 2026-08-19 to be what broke overlay windows on this
+# exact live-account path -- dropped, the other two vars are sufficient.
+# Every desktop-side session launcher needs this, not just the
+# installed-account one, since a failed GTK4 Vulkan init leaves a broken
+# window and an infinite Xwayland error loop regardless of which account
+# hits it first. The plain `export` here only reaches a process this
+# script directly forks/execs (uwsm's own generated units do not inherit
+# it -- see below), so it's set again via `systemctl --user
+# set-environment` right before `uwsm start` too.
+# MESA_SHADER_CACHE_DIR: see appmage-start-session's matching comment --
+# same missing-env-var shape as the WebKit cache fix, for the
+# compositor/every GL app in this session. Live sessions get this too,
+# not just installed accounts, for the same "every launcher needs it"
+# reasoning as GSK_RENDERER/VK_ICD_FILENAMES above.
+export GSK_RENDERER=gl VK_ICD_FILENAMES=/nonexistent MESA_SHADER_CACHE_DIR="/var/lib/appmage/cache/mesa/$UID"
+
+# On a fully installed system (disk install, a persisted live USB, or a
+# provisioned dev fixture -- all write the same installed.json marker, see
+# appmage-mark-installed) the live initial-session must exit immediately so
+# greetd falls through to the normal default_session login greeter.
+#
+# Confirmed live (2026-08-19, boot-timing instrumentation): on a genuine
+# live boot this file never appears, so the old 50x0.1s=5s retry loop here
+# always burned the full 5 seconds doing nothing before the compositor
+# even started -- the single largest chunk of the Plymouth-to-live-desktop
+# blank-screen delay. By the time this initial-session process runs,
+# greetd itself has already waited on local-fs.target (and this file, when
+# it exists, was durably committed and synced to disk during a completed
+# previous boot's install/persist flow, not written concurrently with this
+# one) -- there's no real race to retry for. A handful of short retries is
+# kept purely as a defensive margin against filesystem-availability
+# timing jitter, not as a load-bearing wait.
+# A pending or failed first-boot provisioning (firstboot-provision.json)
+# also refuses the live session: a failed first boot must end at the login
+# screen, never in the live account (machine-groups-and-sync.md §22.1).
+for _ in {1..5}; do
+  if [[ -s /var/lib/appmage/provisioning/installed.json || -e /var/lib/appmage/provisioning/firstboot-provision.json ]]; then
+    exit 0
+  fi
+  sleep 0.05
+done
+
+# Always overwrite from current defaults, never "if missing" -- a live
+# account is supposed to be ephemeral, but its home directory can outlive a
+# single boot in practice (systemd-homed's own per-account storage is not
+# guaranteed to be recreated fresh every activation the way tmpfs /var is),
+# so a "only copy if missing" guard here silently pins whatever config
+# shipped on this account's *first ever* activation forever after, even
+# across image updates and live-sync pushes to /etc/skel (confirmed live
+# 2026-08-19: a wayfire.ini fix landed in /etc/skel correctly but the
+# already-existing live account kept its stale pre-fix copy indefinitely).
+# The one exception is the display layout (Settings > Display writes its
+# [output:<name>] sections here): it is kept, or a chosen scale is lost at
+# every session start (2026-12-17). appmage-wayfire-ini-from-skel does both.
+mkdir -p "$HOME/.config"
+if [[ -f /etc/skel/.config/wayfire.ini ]]; then
+  /usr/lib/appmage/appmage-wayfire-ini-from-skel "$HOME/.config/wayfire.ini" /etc/skel/.config/wayfire.ini \
+    || cp /etc/skel/.config/wayfire.ini "$HOME/.config/wayfire.ini"
+fi
+
+# The installer used to be launched here via a dropped-in
+# ~/.config/autostart/*.desktop entry, spawned as its own separate native
+# process by systemd's XDG-autostart-generator. That raced the desktop
+# shell's own startup (no ordering with wayfire's [autostart], and no
+# guarantee the shell had even painted a frame yet) and got a completely
+# different, undecorated window than every other app. It's a normal app
+# like Settings or Files now -- OSDesktopInitService auto-launches it
+# in-shell (same desktop-launch-app path a dock click uses) once this live
+# session's desktop shell socket comes up, so there is nothing to do here.
+# Clean up any leftover autostart entry from the old mechanism, since this
+# account's home can outlive a single boot (see the wayfire.ini comment
+# above) and a stale copy there would keep getting picked up forever.
+rm -f "$HOME/.config/autostart/org.appmage.Installer.desktop"
+
+# Wayfire 0.10 may create its display socket before its autostart plugin runs.
+# Bridge that socket into UWSM so its readiness watchdog cannot terminate an
+# otherwise healthy live compositor. The boot splash is not quit here: this
+# script runs as the live account, and plymouthd refuses requests from any
+# non-root client. greetd's PAM stack deactivates Plymouth before Wayfire
+# starts and appmage-plymouth-handoff.service quits it once the desktop
+# reports its first painted frame (desktop-first-paint), with a deadline.
+(
+  for _ in {1..300}; do
+    socket="$(find "/run/user/$(id -u)" -maxdepth 1 -type s -name 'wayland-*' -print -quit 2>/dev/null || true)"
+    if [[ -n "$socket" ]]; then
+      export WAYLAND_DISPLAY="${socket##*/}"
+      /usr/lib/appmage/appmage-boot-mark live-compositor-socket || true
+      uwsm finalize
+      exit 0
+    fi
+    sleep 0.1
+  done
+) &
+
+systemctl --user set-environment GSK_RENDERER=gl VK_ICD_FILENAMES=/nonexistent MESA_SHADER_CACHE_DIR="/var/lib/appmage/cache/mesa/$UID"
+# Cursor mode and user compositor config: hardware cursors on physical
+# GPUs so captures and remote streams can leave the pointer out; software cursors
+# only on virtual GPUs. Decided per machine at every login, never globally.
+prepare_out=$(/usr/lib/appmage/appmage-compositor-prepare 2>/dev/null)
+cursor_env=$(printf '%s\n' "$prepare_out" | grep '^WLR_NO_HARDWARE_CURSORS=' | tail -1)
+# Web video on virtual GPUs (see appmage-compositor-prepare): always an explicit value,
+# since a user manager that outlives a logout keeps whatever it had.
+video_env=$(printf '%s\n' "$prepare_out" | grep '^WEBKIT_GST_DMABUF_SINK_DISABLED=' | tail -1)
+[ "$video_env" = "WEBKIT_GST_DMABUF_SINK_DISABLED=1" ] || video_env="WEBKIT_GST_DMABUF_SINK_DISABLED=0"
+export "$video_env"
+systemctl --user set-environment "$video_env" || true
+# Image atlas on virtual GPUs (see appmage-compositor-prepare): explicit value for the same reason.
+atlas_env=$(printf '%s\n' "$prepare_out" | grep '^WEBKIT_DISABLE_DMABUF_ATLAS=' | tail -1)
+[ "$atlas_env" = "WEBKIT_DISABLE_DMABUF_ATLAS=1" ] || atlas_env="WEBKIT_DISABLE_DMABUF_ATLAS=0"
+export "$atlas_env"
+systemctl --user set-environment "$atlas_env" || true
+if [ "$cursor_env" = "WLR_NO_HARDWARE_CURSORS=1" ]; then
+  export WLR_NO_HARDWARE_CURSORS=1
+  systemctl --user set-environment WLR_NO_HARDWARE_CURSORS=1 || true
+else
+  # Explicit 0, not unset: a user manager that outlives a logout keeps the value it
+  # started with, and unset-environment cannot remove that. wlroots reads 0 as off.
+  export WLR_NO_HARDWARE_CURSORS=0
+  systemctl --user set-environment WLR_NO_HARDWARE_CURSORS=0 || true
+fi
+# A session that arrives without an OS session token (live autologin, or a
+# greeter that could not mint one) asks the gateway for its own. The gateway
+# issues it only for this same account, checked by the connection's kernel
+# UID; there is no tokenless access to the runtime any more.
+if [ -z "${APPMAGE_OS_SESSION_TOKEN:-}" ]; then
+  APPMAGE_OS_SESSION_TOKEN="$(/usr/lib/appmage/appmage-session-token 2>/dev/null || true)"
+  if [ -n "$APPMAGE_OS_SESSION_TOKEN" ]; then
+    export APPMAGE_OS_SESSION_TOKEN
+  else
+    unset APPMAGE_OS_SESSION_TOKEN
+    /usr/lib/appmage/appmage-boot-mark session-token-missing || true
+  fi
+fi
+# In memory; appmage-log-keeper copies it to ~/live-uwsm-start.log, so nothing waits for the stick to log.
+session_log="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/appmage-log"
+mkdir -p -m 0700 "$session_log"
+systemctl --user --no-block start appmage-log-keeper.service 2>/dev/null || true
+uwsm start wayfire >> "$session_log/live-uwsm-start.log" 2>&1

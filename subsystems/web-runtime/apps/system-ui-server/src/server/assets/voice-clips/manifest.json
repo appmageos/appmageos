@@ -1,0 +1,247 @@
+{
+  "clips": {
+    "I can't reach the internet right now.": {
+      "en": {
+        "file": "8d6f5d272f0f.ogg",
+        "hash": "8d6f5d272f0f0880",
+        "bytes": 3175,
+        "durationMs": 1887
+      },
+      "es": {
+        "file": "8d6f5d272f0f.ogg",
+        "hash": "47aebe1d6cc49ac6",
+        "bytes": 4407,
+        "durationMs": 2647
+      }
+    },
+    "This network needs you to sign in before I can reach the internet.": {
+      "en": {
+        "file": "83396136b0ef.ogg",
+        "hash": "83396136b0ef1827",
+        "bytes": 5426,
+        "durationMs": 3287
+      },
+      "es": {
+        "file": "83396136b0ef.ogg",
+        "hash": "d467a939ad957698",
+        "bytes": 7739,
+        "durationMs": 4727
+      }
+    },
+    "I can't reach AppMage Cloud right now. Please try again in a moment.": {
+      "en": {
+        "file": "175f239b0df0.ogg",
+        "hash": "175f239b0df02c5e",
+        "bytes": 7154,
+        "durationMs": 4367
+      },
+      "es": {
+        "file": "175f239b0df0.ogg",
+        "hash": "d46013969e7e2d46",
+        "bytes": 8510,
+        "durationMs": 5207
+      }
+    },
+    "I can't reach your AI account right now. Please try again in a moment.": {
+      "en": {
+        "file": "a4d71d0d5c6c.ogg",
+        "hash": "a4d71d0d5c6c023c",
+        "bytes": 6844,
+        "durationMs": 4167
+      },
+      "es": {
+        "file": "a4d71d0d5c6c.ogg",
+        "hash": "2b0cfed0931edb65",
+        "bytes": 8882,
+        "durationMs": 5447
+      }
+    },
+    "Choose how the Assistant gets its AI: sign in to your AppMage Account, add your own AI account, or use on-device AI.": {
+      "en": {
+        "file": "87984b78b7e6.ogg",
+        "hash": "87984b78b7e6d060",
+        "bytes": 12400,
+        "durationMs": 7647
+      },
+      "es": {
+        "file": "87984b78b7e6.ogg",
+        "hash": "2322d83212bbb324",
+        "bytes": 15856,
+        "durationMs": 9807
+      }
+    },
+    "I ran into a problem completing that. You can try again, or rephrase your message.": {
+      "en": {
+        "file": "40e6fbfb37fb.ogg",
+        "hash": "40e6fbfb37fbd7f1",
+        "bytes": 8359,
+        "durationMs": 5127
+      },
+      "es": {
+        "file": "40e6fbfb37fb.ogg",
+        "hash": "361ee604b767cd4e",
+        "bytes": 8696,
+        "durationMs": 5327
+      }
+    },
+    "You've used this 5-hour window's AI. The time it's back is on your screen.": {
+      "en": {
+        "file": "d87013ed255d.ogg",
+        "hash": "d87013ed255debe1",
+        "bytes": 7677,
+        "durationMs": 4687
+      },
+      "es": {
+        "file": "d87013ed255d.ogg",
+        "hash": "67b47ffd5706a332",
+        "bytes": 8758,
+        "durationMs": 5367
+      }
+    },
+    "You've used this week's AI. The time it's back is on your screen.": {
+      "en": {
+        "file": "b7458dbc5a7e.ogg",
+        "hash": "b7458dbc5a7ef0ac",
+        "bytes": 6197,
+        "durationMs": 3767
+      },
+      "es": {
+        "file": "b7458dbc5a7e.ogg",
+        "hash": "58bf821158111ade",
+        "bytes": 8359,
+        "durationMs": 5127
+      }
+    },
+    "You've used this month's AI. The time it's back is on your screen.": {
+      "en": {
+        "file": "feaf26f4998f.ogg",
+        "hash": "feaf26f4998f8b16",
+        "bytes": 6445,
+        "durationMs": 3927
+      },
+      "es": {
+        "file": "feaf26f4998f.ogg",
+        "hash": "31cce2b2dbd915df",
+        "bytes": 9192,
+        "durationMs": 5647
+      }
+    },
+    "You've used your AI allowance for now. The time it's back is on your screen.": {
+      "en": {
+        "file": "f0b095bc4e85.ogg",
+        "hash": "f0b095bc4e857c03",
+        "bytes": 7340,
+        "durationMs": 4487
+      },
+      "es": {
+        "file": "f0b095bc4e85.ogg",
+        "hash": "ef50d19ed8b2952d",
+        "bytes": 9254,
+        "durationMs": 5687
+      }
+    },
+    "Voice needs your AppMage Account or your own Deepgram account.": {
+      "en": {
+        "file": "aacfd8aac9ad.ogg",
+        "hash": "aacfd8aac9adb6a1",
+        "bytes": 5426,
+        "durationMs": 3287
+      },
+      "es": {
+        "file": "aacfd8aac9ad.ogg",
+        "hash": "da7d3a955c60a9ec",
+        "bytes": 6844,
+        "durationMs": 4167
+      }
+    },
+    "Voice needs a Deepgram account. Add one in Settings, or sign in to your AppMage Account.": {
+      "en": {
+        "file": "c5b0392d06e2.ogg",
+        "hash": "c5b0392d06e2fd48",
+        "bytes": 8235,
+        "durationMs": 5047
+      },
+      "es": {
+        "file": "c5b0392d06e2.ogg",
+        "hash": "0b7e8a0f05d5509c",
+        "bytes": 11842,
+        "durationMs": 7287
+      }
+    },
+    "On-device AI is answering chat. For voice, sign in to your AppMage Account or add your own Deepgram account.": {
+      "en": {
+        "file": "c8d8da4d4813.ogg",
+        "hash": "c8d8da4d48137362",
+        "bytes": 11691,
+        "durationMs": 7207
+      },
+      "es": {
+        "file": "c8d8da4d4813.ogg",
+        "hash": "9867e6dbcce54da0",
+        "bytes": 13570,
+        "durationMs": 8367
+      }
+    },
+    "Voice isn't available from AppMage Cloud right now. Chat still works.": {
+      "en": {
+        "file": "13d829a5f02c.ogg",
+        "hash": "13d829a5f02c6846",
+        "bytes": 7216,
+        "durationMs": 4407
+      },
+      "es": {
+        "file": "13d829a5f02c.ogg",
+        "hash": "f6c8ccd54d3b4c4f",
+        "bytes": 9839,
+        "durationMs": 6047
+      }
+    },
+    "The voice service isn't available right now. Please try again in a moment.": {
+      "en": {
+        "file": "c977bd2584b9.ogg",
+        "hash": "c977bd2584b98d9a",
+        "bytes": 6507,
+        "durationMs": 3967
+      },
+      "es": {
+        "file": "c977bd2584b9.ogg",
+        "hash": "09bfff4769cec01e",
+        "bytes": 9068,
+        "durationMs": 5567
+      }
+    },
+    "I can't use the microphone. Check that one is connected and allowed.": {
+      "en": {
+        "file": "bab74840afb2.ogg",
+        "hash": "bab74840afb21c67",
+        "bytes": 6011,
+        "durationMs": 3647
+      },
+      "es": {
+        "file": "bab74840afb2.ogg",
+        "hash": "e01f6242b8e06764",
+        "bytes": 6968,
+        "durationMs": 4247
+      }
+    },
+    "Sorry, I didn't catch that. Please say it again.": {
+      "en": {
+        "file": "5a51e9d48efc.ogg",
+        "hash": "5a51e9d48efc79b7",
+        "bytes": 5674,
+        "durationMs": 3447
+      },
+      "es": {
+        "file": "5a51e9d48efc.ogg",
+        "hash": "501d902566cbca12",
+        "bytes": 5736,
+        "durationMs": 3487
+      }
+    }
+  },
+  "version": 1,
+  "voices": {
+    "en": "aura-2-thalia-en",
+    "es": "aura-2-celeste-es"
+  }
+}

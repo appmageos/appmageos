@@ -1,0 +1,278 @@
+{
+  "schemaVersion": 2,
+  "id": "orion",
+  "name": "Orion",
+  "description": "The AppMage look: one top panel with the apps in the middle, calm glass surfaces and lively window animations.",
+  "looksLike": [
+    "appmage",
+    "default"
+  ],
+  "flagship": true,
+  "default": true,
+  "author": "AppMage Team",
+  "version": "1.1.0",
+  "gtkThemeLight": "Adwaita",
+  "gtkThemeDark": "Adwaita-dark",
+  "iconTheme": "Adwaita",
+  "cursorTheme": "Adwaita",
+  "osPreset": "orion",
+  "ux": {
+    "dock": {
+      "magnify": false,
+      "indicator": "dot",
+      "bounce": true
+    },
+    "launcher": {
+      "layout": "grid",
+      "categories": true,
+      "pinned": true,
+      "recent": true
+    },
+    "panel": {
+      "border-color": "rgba(79, 70, 229, 0.16)",
+      "shadow": "0 8px 30px rgba(31, 38, 62, 0.16)"
+    },
+    "widget": {
+      "bg": "color-mix(in srgb, var(--os-surface-overlay) 90%, transparent)",
+      "backdrop": "blur(24px) saturate(145%)"
+    },
+    "quickSettings": {
+      "order": "sliders-first",
+      "sessionRow": "top",
+      "tiles": "card",
+      "columns": 2,
+      "sliders": "block"
+    },
+    "notifications": {
+      "calendar": "side",
+      "group": "app"
+    },
+    "switcher": {
+      "style": "flat",
+      "scale": 0.85
+    }
+  },
+  "tokens": {
+    "light": {
+      "--os-surface-0": "#f4f6fb",
+      "--os-surface-1": "#ffffff",
+      "--os-surface-2": "#eef1f7",
+      "--os-surface-3": "#e3e8f2",
+      "--os-surface-overlay": "rgba(255, 255, 255, 0.88)",
+      "--os-panel-bg": "rgba(246, 248, 253, 0.82)",
+      "--os-context-menu-bg": "rgba(255, 255, 255, 0.97)",
+      "--os-context-menu-border": "rgba(24, 32, 52, 0.14)",
+      "--os-surface-overlay-blur": "blur(30px) saturate(200%)",
+      "--os-surface-tint": "rgba(79, 70, 229, 0.08)",
+      "--os-surface-image": "none",
+      "--os-border-width": "1px",
+      "--os-border-style": "solid",
+      "--os-border-color": "rgba(0, 0, 0, 0.06)",
+      "--os-border-image-source": "none",
+      "--os-border-image-slice": "0",
+      "--os-radius-xs": "6px",
+      "--os-radius-sm": "10px",
+      "--os-radius-md": "16px",
+      "--os-radius-lg": "24px",
+      "--os-radius-xl": "32px",
+      "--os-radius-pill": "999px",
+      "--os-font-display": "'Outfit', 'Inter', sans-serif",
+      "--os-font-heading-weight": "700",
+      "--os-text-transform-heading": "none",
+      "--os-cursor-url": "default",
+      "--os-shadow-sm": "0 1px 3px rgba(0, 0, 0, 0.05)",
+      "--os-shadow-md": "0 4px 12px rgba(0, 0, 0, 0.05)",
+      "--os-shadow-lg": "0 12px 32px rgba(0, 0, 0, 0.08)",
+      "--os-shadow-focus": "0 0 0 3px rgba(79, 70, 229, 0.25)",
+      "--os-shadow-glow": "none",
+      "--os-texture-surface": "none",
+      "--os-texture-blend": "normal",
+      "--os-texture-opacity": "0.0",
+      "--os-motion-duration-fast": "150ms",
+      "--os-motion-duration-base": "220ms",
+      "--os-motion-duration-slow": "380ms",
+      "--os-motion-easing-standard": "cubic-bezier(0.4, 0, 0.2, 1)",
+      "--os-motion-easing-spring": "cubic-bezier(0.34, 1.56, 0.64, 1)",
+      "--os-motion-scale-hover": "scale(1.03)",
+      "--os-motion-lift-hover": "translateY(-3px)",
+      "--os-accent-default": "#7c3aed",
+      "--os-text-primary": "#0f172a",
+      "--os-text-secondary": "#475569",
+      "--os-text-muted": "#94a3b8",
+      "--os-window-controls-align": "right",
+      "--os-dock-style": "nested",
+      "--os-panel-position": "top",
+      "--os-dock-magnify": "false",
+      "--os-dock-bounce": "false",
+      "--os-overlay-transform-start": "scale(0.97)",
+      "--os-overlay-transform-active": "scale(1)",
+      "--os-overlay-transition": "transform 150ms ease, opacity 150ms ease"
+    },
+    "dark": {
+      "--os-surface-0": "#0b0d12",
+      "--os-surface-1": "#11141b",
+      "--os-surface-2": "#181c25",
+      "--os-surface-3": "#222836",
+      "--os-surface-overlay": "rgba(13, 16, 23, 0.9)",
+      "--os-panel-bg": "rgba(10, 13, 19, 0.84)",
+      "--os-context-menu-bg": "rgba(17, 20, 27, 0.98)",
+      "--os-context-menu-border": "rgba(255, 255, 255, 0.12)",
+      "--os-surface-overlay-blur": "blur(30px) saturate(200%)",
+      "--os-surface-tint": "rgba(139, 92, 246, 0.08)",
+      "--os-surface-image": "none",
+      "--os-border-width": "1px",
+      "--os-border-style": "solid",
+      "--os-border-color": "rgba(255, 255, 255, 0.03)",
+      "--os-border-image-source": "none",
+      "--os-border-image-slice": "0",
+      "--os-radius-xs": "6px",
+      "--os-radius-sm": "10px",
+      "--os-radius-md": "16px",
+      "--os-radius-lg": "24px",
+      "--os-radius-xl": "32px",
+      "--os-radius-pill": "999px",
+      "--os-font-display": "'Outfit', 'Inter', sans-serif",
+      "--os-font-heading-weight": "700",
+      "--os-text-transform-heading": "none",
+      "--os-cursor-url": "default",
+      "--os-shadow-sm": "0 1px 3px rgba(0, 0, 0, 0.5)",
+      "--os-shadow-md": "0 6px 20px rgba(0, 0, 0, 0.6)",
+      "--os-shadow-lg": "0 16px 48px rgba(0, 0, 0, 0.7)",
+      "--os-shadow-focus": "0 0 0 3px rgba(139, 92, 246, 0.45)",
+      "--os-shadow-glow": "none",
+      "--os-texture-surface": "none",
+      "--os-texture-blend": "normal",
+      "--os-texture-opacity": "0.0",
+      "--os-motion-duration-fast": "150ms",
+      "--os-motion-duration-base": "220ms",
+      "--os-motion-duration-slow": "380ms",
+      "--os-motion-easing-standard": "cubic-bezier(0.4, 0, 0.2, 1)",
+      "--os-motion-easing-spring": "cubic-bezier(0.34, 1.56, 0.64, 1)",
+      "--os-motion-scale-hover": "scale(1.03)",
+      "--os-motion-lift-hover": "translateY(-3px)",
+      "--os-accent-default": "#8b5cf6",
+      "--os-text-primary": "#ffffff",
+      "--os-text-secondary": "#cbd5e1",
+      "--os-text-muted": "#64748b",
+      "--os-window-controls-align": "right",
+      "--os-dock-style": "nested",
+      "--os-panel-position": "top",
+      "--os-dock-magnify": "false",
+      "--os-dock-bounce": "false",
+      "--os-overlay-transform-start": "scale(0.97)",
+      "--os-overlay-transform-active": "scale(1)",
+      "--os-overlay-transition": "transform 150ms ease, opacity 150ms ease"
+    }
+  },
+  "wallpaper": {
+    "kind": "images",
+    "mode": "slideshow",
+    "intervalMinutes": 30,
+    "items": [
+      {
+        "id": "orion-aurora",
+        "name": "Orion Aurora",
+        "file": "wallpapers/orion-aurora.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "dark"
+      },
+      {
+        "id": "orion-wave",
+        "name": "Orion Wave",
+        "file": "wallpapers/orion-wave.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "dark"
+      },
+      {
+        "id": "orion-nebula",
+        "name": "Orion Nebula",
+        "file": "wallpapers/orion-nebula.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "dark"
+      },
+      {
+        "id": "orion-horizon",
+        "name": "Orion Horizon",
+        "file": "wallpapers/orion-horizon.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "dark"
+      },
+      {
+        "id": "orion-glass",
+        "name": "Orion Glass",
+        "file": "wallpapers/orion-glass.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "dark"
+      },
+      {
+        "id": "orion-orbs",
+        "name": "Orion Orbs",
+        "file": "wallpapers/orion-orbs.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "dark"
+      },
+      {
+        "id": "lagoon-aurora",
+        "name": "Lagoon Aurora",
+        "file": "wallpapers/lagoon-aurora.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "dark"
+      },
+      {
+        "id": "tide-orbs",
+        "name": "Tide Orbs",
+        "file": "wallpapers/tide-orbs.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "dark"
+      },
+      {
+        "id": "emerald-nebula",
+        "name": "Emerald Nebula",
+        "file": "wallpapers/emerald-nebula.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "dark"
+      },
+      {
+        "id": "jade-horizon",
+        "name": "Jade Horizon",
+        "file": "wallpapers/jade-horizon.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "dark"
+      },
+      {
+        "id": "graphite-glass",
+        "name": "Graphite Glass",
+        "file": "wallpapers/graphite-glass.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "dark"
+      },
+      {
+        "id": "dune-wave",
+        "name": "Dune Wave",
+        "file": "wallpapers/dune-wave.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "light"
+      },
+      {
+        "id": "rose-orbs",
+        "name": "Rose Orbs",
+        "file": "wallpapers/rose-orbs.webp",
+        "credit": "AppMage",
+        "licence": "LicenseRef-AppMage",
+        "tone": "light"
+      }
+    ]
+  }
+}

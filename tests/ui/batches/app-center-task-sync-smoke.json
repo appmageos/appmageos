@@ -1,0 +1,13 @@
+{
+  "steps": [
+    { "action": "wait", "selector": ".ac-grid[aria-busy=\"false\"]", "state": "visible", "timeout": 30000 },
+    { "action": "select", "selector": ".ac-content-select", "value": "widget" },
+    { "action": "wait", "selector": "article[data-app-id=\"widget.timer\"]", "state": "visible", "timeout": 30000 },
+    { "action": "click", "selector": "article[data-app-id=\"widget.timer\"] button.ac-action" },
+    { "action": "wait", "selector": "article[data-app-id=\"widget.timer\"] button[data-installed=\"true\"]", "state": "visible", "timeout": 10000 },
+    { "action": "inspect", "selector": ".ac-content-select" },
+    { "action": "click", "selector": "article[data-app-id=\"widget.timer\"] button[data-installed=\"true\"]" },
+    { "action": "wait", "selector": "article[data-app-id=\"widget.timer\"] button[data-installed=\"false\"]", "state": "visible", "timeout": 10000 },
+    { "action": "inspect", "selector": ".ac-content-select" }
+  ]
+}

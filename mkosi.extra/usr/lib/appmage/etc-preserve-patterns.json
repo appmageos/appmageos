@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "patterns": [
+    "hostname",
+    "locale.conf",
+    "vconsole.conf",
+    "localtime",
+    "machine-id",
+    "machine-info",
+    "adjtime",
+    "fstab",
+    "crypttab",
+    "subuid",
+    "subgid",
+    "passwd",
+    "passwd-",
+    "group",
+    "group-",
+    "shadow",
+    "shadow-",
+    "gshadow",
+    "gshadow-",
+    "ssh/ssh_host_*",
+    "cups/printers.conf",
+    "cups/classes.conf",
+    "cups/subscriptions.conf",
+    "cups/ppd/*",
+    "systemd/network/*"
+  ]
+}

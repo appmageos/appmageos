@@ -1,0 +1,83 @@
+--- a/Source/WebCore/Modules/modern-media-controls/controls/adwaita-inline-media-controls.js
++++ b/Source/WebCore/Modules/modern-media-controls/controls/adwaita-inline-media-controls.js
+@@ -75,6 +75,25 @@
+         return (this.height >= AdwaitaMinimumHeightToShowVolumeSlider) ? Button.Styles.Bar : super.preferredMuteButtonStyle;
+     }
+ 
++    idealMinimumWidthForCenterControl(centerControl)
++    {
++        return this._bottomControlsBarFitsFullscreenButton ? this._centerControlWidthNextToFullscreenButton(centerControl) : super.idealMinimumWidthForCenterControl(centerControl);
++    }
++
++    topLeftContainerButtons()
++    {
++        const buttons = super.topLeftContainerButtons();
++        return this._bottomControlsBarFitsFullscreenButton ? buttons.filter(button => button !== this.fullscreenButton) : buttons;
++    }
++
++    rightContainerButtons()
++    {
++        const buttons = super.rightContainerButtons();
++        if (this._bottomControlsBarFitsFullscreenButton)
++            buttons.push(this.fullscreenButton);
++        return buttons;
++    }
++
+     handleEvent(event)
+     {
+         if (event.type === "mouseenter" && event.currentTarget === this.muteButton.element) {
+@@ -87,4 +106,31 @@
+             super.handleEvent(event);
+     }
+ 
++    // Private
++
++    // The fullscreen button lives at the end of the bottom controls bar. Its space comes out of the time
++    // control, so that the mute and overflow buttons are dropped at the same widths as without it. When
++    // the bar can't hold it next to the play and overflow buttons, it stays at the top left.
++    get _bottomControlsBarFitsFullscreenButton()
++    {
++        if (this._shouldUseAudioLayout || this._shouldUseSingleBarLayout)
++            return false;
++
++        const centerControl = this.statusLabel.enabled ? this.statusLabel : this.timeControl;
++        const leftWidth = this.leftContainer.leftMargin + this.playPauseButton.width + this.leftContainer.rightMargin;
++        const rightWidth = this.rightContainer.leftMargin + this.overflowButton.width + this._widthForFullscreenButton + this.rightContainer.rightMargin;
++        const insideMargin = this.computedValueForStylePropertyInPx("--inline-controls-inside-margin");
++        return this.width - 2 * insideMargin > leftWidth + this._centerControlWidthNextToFullscreenButton(centerControl) + rightWidth;
++    }
++
++    get _widthForFullscreenButton()
++    {
++        return this.fullscreenButton.enabled ? this.rightContainer.buttonMargin + this.fullscreenButton.width : 0;
++    }
++
++    _centerControlWidthNextToFullscreenButton(centerControl)
++    {
++        return Math.max(centerControl.minimumWidth, centerControl.idealMinimumWidth - this._widthForFullscreenButton);
++    }
++
+ }
+--- a/Source/WebCore/Modules/modern-media-controls/controls/inline-media-controls.js
++++ b/Source/WebCore/Modules/modern-media-controls/controls/inline-media-controls.js
+@@ -161,7 +161,7 @@
+         }
+ 
+         // Now allow the minimum center element to display with fewer constraints.
+-        minimumCenterControlWidth = centerControl.idealMinimumWidth;
++        minimumCenterControlWidth = this.idealMinimumWidthForCenterControl(centerControl);
+ 
+         // Iterate through controls to see if we need to drop any of them. Reset all default states before we proceed.
+         this.bottomControlsBar.visible = true;
+@@ -259,6 +259,11 @@
+         return (this._shouldUseAudioLayout || this._shouldUseSingleBarLayout) ? Button.Styles.Bar : Button.Styles.Corner;
+     }
+ 
++    idealMinimumWidthForCenterControl(centerControl)
++    {
++        return centerControl.idealMinimumWidth;
++    }
++
+     topLeftContainerButtons()
+     {
+         if (this._shouldUseSingleBarLayout)

@@ -1,0 +1,257 @@
+/**
+ * Settings -> System -> Updates (delta-upgrade-pipeline-latest
+ * §35-§54). Backend-authoritative state -- this panel never infers state
+ * from a progress number (§53). Four independent policies (§39): check,
+ * notify, auto-download, auto-restart are NOT the same thing.
+ */
+// Update preferences are machine-wide: locked with the other administrator settings until Settings
+// is unlocked (Root1 org.appmage.system.update.policy through the unlock's approval).
+import { updateCanRetry, updateFailureText, updateSize } from "@appmage/app-sdk/update-failure";
+import { machineLock, machineLockHtml, unlockSettings } from "./helpers/machineAccountAdmin.js";
+
+// Why the last check ended without an answer (OSUpdateService checkProblem; First-Run
+// spec §4: say which problem it is and what happens next). Each sentence is a translation key.
+export const CHECK_PROBLEM_WORDS = Object.freeze({
+  offline: "You're offline. Updates will be checked when you're back online.",
+  "network-sign-in": "This network needs you to sign in first. Updates will be checked once you're signed in.",
+  "portal-unreachable": "The update service can't be reached right now. Try again later.",
+  verify: "The update information couldn't be verified. Your system was not changed.",
+  failed: "Couldn't check for updates. Try again later.",
+});
+
+/** The words for a check problem code (unknown codes read as "failed"), or null. */
+export function checkProblemWords(code) {
+  return code ? (CHECK_PROBLEM_WORDS[code] || CHECK_PROBLEM_WORDS.failed) : null;
+}
+
+export default class UpdatesPanel {
+  static id = "updates";
+  // Does not apply everywhere (the availability resolver; Settings greys it with the reason).
+  static requires = ["feature:systemUpdates"];
+  static label = "Updates";
+  static icon = "bi bi-arrow-repeat";
+  static position = 5;
+  static adminOnly = false;
+  static immediate = true;
+
+  get log() {
+    return this.shell?.log
+      || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("UpdatesPanel")
+        : (window.Logger ? new window.Logger("UpdatesPanel") : console));
+  }
+  t(k, r) { return this.shell?.t ? this.shell.t(k, r) : k; }
+
+  async render(shell, container) {
+    this.shell = shell;
+    this.container = container;
+    this._checking = false;
+    // Whether this person can unlock Settings at all (an administrator), for the lock's wording.
+    this._administrator = await shell.rpc("OSElevationRpc.getStatus").then((r) => r?.canAttemptElevation !== false).catch(() => true);
+    await this._refresh();
+    // Stopped by destroy() when Settings leaves this panel; the old DOMNodeRemovedFromDocument
+    // listener never fired (the container is reused), so the timer kept drawing Updates over
+    // whichever panel came next (2026-12-06).
+    this._poll = setInterval(() => this._refresh().catch(() => {}), 4000);
+  }
+
+  destroy() {
+    clearInterval(this._poll);
+    this._poll = null;
+    this._retired = true;
+  }
+
+  async _refresh() {
+    if (this._retired) return;
+    let status = {}, prefs = {}, history = [];
+    try { status = await this.shell.rpc("UpdateRpc.getStatus") || {}; } catch (e) { this.log.warn?.("getStatus", e); }
+    try { prefs = (await this.shell.rpc("UpdateRpc.getPreferences"))?.preferences || {}; } catch {}
+    try { history = (await this.shell.rpc("UpdateRpc.getHistory"))?.history || []; } catch {}
+    // A machine whose profile turned installing off (cloud-try §14.4) never suggests installing.
+    if (status.mode === "live") {
+      try { status.installOff = ((await this.shell.rpc("MachinePolicyRpc.getRestrictions"))?.off || []).some((o) => o.feature === "installer"); } catch {}
+    }
+    // Left while the answers were on their way: never draw over the next panel.
+    if (this._retired || (this.shell?.activePanelInstance && this.shell.activePanelInstance !== this)) { this.destroy(); return; }
+    this._status = status; this._prefs = prefs;
+    this.container.innerHTML = this._html(status, prefs, history);
+    this._wire();
+  }
+
+  _html(s, p, history) {
+    const esc = (x) => this.shell.escapeHtml(String(x ?? ""));
+    const running = esc(s.runningVersion || "");
+    const live = s.mode === "live";
+    const dev = s.mode === "development";
+    const lock = machineLock(this.shell, { administrator: this._administrator !== false });
+    const off = lock.locked;
+
+    let statusCard;
+    if (live) {
+      statusCard = `<div class="settings-row"><i class="bi bi-usb-drive"></i>
+        <span>${s.installOff ? this.t("Updates aren't available on this computer.") : this.t("Updates aren't available in live mode. Install AppMageOS to receive updates.")}</span></div>`;
+    } else if (dev && !s.previewEnabled) {
+      statusCard = this._devCard(p, off);
+    } else {
+      statusCard = (dev ? this._devCard(p, off) : "") + this._statusCard(s, esc, running);
+    }
+
+    const autoDownload = !!p.downloadAutomatically;
+    return `
+    <div class="settings-group glass">
+      <h3 class="group-title">${this.t("AppMageOS Updates")}</h3>
+      <div class="settings-row"><span>${this.t("Version")}</span><span style="font-weight:600">${running || "—"}</span></div>
+      ${statusCard}
+    </div>
+
+    <div class="settings-group glass" ${live ? "style='opacity:.5;pointer-events:none'" : ""}>
+      <h3 class="group-title">${this.t("Automatic updates")}</h3>
+      ${off ? `<div class="settings-row" data-testid="updates-locked">${machineLockHtml(this.shell, lock, esc)}</div>` : ""}
+      ${this._toggle("check", this.t("Check for updates automatically"),
+        this.t("Periodically checks whether a newer AppMageOS release is available. This does not download or install updates."),
+        p.checkAutomatically !== false, off)}
+      ${this._toggle("notify", this.t("Notify me when updates are available"),
+        this.t("Shows a notification when a new AppMageOS version is available."),
+        p.notifyAvailable !== false, off)}
+      ${this._toggle("download", this.t("Download updates automatically"),
+        this.t("Downloads and prepares AppMageOS updates in the background. A restart is still required before the new version becomes active."),
+        autoDownload, off)}
+      ${autoDownload ? this._toggle("metered", this.t("Download over metered connections"),
+        "", !!p.downloadOverMetered, off) : ""}
+      ${autoDownload ? this._toggle("restart", this.t("Restart automatically to finish updates"),
+        this.t("Allows AppMageOS to restart automatically after an update has been prepared."),
+        !!p.restartAutomatically, off) : ""}
+    </div>
+
+    <div class="settings-group glass">
+      <h3 class="group-title">${this.t("Update history")}</h3>
+      ${history.length ? history.slice(0, 12).map(h => `
+        <div class="settings-row">
+          <span>${esc(h.version || h.targetVersion || "")} · ${esc(this._historyLabel(h))}</span>
+          <span style="color:var(--os-text-secondary)">${esc(this._date(h.at))}</span>
+        </div>`).join("") : `<div class="settings-row"><span style="color:var(--os-text-secondary)">${this.t("No updates yet.")}</span></div>`}
+    </div>`;
+  }
+
+  /** A development image never installs updates; the preview runs the real check, download and verification. */
+  _devCard(p, locked) {
+    return `<div class="settings-row" data-testid="updates-dev-image"><i class="bi bi-tools"></i>
+        <div style="flex:1"><div style="font-weight:600">${this.t("Development image")}</div>
+        <div style="font-size:var(--os-text-xs);color:var(--os-text-secondary)">${this.t("AppMageOS updates are never installed on a development image.")}</div></div></div>
+      ${this._toggle("preview", this.t("Preview release updates"),
+        this.t("Checks, downloads and verifies the published release exactly like an installed system, then stops before installing it."),
+        !!p.devImagePreview, locked)}`;
+  }
+
+  _statusCard(s, esc, running) {
+    const st = s.state || "IDLE";
+    const v = esc(s.targetVersion || "");
+    const dl = s.downloadBytesEstimate ? this._mb(s.downloadBytesEstimate) : null;
+    const problem = checkProblemWords(s.checkProblem);
+    // Checking needs the internet: data-requires lets the shell's one availability renderer grey
+    // the button with the resolver's words and next step while offline or behind a sign-in page.
+    const checkButton = this._checking ? `<button class="installer-button" data-act="check" disabled>${this.t("Checking for updates…")}</button>`
+      : `<button class="installer-button" data-act="check" data-requires="network.internet">${problem ? this.t("Try again") : this.t("Check for updates")}</button>`;
+    const map = {
+      IDLE: () => (problem ? `<div class="settings-row" data-testid="updates-check-problem" data-problem="${esc(s.checkProblem)}"><i class="bi bi-exclamation-circle"></i>
+        <span>${esc(this.t(problem))}</span>
+        ${checkButton}</div>` : `<div class="settings-row is-safe"><i class="bi bi-check-circle-fill"></i>
+        <span>${s.message ? esc(s.message) : this.t("AppMageOS is up to date")}</span>
+        ${checkButton}</div>`),
+      CHECKING: () => `<div class="settings-row"><span>${this.t("Checking for updates…")}</span></div>`,
+      AVAILABLE: () => `<div class="settings-row">
+        <div style="flex:1"><div style="font-weight:600">${this.t("AppMageOS {v} is available", { v })}</div>
+        ${dl ? `<div style="font-size:var(--os-text-xs);color:var(--os-text-secondary)">${this.t("Download required: about {n}", { n: dl })}</div>` : ""}</div>
+        <button class="installer-button primary" data-act="download">${this.t("Download update")}</button></div>`,
+      WAITING_FOR_POLICY: () => `<div class="settings-row"><span>${this.t("Waiting for connection")}</span></div>`,
+      PREPARING: () => this._progress(this.t("Preparing update…"), s),
+      TRANSFERRING_ROOT: () => this._progress(this.t("Downloading update"), s, true),
+      TRANSFERRING_VERITY: () => this._progress(this.t("Preparing update…"), s),
+      VERIFYING: () => `<div class="settings-row"><span>${this.t("Verifying update…")}</span></div>`,
+      COMMITTING: () => `<div class="settings-row"><span>${this.t("Finishing update…")}</span></div>`,
+      READY_TO_RESTART: () => s.preview ? `<div class="settings-row" data-testid="updates-preview-ready">
+        <div style="flex:1"><div style="font-weight:600">${this.t("Ready to install — restart to apply")}</div>
+        <div style="font-size:var(--os-text-xs);color:var(--os-text-secondary)">${this.t("AppMageOS {v} is downloaded and verified. Preview on a development image: it is never installed.", { v })}</div></div>
+        <span class="badge" style="background:var(--os-accent);color:var(--os-on-color);padding:2px 8px;border-radius:var(--os-radius-xs)">${this.t("Preview")}</span>
+        <button class="installer-button" data-act="cancel">${this.t("Discard")}</button></div>` : `<div class="settings-row">
+        <div style="flex:1"><div style="font-weight:600">${this.t("Ready to restart")}</div>
+        <div style="font-size:var(--os-text-xs);color:var(--os-text-secondary)">${this.t("AppMageOS {v} will be applied on restart.", { v })}</div></div>
+        <button class="installer-button primary" data-act="apply">${this.t("Restart now")}</button></div>`,
+      TRIAL_BOOT: () => `<div class="settings-row"><span>${this.t("Ready to restart")}</span></div>`,
+      SUCCESS: () => `<div class="settings-row is-safe"><i class="bi bi-check-circle-fill"></i>
+        <span>${this.t("AppMageOS is up to date")}</span></div>`,
+      FAILED: () => `<div class="settings-row" data-testid="updates-failed" data-code="${esc(s.failureCode || "failed")}">
+        <div style="flex:1"><div style="font-weight:600">${this.t("Update failed")}</div>
+        <div style="font-size:var(--os-text-xs);color:var(--os-text-secondary)">${esc(updateFailureText((k, r) => this.t(k, r), s))} ${this.t("Your current system was not changed.")}</div></div>
+        ${!updateCanRetry(s) ? "" : `<button class="installer-button" data-act="download">${this.t("Try again")}</button>`}</div>`,
+      REVERTED: () => `<div class="settings-row">
+        <div style="flex:1"><div style="font-weight:600">${this.t("Update reverted")}</div>
+        <div style="font-size:var(--os-text-xs);color:var(--os-text-secondary)">${this.t("The system returned to {r} because {v} did not finish starting successfully.", { r: running, v })}</div></div>
+        <button class="installer-button" data-act="download">${this.t("Try again")}</button></div>`,
+      CANCELLED: () => this.map?.IDLE?.() || `<div class="settings-row"><span>${this.t("Update cancelled")}</span>
+        <button class="installer-button" data-act="check">${this.t("Check for updates")}</button></div>`,
+    };
+    const busy = ["PREPARING", "TRANSFERRING_ROOT", "TRANSFERRING_VERITY", "VERIFYING", "COMMITTING"].includes(st);
+    return (map[st] || map.IDLE)() + (busy ? `<div class="settings-row"><button class="installer-button" data-act="cancel">${this.t("Cancel")}</button></div>` : "");
+  }
+
+  _progress(label, s, showBytes) {
+    const pct = Number.isFinite(s.progress) ? s.progress : null;
+    const bytes = showBytes && s.bytesDone && s.bytesTotal
+      ? ` · ${this._mb(s.bytesDone)} / ${this._mb(s.bytesTotal)}` : "";
+    return `<div class="settings-row"><div style="flex:1">
+      <div>${label}${bytes}</div>
+      <div style="height:4px;background:var(--os-border-color);border-radius:2px;margin-top:6px">
+        <div style="height:100%;width:${pct ?? 15}%;background:var(--os-accent);border-radius:2px;transition:width var(--os-motion-duration-slow)"></div>
+      </div></div></div>`;
+  }
+
+  _toggle(key, label, desc, on, locked = false) {
+    return `<div class="settings-row"><div style="flex:1">
+      <div>${label}</div>${desc ? `<div style="font-size:var(--os-text-xs);color:var(--os-text-secondary)">${desc}</div>` : ""}</div>
+      <label class="switch"><input type="checkbox" data-pref="${key}" ${on ? "checked" : ""} ${locked ? "disabled" : ""}><span class="slider"></span></label></div>`;
+  }
+
+  _wire() {
+    this.container.querySelectorAll("[data-act]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const act = btn.dataset.act;
+        btn.disabled = true;
+        try {
+          // The check always ends: the button comes back even when the call fails (it stuck on
+          // "Checking…" before, 2026-12-16); the problem is read back from the status.
+          if (act === "check") { this._checking = true; try { await this.shell.rpc("UpdateRpc.checkNow"); } finally { this._checking = false; } }
+          else if (act === "download") await this.shell.rpc("UpdateRpc.startUpdate");
+          else if (act === "apply") await this.shell.rpc("UpdateRpc.applyNow");
+          else if (act === "cancel") await this.shell.rpc("UpdateRpc.cancelUpdate");
+          else if (act === "unlock-settings") { await unlockSettings(this.shell); return; }
+        } catch (e) { this.log.warn?.(`update action ${act}`, e); }
+        await this._refresh();
+      });
+    });
+    this.container.querySelectorAll("[data-pref]").forEach(cb => {
+      cb.addEventListener("change", async () => {
+        const map = { preview: "devImagePreview", check: "checkAutomatically", notify: "notifyAvailable",
+          download: "downloadAutomatically", restart: "restartAutomatically", metered: "downloadOverMetered" };
+        if (!this.shell.elevationToken) { await this._refresh(); return; }
+        try { await this.shell.rpc("UpdateRpc.setPreferences", { [map[cb.dataset.pref]]: cb.checked }, { elevationToken: this.shell.elevationToken }); }
+        catch (e) { this.log.warn?.("setPreferences", e); }
+        await this._refresh();
+      });
+    });
+  }
+
+  _mb(b) { return updateSize(b); }
+  _date(ms) { try { return new Date(Number(ms)).toLocaleDateString(); } catch { return ""; } }
+  _historyLabel(h) {
+    if (h.event === "installed") return this.t("Installed");
+    if (h.event === "reverted") return this.t("Reverted");
+    if (h.event === "failed") return this.t("Failed");
+    if (h.event === "staged") return this.t("Downloaded");
+    if (h.event === "cancelled") return this.t("Cancelled");
+    return h.event || "";
+  }
+
+  async save(shell) {
+    return true;
+  }
+}

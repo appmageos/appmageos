@@ -1,0 +1,24 @@
+[Unit]
+Description=Provision AppMageOS runtime capability key
+Requires=appmage-persistent-storage.service
+After=appmage-persistent-storage.service
+Before=user-session-gateway.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/ensure-runtime-key
+RemainAfterExit=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+StateDirectory=appmage/secrets
+StateDirectoryMode=0700
+# Per-boot greeter secret; preserved so a restart of this unit
+# keeps the secret the running greeter already holds.
+RuntimeDirectory=appmage-greeter-token
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target

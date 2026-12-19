@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Incus needs a storage pool and a network bridge before
+# `incus launch`/`incus init` can create anything -- normally a manual
+# `incus admin init` step. Runs once, automatically, the first time the
+# socket-activated daemon actually starts (see incus.service.d drop-in),
+# so the tool is genuinely usable on first real invocation rather than
+# failing with "no storage pool found" until someone remembers to run
+# init by hand. Idempotent: does nothing once a storage pool already
+# exists, so this is cheap to run as an ExecStartPost on every start.
+set -euo pipefail
+
+if incus storage list --format csv 2>/dev/null | grep -q .; then
+  exit 0
+fi
+
+# `--auto` alone always defaults to the `dir` storage backend regardless
+# of the underlying filesystem (confirmed live 2026-08-25 -- `--auto`
+# does not opt into btrfs even when /var already is btrfs). `dir` pools
+# cannot back real KVM VMs at all ("Failed getting root disk: No root
+# device could be found" on any `incus launch --vm`) -- only LXC
+# containers, silently leaving the actual VM goal unusable despite
+# incus itself reporting healthy. `--storage-backend=btrfs
+# --storage-create-loop=20` requests a real VM-capable backend
+# explicitly, via a loop-file image so it works identically whether the
+# underlying /var is a real persistent btrfs subvolume (an installed
+# system) or tmpfs (a live/never-installed session) -- btrfs-in-a-loop-
+# file doesn't depend on the host filesystem underneath it either way.
+incus admin init --auto --storage-backend=btrfs --storage-create-loop=20

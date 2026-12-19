@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Make sure homed's signing key pair is complete and matching.
+# Usage: ensure-homed-signing-key [key-dir]   (default /var/lib/systemd/home;
+# the installer passes the target's directory, machine-groups-and-sync.md §22.5)
+#
+# - both present and the public key is the private key's: nothing to do;
+# - a valid private key without a matching public key: the public key is
+#   derived again from it (records it signed stay valid);
+# - anything else (no private key, an unreadable one, a public key alone):
+#   a new pair replaces whatever partial material is there.
+set -euo pipefail
+
+key_dir="${1:-/var/lib/systemd/home}"
+private_key="$key_dir/local.private"
+public_key="$key_dir/local.public"
+
+install -d -m 0700 "$key_dir"
+umask 077
+
+if [[ -s "$private_key" ]] && derived="$(openssl pkey -in "$private_key" -pubout 2>/dev/null)" && [[ -n "$derived" ]]; then
+  if [[ -s "$public_key" && "$(cat "$public_key")" == "$derived" ]]; then
+    exit 0
+  fi
+  tmp_public="$(mktemp "$key_dir/.local.public.XXXXXX")"
+  trap 'rm -f "$tmp_public"' EXIT
+  printf '%s\n' "$derived" >"$tmp_public"
+  chmod 0644 "$tmp_public"
+  mv -f "$tmp_public" "$public_key"
+  trap - EXIT
+  exit 0
+fi
+
+tmp_private="$(mktemp "$key_dir/.local.private.XXXXXX")"
+tmp_public="$(mktemp "$key_dir/.local.public.XXXXXX")"
+cleanup() { rm -f "$tmp_private" "$tmp_public"; }
+trap cleanup EXIT
+
+openssl genpkey -algorithm ED25519 -out "$tmp_private"
+openssl pkey -in "$tmp_private" -pubout -out "$tmp_public"
+chmod 0600 "$tmp_private"
+chmod 0644 "$tmp_public"
+# A crash between the two renames leaves a pair the next run repairs (a
+# valid private key gets its public key derived again; otherwise a new pair).
+mv -f "$tmp_private" "$private_key"
+mv -f "$tmp_public" "$public_key"
+trap - EXIT

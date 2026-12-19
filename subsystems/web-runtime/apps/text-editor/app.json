@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1, "id": "org.appmage.TextEditor", "kind": "app",
+  "name": "Text Editor", "icon": "appmage-texteditor", "category": "Utilities", "pinned": true,
+  "aliases": ["notepad", "editor", "code", "txt", "text", "gedit", "notes"],
+  "mimeTypes": ["text/plain", "text/markdown", "application/json", "text/html", "application/javascript", "text/css", "application/xml", "text/xml", "text/x-python", "text/x-shellscript", "text/x-rust", "text/x-log", "application/yaml", "application/toml", "application/x-desktop", "text/x-systemd-unit", "application/sql"],
+  "launch": {
+    "mode": "component", "route": "/text-editor", "policy": "shared", "contextKey": "filePath",
+    "layout": "src/client/text-editor-layout.js",
+    "component": { "module": "src/client/components/OsTextEditorApp.js", "export": "OsTextEditorApp" }
+  },
+  "docs": "docs/index.md", "backend": { "mode": "none" }, "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsTextEditorApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsTextEditorApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/text-editor/core/MarkdownCodec.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/text-editor/core/RegexSearchRunner.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/text-editor/core/TextEditorCommandRegistry.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/text-editor/core/TextEditorDomain.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/text-editor/core/TextEditorFeature.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/text-editor-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/vendor/codemirror.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/vendor/turndown.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/text-editor-agent-control.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/text-editor-agent-find.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/text-editor-entrypoints.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/text-editor-markdown-codec.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/text-editor-regex.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/text-editor-rich-guard.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/text-editor.test.js"
+  ]
+}

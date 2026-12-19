@@ -1,0 +1,57 @@
+{
+  "width": 640,
+  "items": {
+    "wallpapers/dune-wave.webp": {
+      "thumb": "thumbs/dune-wave.webp",
+      "source": "d5442be7105e00696e37324dd87d7733e0d7a358d162f760b4afc3fdfce6e551"
+    },
+    "wallpapers/emerald-nebula.webp": {
+      "thumb": "thumbs/emerald-nebula.webp",
+      "source": "f8393cb7cbb7f0a92d488a7a7400a5c6ace6df0c13ebcb4f78c598d1baad1f39"
+    },
+    "wallpapers/graphite-glass.webp": {
+      "thumb": "thumbs/graphite-glass.webp",
+      "source": "a7d93e534ba664faac1b1724688173d548c9558b8e9a43f6aa1ac40fbec7831e"
+    },
+    "wallpapers/jade-horizon.webp": {
+      "thumb": "thumbs/jade-horizon.webp",
+      "source": "dea72e1346a6b74949df11465519281abffc83f0a68bd9b242345aabcfe733a6"
+    },
+    "wallpapers/lagoon-aurora.webp": {
+      "thumb": "thumbs/lagoon-aurora.webp",
+      "source": "095abf6de2df35cc8faf7749ebfbf7119451ddd91499a6f390cc28e57b88c710"
+    },
+    "wallpapers/orion-aurora.webp": {
+      "thumb": "thumbs/orion-aurora.webp",
+      "source": "a02069eb4df71431ea23bd1c3e6eca226055163142ac4604d68a3641ad9a4a27"
+    },
+    "wallpapers/orion-glass.webp": {
+      "thumb": "thumbs/orion-glass.webp",
+      "source": "a20f30972253ae25431f3ba46437b9b9afe3c1afda31d7cb5e8ef25a8fc4f512"
+    },
+    "wallpapers/orion-horizon.webp": {
+      "thumb": "thumbs/orion-horizon.webp",
+      "source": "ab95eee028155021a07151b23c756e2b5eafb6e81515e805beaaaeaaf32ee78e"
+    },
+    "wallpapers/orion-nebula.webp": {
+      "thumb": "thumbs/orion-nebula.webp",
+      "source": "480a797492ece01b33fcb7480caa5d60e3f0b4c72b87963d903814a8feed1130"
+    },
+    "wallpapers/orion-orbs.webp": {
+      "thumb": "thumbs/orion-orbs.webp",
+      "source": "a78c6c93fa1d6dbd013165246fdfe4a23dfa53c66efee41a7e6f5411da2c781e"
+    },
+    "wallpapers/orion-wave.webp": {
+      "thumb": "thumbs/orion-wave.webp",
+      "source": "cc58e0379dad1c9361c0db387f10f12edab8cc4120463609dbea233cb6d420ac"
+    },
+    "wallpapers/rose-orbs.webp": {
+      "thumb": "thumbs/rose-orbs.webp",
+      "source": "f692bde112c8a9e84fb150637a6458770cb46e12174218bcd866dcde2dcda93b"
+    },
+    "wallpapers/tide-orbs.webp": {
+      "thumb": "thumbs/tide-orbs.webp",
+      "source": "5fbdeb969004d9745fecda34696ed02da7babeb8a4fe9dedab028b60b6305a9c"
+    }
+  }
+}

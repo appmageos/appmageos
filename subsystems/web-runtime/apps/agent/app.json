@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.Agent",
+  "kind": "app",
+  "name": "Assistant",
+  "icon": "appmage-agent",
+  "category": "System",
+  "pinned": false,
+  "contributions": [
+    {
+      "kind": "component",
+      "id": "voice-overlay",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/AssistantVoiceOverlay.js",
+        "export": "AssistantVoiceOverlay"
+      }
+    }
+  ],
+  "aliases": [
+    "ai",
+    "assistant",
+    "copilot",
+    "chatgpt",
+    "gemini",
+    "bot"
+  ],
+  "launch": {
+    "mode": "component",
+    "route": "/agent",
+    "layout": "src/client/agent-layout.js",
+    "component": {
+      "module": "src/client/components/OsAgentApp.js",
+      "export": "OsAgentApp"
+    },
+    "policy": "singleton",
+    "contextKey": "threadId",
+    "width": 720,
+    "height": 680,
+    "window": {
+      "resident": true,
+      "modes": {
+        "normal": {
+          "width": 720,
+          "height": 680
+        }
+      }
+    }
+  },
+  "docs": "docs/index.md",
+  "backend": {
+    "mode": "none"
+  },
+  "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/agent-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsAgentApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsAgentApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/agent-app/AgentComposer.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/agent-app/AgentMessageTimeline.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/agent-app/AgentThreadSidebar.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/vendor/highlight-theme.css",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/vendor/highlight.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/agent-chat-ux.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/assistant-rpc-ownership.test.js"
+  ]
+}

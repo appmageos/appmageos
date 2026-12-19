@@ -1,0 +1,18 @@
+# An account change (create, remove) that a power cut interrupted is finished or undone here, before
+# anybody can sign in. Root1 does the same when it starts. Normally pending/ is empty.
+[Unit]
+Description=Finish an interrupted account change
+After=systemd-homed.service dbus.service appmage-persistent-storage.service appmage-account-identity-upgrade.service systemd-tmpfiles-setup.service
+Wants=systemd-homed.service
+# systemd-user-sessions lifts the block on every sign-in that is not root's: text logins and SSH too.
+Before=systemd-user-sessions.service greetd.service appmage-dbus-server.service
+ConditionDirectoryNotEmpty=/var/lib/appmage/removed-accounts/pending
+
+[Service]
+Type=oneshot
+TimeoutStartSec=90
+UMask=0077
+ExecStart=/usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/lib/appmage"); from appmage_dbus_server.users import cli_recover; sys.exit(cli_recover())'
+
+[Install]
+WantedBy=multi-user.target

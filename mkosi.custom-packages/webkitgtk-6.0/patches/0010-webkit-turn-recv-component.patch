@@ -1,0 +1,21 @@
+--- a/Source/WebCore/Modules/mediastream/gstreamer/GStreamerIceStream.cpp
++++ b/Source/WebCore/Modules/mediastream/gstreamer/GStreamerIceStream.cpp
+@@ -268,7 +268,17 @@
+     gsize dataSize;
+     auto recvData = rice_stream_poll_recv(stream->priv->riceStream.get(), &componentId, &dataSize);
+     while (recvData) {
+-        GRefPtr transport = adoptGRef(webkitGstWebRTCIceStreamFindTransport(GST_WEBRTC_ICE_STREAM(stream), static_cast<GstWebRTCICEComponent>(componentId)));
++        // Rice numbers components from 1 (RTP), GStreamer from 0 (GST_WEBRTC_ICE_COMPONENT_RTP).
++        // A plain cast sent queued data (TURN-relayed and TCP) to a new, unlinked RTCP
++        // transport, so DTLS over a relay never completed.
++        // Rice needs its queue drained before the next datagram, so skip, don't stop.
++        if (componentId < 1 || componentId > 2) [[unlikely]] {
++            rice_free_data(recvData);
++            recvData = rice_stream_poll_recv(stream->priv->riceStream.get(), &componentId, &dataSize);
++            continue;
++        }
++        auto gstComponent = componentId == 1 ? GST_WEBRTC_ICE_COMPONENT_RTP : GST_WEBRTC_ICE_COMPONENT_RTCP;
++        GRefPtr transport = adoptGRef(webkitGstWebRTCIceStreamFindTransport(GST_WEBRTC_ICE_STREAM(stream), gstComponent));
+         if (!transport) [[unlikely]] {
+             rice_free_data(recvData);
+             break;

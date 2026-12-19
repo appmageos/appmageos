@@ -1,0 +1,580 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "brand-opener",
+  "title": "Opener: the old way",
+  "description": "Motion-graphics opener in the document's brand kit, drawn with a generic, unbranded mock desktop (no real operating system's look). Colour tells the story: the old way starts in greys and warms to amber, then red, as the clutter grows; the brand's purple and cyan arrive only with the logo. mode mark: a starting card, the brand's logo mark in a soft purple and cyan glow (never a blank first frame). mode menus: a cursor hunts through nested menus, settings tabs and checkboxes, faster and faster, while the camera follows it and pushes in, then pulls back to show the clutter. mode chat: the same clutter, with a large side chat box where an AI types step-by-step instructions, slowly enough to read, while the cursor still does every click. mode collapse: the clutter (and the chat box, withChat) freezes and dims while one line (ask) appears, holds, then light streaks rush in, a soft glow ignites in the brand's colours, the logo mark lands on it with a ring of light, slides to its place while the wordmark comes out from behind it, and the title rises word by word (an intro line, then the title, with the logo gliding between the two layouts); pushOut ends by flying the camera into the mark's tile while the card dissolves and the next shot, already under the clip, opens from the centre behind a bloom (the page turns transparent, no hard edge). statement: a large line revealed word by word with a light sweep (menus and chat). Sound cues (clicks on the cursor's clicks, a whoosh on the collapse, a music swell on the mark and the logo) come from the same timing the picture uses. Everything is a function of time (seekable), so the same frames render every time.",
+  "defaultDuration": 8,
+  "brand": true,
+  "params": {
+    "mode": { "type": "enum", "values": ["mark", "menus", "chat", "collapse"], "default": "menus" },
+    "statement": { "type": "string", "maxLength": 120, "description": "menus and chat: the line revealed over the scene" },
+    "question": { "type": "string", "maxLength": 120, "default": "How do I make the text bigger?", "description": "chat (and collapse withChat): what the person asked the chat box" },
+    "steps": { "type": "strings", "default": ["Open Settings.", "Go to Display.", "Click Advanced, then Scaling.", "Tick Larger text, then Apply."], "description": "chat: the instructions the AI types, one per bubble" },
+    "typeRate": { "type": "number", "min": 6, "max": 40, "default": 14, "description": "chat: characters typed per second (faster only when the steps would not fit the clip)" },
+    "withChat": { "type": "boolean", "default": false, "description": "collapse: the chat box from mode chat, filled in, is part of the clutter" },
+    "ask": { "type": "string", "maxLength": 80, "description": "collapse: one line shown while the clutter freezes and dims, before it collapses" },
+    "askStyle": { "type": "enum", "values": ["rise", "hit"], "default": "rise", "description": "collapse: rise reveals the ask line word by word; hit lands it whole, big, with one hit sound" },
+    "intro": { "type": "string", "maxLength": 40, "description": "collapse: a line shown with the full logo for about 2 s before the title, e.g. \"Introducing\"" },
+    "pause": { "type": "number", "min": 0, "max": 8, "default": 3.5, "description": "collapse: seconds the frozen clutter and the ask line hold before the collapse (0 without an ask line)" },
+    "title": { "type": "string", "maxLength": 80, "description": "collapse: the title under the logo" },
+    "subtitle": { "type": "string", "maxLength": 120, "description": "collapse: the line under the title" },
+    "follow": { "type": "number", "min": 1, "max": 2.6, "default": 2, "description": "menus: how far the camera pushes in while it follows the cursor" },
+    "tone": { "type": "enum", "values": ["brand", "grey"], "default": "brand", "description": "mark: brand (purple and cyan glow) or grey (the old way's colour, before the brand arrives)" },
+    "pushOut": { "type": "number", "min": 0, "max": 3, "default": 0, "description": "collapse: seconds at the end spent pushing the camera through the card (overlap the next shot under it)" },
+    "fadeIn": { "type": "boolean", "default": false, "description": "Fade in over the first 0.6 s (when it starts over the end of another clip)" },
+    "fadeOut": { "type": "boolean", "default": true, "description": "Fade out over the last 0.4 s (off when the next clip continues the same picture)" },
+    "seed": { "type": "integer", "default": 7, "description": "layout of the mock windows" }
+  }
+}
+</script>
+<script id="studio-cues">
+// The opener's timing, shared by the picture (below) and the sound pass (Studio reads studioCues).
+function openerTiming(p, D) {
+  const N = 9, acts = k => (k % 2 === 1 ? 4 : 3);
+  const menusClicks = [], spawn = [];
+  let t = 0.6, gap = 0.62;
+  for (let k = 0; k < N; k++) {
+    spawn.push(k === 0 ? 0 : t - 0.08);
+    for (let a = 0; a < acts(k); a++) { menusClicks.push({ t, k, a }); t += gap; gap = Math.max(0.12, gap * 0.9); }
+  }
+  const total = t, menusLength = Math.max(3, Math.min(D - 1.5, 6.8)), warp = total / menusLength;
+  const steps = Array.isArray(p.steps) && p.steps.length ? p.steps : ["Open Settings.", "Go to Display.", "Click Advanced, then Scaling.", "Tick Larger text, then Apply."];
+  const chars = steps.reduce((n, s) => n + s.length, 0), start = 1.2, rest = 0.45;
+  const avail = D - 1.4 - start - rest * steps.length;
+  const rate = Math.max(p.typeRate ?? 14, chars / Math.max(0.5, avail));
+  const bubbles = [];
+  let s = start;
+  for (const text of steps) { const to = s + text.length / rate; bubbles.push({ text, from: s, to, click: to + 0.25 }); s = to + rest; }
+  const pause = p.ask ? (p.pause ?? 3.5) : 0;
+  const askAt = p.askStyle === "hit" ? 0.7 : 0.6;
+  // the full logo, then (with an intro line) about 2 s of "intro + logo" before the title rises
+  const logoAt = pause + 1.0, titleAt = pause + 1.65 + (p.intro ? 2.0 : 0);
+  return { N, acts, menusClicks, spawn, total, warp, steps, rate, bubbles, pause, askAt, logoAt, titleAt };
+}
+function studioCues(p, D) {
+  const T = openerTiming(p, D);
+  if (p.mode === "mark") return [{ kind: "swell", t: 0, end: D }];
+  if (p.mode === "menus") return T.menusClicks.map(c => ({ kind: "click", t: c.t / T.warp })).filter(c => c.t < D);
+  if (p.mode === "chat") return T.bubbles.map(b => ({ kind: "click", t: b.click })).filter(c => c.t < D);
+  // a hit lands in silence: the music drops out from the hit until the collapse
+  return [...(p.ask && p.askStyle === "hit" ? [{ kind: "hit", t: T.askAt }, { kind: "hush", t: T.askAt - 0.05, end: Math.max(T.askAt + 0.6, T.pause + 0.15) }] : []),
+    { kind: "whoosh", t: T.pause + 0.2 }, { kind: "swell", t: T.pause + 0.8, end: Math.min(D, T.titleAt + 3) }];
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: var(--brand-ink); }
+  #stage { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; overflow: hidden;
+           font-family: var(--brand-font-text); color: #dfe3ee; --hot: rgb(139, 147, 167); --edge: #343a4a; }
+  .bg { position: absolute; inset: -60px; background: var(--brand-ink); }
+  .glow { position: absolute; width: 1500px; height: 1500px; border-radius: 50%; filter: blur(120px); }
+  .g1 { left: -700px; top: -800px; }
+  .g2 { left: 1100px; top: 400px; }
+  #world { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; }
+  #desk { position: absolute; inset: 0; }
+  .win { position: absolute; background: #1b1f2a; border: 1.5px solid var(--edge); border-radius: 12px; box-shadow: 0 28px 70px rgba(0,0,0,.6); overflow: visible; }
+  .win .bar { height: 46px; border-bottom: 1px solid #2c3140; display: flex; align-items: center; padding: 0 16px; gap: 12px;
+              font: 600 20px var(--brand-font-text); color: #aab1c4; }
+  .win .bar i { width: 14px; height: 14px; border: 2px solid #59607a; border-radius: 3px; margin-left: auto; }
+  .win .bar i + i { margin-left: 0; }
+  .menubar { display: flex; gap: 4px; padding: 7px 10px; border-bottom: 1px solid #2c3140; font: 500 20px var(--brand-font-text); }
+  .menubar span { padding: 6px 12px; border-radius: 6px; color: #c3c8d6; }
+  .menubar span.on { background: #3d4356; color: #fff; box-shadow: inset 0 -3px 0 var(--hot); }
+  .body { padding: 22px; display: grid; gap: 14px; }
+  .line { height: 14px; border-radius: 7px; background: #2a3040; }
+  .drop { position: absolute; min-width: 280px; background: #232838; border: 1px solid #3b4258; border-radius: 10px; padding: 7px;
+          box-shadow: 0 18px 46px rgba(0,0,0,.55); font: 500 20px var(--brand-font-text); z-index: 2; }
+  .drop div { padding: 9px 14px; border-radius: 6px; color: #cfd4e2; display: flex; justify-content: space-between; gap: 28px; }
+  .drop div.on { background: var(--hot); color: #fff; }
+  .tabs { display: flex; gap: 2px; padding: 10px 14px 0; border-bottom: 1px solid #2c3140; font: 500 19px var(--brand-font-text); }
+  .tabs span { padding: 10px 16px; border-radius: 7px 7px 0 0; color: #9aa1b5; }
+  .tabs span.on { background: #2b3144; color: #fff; box-shadow: inset 0 3px 0 var(--hot); }
+  .checks { padding: 16px 22px; display: grid; gap: 13px; font: 500 19px var(--brand-font-text); color: #c3c8d6; }
+  .checks label { display: flex; align-items: center; gap: 12px; }
+  .checks b { width: 22px; height: 22px; border: 2px solid #5b6380; border-radius: 5px; display: grid; place-items: center; font-size: 16px; color: #fff; }
+  .checks b.on { background: var(--hot); border-color: var(--hot); }
+  .btns { display: flex; justify-content: flex-end; gap: 12px; padding: 8px 22px 18px; }
+  .btns span { padding: 10px 22px; border-radius: 7px; background: #2b3144; font: 600 19px var(--brand-font-text); color: #cfd4e2; }
+  .btns span.primary { background: #3d4562; }
+  .btns span.on { background: var(--hot); color: #fff; }
+  #cursor { position: absolute; width: 62px; height: 62px; z-index: 50; filter: drop-shadow(0 3px 5px rgba(0,0,0,.6)); }
+  .ripple { position: absolute; width: 96px; height: 96px; margin: -48px 0 0 -48px; border-radius: 50%; border: 6px solid var(--hot); z-index: 49; }
+  #chat { position: absolute; left: 880px; top: 120px; width: 980px; height: 900px; background: #151926; border: 1.5px solid #3a4152; border-radius: 18px;
+          box-shadow: 0 34px 80px rgba(0,0,0,.65); display: none; flex-direction: column; overflow: hidden; z-index: 40; }
+  #chat .head { padding: 22px 28px; border-bottom: 1px solid #2c3140; font: 700 34px var(--brand-font-text); color: #e7eaf2; display: flex; gap: 12px; align-items: center; }
+  #chat .head em { width: 14px; height: 14px; border-radius: 50%; background: #8b93a7; }
+  #msgs { flex: 1; padding: 28px; display: flex; flex-direction: column; gap: 22px; }
+  .msg { max-width: 88%; padding: 18px 26px; border-radius: 22px; font: 600 44px/1.28 var(--brand-font-text); }
+  .msg.me { align-self: flex-end; background: #3a4260; color: #fff; }
+  .msg.ai { align-self: flex-start; background: #232a3d; color: #eef1f7; }
+  .msg.ai .caret { display: inline-block; width: 3px; height: 1em; margin-left: 2px; vertical-align: -0.12em; background: #cfd4e2; }
+  #chat .input { margin: 18px; padding: 18px 24px; border-radius: 14px; background: #1e2333; color: #8a91a8; font: 500 32px var(--brand-font-text); }
+  /* one line at a time, big and centred; it lifts away so the action below reads */
+  #statement { position: absolute; left: 140px; right: 140px; top: 0; height: 1080px; display: flex; flex-wrap: wrap; align-content: center; justify-content: center;
+               text-align: center; z-index: 60; font: 800 112px/1.06 var(--brand-font-display); letter-spacing: -.02em; color: #fff; text-shadow: 0 8px 40px rgba(0,0,0,.8); }
+  #statement span, #ask span { display: inline-block; margin-right: .26em; }
+  #sweep { position: absolute; left: 0; top: 330px; width: 1400px; height: 420px; z-index: 61; pointer-events: none; mix-blend-mode: screen;
+           background: linear-gradient(100deg, transparent 40%, rgba(255,255,255,.35) 50%, transparent 60%); }
+  #scrim { position: absolute; inset: 0; z-index: 55; background: radial-gradient(80% 60% at 50% 50%, rgba(5,7,14,.86) 0%, rgba(5,7,14,.6) 70%, rgba(5,7,14,.4) 100%); }
+  #askScrim { position: absolute; inset: 0; z-index: 61; opacity: 0; background: radial-gradient(90% 70% at 50% 50%, rgba(5,7,14,.96) 0%, rgba(5,7,14,.9) 70%, rgba(5,7,14,.8) 100%); }
+  #ask { position: absolute; left: 60px; right: 60px; top: 0; height: 1080px; display: flex; flex-wrap: wrap; align-content: center; justify-content: center;
+         z-index: 62; text-align: center; font: 800 236px/1.02 var(--brand-font-display); letter-spacing: -.03em; transform-origin: 50% 50%; }
+  #ask span { background: var(--brand-gradient); -webkit-background-clip: text; background-clip: text; color: transparent; padding-bottom: .08em;
+              filter: drop-shadow(0 0 28px color-mix(in srgb, var(--brand-accent) 55%, transparent)); }
+  /* collapse: the card is laid out by hand (absolute), so nothing jumps when one line gives way to the next */
+  #card { position: absolute; inset: 0; z-index: 70; transform-origin: 0 0; }
+  /* the full logo in two parts cut from the one asset (930 x 330: the mark is its left 235 px), so the mark can land
+     first and the wordmark come out from behind it; both composited 1:1, never filtered or recoloured */
+  #card .lmark, #card .lword { position: absolute; left: 0; top: 0; height: 468px; background-image: var(--brand-logo);
+                                background-size: 1320px 468px; background-repeat: no-repeat; }
+  #card .lmark { width: 333.6px; background-position: 0 0; z-index: 2; }
+  #card .lword { width: 986.4px; background-position: -333.6px 0; z-index: 1; }
+  #card .title { position: absolute; left: 110px; right: 110px; top: 0; text-align: center; font: 700 132px/1.02 var(--brand-font-display); letter-spacing: -.02em; }
+  #card .title span { display: inline-block; margin: 0 .12em; background-image: var(--brand-gradient); -webkit-background-clip: text; background-clip: text;
+                      color: transparent; padding-bottom: .08em; }
+  #card .intro { position: absolute; left: 0; right: 0; top: 0; text-align: center; font: 600 58px/1.2 var(--brand-font-text); text-transform: uppercase;
+                 color: var(--brand-text, #e7e9f5); white-space: nowrap; }
+  #card .sub { position: absolute; left: 160px; right: 160px; top: 0; text-align: center; font: 500 50px/1.3 var(--brand-font-text); color: var(--brand-text, #e7e9f5); }
+  /* the turn to the brand: light streaks rush in where the clutter was, a soft glow ignites in the brand's colours
+     (never a white flash), the mark lands on it with a ring of light, and a broad light sweep crosses behind */
+  #flash { position: absolute; left: 960px; top: 540px; width: 10px; height: 10px; border-radius: 50%; z-index: 65;
+           background: radial-gradient(circle, color-mix(in srgb, var(--brand-accent2) 55%, transparent), color-mix(in srgb, var(--brand-accent) 45%, transparent) 40%, transparent 70%); }
+  #lsweep { position: absolute; left: -1100px; top: -400px; width: 1000px; height: 1900px; z-index: 66; pointer-events: none; mix-blend-mode: screen; rotate: 18deg;
+            background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--brand-accent) 22%, transparent) 30%, color-mix(in srgb, var(--brand-accent2) 34%, transparent) 50%, color-mix(in srgb, var(--brand-accent) 22%, transparent) 70%, transparent); }
+  #streaks { position: absolute; inset: 0; z-index: 67; pointer-events: none; mix-blend-mode: screen; }
+  #streaks i { position: absolute; left: 960px; top: 540px; transform-origin: 0 50%; border-radius: 3px; }
+  #dust { position: absolute; inset: 0; z-index: 68; pointer-events: none; }
+  #dust i { position: absolute; border-radius: 50%; }
+  /* the hand-off: a bloom in the brand's colours while the desktop opens from depth */
+  #bloom { position: absolute; left: 960px; top: 540px; width: 1600px; height: 1600px; margin: -800px 0 0 -800px; border-radius: 50%; z-index: 80;
+           pointer-events: none; mix-blend-mode: screen; opacity: 0;
+           background: radial-gradient(circle, color-mix(in srgb, var(--brand-accent2) 42%, transparent) 0%, color-mix(in srgb, var(--brand-accent) 30%, transparent) 30%, transparent 62%); }
+  #mark { position: absolute; left: 50%; top: 50%; width: 300px; aspect-ratio: 235 / 330; translate: -50% -50%; z-index: 70;
+          background: var(--brand-logo) left center / auto 100% no-repeat; }
+  #halo { position: absolute; left: 50%; top: 50%; width: 520px; height: 520px; translate: -50% -50%; border-radius: 50%; z-index: 69;
+          border: 3px solid color-mix(in srgb, var(--brand-accent2) 70%, transparent); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="bg" id="bg"><div class="glow g1" id="g1"></div><div class="glow g2" id="g2"></div></div>
+  <div id="world">
+    <div id="desk"></div>
+    <div id="chat"><div class="head"><em></em>Chat</div><div id="msgs"></div><div class="input">Ask anything…</div></div>
+    <svg id="cursor" viewBox="0 0 24 24"><path d="M3 2 L3 20 L8 15.5 L11.5 22 L14.5 20.6 L11 14.3 L18 14.3 Z" fill="#fff" stroke="#111" stroke-width="1.3" stroke-linejoin="round"/></svg>
+  </div>
+  <div id="scrim"></div><div id="statement"></div><div id="sweep"></div>
+  <div id="askScrim"></div><div id="ask"></div>
+  <div id="flash"></div><div id="lsweep"></div><div id="streaks"></div><div id="dust"></div>
+  <div id="card"></div>
+  <div id="halo"></div><div id="mark"></div><div id="bloom"></div>
+</div>
+<script>
+  const studio = window.__studio, p = studio.params;
+  const { width: W, height: H, duration: D } = studio.frame;
+  const T = openerTiming(p, D);
+  const stage = document.getElementById("stage"), world = document.getElementById("world");
+  const scale = Math.min(W / 1920, H / 1080);
+  stage.style.transform = `translate(${(W - 1920 * scale) / 2}px, ${(H - 1080 * scale) / 2}px) scale(${scale})`;
+  const rnd = studio.random(p.seed ?? 7);
+  const ease = x => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+  const clamp01 = x => Math.max(0, Math.min(1, x));
+  const mix = (a, b, k) => a.map((v, i) => Math.round(v + (b[i] - v) * k));
+  const el = (tag, cls, parent, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; parent.append(e); return e; };
+  const desk = document.getElementById("desk");
+  // centre of an element in stage (1920x1080) coordinates (measured before any camera transform)
+  const at = e => { const r = e.getBoundingClientRect(), s = stage.getBoundingClientRect(); return { x: (r.left - s.left) / scale + r.width / scale / 2, y: (r.top - s.top) / scale + r.height / scale / 2 }; };
+
+  // ── colour story: grey, then amber, then red as the clutter grows ──
+  const GREY = [139, 147, 167], AMBER = [245, 165, 36], RED = [239, 68, 68];
+  const heat = k => (k < 0.55 ? mix(GREY, AMBER, k / 0.55) : mix(AMBER, RED, (k - 0.55) / 0.45));
+  const g1 = document.getElementById("g1"), g2 = document.getElementById("g2");
+  const glows = (c1, c2, o1, o2) => {
+    g1.style.background = `radial-gradient(circle, ${c1} 0%, transparent 62%)`; g1.style.opacity = String(o1);
+    g2.style.background = `radial-gradient(circle, ${c2} 0%, transparent 60%)`; g2.style.opacity = String(o2);
+  };
+  const setHeat = (k, dim = 0) => {
+    const c = heat(k), rgb = `rgb(${c.join(",")})`;
+    stage.style.setProperty("--hot", rgb);
+    stage.style.setProperty("--edge", `rgb(${mix([52, 58, 74], c, 0.15 + 0.45 * k).join(",")})`);
+    glows(rgb, `rgb(${mix(GREY, c, 0.7).join(",")})`, (0.16 + 0.3 * k) * (1 - dim * 0.6), (0.1 + 0.22 * k) * (1 - dim * 0.6));
+  };
+  const brandGlows = (k) => glows("var(--brand-accent)", "var(--brand-accent2)", 0.25 + 0.35 * k, 0.18 + 0.3 * k);
+
+  // ── the mock windows: app windows with menus and settings dialogs with tabs and checkboxes, piling up ──
+  const MENUS = ["File", "Edit", "View", "Insert", "Format", "Tools", "Window", "Help"];
+  const ITEMS = [["Preferences…", "Options", "Customize…", "Advanced", "Settings…"], ["Display", "Scaling", "Layout", "Accessibility…", "Defaults"], ["Apply to all", "Reset…", "More options…", "Import…"]];
+  const TABS = ["General", "View", "Advanced", "Privacy", "Network", "Display"];
+  const CHECKS = ["Show hidden items", "Use larger text", "Enable smoothing", "Remember choices", "Ask every time", "Compact layout"];
+  const windows = [];
+  for (let k = 0; k < T.N; k++) {
+    const settings = k % 2 === 1;
+    const w = settings ? 720 + rnd() * 120 : 860 + rnd() * 160, h = settings ? 470 + rnd() * 50 : 520 + rnd() * 100;
+    // anywhere on the screen: the statement is over the middle only while it is shown, on its own scrim
+    const x = 60 + rnd() * (1920 - 120 - w), y = 70 + rnd() * Math.max(0, 1080 - 110 - h);
+    const node = el("div", "win", desk);
+    Object.assign(node.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px`, zIndex: String(k + 1) });
+    const bar = el("div", "bar", node, settings ? `${TABS[k % TABS.length]} settings` : `Document ${k + 1}`);
+    el("i", "", bar); el("i", "", bar);
+    const win = { node, x, y, w, h, settings, actions: [] };
+    if (!settings) {
+      const mb = el("div", "menubar", node);
+      const spans = MENUS.map(m => el("span", "", mb, m));
+      const body = el("div", "body", node);
+      for (let i = 0; i < 7; i++) el("div", "line", body).style.width = `${45 + rnd() * 50}%`;
+      const mi = 1 + Math.floor(rnd() * 5);
+      const drop1 = el("div", "drop", node); drop1.style.left = `${10 + spans[mi].offsetLeft}px`; drop1.style.top = "98px";
+      const rows1 = ITEMS[0].map(t => el("div", "", drop1, t));
+      rows1.forEach(r => el("span", "", r, "›"));
+      const r1 = Math.floor(rnd() * 4) + 1;
+      const drop2 = el("div", "drop", node); drop2.style.left = `${10 + spans[mi].offsetLeft + 276}px`; drop2.style.top = `${105 + r1 * 42}px`;
+      const rows2 = ITEMS[1 + (k % 2)].map(t => el("div", "", drop2, t));
+      const r2 = Math.floor(rnd() * rows2.length);
+      win.actions = [
+        { pos: at(spans[mi]), set: on => { spans[mi].classList.toggle("on", on); drop1.style.display = on ? "" : "none"; } },
+        { pos: at(rows1[r1]), set: on => { rows1[r1].classList.toggle("on", on); drop2.style.display = on ? "" : "none"; } },
+        { pos: at(rows2[r2]), set: on => rows2[r2].classList.toggle("on", on) },
+      ];
+    } else {
+      const tabs = el("div", "tabs", node);
+      const tspans = TABS.map(t => el("span", "", tabs, t));
+      const checks = el("div", "checks", node);
+      const boxes = CHECKS.map(t => { const l = el("label", "", checks); const b = el("b", "", l); el("span", "", l, t); return b; });
+      const btns = el("div", "btns", node);
+      el("span", "", btns, "Cancel"); const apply = el("span", "primary", btns, "Apply");
+      const ti = 1 + Math.floor(rnd() * 4), c1 = Math.floor(rnd() * 3), c2 = 3 + Math.floor(rnd() * 3);
+      win.actions = [
+        { pos: at(tspans[ti]), set: on => tspans.forEach((s, i) => s.classList.toggle("on", on ? i === ti : i === 0)) },
+        { pos: at(boxes[c1]), set: on => { boxes[c1].classList.toggle("on", on); boxes[c1].textContent = on ? "✓" : ""; } },
+        { pos: at(boxes[c2]), set: on => { boxes[c2].classList.toggle("on", on); boxes[c2].textContent = on ? "✓" : ""; } },
+        { pos: at(apply), set: on => apply.classList.toggle("on", on) },
+      ];
+    }
+    win.spawn = T.spawn[k];
+    windows.push(win);
+  }
+  // the click timeline (openerTiming): every window's actions in order, each quicker than the one before
+  const clicks = T.menusClicks.map(c => ({ t: c.t, pos: windows[c.k].actions[c.a].pos, a: windows[c.k].actions[c.a] }));
+  const last = clicks[clicks.length - 1].pos;
+
+  const cursor = document.getElementById("cursor");
+  const ripples = [];
+  const placeCursor = (x, y) => { cursor.style.left = `${x - 4}px`; cursor.style.top = `${y - 3}px`; };
+  const ripple = (x, y, age) => {
+    let r = ripples.find(r => !r.used);
+    if (!r) { r = { node: el("div", "ripple", world) }; ripples.push(r); }
+    r.used = true;
+    Object.assign(r.node.style, { left: `${x}px`, top: `${y}px`, opacity: String(1 - age / 0.45), transform: `scale(${0.4 + age * 2.2})`, display: "" });
+  };
+  const deskAt = M => {
+    for (const w of windows) w.node.style.display = w.spawn <= M ? "" : "none";
+    for (const c of clicks) c.a.set(c.t <= M);
+  };
+  const cursorPos = (M, list = clicks, start = { x: 960, y: 640 }) => {
+    let prev = start, prevT = 0;
+    for (const c of list) {
+      if (M < c.t) { const k = ease(clamp01((M - prevT) / Math.max(0.1, c.t - prevT))); return { x: prev.x + (c.pos.x - prev.x) * k, y: prev.y + (c.pos.y - prev.y) * k }; }
+      prev = c.pos; prevT = c.t;
+    }
+    return prev;
+  };
+  // camera on the world: zoom z centred on (cx, cy), kept inside the frame
+  const camera = (z, cx, cy) => {
+    const hw = 960 / z, hh = 540 / z;
+    cx = Math.max(hw, Math.min(1920 - hw, cx)); cy = Math.max(hh, Math.min(1080 - hh, cy));
+    world.style.transform = `translate(${960 - cx * z}px, ${540 - cy * z}px) scale(${z})`;
+  };
+
+  // ── statement: words rise in, then a light sweep across them ──
+  const statement = document.getElementById("statement"), sweep = document.getElementById("sweep"), scrim = document.getElementById("scrim");
+  const words = String(p.statement ?? "").split(/\s+/).filter(Boolean).map(w => el("span", "", statement, w));
+  if (!words.length || !["menus", "chat"].includes(p.mode)) { statement.remove(); sweep.remove(); scrim.remove(); }
+  const rise = (nodes, tt, from, step = 0.12, dur = 0.55) => nodes.forEach((w, i) => {
+    const k = ease(clamp01((tt - from - i * step) / dur));
+    w.style.opacity = String(k); w.style.transform = `translateY(${(1 - k) * 34}px)`; w.style.filter = `${w.dataset.f ?? ""} blur(${(1 - k) * 10}px)`;
+  });
+  // big and centred on a scrim while it is read, then it lifts away and the action is the picture (one text at a time)
+  const sayUntil = Math.min(D - 1, 1.6 + words.length * 0.1 + 1.4);
+  const statementAt = tt => {
+    rise(words, tt, 0.25, 0.1, 0.5);
+    const s = clamp01((tt - 0.5 - words.length * 0.1) / 1.1);
+    sweep.style.transform = `translateX(${-1400 + s * 2600}px)`; sweep.style.opacity = s > 0 && s < 1 ? "1" : "0";
+    const away = ease(clamp01((tt - sayUntil) / 0.6));
+    statement.style.opacity = String(1 - away); statement.style.transform = `translateY(${-away * 70}px) scale(${1 - away * 0.06})`;
+    scrim.style.opacity = String(1 - away);
+  };
+
+  // ── the chat box (chat, and collapse withChat): the person asks, the AI types each step ──
+  const chat = document.getElementById("chat"), msgs = document.getElementById("msgs");
+  let chatParts = null;
+  if (p.mode === "chat" || (p.mode === "collapse" && p.withChat)) {
+    chat.style.display = "flex";
+    const me = el("div", "msg me", msgs, p.question ?? "How do I make the text bigger?");
+    const bubbles = T.bubbles.map(() => { const b = el("div", "msg ai", msgs); const text = el("span", "", b); const caret = el("span", "caret", b); return { b, text, caret }; });
+    // each step points at a control on the cluttered desk: the cursor goes there and clicks
+    // controls on the part of the desk left of the chat box, which the chat framing keeps in view
+    const inView = clicks.filter(c => c.pos.x > 470 && c.pos.x < 840 && c.pos.y > 150 && c.pos.y < 980);
+    const pool = inView.length >= 2 ? inView : clicks;
+    const stepClicks = T.bubbles.map((s, i) => ({ t: s.click, pos: pool[(pool.length - 1 - i * 3 + pool.length * 4) % pool.length].pos }));
+    chatParts = { me, bubbles, stepClicks };
+  }
+  const chatAt = tt => {
+    const { me, bubbles } = chatParts;
+    me.style.opacity = String(clamp01((tt - 0.4) / 0.3));
+    bubbles.forEach((x, i) => {
+      const s = T.bubbles[i], n = Math.max(0, Math.floor((tt - s.from) * T.rate));
+      x.text.textContent = s.text.slice(0, n);
+      x.b.style.display = tt >= s.from ? "" : "none";
+      x.caret.style.display = tt >= s.from && tt < s.to + 0.2 ? "" : "none";
+    });
+  };
+
+  // ── collapse: the ask line, then windows fly into the middle, a flash, the logo and the title ──
+  const ask = document.getElementById("ask");
+  const askWords = p.mode === "collapse" ? String(p.ask ?? "").split(/\s+/).filter(Boolean).map(w => el("span", "", ask, w)) : [];
+  askWords.forEach(w => { w.dataset.f = "drop-shadow(0 0 28px color-mix(in srgb, var(--brand-accent) 55%, transparent))"; });
+  const askScrim = document.getElementById("askScrim");
+  if (!askWords.length) { ask.remove(); askScrim.remove(); }
+  const card = document.getElementById("card"), flash = document.getElementById("flash");
+  // the full logo as laid out on the card: 1320 px wide (the asset is 930 x 330; its mark is the left 235 px, and the
+  // mark's tile is centred at 117, 163 of the asset)
+  const LW = 1320, LH = LW * 330 / 930, MW = LW * 235 / 930, TILE = { x: LW * 117 / 930, y: LH * 163 / 330 };
+  const easeOut = x => 1 - Math.pow(1 - x, 3);
+  const backOut = x => { const c1 = 1.25, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+  let cardParts = null;
+  if (p.mode === "collapse") {
+    const intro = p.intro ? el("div", "intro", card, p.intro) : null;
+    const lword = el("div", "lword", card), lmark = el("div", "lmark", card);
+    const title = el("div", "title", card);
+    const tw = String(p.title ?? "").split(/\s+/).filter(Boolean).map(w => el("span", "", title, w));
+    const sub = p.subtitle ? el("div", "sub", card, p.subtitle) : null;
+    // the logo's visible ink is about 200 of its 330 px; lines are spaced from that, not from the asset's padding
+    const ink = LH * 200 / 330, GAP = 44, introH = intro ? 70 : 0, titleH = tw.length ? title.offsetHeight || 135 : 0, subH = sub ? 70 : 0;
+    // two layouts, centred in the frame: "intro over the logo", then "the logo over the title" (the logo glides between)
+    const topA = 540 - (introH + (introH ? GAP : 0) + ink) / 2, topB = 540 - (ink + (titleH ? GAP + titleH : 0) + (subH ? 24 + subH : 0)) / 2;
+    const L = { introY: topA + introH / 2, logoA: topA + introH + (introH ? GAP : 0) + ink / 2, logoB: topB + ink / 2,
+      titleTop: topB + ink + GAP, subTop: topB + ink + GAP + titleH + 24 };
+    if (intro) intro.style.top = `${L.introY - introH / 2}px`;
+    title.style.top = `${L.titleTop}px`;
+    if (sub) sub.style.top = `${L.subTop}px`;
+    // light streaks that rush in to where the mark lands, and a fine dust that drifts behind the card (seeded, so
+    // every render is the same)
+    const srnd = studio.random((p.seed ?? 7) + 101);
+    const tints = ["var(--brand-accent2)", "var(--brand-lilac, #a78bfa)", "var(--brand-accent)", "var(--brand-indigo, #818cf8)"];
+    const streaks = Array.from({ length: 46 }, (_, i) => {
+      const node = el("i", "", document.getElementById("streaks"));
+      const w = 2 + srnd() * 3, len = 180 + srnd() * 380;
+      Object.assign(node.style, { height: `${w}px`, width: `${len}px`, marginTop: `${-w / 2}px`,
+        background: `linear-gradient(90deg, #fff 0%, ${tints[i % tints.length]} 18%, transparent 100%)` });
+      return { node, a: srnd() * 360, d0: 950 + srnd() * 650, delay: srnd() * 0.28, len };
+    });
+    const dust = Array.from({ length: 38 }, (_, i) => {
+      const node = el("i", "", document.getElementById("dust"));
+      const r = 2 + srnd() * 4;
+      Object.assign(node.style, { width: `${r}px`, height: `${r}px`, background: tints[i % 2 ? 0 : 1], boxShadow: `0 0 ${r * 3}px ${tints[i % 2 ? 0 : 1]}` });
+      return { node, x: srnd() * 1920, y: srnd() * 1080, depth: 0.3 + srnd() * 0.7, o: 0.18 + srnd() * 0.4, ph: srnd() * 6.28 };
+    });
+    cardParts = { intro, lmark, lword, title, tw, sub, L, streaks, dust };
+  } else { card.remove(); flash.remove(); document.getElementById("streaks").remove(); document.getElementById("dust").remove(); document.getElementById("bloom").remove(); }
+  const markEl = document.getElementById("mark"), halo = document.getElementById("halo");
+  if (p.mode !== "mark") markEl.remove();
+  if (p.mode !== "mark" && p.mode !== "collapse") halo.remove();
+  if (p.mode === "mark") { world.style.display = "none"; }
+  const lsweep = document.getElementById("lsweep"), bloom = document.getElementById("bloom");
+  if (p.mode !== "collapse") lsweep.remove();
+
+  studio.onSeek(tt => {
+    ripples.forEach(r => { r.used = false; r.node.style.display = "none"; });
+    const drift = tt / Math.max(1, D);
+    g1.style.transform = `translate(${drift * 90}px, ${drift * 50}px)`; g2.style.transform = `translate(${-drift * 70}px, ${-drift * 40}px)`;
+    if (p.mode === "mark") {
+      // never a blank first frame: the mark is already half there at 0 and settles by 0.9 s, breathing in its glow
+      const k = 0.5 + 0.5 * ease(clamp01(tt / 0.9));
+      const breath = 0.5 + 0.5 * Math.sin(tt * 2.4);
+      // tone grey: the old way's colour, so the brand's purple and cyan first appear with the logo
+      const grey = p.tone === "grey";
+      if (grey) glows(`rgb(${GREY.join(",")})`, "rgb(96, 104, 124)", 0.2 + 0.1 * breath, 0.14 + 0.08 * breath); else brandGlows(0.55 + 0.25 * breath);
+      g1.style.left = "-40px"; g1.style.top = "-520px"; g2.style.left = "460px"; g2.style.top = "60px";
+      markEl.style.opacity = String(k); markEl.style.transform = `scale(${0.92 + 0.08 * k + 0.012 * breath})`;
+      // the brand mark is never recoloured or filtered (brand rule): only the background glows carry the tone
+      markEl.style.filter = "none";
+      if (grey) halo.style.borderColor = "rgba(160, 168, 188, .6)";
+      const r = clamp01((tt - 0.5) / 1.6);
+      halo.style.opacity = String(r > 0 && r < 1 ? (1 - r) * 0.7 : 0); halo.style.transform = `scale(${0.6 + r * 1.4})`;
+    } else if (p.mode === "menus") {
+      const M = tt * T.warp;
+      deskAt(M);
+      const pos = cursorPos(M); placeCursor(pos.x, pos.y);
+      for (const c of clicks) { const age = (M - c.t) / T.warp; if (age >= 0 && age < 0.45) ripple(c.pos.x, c.pos.y, age); }
+      // grey warming to amber here; the chat that follows takes it on to red
+      setHeat(0.6 * clamp01(clicks.filter(c => c.t <= M).length / clicks.length));
+      // the camera follows the cursor a little behind it, pushed well in so every click reads, then pulls back over the
+      // last 1.4 s to show the clutter
+      const lag = [0, 0.15, 0.3, 0.45, 0.6].map(d => cursorPos(Math.max(0, tt - d) * T.warp));
+      const cx = lag.reduce((s, q) => s + q.x, 0) / lag.length, cy = lag.reduce((s, q) => s + q.y, 0) / lag.length;
+      const push = ease(clamp01(tt / 1.8)) * (1 - ease(clamp01((tt - (D - 1.4)) / 1.2)));
+      camera(1 + ((p.follow ?? 1.5) - 1) * push, cx * push + 960 * (1 - push), cy * push + 540 * (1 - push));
+      statementAt(tt);
+    } else if (p.mode === "chat") {
+      deskAt(T.total); setHeat(0.6 + 0.4 * clamp01(tt / Math.max(1, D - 1.5)));
+      desk.style.filter = "saturate(.8) brightness(.74)";
+      // framed tight on the chat box (and the desk it points at), pushing in slowly
+      camera(1.3 + 0.08 * ease(clamp01(tt / D)), 1330, 570);
+      chatAt(tt);
+      const pos = cursorPos(tt, chatParts.stepClicks, last); placeCursor(pos.x, pos.y);
+      for (const c of chatParts.stepClicks) { const age = tt - c.t; if (age >= 0 && age < 0.45) ripple(c.pos.x, c.pos.y, age); }
+      statementAt(tt);
+    } else {
+      const P = T.pause;
+      deskAt(T.total);
+      if (chatParts) chatAt(1e6);
+      // withChat continues the chat's tight framing (mode chat ends at zoom 1.38), easing back under the dark ask
+      const back = chatParts ? ease(clamp01((tt - 0.3) / Math.max(0.4, P - 0.4))) : 1;
+      camera(1.38 + (1 - 1.38) * back, 1330 + (960 - 1330) * back, 570 + (540 - 570) * back);
+      // the freeze: everything stops and dims, one line appears and holds
+      const dim = ease(clamp01(tt / 1.0));
+      // the old way's heat until the turn; the brand's glows take over below (step 3)
+      if (tt < P + 0.5) setHeat(1, dim);
+      const shade = `saturate(${1 - 0.6 * dim}) brightness(${1 - 0.55 * dim})`;
+      desk.style.filter = shade; chat.style.filter = shade;
+      if (p.askStyle === "hit") {
+        // lands whole: big and fast, a small overshoot and a settle
+        const h = clamp01((tt - T.askAt) / 0.32), k2 = h < 1 ? 1 - Math.pow(1 - h, 3) : 1;
+        askWords.forEach(w => { w.style.opacity = String(Math.min(1, h * 2.5)); w.style.filter = `${w.dataset.f} blur(${(1 - k2) * 6}px)`; });
+        ask.style.setProperty("--hit", String(1.5 - 0.5 * k2 + (h >= 1 ? 0.015 * Math.exp(-(tt - T.askAt - 0.32) * 6) : 0)));
+      } else rise(askWords, tt, 0.6, 0.16, 0.6);
+      const out = ease(clamp01((tt - P + 0.1) / 0.45));
+      ask.style.opacity = String(1 - out); ask.style.transform = `scale(${(p.askStyle === "hit" ? Number(ask.style.getPropertyValue("--hit") || 1) : 1) + out * 0.12})`;
+      // a hit blacks the frame out at once (with the music gone), so the line is the only thing there
+      const scr = p.askStyle === "hit" ? clamp01((tt - T.askAt + 0.12) / 0.14) : ease(clamp01((tt - 0.3) / 0.8));
+      // the black stays until the windows have flown, so the clutter never shows again between the line and the sweep
+      if (askWords.length) askScrim.style.opacity = String(scr * (1 - clamp01((tt - P - 0.7) / 0.4)));
+      const k = ease(clamp01((tt - P) / 1.2));
+      const fly = (node, box, i) => {
+        const cx = box.x + box.w / 2, cy = box.y + box.h / 2;
+        node.style.transform = `translate(${(960 - cx) * k}px, ${(540 - cy) * k}px) scale(${1 - 0.97 * k}) rotate(${(i % 2 ? 1 : -1) * 14 * k}deg)`;
+        node.style.opacity = String(1 - clamp01((tt - P - 0.8) / 0.4));
+      };
+      windows.forEach((w, i) => fly(w.node, w, i));
+      if (chatParts) fly(chat, { x: 880, y: 120, w: 980, h: 900 }, 1);
+      cursor.style.opacity = String(1 - clamp01((tt - P) / 0.4));
+      placeCursor(last.x, last.y);
+      const { intro, lmark, lword, title, tw, sub, L, streaks, dust } = cardParts;
+      const po = p.pushOut ?? 0;
+      // pushOut progress: 0 until the last po seconds, then 0 to 1
+      const q = po > 0 ? clamp01((tt - (D - po)) / po) : 0;
+      // where the mark lands: the centre of the frame on the logo's line, and the logo's line glides from the intro
+      // layout to the title layout (never a jump)
+      const glide = ease(clamp01((tt - (T.titleAt - 0.55)) / 1.0));
+      const logoY = L.logoA + (L.logoB - L.logoA) * glide;
+      // 1. light streaks rush in from every side to the point the mark will land on (the whoosh)
+      streaks.forEach(s => {
+        const x = clamp01((tt - P - 0.02 - s.delay) / 0.62), k = Math.pow(x, 2.1);
+        const d = s.d0 * (1 - k), len = s.len * (0.55 + 0.6 * k) * Math.min(1, d / 160 + 0.15);
+        s.node.style.transform = `rotate(${s.a}deg) translateX(${d}px) scaleX(${len / s.len})`;
+        s.node.style.opacity = String(x > 0 && x < 1 ? Math.min(1, x * 5) * (1 - clamp01((x - 0.82) / 0.18)) : 0);
+        s.node.style.top = `${logoY}px`;
+      });
+      // 2. where they meet, a soft glow ignites in the brand's colours (behind the mark, so it never tints it)
+      const f = clamp01((tt - P - 0.55) / 1.1);
+      flash.style.top = `${logoY}px`;
+      flash.style.transform = `translate(-50%, -50%) scale(${1 + easeOut(f) * 110})`;
+      flash.style.opacity = String(f > 0 ? Math.min(1, f * 6) * Math.pow(1 - f, 1.6) * 0.95 : 0);
+      // a broad, soft light sweep crosses behind as the streaks converge
+      const ls = clamp01((tt - P + 0.05) / 1.25);
+      lsweep.style.transform = `translateX(${ls * 3600}px)`; lsweep.style.opacity = String(ls > 0 && ls < 1 ? Math.sin(ls * Math.PI) : 0);
+      // 3. the mark lands, a little large, settling with a slight overshoot, and a ring of light leaves it
+      const m = clamp01((tt - (T.logoAt - 0.4)) / 0.55);
+      const markScale = m > 0 ? 1.45 - 0.45 * backOut(m) : 1.45;
+      const r = clamp01((tt - (T.logoAt - 0.05)) / 1.1);
+      halo.style.left = "960px"; halo.style.top = `${logoY}px`;
+      halo.style.opacity = String(r > 0 && r < 1 ? 0.8 * Math.pow(1 - r, 1.4) : 0); halo.style.transform = `scale(${0.55 + easeOut(r) * 2.1})`;
+      // 4. the mark slides to its place in the logo and the wordmark comes out from behind it, on a soft edge
+      const sl = ease(clamp01((tt - (T.logoAt + 0.05)) / 0.75));
+      const markCX = 960 + (960 - LW / 2 + MW / 2 - 960) * sl;
+      lmark.style.left = `${markCX - MW / 2}px`; lmark.style.top = `${logoY - LH / 2}px`;
+      lmark.style.transform = `scale(${markScale})`; lmark.style.opacity = String(Math.min(1, m * 2.4));
+      lmark.style.filter = "none"; // composited 1:1, exactly as the source asset
+      const wv = easeOut(clamp01((tt - (T.logoAt + 0.15)) / 0.85));
+      // it rides with the mark, so it only ever comes out of the mark's right side
+      lword.style.left = `${markCX + MW / 2}px`; lword.style.top = `${logoY - LH / 2}px`;
+      const edge = wv * 130;
+      const wm = `linear-gradient(90deg, #000 ${edge - 30}%, transparent ${edge}%)`;
+      lword.style.maskImage = wm; lword.style.webkitMaskImage = wm;
+      lword.style.filter = "none";
+      // the brand's glows bloom with the mark and breathe slowly while the card holds
+      if (tt >= P + 0.5) brandGlows(0.45 + 0.4 * easeOut(clamp01((tt - P - 0.5) / 1.2)) + 0.08 * Math.sin(tt * 1.3));
+      // fine dust drifting at different depths behind the card (parallax), only once the brand is there
+      const dv = clamp01((tt - T.logoAt) / 1.2) * (1 - clamp01(q / 0.5));
+      dust.forEach(d => {
+        d.node.style.transform = `translate(${d.x + (tt - T.logoAt) * 14 * d.depth}px, ${d.y - (tt - T.logoAt) * 9 * d.depth + Math.sin(tt * 0.8 + d.ph) * 6}px)`;
+        d.node.style.opacity = String(dv * d.o);
+      });
+      const show = (node, from, dur = 0.8) => { const k3 = ease(clamp01((tt - from) / dur)); node.style.opacity = String(k3); node.style.transform = `translateY(${(1 - k3) * 30}px)`; node.style.filter = `blur(${(1 - k3) * 12}px)`; return k3; };
+      if (intro) {
+        // "Introducing" over the full logo, its tracking closing in as it appears; then it lifts away for the title
+        const k4 = show(intro, T.logoAt + 0.45, 0.9);
+        const away = ease(clamp01((tt - (T.titleAt - 0.6)) / 0.5));
+        intro.style.letterSpacing = `${0.62 - 0.3 * easeOut(clamp01((tt - T.logoAt - 0.45) / 1.6))}em`;
+        intro.style.top = `${L.introY - 35 + (logoY - L.logoA)}px`;
+        if (away > 0) { intro.style.opacity = String(k4 * (1 - away)); intro.style.transform = `translateY(${-away * 24}px)`; intro.style.filter = `blur(${away * 10}px)`; }
+      }
+      tw.forEach((w, i) => show(w, T.titleAt - 0.1 + i * 0.14));
+      if (sub) show(sub, T.titleAt + 0.3 + tw.length * 0.14);
+      // the title is never static: a light glint passes through its letters once it has landed (inside the glyphs
+      // only: no box of light, never over the logo)
+      const sh = clamp01((tt - T.titleAt - 1.0 - tw.length * 0.14) / 1.6);
+      const tWidth = title.offsetWidth, shineX = -360 + sh * (tWidth + 720);
+      tw.forEach(w => {
+        const x = shineX - w.offsetLeft;
+        w.style.backgroundImage = sh > 0 && sh < 1 ? `linear-gradient(100deg, transparent 0%, rgba(255,255,255,.7) 50%, transparent 100%), var(--brand-gradient)` : "var(--brand-gradient)";
+        w.style.backgroundSize = sh > 0 && sh < 1 ? "300px 100%, 100% 100%" : "100% 100%";
+        w.style.backgroundPosition = sh > 0 && sh < 1 ? `${x - 150}px 0, 0 0` : "0 0";
+        w.style.backgroundRepeat = "no-repeat";
+      });
+      // 5. the hand-off (pushOut): the words lift away, the camera flies into the mark's tile, the logo dissolves
+      // past the lens, and the next shot (already under this clip) opens from depth behind a bloom in the brand's
+      // colours. No hard edge anywhere: the background thins from the centre on a wide feather, the card only fades.
+      const hold = ease(clamp01((tt - T.titleAt) / Math.max(1, D - po - T.titleAt)));
+      const Hs = 1 + 0.04 * hold;
+      const tq = ease(clamp01(q / 0.4));
+      const words = [title, ...(sub ? [sub] : [])];
+      words.forEach(n => { n.style.opacity = String(1 - tq); n.style.translate = `0 ${tq * 46}px`; });
+      lword.style.opacity = String(1 - ease(clamp01((q - 0.05) / 0.4)));
+      lword.style.translate = `${tq * 140}px 0`;
+      const zq = Math.pow(q, 2.4), Z = Hs * (1 + zq * 13);
+      const tx = markCX - MW / 2 + TILE.x, ty = logoY - LH / 2 + TILE.y;
+      const pan = ease(clamp01(q / 0.7));
+      const hx = 960 + (tx - 960) * Hs, hy = 540 + (ty - 540) * Hs;
+      const gx = hx + (960 - hx) * pan, gy = hy + (540 - hy) * pan;
+      card.style.transform = `translate(${gx - tx * Z}px, ${gy - ty * Z}px) scale(${Z})`;
+      card.style.opacity = String(1 - ease(clamp01((q - 0.36) / 0.36)));
+      const bgEl = document.getElementById("bg");
+      if (q > 0) {
+        const open = ease(clamp01((q - 0.28) / 0.62)), rr = -700 + open * 2200;
+        const mk = `radial-gradient(circle at 960px 540px, transparent ${rr}px, #000 ${rr + 700}px)`;
+        bgEl.style.maskImage = mk; bgEl.style.webkitMaskImage = mk;
+        bgEl.style.opacity = String(1 - clamp01((q - 0.8) / 0.2));
+        document.documentElement.style.background = "transparent"; document.body.style.background = "transparent";
+      } else {
+        bgEl.style.maskImage = ""; bgEl.style.webkitMaskImage = ""; bgEl.style.opacity = "1";
+        document.documentElement.style.background = ""; document.body.style.background = "";
+      }
+      const bq = clamp01((q - 0.3) / 0.62);
+      bloom.style.opacity = String(bq > 0 && bq < 1 ? 0.9 * Math.sin(bq * Math.PI) : 0);
+      bloom.style.transform = `scale(${0.5 + easeOut(bq) * 1.4})`;
+    }
+    // fades: in over the first 0.6 s (fadeIn), out over the last 0.4 s (fadeOut, default on); a push-out fades with its push
+    const fin = p.fadeIn ? clamp01(tt / 0.6) : 1;
+    const po = p.mode === "collapse" ? (p.pushOut ?? 0) : 0;
+    // a push-out opens onto the next shot through the logo, and the last of the card fades in its final 40%
+    // (the push-out's own layers have all gone by its end; the last 10% only clears what remains)
+    const fout = p.fadeOut === false ? 1 : po > 0 ? 1 - clamp01(((tt - (D - po)) / po - 0.9) / 0.1) : 1 - clamp01((tt - (D - 0.4)) / 0.4);
+    stage.style.opacity = String(Math.min(fin, fout));
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+--- a/Source/WebCore/platform/graphics/adwaita/MenuListAdwaita.cpp
++++ b/Source/WebCore/platform/graphics/adwaita/MenuListAdwaita.cpp
+@@ -45,7 +45,13 @@
+ {
+     GraphicsContextStateSaver stateSaver(graphicsContext);
+ 
+-    ButtonControlAdwaita::drawButton(graphicsContext, borderRect, deviceScaleFactor, style);
++    // A select styled by the page is a MenulistButton: the page's own background, border and focus
++    // outline are already painted, so only the arrow goes on top, in a shade that fits the text color.
++    RefPtr owningPart = m_owningPart.get();
++    bool isStyledByPage = owningPart && owningPart->type() == StyleAppearance::MenulistButton;
++
++    if (!isStyledByPage)
++        ButtonControlAdwaita::drawButton(graphicsContext, borderRect, deviceScaleFactor, style);
+ 
+     auto zoomedArrowSize = menuListButtonArrowSize * style.zoomFactor;
+     FloatRect fieldRect = borderRect.rect();
+@@ -64,9 +70,10 @@
+         auto centerX = (borderWidth / 2) - (zoomedArrowSize / 2);
+         fieldRect.move(centerX, borderHeight - (zoomedArrowSize + menuListButtonPadding));
+     }
+-    Adwaita::paintArrow(graphicsContext, fieldRect, Adwaita::ArrowDirection::Down, style.states.contains(ControlStyle::State::DarkAppearance));
++    bool useLightArrow = isStyledByPage ? style.textColor.luminance() > 0.5 : style.states.contains(ControlStyle::State::DarkAppearance);
++    Adwaita::paintArrow(graphicsContext, fieldRect, Adwaita::ArrowDirection::Down, useLightArrow);
+ 
+-    if (style.states.contains(ControlStyle::State::Focused))
++    if (!isStyledByPage && style.states.contains(ControlStyle::State::Focused))
+         Adwaita::paintFocus(graphicsContext, borderRect.rect(), menuListButtonFocusOffset, systemFocusRingColor());
+ }
+ 

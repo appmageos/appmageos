@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resets a dev-mode installed, portable, or development-provisioned system
+# back to a pristine installer/live baseline without requiring an OS image
+# rebuild. Only ships in dev profile images. Intended to be run repeatedly
+# between installer test passes.
+#
+# What it does:
+#   1. Removes installed.json/portable.json/development.json so
+#      the initrd treats the next boot as live (tmpfs /var seeded
+#      from the btrfs partition).
+#   2. Purges any non-baseline user accounts, homes, and writable /etc state
+#      that a prior install/portable-setup test run created, so the
+#      btrfs backing partition itself returns to baseline — not just the
+#      ephemeral tmpfs overlay on top of it.
+#   3. Re-enables appmage-installerd.service.
+#   4. Reboots.
+#
+# Usage (from host): just dev-reset-to-live
+# Usage (in guest):  sudo appmage-dev-reset-to-live [--no-reboot]
+
+if [[ "${EUID}" -ne 0 ]]; then
+  echo "error: must be run as root" >&2
+  exit 1
+fi
+
+NO_REBOOT=false
+[[ "${1:-}" == "--no-reboot" ]] && NO_REBOOT=true
+
+# In live mode /var is ephemeral tmpfs seeded from the btrfs backing partition;
+# wiping /var alone would not survive the next initrd seed. Operate
+# on the backing partition directly whenever it's mounted (live boot); fall
+# back to /var itself when it IS the backing (installed/portable/dev boot).
+BACKING=/run/appmage/live-var-backing
+if mountpoint -q "$BACKING" 2>/dev/null; then
+  TARGET="$BACKING"
+else
+  TARGET=/var
+fi
+
+KEEP_ACCOUNTS=(appmage)
+
+INSTALLED_MARKER="$TARGET/lib/appmage/provisioning/installed.json"
+PORTABLE_MARKER="$TARGET/lib/appmage/provisioning/portable.json"
+DEVELOPMENT_STATE="$TARGET/lib/appmage/provisioning/development.json"
+LIVE_ACCOUNT_POLICY="$TARGET/lib/appmage/provisioning/live-account-disabled"
+AUTOLOGIN_STATE="$TARGET/lib/appmage/config/autologin.json"
+SIGN_IN_SCALE="$TARGET/lib/appmage/config/sign-in-scale.json"
+ETC_STATE="$TARGET/lib/appmage/etc"
+ETC_LEDGER="$TARGET/lib/appmage/etc-state"
+
+is_kept_account() {
+  local candidate="$1" kept
+  for kept in "${KEEP_ACCOUNTS[@]}"; do
+    [[ "$candidate" == "$kept" ]] && return 0
+  done
+  return 1
+}
+
+if [[ ! -f "$INSTALLED_MARKER" && ! -f "$PORTABLE_MARKER" && ! -f "$DEVELOPMENT_STATE" \
+      && ! -f "$LIVE_ACCOUNT_POLICY" && ! -f "$AUTOLOGIN_STATE" \
+      && ! -d "$ETC_STATE" \
+      && -z "$(find "$TARGET/home" -mindepth 1 -maxdepth 1 2>/dev/null | while read -r p; do
+            n="$(basename "$p")"; n="${n%.homedir}"; is_kept_account "$n" || echo "$p"; done)" ]]; then
+  echo "System is already at the live/installer baseline. Nothing to reset."
+  exit 0
+fi
+
+echo "==> Removing provisioning state markers..."
+rm -f "$INSTALLED_MARKER" "$PORTABLE_MARKER" "$DEVELOPMENT_STATE" "$LIVE_ACCOUNT_POLICY" "$AUTOLOGIN_STATE" "$SIGN_IN_SCALE"
+
+echo "==> Removing writable /etc state so live mode reseeds current factory defaults..."
+rm -rf "$ETC_STATE" "$ETC_LEDGER"
+
+echo "==> Removing non-baseline user accounts and homes..."
+if [[ -d "$TARGET/home" ]]; then
+  find "$TARGET/home" -mindepth 1 -maxdepth 1 -print0 | while IFS= read -r -d '' entry; do
+    name="$(basename "$entry")"
+    base="${name%.homedir}"
+    is_kept_account "$base" || rm -rf "$entry"
+  done
+fi
+if [[ -d "$TARGET/lib/systemd/home" ]]; then
+  find "$TARGET/lib/systemd/home" -mindepth 1 -maxdepth 1 -name '*.identity' -print0 | while IFS= read -r -d '' entry; do
+    base="$(basename "$entry" .identity)"
+    is_kept_account "$base" || rm -f "$entry"
+  done
+fi
+
+echo "==> Re-enabling appmage-installerd.service..."
+systemctl enable appmage-installerd.service
+
+echo "==> Reset complete. The system will boot into a pristine live/installer baseline."
+
+if [[ "$NO_REBOOT" == "true" ]]; then
+  echo "Skipping reboot (--no-reboot passed). Reboot manually when ready."
+else
+  echo "==> Rebooting in 3 seconds..."
+  sleep 3
+  systemctl reboot
+fi

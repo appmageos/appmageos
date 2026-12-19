@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1, "id": "org.appmage.AppCenter", "kind": "app",
+  "name": "App Center", "icon": "appmage-appcenter", "category": "System",
+  "aliases": ["store", "market", "install", "shop", "app store", "software", "packages"],
+  "pinned": false, "agentCommandCategories": ["app"],
+  "launch": {"mode": "component", "route": "/app-center", "layout": "src/client/app-center-layout.js",
+    "component": {"module": "src/client/components/OsAppCenterApp.js", "export": "OsAppCenterApp"},
+    "policy": "singleton", "width": 1040, "height": 720},
+  "docs": "docs/index.md", "backend": {"mode": "none"}, "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/app-center-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsAppCenterApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsAppCenterApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/app-center-state.js"
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.Terminal",
+  "kind": "app", "name": "Terminal", "icon": "appmage-terminal", "category": "System",
+  "pinned": true,
+  "aliases": ["cmd", "bash", "shell", "cli", "console", "prompt", "powershell", "zsh", "sh"],
+  "launch": {
+    "mode": "component", "route": "/terminal", "policy": "shared", "contextKey": "tab",
+    "layout": "src/client/terminal-layout.js",
+    "component": { "module": "src/client/components/OsTerminalApp.js", "export": "OsTerminalApp" }
+  },
+  "docs": "docs/index.md",
+  "backend": { "mode": "none" }, "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsTerminalApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsTerminalApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/terminal/core/TerminalCommandRegistry.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/terminal/core/TerminalDomain.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/terminal/core/TerminalFeature.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/terminal-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/terminal-agent-control.test.js"
+  ]
+}

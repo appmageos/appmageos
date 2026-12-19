@@ -1,0 +1,81 @@
+#!/usr/bin/env node
+// Runs a whole `bun test` suite and fails when the run did not really finish (2026-12-16).
+//
+// bun runs every test file in one process, so one file that calls process.exit() ends the whole run early: bun
+// prints no summary, and the exit code is whatever that file chose (0 included). That hid 45 failures and 9 errors
+// in system-ui-server behind a "clean" run. This wrapper streams bun's output unchanged and then requires
+// bun's closing line, "Ran N tests across M files.", with M equal to the number of test files bun collects in the
+// directory. A missing line or a short count fails the run (exit 1) with the reason, whatever bun's exit code was.
+//
+//   node scripts/run-bun-suite.mjs <dir> [bun test flags...]
+//
+// Only flags are passed through: a path filter would change what "every file" means, so run bun directly for that.
+import { spawn } from "node:child_process";
+import { readdir } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+// bun test's own file patterns: *.test.*, *_test.*, *.spec.*, *_spec.* with a JS/TS extension.
+const TEST_FILE = /(\.|_)(test|spec)\.(js|jsx|ts|tsx|mjs|cjs|mts|cts)$/;
+const SUMMARY = /^Ran (\d+) tests? across (\d+) files?\./m;
+
+/** The test files bun collects under dir (node_modules and dot directories skipped), sorted. */
+export async function collectTestFiles(dir) {
+  const found = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) found.push(...await collectTestFiles(full));
+    else if (entry.isFile() && TEST_FILE.test(entry.name)) found.push(full);
+  }
+  return found.sort();
+}
+
+/** {tests, files} from bun's closing summary line, or null when the run printed none. */
+export function parseSummary(output) {
+  const m = SUMMARY.exec(output);
+  return m ? { tests: Number(m[1]), files: Number(m[2]) } : null;
+}
+
+/** null when the run is complete, else the reason it is not. */
+export function incompleteReason(output, collected) {
+  const summary = parseSummary(output);
+  if (!summary) return "bun printed no \"Ran N tests across M files\" line: a test file ended the run early (process.exit?)";
+  if (summary.files < collected) return `bun ran ${summary.files} of the ${collected} test files it should have collected`;
+  return null;
+}
+
+async function main(argv) {
+  const [dir, ...flags] = argv;
+  if (!dir || flags.some(f => !f.startsWith("-"))) {
+    process.stderr.write("usage: run-bun-suite.mjs <dir> [bun test flags...]\n");
+    return 2;
+  }
+  const collected = (await collectTestFiles(path.resolve(dir))).length;
+  if (collected === 0) {
+    process.stderr.write(`run-bun-suite: no test files under ${dir}\n`);
+    return 1;
+  }
+  let tail = "";
+  const keep = chunk => { tail = (tail + chunk).slice(-16384); };
+  const child = spawn("bun", ["test", ...flags], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+  child.stdout.on("data", c => { process.stdout.write(c); keep(c.toString()); });
+  child.stderr.on("data", c => { process.stderr.write(c); keep(c.toString()); });
+  const code = await new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (status, signal) => resolve(signal ? 1 : status ?? 1));
+  });
+  const reason = incompleteReason(tail, collected);
+  if (reason) {
+    process.stderr.write(`\nrun-bun-suite: INCOMPLETE RUN (bun exit ${code}): ${reason}\n`);
+    return 1;
+  }
+  return code;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2)).then(code => { process.exitCode = code; }, err => {
+    process.stderr.write(`run-bun-suite: ${err.message}\n`);
+    process.exitCode = 1;
+  });
+}

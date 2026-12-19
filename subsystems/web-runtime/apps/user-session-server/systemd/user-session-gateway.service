@@ -1,0 +1,38 @@
+[Unit]
+Description=AppMageOS local web runtime gateway
+After=local-fs.target
+Requires=user-session-runtime-key.service
+After=user-session-runtime-key.service
+Before=graphical.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/bun /usr/share/appmage/web-runtime/apps/user-session-server/src/gateway/main.js
+Environment=NODE_ENV=production
+Environment=APPMAGE_GATEWAY_HOST=127.0.0.1
+Environment=APPMAGE_GATEWAY_PORT=7070
+Environment=APPMAGE_SESSION_KEY=/run/credentials/user-session-gateway.service/session-key
+LoadCredential=session-key:/var/lib/appmage/secrets/session-capability.key
+Environment=APPMAGE_GREETER_TOKEN_SECRET_FILE=/run/appmage-greeter-token/secret
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=read-only
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+ReadOnlyPaths=/usr/share/appmage
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+UMask=0077
+Restart=on-failure
+RestartSec=1s
+
+[Install]
+WantedBy=multi-user.target

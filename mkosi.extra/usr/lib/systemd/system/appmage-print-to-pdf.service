@@ -1,0 +1,12 @@
+[Unit]
+Description=Configure the default AppMageOS Print to PDF queue
+After=cups.service
+Requires=cups.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/setup-print-to-pdf
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

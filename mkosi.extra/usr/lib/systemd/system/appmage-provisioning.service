@@ -1,0 +1,24 @@
+[Unit]
+Description=AppMageOS machine provisioning plan (first boot)
+Documentation=file:/usr/share/doc/appmage/architecture/specs/cloud-try-compute-pool.md
+# Generic: a machine made with a one-time provisioning reference in its metadata (Incus
+# user.appmage.provisioning.* through the guest API) joins its account, gets its profile and has
+# its user signed in, once. Without the guest API, or once applied, this does nothing.
+ConditionPathExists=/dev/incus/sock
+ConditionPathExists=!/var/lib/appmage/provisioning/plan-applied.json
+Wants=network-online.target
+After=network-online.target appmage-dbus-server.service
+# The user's session must find the sign-in when the greeter starts it.
+Before=greetd.service display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bun /usr/share/appmage/web-runtime/apps/system-ui-server/src/bin/appmage-provision.js
+TimeoutStartSec=180
+# A failed attempt must not hold the greeter or loop: the next boot tries again (no marker).
+SuccessExitStatus=0 1
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+# See README.md in this directory for why this
+# exists and when to remove it.
+#
+# =n (not =y) for the option being disabled: `make olddefconfig`
+# (invoked by the linux PKGBUILD's own prepare() step, run by
+# scripts/build-custom-package.sh after this fragment is merged in)
+# normalizes a bool option's `=n` to the canonical `# CONFIG_X is not
+# set` form and resolves anything that newly depends on or conflicts
+# with these two changes.
+CONFIG_ANDROID_BINDER_IPC=y
+CONFIG_ANDROID_BINDERFS=y
+CONFIG_ANDROID_BINDER_IPC_RUST=n

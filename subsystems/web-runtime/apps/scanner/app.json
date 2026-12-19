@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1, "id": "org.appmage.Scanner", "kind": "app",
+  "name": "Scanner", "icon": "appmage-scanner", "category": "Graphics",
+  "aliases": ["scan", "document scanner"], "pinned": false,
+  "launch": {"mode": "component", "route": "/scanner", "layout": "src/client/scanner-layout.js",
+    "component": {"module": "src/client/components/OsScannerApp.js", "export": "OsScannerApp"},
+    "policy": "shared", "width": 900, "height": 700},
+  "docs": "docs/index.md", "backend": {"mode": "none"}, "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsScannerApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsScannerApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/scanner-layout.js"
+  ]
+}

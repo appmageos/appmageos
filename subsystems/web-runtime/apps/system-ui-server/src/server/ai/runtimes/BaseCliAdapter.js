@@ -1,0 +1,110 @@
+// subsystems/web-runtime/apps/system-ui-server/src/server/ai/runtimes/BaseCliAdapter.js
+// Abstract base class for AppMageOS managed CLI adapters (Claude Code, OpenAI Codex).
+
+import path from "path";
+import fs from "fs";
+import { spawn } from "child_process";
+import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
+
+export class BaseCliAdapter extends BaseClass {
+  /**
+   * @param {object} appServer
+   * @param {object} options
+   * @param {string} options.accountId - Online account ID
+   * @param {string} options.providerId - e.g. "claude-code", "codex-cli"
+   * @param {Function} options.boxArguments - Resolves current guest command at dispatch
+   * @param {AgentPermissionService} [options.permissionService]
+   * @param {Function} [options.spawn] - child_process.spawn's signature; runs the Box's podman exec
+   *   (a test stands in for podman with it, the Box command is still built and checked)
+   */
+  constructor(appServer, options = {}) {
+    super(appServer);
+    this.accountId = options.accountId;
+    this.providerId = options.providerId;
+    this.boxArguments = options.boxArguments;
+    this.permissionService = options.permissionService || null;
+    this.spawn = options.spawn || spawn;
+    this.activeProcesses = new Set();
+  }
+
+  /**
+   * Validates and resolves the target project directory.
+   * Prevents directory traversal and cross-user escapes.
+   */
+  async validateProjectCwd(targetCwd, userHome = process.env.HOME || "/home/user") {
+    if (!targetCwd) return userHome;
+    const resolved = path.resolve(userHome, targetCwd.replace(/^~/, userHome));
+    
+    const stat = await fs.promises.stat(resolved).catch(error => {
+      if (error.code === "ENOENT") throw new Error("Project working directory does not exist");
+      throw error;
+    });
+    if (!stat.isDirectory()) {
+      throw new Error(`Project path is not a directory: ${resolved}`);
+    }
+
+    return resolved;
+  }
+
+  /**
+   * Verifies if this managed CLI session is currently authenticated.
+   * @returns {Promise<{ authenticated: boolean, status: string, details?: object }>}
+   */
+  async verifyAuth() {
+    // Both status commands use zero for authenticated. Do not return raw
+    // vendor output, environment paths or credentials to account callers.
+    try {
+      const child = await this.spawnProcess(this.constructor.statusArgs, { stdio: "ignore" });
+      const code = await new Promise((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", resolve);
+      });
+      return { authenticated: code === 0, status: code === 0 ? "connected" : code === 1 ? "unauthenticated" : "error" };
+    } catch {
+      return { authenticated: false, status: "error" };
+    }
+  }
+
+  /**
+   * Starts an interactive onboarding / auth session.
+   */
+  async startAuthSession(options = {}) {
+    throw new Error("startAuthSession must be implemented by adapter subclass.");
+  }
+
+  /**
+   * Executes a turn in non-interactive streaming mode.
+   */
+  async executeTurn({ threadId, prompt, cwd, signal, onTextDelta, onToolActivity }) {
+    throw new Error("executeTurn must be implemented by adapter subclass.");
+  }
+
+  /**
+   * Spawns a CLI process with isolated environment and tracks it.
+   */
+  async spawnProcess(args, { projectCwd, stdio = ["pipe", "pipe", "pipe"] } = {}) {
+    if (!this.boxArguments) throw new Error("Managed CLI Box required");
+    const command = await this.boxArguments(projectCwd);
+    if (command?.[0] !== "--remote=false" || command[1] !== "exec") throw new Error("Invalid CLI Box command");
+    const proc = this.spawn("/usr/bin/podman", [...command, ...args], { stdio });
+
+    this.activeProcesses.add(proc);
+    proc.on("close", () => {
+      this.activeProcesses.delete(proc);
+    });
+
+    return proc;
+  }
+
+  /**
+   * Terminate all active processes for this account profile.
+   */
+  killAll() {
+    for (const proc of this.activeProcesses) {
+      try {
+        proc.kill("SIGTERM");
+      } catch {}
+    }
+    this.activeProcesses.clear();
+  }
+}

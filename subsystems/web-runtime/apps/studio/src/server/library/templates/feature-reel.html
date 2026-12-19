@@ -1,0 +1,595 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "feature-reel",
+  "title": "Feature reel",
+  "description": "Items that arrive one at a time, each when the narrator names it (an item's `cue` is a phrase of the narration; the compiler sets its `at`). hero: each item takes the stage with a moving illustration (a password prompt, a rollback, a locked home, a scan, blocked tracking, an app window…) and then docks into a list on the side. list: rows that pop in with their icons, the newest one lit. merge: channels (items of kind channel) arrive on the left, each in its own colour, and a line flows from each into one tile on the right (inboxTitle, inboxDetail); items of kind capability then pop in as chips under that tile. In the brand kit, with an optional accent for the chapter.",
+  "defaultDuration": 8,
+  "brand": true,
+  "params": {
+    "heading": { "type": "string", "maxLength": 60, "description": "Heading, e.g. \"Safe by design\" (last word in the accent gradient)" },
+    "mode": { "type": "enum", "values": ["hero", "list", "merge"], "default": "hero" },
+    "inboxTitle": { "type": "string", "maxLength": 40, "description": "merge: the one tile every channel flows into" },
+    "inboxDetail": { "type": "string", "maxLength": 80, "description": "merge: the line under that tile's title" },
+    "items": { "type": "list", "required": true, "maxItems": 12, "items": {
+      "icon": { "type": "enum", "values": ["check", "lock", "shield", "layers", "rollback", "key", "user", "package", "seal", "eye-off", "window", "approve", "scan", "terminal", "android", "windows", "linux", "desktop", "assistant", "apps", "create", "store", "devices", "network", "access", "code", "cloud", "phone", "money", "sparkle", "mail", "chat", "call", "whatsapp", "telegram", "signal", "teams"], "default": "check" },
+      "art": { "type": "enum", "values": ["none", "password", "rollback", "encrypted-home", "scanner", "no-tracking", "read-only", "apps-apart", "signed", "asks-first", "app-window"], "default": "none", "description": "hero: the moving illustration (none: the icon, large)" },
+      "kind": { "type": "enum", "values": ["channel", "soon", "capability"], "default": "channel", "description": "merge: a channel flows into the tile; soon: a dimmed icon in a Coming soon row under the channels (no flow); a capability is a chip under the tile" },
+      "title": { "type": "string", "required": true, "maxLength": 40 },
+      "detail": { "type": "string", "maxLength": 90 },
+      "cue": { "type": "string", "maxLength": 60, "description": "The narration phrase that brings this item in" },
+      "at": { "type": "number", "min": 0, "description": "Clip seconds it arrives (set from `cue` by the compiler; else even spacing)" },
+      "color": { "type": "color", "description": "This item's own colour (its badge, chip and illustration accent), so items read as different things; default: the reel's accent" }
+    } },
+    "accent": { "type": "color", "description": "The chapter's accent (default: the brand's)" },
+    "background": { "type": "enum", "values": ["brand", "transparent"], "default": "brand" },
+    "exit": { "type": "boolean", "default": true },
+    "captionSafe": { "type": "boolean", "default": false, "description": "hero: lift the stage and its words above the caption band and lower thirds (for a reel under spoken lines that are captioned)" }
+  }
+}
+</script>
+<script id="studio-cues">
+function reelTimes(p, D) {
+  const n = p.items.length, span = Math.max(1, D - 1.4 - (p.mode === "list" ? 0.6 : 1.4));
+  const auto = p.items.map((_, i) => 0.6 + (n > 1 ? i * span / (n - 1) : 0));
+  // cued items keep their time; un-cued ones sit evenly between their cued neighbours, never before the previous one
+  const at = p.items.map((it, i) => (typeof it.at === "number" ? it.at : null));
+  for (let i = 0; i < n; i++) if (at[i] === null) {
+    let j = i; while (j < n && at[j] === null) j++;
+    const a = i ? at[i - 1] : 0.6 - (auto[1] - auto[0] || 0.8), b = j < n ? at[j] : Math.max(auto[n - 1], a + 0.8 * (j - i + 1));
+    for (let k = i; k < j; k++) at[k] = a + (b - a) * (k - i + 1) / (j - i + 1);
+    i = j;
+  }
+  for (let i = 1; i < n; i++) at[i] = Math.max(at[i], at[i - 1] + 0.45);
+  return at.map(v => Math.max(0.3, Math.min(v, D - 0.8)));
+}
+function studioCues(p, D) {
+  return reelTimes(p, D).map(t => ({ kind: "click", t }));
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  .bg { position: absolute; inset: 0; background: var(--brand-ink); overflow: hidden; }
+  .glow { position: absolute; width: 90vmax; height: 90vmax; border-radius: 50%; filter: blur(8vmax); }
+  #all { position: absolute; inset: 0; }
+  h1 { position: absolute; margin: 0; font: 700 calc(var(--u) * 60)/1.05 var(--brand-font-display); letter-spacing: -.02em; color: var(--brand-text); }
+  h1 em { font-style: normal; background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; padding-bottom: .08em; }
+  .badge { flex: none; border-radius: 28%; display: grid; place-items: center; background: var(--grad);
+           box-shadow: 0 0 calc(var(--u) * 26) color-mix(in srgb, var(--acc) 45%, transparent); }
+  .badge svg { width: 58%; height: 58%; overflow: visible; }
+  .badge path { fill: none; stroke: #fff; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; }
+  .chip { position: absolute; display: flex; align-items: center; gap: calc(var(--u) * 20); }
+  .chip .t { font: 600 calc(var(--u) * 32)/1.15 var(--brand-font-display); color: var(--brand-text); }
+  .chip .dd { font: 500 calc(var(--u) * 23)/1.3 var(--brand-font-text); color: var(--brand-muted); margin-top: calc(var(--u) * 4); }
+  .row { position: absolute; display: flex; align-items: center; gap: calc(var(--u) * 26); padding: calc(var(--u) * 18) calc(var(--u) * 28);
+         border-radius: calc(var(--u) * 22); background: var(--brand-panel); border: 1px solid rgba(255, 255, 255, .10); }
+  .row .t { font: 600 calc(var(--u) * 34)/1.15 var(--brand-font-display); color: var(--brand-text); }
+  .row .dd { font: 500 calc(var(--u) * 24)/1.3 var(--brand-font-text); color: var(--brand-muted); margin-top: calc(var(--u) * 4); }
+  .mtile { position: absolute; display: flex; align-items: center; gap: calc(var(--u) * 24); padding: 0 calc(var(--u) * 28); box-sizing: border-box;
+           border-radius: calc(var(--u) * 24); background: var(--brand-panel); border: 1px solid rgba(255, 255, 255, .10); }
+  .mtile .t { font: 650 calc(var(--u) * 42)/1.1 var(--brand-font-display); color: var(--brand-text); }
+  .mtile .dd { font: 500 calc(var(--u) * 27)/1.3 var(--brand-font-text); color: var(--brand-muted); margin-top: calc(var(--u) * 6); }
+  .inbox { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; box-sizing: border-box; text-align: center;
+           border-radius: calc(var(--u) * 34); background: color-mix(in srgb, var(--brand-panel) 92%, transparent); border: 1px solid rgba(255, 255, 255, .14); }
+  .inbox .t { font: 700 calc(var(--u) * 62)/1.1 var(--brand-font-display); color: var(--brand-text); letter-spacing: -.01em; }
+  .inbox .dd { font: 500 calc(var(--u) * 28)/1.35 var(--brand-font-text); color: var(--brand-muted); margin-top: calc(var(--u) * 10); }
+  .inbox .icons { display: flex; gap: calc(var(--u) * 16); margin-top: calc(var(--u) * 24); min-height: calc(var(--u) * 76); }
+  .mchip { position: absolute; display: flex; align-items: center; gap: calc(var(--u) * 16); padding: calc(var(--u) * 12) calc(var(--u) * 22) calc(var(--u) * 12) calc(var(--u) * 14);
+           border-radius: calc(var(--u) * 40); background: var(--brand-panel); border: 1px solid rgba(255, 255, 255, .12); box-sizing: border-box; }
+  .mchip .t { font: 600 calc(var(--u) * 31)/1.15 var(--brand-font-display); color: var(--brand-text); }
+  .mchip .dd { font: 500 calc(var(--u) * 24)/1.25 var(--brand-font-text); color: var(--brand-muted); }
+  .msoon { position: absolute; display: flex; align-items: center; gap: calc(var(--u) * 22); box-sizing: border-box; padding: 0 calc(var(--u) * 6); }
+  .msoon .lbl { white-space: nowrap; font: 600 calc(var(--u) * 22)/1 var(--brand-font-text); letter-spacing: .12em; text-transform: uppercase; color: var(--brand-muted);
+                padding: calc(var(--u) * 10) calc(var(--u) * 16); border: 1px dashed rgba(255, 255, 255, .25); border-radius: calc(var(--u) * 30); }
+  .msoon .si { display: flex; align-items: center; gap: calc(var(--u) * 10); filter: saturate(.55); }
+  .msoon .st { font: 500 calc(var(--u) * 27)/1 var(--brand-font-text); color: var(--brand-muted); }
+  #flow { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  .hero { position: absolute; display: flex; flex-direction: column; align-items: center; text-align: center; }
+  .stage { position: relative; border-radius: calc(var(--u) * 30); background: color-mix(in srgb, var(--brand-panel) 85%, transparent);
+           border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 calc(var(--u) * 30) calc(var(--u) * 80) rgba(0, 0, 0, .45), 0 0 calc(var(--u) * 90) color-mix(in srgb, var(--acc) 22%, transparent); overflow: hidden; }
+  .stage svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .hero .t { font: 700 calc(var(--u) * 58)/1.1 var(--brand-font-display); color: var(--brand-text); margin-top: calc(var(--u) * 40); letter-spacing: -.01em; }
+  .hero .dd { font: 500 calc(var(--u) * 30)/1.35 var(--brand-font-text); color: var(--brand-muted); margin-top: calc(var(--u) * 12); max-width: calc(var(--u) * 900); }
+</style>
+</head>
+<body>
+<div class="bg" id="bg"><div class="glow" id="g1"></div><div class="glow" id="g2"></div></div>
+<div id="all"><h1 id="h"></h1></div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration: D } = studio.frame;
+  const p = studio.params, root = document.documentElement.style;
+  const u = Math.min(W, H) / 1080, wide = W > H * 1.2;
+  root.setProperty("--u", `${u}px`);
+  root.setProperty("--acc", p.accent || "var(--brand-accent)");
+  root.setProperty("--grad", p.accent ? `linear-gradient(120deg, ${p.accent}, color-mix(in srgb, ${p.accent} 45%, var(--brand-accent2)))` : "var(--brand-gradient)");
+  const ICONS = {
+    check: ["M5 12.5l4.2 4.2L19 7"],
+    lock: ["M7 11V8a5 5 0 0 1 10 0v3", "M5 11h14v10H5z", "M12 15v2.5"],
+    shield: ["M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z", "M9 12l2 2 4-4"],
+    layers: ["M12 3l9 5-9 5-9-5z", "M3 12.5l9 5 9-5", "M3 17l9 5 9-5"],
+    rollback: ["M4 4v6h6", "M5.2 15a8 8 0 1 0 1.6-8.4L4 10"],
+    key: ["M18.5 8a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0z", "M10.8 11.2L3 19v2h2.5l1-1v-2h2v-2h2l1.2-1.2"],
+    user: ["M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0z", "M4 21c.8-4 4-6.5 8-6.5s7.2 2.5 8 6.5"],
+    package: ["M12 3l8 4.5v9L12 21l-8-4.5v-9z", "M4 7.5l8 4.5 8-4.5", "M12 12v9"],
+    seal: ["M12 2.5l2.3 1.9 3-.3.8 2.9 2.6 1.5-1 2.8 1 2.8-2.6 1.5-.8 2.9-3-.3L12 21.5l-2.3-1.9-3 .3-.8-2.9-2.6-1.5 1-2.8-1-2.8 2.6-1.5.8-2.9 3 .3z", "M8.8 12l2.2 2.2 4.2-4.4"],
+    "eye-off": ["M3 3l18 18", "M10.6 6.1A9.6 9.6 0 0 1 12 6c5.5 0 9 6 9 6a16 16 0 0 1-2.8 3.4", "M6.5 6.6C4.3 8.2 3 12 3 12s3.5 6 9 6c1.5 0 2.9-.4 4.1-1", "M9.9 9.9a3 3 0 0 0 4.2 4.2"],
+    window: ["M3 5h18v14H3z", "M3 9h18", "M6 7h.01", "M8.5 7h.01"],
+    approve: ["M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z", "M8 12.2l2.8 2.8L16.2 9"],
+    scan: ["M4 8V4h4", "M16 4h4v4", "M20 16v4h-4", "M8 20H4v-4", "M7 12h10"],
+    terminal: ["M3 5h18v14H3z", "M7 9.5l3 2.5-3 2.5", "M12.5 15H17"],
+    android: ["M6 11a6 6 0 0 1 12 0z", "M8.2 6.4L6.6 4.2", "M15.8 6.4l1.6-2.2", "M6 13h12v5.5a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2z", "M9.5 8.6h.01", "M14.5 8.6h.01"],
+    windows: ["M3 5.2l7.6-1.1v7.4H3z", "M13.2 3.8L21 2.7v8.8h-7.8z", "M3 12.5h7.6v7.4L3 18.8z", "M13.2 12.5H21v8.8l-7.8-1.1z"],
+    linux: ["M12 3c-2.5 0-3.5 2.2-3.5 5 0 1.6-.6 3-1.8 4.6C5.3 14.4 5 16 5.6 17.4", "M12 3c2.5 0 3.5 2.2 3.5 5 0 1.6.6 3 1.8 4.6 1.4 1.8 1.7 3.4 1.1 4.8", "M8 19.5c1.2 1 2.5 1.5 4 1.5s2.8-.5 4-1.5", "M10.5 8h.01", "M13.5 8h.01", "M10.6 10.6l1.4.9 1.4-.9"],
+    desktop: ["M3 4h18v12H3z", "M8 20h8", "M12 16v4"],
+    assistant: ["M12 3l1.8 4.6L18.5 9l-4.7 1.6L12 15l-1.8-4.4L5.5 9l4.7-1.4z", "M18 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"],
+    apps: ["M4 4h6v6H4z", "M14 4h6v6h-6z", "M4 14h6v6H4z", "M14 14h6v6h-6z"],
+    create: ["M4 20l4-1 11-11-3-3L5 16z", "M14 6l3 3"],
+    store: ["M4 8h16l-1 12H5z", "M8 8a4 4 0 0 1 8 0"],
+    devices: ["M3 5h13v10H3z", "M7 19h5", "M18 9h3v11h-3z"],
+    network: ["M12 3v4", "M12 17v4", "M5 12H3", "M21 12h-2", "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z", "M6 6l2 2", "M16 16l2 2"],
+    access: ["M12 5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z", "M5 8l7 1.5L19 8", "M12 9.5V14l-3 7", "M12 14l3 7"],
+    code: ["M8 7l-5 5 5 5", "M16 7l5 5-5 5", "M14 4l-4 16"],
+    cloud: ["M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 8.5a4.8 4.8 0 0 1-1 9.5z"],
+    phone: ["M7 2.5h10v19H7z", "M11 18.5h2"],
+    money: ["M3 6h18v12H3z", "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z", "M6 9v.01", "M18 15v.01"],
+    sparkle: ["M12 2l2 6.5L20.5 10 14 12l-2 6.5L10 12 3.5 10 10 8.5z"],
+    mail: ["M3 5.5h18v13H3z", "M3.5 6.2l8.5 6.8 8.5-6.8"],
+    chat: ["M4 4.5h16v11.5H10.5L6 19.5V16H4z", "M8 9h8", "M8 12h5"],
+    whatsapp: ["M12 3.2a8.6 8.6 0 0 0-7.5 12.8L3.3 20.7l4.8-1.2A8.6 8.6 0 1 0 12 3.2z", "M9.3 8.2h1.2l.8 2-.9.8a4.8 4.8 0 0 0 2.6 2.6l.8-.9 2 .8v1.2a.9.9 0 0 1-.9.9 6.7 6.7 0 0 1-6.5-6.5.9.9 0 0 1 .9-.9z"],
+    telegram: ["M3.5 11.3L20.5 4.5l-3 15-5.2-4.2", "M3.5 11.3l5.3 2 8.7-6.3-6.4 7.4.4 4.8 2.8-3.2"],
+    signal: ["M12 3.3a8.7 8.7 0 0 0-7.6 12.9L3.4 20.6l4.5-1A8.7 8.7 0 1 0 12 3.3z", "M12 6.4a5.6 5.6 0 1 1-4.3 9.2"],
+    teams: ["M3.5 6.5h11v11h-11z", "M6.3 9.5h5.4", "M9 9.5v5.6", "M17 9h3.5v6a2.5 2.5 0 0 1-3.5 2.3", "M18.6 5.4a1.6 1.6 0 1 0 0 .01"],
+    call: ["M5 3.5h3.3l1.6 4.4-2.1 1.5a11 11 0 0 0 6.8 6.8l1.5-2.1 4.4 1.6V19a1.6 1.6 0 0 1-1.7 1.5A16.6 16.6 0 0 1 3.5 5.2 1.6 1.6 0 0 1 5 3.5z", "M14.5 3.5a6 6 0 0 1 6 6", "M14.5 7a2.5 2.5 0 0 1 2.5 2.5"],
+  };
+  const SVG = "http://www.w3.org/2000/svg";
+  const el = (tag, cls, parent, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; parent?.append(e); return e; };
+  const badge = (icon, size, parent) => {
+    const b = el("div", "badge", parent); b.style.width = b.style.height = `${size}px`;
+    const svg = document.createElementNS(SVG, "svg"); svg.setAttribute("viewBox", "0 0 24 24");
+    const paths = (ICONS[icon] ?? ICONS.check).map(d => { const q = document.createElementNS(SVG, "path"); q.setAttribute("d", d); q.setAttribute("pathLength", "1"); q.style.strokeDasharray = "1"; svg.append(q); return q; });
+    b.append(svg); return { b, paths };
+  };
+  const clamp01 = v => Math.max(0, Math.min(1, v));
+  const ease = v => 1 - Math.pow(1 - clamp01(v), 3);
+  const easeIO = v => { v = clamp01(v); return v < .5 ? 4 * v * v * v : 1 - Math.pow(-2 * v + 2, 3) / 2; };
+  const lerp = (a, b, k) => a + (b - a) * k;
+
+  // ---- times
+  // the cue script above is a classic script, so its functions are global, called directly (see action-stream)
+  const times = reelTimes(p, D);
+
+  // ---- background glows in the accent
+  if (p.background === "transparent") document.getElementById("bg").remove();
+  const g1 = document.getElementById("g1"), g2 = document.getElementById("g2");
+  if (g1) {
+    g1.style.background = "radial-gradient(circle, var(--acc) 0%, transparent 62%)";
+    g2.style.background = "radial-gradient(circle, var(--brand-accent2) 0%, transparent 60%)";
+  }
+
+  // ---- heading
+  const h = document.getElementById("h"), pad = wide ? W * 0.07 : W * 0.07;
+  if (p.heading) {
+    const words = p.heading.split(" "), tail = words.pop();
+    h.append(document.createTextNode(words.length ? words.join(" ") + " " : ""));
+    const em = el("em", null, h, tail);
+    h.style.insetInlineStart = `${pad}px`; h.style.top = `${H * 0.09}px`;
+  } else h.remove();
+
+  const all = document.getElementById("all");
+  const n = p.items.length;
+  const parts = [];
+  // ---- illustrations: each returns draw(k) with k = seconds since the item arrived
+  function ART_none(stage, w, h, item) {
+    const { b, paths } = badge(item.icon, h * 0.5, stage); b.style.position = "absolute"; b.style.left = `${(w - h * 0.5) / 2}px`; b.style.top = `${h * 0.25}px`;
+    const ring = el("div", null, stage); Object.assign(ring.style, { position: "absolute", left: `${w / 2}px`, top: `${h / 2}px`, borderRadius: "50%", border: `${3 * u}px solid var(--acc)` });
+    return k => {
+      paths.forEach(q => { q.style.strokeDashoffset = String(1 - ease((k - 0.15) / 0.6)); });
+      b.style.transform = `scale(${0.7 + 0.3 * ease(k / 0.5) + 0.03 * Math.sin(k * 2.4)})`;
+      const r = ((k % 1.6) / 1.6); const s = h * (0.5 + r * 0.6);
+      Object.assign(ring.style, { width: `${s}px`, height: `${s}px`, marginLeft: `${-s / 2}px`, marginTop: `${-s / 2}px`, opacity: String((1 - r) * 0.6 * clamp01(k / 0.4)) });
+    };
+  }
+  function svgIn(stage, w, h) { const s = document.createElementNS(SVG, "svg"); s.setAttribute("viewBox", "0 0 800 448"); stage.append(s); s.innerHTML = ""; return s; }
+  const mk = (s, tag, attrs, text) => { const e = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text != null) e.textContent = text; s.append(e); return e; };
+  const FONT = "Inter, Noto Sans, sans-serif";
+  const ART = {
+    none: ART_none,
+    password(stage) {
+      const s = svgIn(stage);
+      mk(s, "rect", { x: 210, y: 64, width: 380, height: 320, rx: 22, fill: "#1b1f33", stroke: "rgba(255,255,255,.14)" });
+      const lock = mk(s, "g", { transform: "translate(400 128)" });
+      mk(lock, "rect", { x: -26, y: -6, width: 52, height: 40, rx: 8, fill: "none", stroke: "#fff", "stroke-width": 4 });
+      const shackle = mk(lock, "path", { d: "M-15 -6v-12a15 15 0 0 1 30 0v12", fill: "none", stroke: "#fff", "stroke-width": 4, "stroke-linecap": "round" });
+      mk(s, "text", { x: 400, y: 212, "text-anchor": "middle", fill: "#e7e9f5", "font-family": FONT, "font-size": 24, "font-weight": 600 }, "Authentication required");
+      mk(s, "text", { x: 400, y: 240, "text-anchor": "middle", fill: "#9aa0b8", "font-family": FONT, "font-size": 16 }, "Changing the system needs your password");
+      mk(s, "rect", { x: 250, y: 262, width: 300, height: 44, rx: 10, fill: "#11142a", stroke: "rgba(255,255,255,.18)" });
+      const dots = [...Array(8)].map((_, i) => mk(s, "circle", { cx: 272 + i * 22, cy: 284, r: 6, fill: "#e7e9f5", opacity: 0 }));
+      const btn = mk(s, "rect", { x: 330, y: 322, width: 140, height: 40, rx: 10, fill: "var(--acc)" });
+      mk(s, "text", { x: 400, y: 348, "text-anchor": "middle", fill: "#fff", "font-family": FONT, "font-size": 17, "font-weight": 600 }, "Authenticate");
+      const ok = mk(s, "path", { d: "M380 290l14 14 28-30", fill: "none", stroke: "#34d399", "stroke-width": 7, "stroke-linecap": "round", "stroke-linejoin": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1 });
+      return k => {
+        dots.forEach((d, i) => d.setAttribute("opacity", k > 0.5 + i * 0.13 ? 1 : 0));
+        const press = clamp01((k - 1.75) / 0.25); btn.setAttribute("opacity", String(1 - 0.35 * Math.sin(Math.PI * press)));
+        const done = ease((k - 2.05) / 0.4);
+        dots.forEach(d => { if (done > 0) d.setAttribute("opacity", String(1 - done)); });
+        ok.setAttribute("stroke-dashoffset", String(1 - done));
+        shackle.setAttribute("transform", `translate(0 ${-10 * done}) rotate(${-25 * done} 15 -6)`);
+      };
+    },
+    rollback(stage) {
+      const s = svgIn(stage);
+      mk(s, "line", { x1: 110, y1: 230, x2: 690, y2: 230, stroke: "rgba(255,255,255,.18)", "stroke-width": 4 });
+      const nodes = [["Version 1", 210], ["Version 2", 400], ["Version 3", 590]].map(([l, x], i) => {
+        const g = mk(s, "g", {});
+        const c = mk(g, "circle", { cx: x, cy: 230, r: 30, fill: "#1b1f33", stroke: i === 2 ? "#ef4444" : "var(--acc)", "stroke-width": 5 });
+        mk(g, "text", { x, y: 300, "text-anchor": "middle", fill: "#e7e9f5", "font-family": FONT, "font-size": 22, "font-weight": 600 }, l);
+        return { g, c, x };
+      });
+      const x3 = mk(s, "path", { d: "M576 216l28 28M604 216l-28 28", stroke: "#ef4444", "stroke-width": 6, "stroke-linecap": "round", opacity: 0 });
+      const fail = mk(s, "text", { x: 590, y: 350, "text-anchor": "middle", fill: "#ef4444", "font-family": FONT, "font-size": 20, "font-weight": 600, opacity: 0 }, "Didn't start");
+      const arc = mk(s, "path", { d: "M586 196C540 96 450 96 412 188", fill: "none", stroke: "var(--acc)", "stroke-width": 6, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1 });
+      const head = mk(s, "path", { d: "M398 168l14 22 18-18", fill: "none", stroke: "var(--acc)", "stroke-width": 6, "stroke-linecap": "round", "stroke-linejoin": "round", opacity: 0 });
+      const back = mk(s, "text", { x: 400, y: 410, "text-anchor": "middle", fill: "#34d399", "font-family": FONT, "font-size": 24, "font-weight": 700, opacity: 0 }, "Back on Version 2");
+      const halo = mk(s, "circle", { cx: 400, cy: 230, r: 30, fill: "none", stroke: "#34d399", "stroke-width": 4, opacity: 0 });
+      return k => {
+        nodes.forEach((nd, i) => nd.g.setAttribute("opacity", String(ease((k - i * 0.25) / 0.4))));
+        const f = ease((k - 0.9) / 0.3); x3.setAttribute("opacity", f); fail.setAttribute("opacity", f);
+        const a = easeIO((k - 1.3) / 0.7); arc.setAttribute("stroke-dashoffset", String(1 - a)); head.setAttribute("opacity", a > 0.95 ? 1 : 0);
+        const b = ease((k - 2.0) / 0.5); back.setAttribute("opacity", b);
+        halo.setAttribute("opacity", String(b * (1 - ((k * 0.8) % 1)))); halo.setAttribute("r", String(30 + 26 * ((k * 0.8) % 1)));
+      };
+    },
+    "encrypted-home"(stage) {
+      const s = svgIn(stage);
+      const noise = [...Array(14)].map((_, i) => mk(s, "text", { x: 60 + (i % 7) * 105, y: 90 + Math.floor(i / 7) * 290, fill: "var(--acc)", opacity: 0, "font-family": "monospace", "font-size": 20 }, ""));
+      mk(s, "path", { d: "M250 140h110l24 28h166v190H250z", fill: "#2a2f4d", stroke: "rgba(255,255,255,.2)", "stroke-width": 3 });
+      mk(s, "text", { x: 400, y: 300, "text-anchor": "middle", fill: "#e7e9f5", "font-family": FONT, "font-size": 28, "font-weight": 700 }, "Home");
+      const lock = mk(s, "g", {});
+      mk(lock, "rect", { x: -34, y: 0, width: 68, height: 54, rx: 10, fill: "var(--acc)" });
+      const sh = mk(lock, "path", { d: "M-20 0v-16a20 20 0 0 1 40 0v16", fill: "none", stroke: "var(--acc)", "stroke-width": 8, "stroke-linecap": "round" });
+      mk(lock, "circle", { cx: 0, cy: 24, r: 7, fill: "#fff" });
+      const word = mk(s, "text", { x: 400, y: 412, "text-anchor": "middle", fill: "#9aa0b8", "font-family": FONT, "font-size": 20, opacity: 0 }, "Locked with your password");
+      const hex = "0123456789abcdef";
+      return k => {
+        const drop = ease((k - 0.2) / 0.5);
+        lock.setAttribute("transform", `translate(400 ${lerp(40, 196, drop)})`);
+        sh.setAttribute("transform", `translate(0 ${k > 0.9 ? 0 : -10})`);
+        const sealed = ease((k - 0.9) / 0.5);
+        word.setAttribute("opacity", sealed);
+        noise.forEach((t, i) => {
+          let str = ""; for (let j = 0; j < 8; j++) str += hex[(Math.floor(k * 12) * 7 + i * 13 + j * 5) % 16];
+          t.textContent = str; t.setAttribute("opacity", String(0.35 * sealed));
+        });
+      };
+    },
+    scanner(stage) {
+      const s = svgIn(stage);
+      const names = ["report.pdf", "photo.jpg", "setup.exe", "notes.txt"];
+      const rows = names.map((nme, i) => {
+        const y = 80 + i * 76;
+        const r = mk(s, "rect", { x: 170, y, width: 460, height: 60, rx: 12, fill: "#1b1f33", stroke: "rgba(255,255,255,.12)" });
+        mk(s, "text", { x: 196, y: y + 38, fill: "#e7e9f5", "font-family": FONT, "font-size": 22 }, nme);
+        const st = mk(s, "text", { x: 604, y: y + 38, "text-anchor": "end", "font-family": FONT, "font-size": 20, "font-weight": 600, opacity: 0 }, "");
+        return { r, st, y };
+      });
+      const beam = mk(s, "rect", { x: 160, y: 70, width: 480, height: 8, rx: 4, fill: "var(--acc)" });
+      return k => {
+        const pos = clamp01((k - 0.3) / 1.6), y = 70 + pos * 310;
+        beam.setAttribute("y", y); beam.setAttribute("opacity", pos > 0 && pos < 1 ? 0.9 : 0);
+        rows.forEach((row, i) => {
+          const hit = y > row.y + 30 || pos >= 1;
+          const bad = i === 2;
+          row.st.textContent = bad ? "Quarantined" : "Clean";
+          row.st.setAttribute("fill", bad ? "#f59e0b" : "#34d399");
+          row.st.setAttribute("opacity", hit ? 1 : 0);
+          row.r.setAttribute("stroke", hit && bad ? "#f59e0b" : "rgba(255,255,255,.12)");
+          row.r.setAttribute("stroke-width", hit && bad ? 3 : 1);
+        });
+      };
+    },
+    "no-tracking"(stage) {
+      const s = svgIn(stage);
+      mk(s, "rect", { x: 110, y: 164, width: 160, height: 120, rx: 18, fill: "#2a2f4d", stroke: "rgba(255,255,255,.2)" });
+      mk(s, "text", { x: 190, y: 232, "text-anchor": "middle", fill: "#e7e9f5", "font-family": FONT, "font-size": 22, "font-weight": 600 }, "Your PC");
+      mk(s, "path", { d: "M560 250a40 40 0 0 1 8-79 56 56 0 0 1 106 14 38 38 0 0 1-6 75z", fill: "#2a2f4d", stroke: "rgba(255,255,255,.2)" });
+      mk(s, "text", { x: 612, y: 300, "text-anchor": "middle", fill: "#9aa0b8", "font-family": FONT, "font-size": 18 }, "Analytics");
+      const wall = mk(s, "rect", { x: 400, y: 120, width: 10, height: 210, rx: 5, fill: "var(--acc)", opacity: 0 });
+      const eye = mk(s, "g", { transform: "translate(405 380) scale(2)", opacity: 0 });
+      for (const d of ICONS["eye-off"]) mk(eye, "path", { d: d, transform: "translate(-12 -12)", fill: "none", stroke: "#e7e9f5", "stroke-width": 2, "stroke-linecap": "round" });
+      const pk = [...Array(6)].map(() => mk(s, "circle", { r: 8, cy: 224, fill: "#9aa0b8", opacity: 0 }));
+      return k => {
+        const w = ease((k - 0.2) / 0.4); wall.setAttribute("opacity", w); eye.setAttribute("opacity", ease((k - 0.6) / 0.4));
+        pk.forEach((c, i) => {
+          const ph = ((k * 0.9 + i / 6) % 1);
+          const x = 280 + ph * 140;
+          c.setAttribute("cx", Math.min(x, 392)); c.setAttribute("cy", 224 + (i % 3 - 1) * 26);
+          c.setAttribute("opacity", String(k > 0.1 ? (x > 380 ? Math.max(0, 1 - (x - 380) / 30) : 0.9) : 0));
+        });
+      };
+    },
+    "read-only"(stage) {
+      const s = svgIn(stage);
+      const layers = [0, 1, 2].map(i => mk(s, "path", { d: `M400 ${120 + i * 56}l170 70-170 70-170-70z`, fill: i === 0 ? "var(--acc)" : "#2a2f4d", "fill-opacity": i === 0 ? 0.35 : 1, stroke: "rgba(255,255,255,.25)", "stroke-width": 2 }));
+      const arrow = mk(s, "path", { d: "M640 80l-110 80", stroke: "#ef4444", "stroke-width": 6, "stroke-linecap": "round", fill: "none" });
+      const tag = mk(s, "text", { x: 660, y: 70, fill: "#ef4444", "font-family": FONT, "font-size": 20, "font-weight": 600 }, "Write");
+      const sealG = mk(s, "g", { opacity: 0 });
+      mk(sealG, "circle", { cx: 400, cy: 400, r: 0, fill: "none" });
+      const label = mk(s, "text", { x: 400, y: 420, "text-anchor": "middle", fill: "#34d399", "font-family": FONT, "font-size": 24, "font-weight": 700, opacity: 0 }, "Read-only · verified");
+      return k => {
+        layers.forEach((l, i) => l.setAttribute("opacity", String(ease((k - (2 - i) * 0.15) / 0.4))));
+        const hit = clamp01((k - 0.7) / 0.35), bounce = clamp01((k - 1.05) / 0.4);
+        const tx = k < 1.05 ? -60 * hit : -60 + 70 * ease(bounce), ty = k < 1.05 ? 44 * hit : 44 - 60 * ease(bounce);
+        arrow.setAttribute("transform", `translate(${tx} ${ty})`); tag.setAttribute("transform", `translate(${tx} ${ty})`);
+        arrow.setAttribute("opacity", String(1 - bounce)); tag.setAttribute("opacity", String(1 - bounce));
+        label.setAttribute("opacity", ease((k - 1.2) / 0.4));
+      };
+    },
+    "apps-apart"(stage) {
+      const s = svgIn(stage);
+      const boxes = [150, 400, 650].map((x, i) => {
+        const g = mk(s, "g", {});
+        mk(g, "rect", { x: x - 90, y: 140, width: 180, height: 170, rx: 22, fill: "none", stroke: "var(--acc)", "stroke-width": 3, "stroke-dasharray": "10 8" });
+        mk(g, "rect", { x: x - 44, y: 180, width: 88, height: 88, rx: 22, fill: ["#8b5cf6", "#22d3ee", "#fb7185"][i] });
+        return g;
+      });
+      const probes = [[240, 310], [490, 560]].map(([a]) => mk(s, "path", { d: `M${a} 225h0`, stroke: "#ef4444", "stroke-width": 5, "stroke-linecap": "round" }));
+      const label = mk(s, "text", { x: 400, y: 380, "text-anchor": "middle", fill: "#e7e9f5", "font-family": FONT, "font-size": 22, "font-weight": 600, opacity: 0 }, "Each app in its own space");
+      return k => {
+        boxes.forEach((g, i) => { const e = ease((k - i * 0.15) / 0.5); g.setAttribute("opacity", e); g.setAttribute("transform", `translate(0 ${20 * (1 - e)})`); });
+        probes.forEach((pr, i) => {
+          const a = [240, 490][i], ph = clamp01((k - 0.8 - i * 0.2) / 0.4), back = clamp01((k - 1.2 - i * 0.2) / 0.3);
+          pr.setAttribute("d", `M${a} 225h${70 * ph * (1 - back) + 0.01}`); pr.setAttribute("opacity", String(1 - back));
+        });
+        label.setAttribute("opacity", ease((k - 1.4) / 0.4));
+      };
+    },
+    signed(stage) {
+      const s = svgIn(stage);
+      const box = mk(s, "g", {});
+      mk(box, "path", { d: "M400 110l150 80v150l-150 80-150-80V190z", fill: "#2a2f4d", stroke: "rgba(255,255,255,.25)", "stroke-width": 3 });
+      mk(box, "path", { d: "M250 190l150 80 150-80M400 270v150", fill: "none", stroke: "rgba(255,255,255,.25)", "stroke-width": 3 });
+      const stamp = mk(s, "g", {});
+      mk(stamp, "circle", { cx: 0, cy: 0, r: 62, fill: "var(--acc)" });
+      mk(stamp, "path", { d: "M-24 0l16 16 32-34", fill: "none", stroke: "#fff", "stroke-width": 10, "stroke-linecap": "round", "stroke-linejoin": "round" });
+      const label = mk(s, "text", { x: 400, y: 70, "text-anchor": "middle", fill: "#e7e9f5", "font-family": FONT, "font-size": 24, "font-weight": 600, opacity: 0 }, "Signed · reviewed");
+      return k => {
+        box.setAttribute("opacity", ease(k / 0.4));
+        const d = clamp01((k - 0.5) / 0.35); const sc = d < 1 ? 2.4 - 1.4 * ease(d) : 1 + 0.06 * Math.exp(-(k - 0.85) * 6) * Math.cos((k - 0.85) * 18);
+        stamp.setAttribute("transform", `translate(470 300) scale(${sc}) rotate(${-14})`); stamp.setAttribute("opacity", String(Math.min(1, d * 2)));
+        label.setAttribute("opacity", ease((k - 0.9) / 0.4));
+      };
+    },
+    "asks-first"(stage) {
+      const s = svgIn(stage);
+      mk(s, "rect", { x: 200, y: 96, width: 400, height: 250, rx: 20, fill: "#1b1f33", stroke: "#f59e0b", "stroke-width": 3 });
+      mk(s, "text", { x: 232, y: 150, fill: "#f59e0b", "font-family": FONT, "font-size": 18, "font-weight": 700 }, "APPROVAL NEEDED");
+      mk(s, "text", { x: 232, y: 192, fill: "#e7e9f5", "font-family": FONT, "font-size": 26, "font-weight": 600 }, "Install “Photo Booth”?");
+      mk(s, "text", { x: 232, y: 226, fill: "#9aa0b8", "font-family": FONT, "font-size": 18 }, "The Assistant wants to install an app");
+      mk(s, "rect", { x: 232, y: 266, width: 140, height: 48, rx: 12, fill: "#2a2f4d" });
+      mk(s, "text", { x: 302, y: 297, "text-anchor": "middle", fill: "#e7e9f5", "font-family": FONT, "font-size": 18 }, "Deny");
+      const ap = mk(s, "rect", { x: 428, y: 266, width: 140, height: 48, rx: 12, fill: "var(--acc)" });
+      mk(s, "text", { x: 498, y: 297, "text-anchor": "middle", fill: "#fff", "font-family": FONT, "font-size": 18, "font-weight": 600 }, "Approve");
+      const cur = mk(s, "path", { d: "M0 0l0 30 8-8 6 14 6-3-6-13 11 0z", fill: "#fff", stroke: "#000", "stroke-width": 1.5 });
+      const ring = mk(s, "circle", { cx: 498, cy: 290, r: 0, fill: "none", stroke: "#fff", "stroke-width": 3 });
+      return k => {
+        const m = easeIO((k - 0.5) / 0.8);
+        cur.setAttribute("transform", `translate(${lerp(680, 500, m)} ${lerp(420, 292, m)})`);
+        const c = clamp01((k - 1.4) / 0.5); ring.setAttribute("r", String(10 + 40 * c)); ring.setAttribute("opacity", String(c > 0 ? 1 - c : 0));
+        ap.setAttribute("opacity", String(k > 1.4 && k < 1.6 ? 0.7 : 1));
+      };
+    },
+    "app-window"(stage, w, h, item) {
+      const s = svgIn(stage);
+      const win = mk(s, "g", {});
+      mk(win, "rect", { x: 140, y: 70, width: 520, height: 320, rx: 16, fill: "#f4f5fb" });
+      mk(win, "rect", { x: 140, y: 70, width: 520, height: 44, rx: 16, fill: "#dfe2ee" });
+      mk(win, "rect", { x: 140, y: 100, width: 520, height: 14, fill: "#dfe2ee" });
+      const ic = mk(win, "g", { transform: "translate(166 80) scale(1.05)" });
+      for (const d of ICONS[item.icon] ?? ICONS.window) mk(ic, "path", { d, fill: "none", stroke: "#4b5170", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" });
+      mk(win, "text", { x: 200, y: 99, fill: "#2b3045", "font-family": FONT, "font-size": 18, "font-weight": 600 }, item.title);
+      [0, 1, 2].forEach(i => mk(win, "circle", { cx: 630 - i * 24, cy: 92, r: 7, fill: ["#ef4444", "#f59e0b", "#22c55e"][i] }));
+      const bars = [...Array(5)].map((_, i) => mk(win, "rect", { x: 170, y: 140 + i * 46, width: 0, height: 24, rx: 8, fill: i === 0 ? "var(--acc)" : "#cfd3e3" }));
+      return k => {
+        const o = ease(k / 0.5); win.setAttribute("opacity", o); win.setAttribute("transform", `translate(400 230) scale(${0.85 + 0.15 * o}) translate(-400 -230)`);
+        bars.forEach((b, i) => b.setAttribute("width", String([300, 440, 380, 410, 260][i] * ease((k - 0.4 - i * 0.12) / 0.5))));
+      };
+    },
+  };
+
+  // ---- the items (after the illustrations they use)
+  if (p.mode === "list") {
+    // rows in one or two columns, popping in; the newest lit, the older ones settle back
+    const cols = wide && n > 5 ? 2 : 1, perCol = Math.ceil(n / cols);
+    const top0 = H * (p.heading ? 0.24 : 0.14), room = H * 0.86 - top0;
+    const gap = 22 * u, rowH = Math.min(132 * u, (room - gap * (perCol - 1)) / perCol);
+    const colW = (W - pad * 2 - (cols - 1) * 40 * u) / cols;
+    p.items.forEach((item, i) => {
+      const c = Math.floor(i / perCol), r = i % perCol;
+      const row = el("div", "row", all); row.style.left = `${pad + c * (colW + 40 * u)}px`; row.style.top = `${top0 + r * (rowH + gap)}px`;
+      row.style.width = `${colW}px`; row.style.height = `${rowH}px`; row.style.boxSizing = "border-box";
+      const bd = badge(item.icon, rowH * 0.62, row);
+      const tx = el("div", null, row); el("div", "t", tx, item.title); if (item.detail) el("div", "dd", tx, item.detail);
+      parts.push({ row, bd });
+    });
+  } else if (p.mode === "merge") {
+    // channels on the left, each flowing into one tile on the right; capabilities as chips under the tile
+    const tint = (node, c) => { if (!c) return; node.style.setProperty("--acc", c); node.style.setProperty("--grad", `linear-gradient(135deg, ${c}, color-mix(in srgb, ${c} 55%, #000))`); };
+    const chans = p.items.map((it, i) => [it, i]).filter(([it]) => (it.kind ?? "channel") === "channel");
+    const caps = p.items.map((it, i) => [it, i]).filter(([it]) => it.kind === "capability");
+    const soon = p.items.map((it, i) => [it, i]).filter(([it]) => it.kind === "soon");
+    const soonH = soon.length ? 84 * u : 0, soonGap = soon.length ? 40 * u : 0;
+    const bottom = H * (p.captionSafe ? 0.78 : 0.9), top0 = H * (p.heading ? 0.25 : 0.12);
+    const tileW = wide ? W * 0.34 : W - pad * 2, gap = 40 * u;
+    const tileH = Math.min(150 * u, ((wide ? bottom : H * 0.5) - top0 - soonH - soonGap - gap * (chans.length - 1)) / Math.max(1, chans.length));
+    const tilesH = chans.length * tileH + (chans.length - 1) * gap, colH = tilesH + soonGap + soonH;
+    const capRowH = caps.length ? 100 * u : 0, capGap = caps.length ? 40 * u : 0;
+    const inboxW = wide ? W * 0.38 : W - pad * 2, inboxH = Math.min(360 * u, bottom - top0 - capRowH - capGap);
+    // the channel column and the tile (with its chips) share one centre line, the whole block centred in the room
+    const rightH = inboxH + capGap + capRowH, centre = tilesH / 2;
+    const above = Math.max(centre, inboxH / 2), below = Math.max(colH - centre, rightH - inboxH / 2);
+    const lineY = top0 + (bottom - top0 - above - below) / 2 + above;
+    const colTop = wide ? lineY - centre : top0;
+    const inboxX = wide ? W - pad - inboxW : pad, inboxY = wide ? lineY - inboxH / 2 : top0 + colH + 90 * u;
+    const svg = document.createElementNS(SVG, "svg"); svg.id = "flow"; svg.setAttribute("viewBox", `0 0 ${W} ${H}`); all.append(svg);
+    const inbox = el("div", "inbox", all);
+    Object.assign(inbox.style, { left: `${inboxX}px`, top: `${inboxY}px`, width: `${inboxW}px`, height: `${inboxH}px` });
+    el("div", "t", inbox, p.inboxTitle || "One place"); if (p.inboxDetail) el("div", "dd", inbox, p.inboxDetail);
+    const icons = el("div", "icons", inbox);
+    const merged = [];
+    chans.forEach(([item, i], r) => {
+      const tile = el("div", "mtile", all);
+      Object.assign(tile.style, { left: `${pad}px`, top: `${colTop + r * (tileH + gap)}px`, width: `${tileW}px`, height: `${tileH}px` });
+      const bd = badge(item.icon, tileH * 0.6, tile);
+      const tx = el("div", null, tile); el("div", "t", tx, item.title); if (item.detail) el("div", "dd", tx, item.detail);
+      tint(tile, item.color);
+      const x1 = pad + tileW, y1 = colTop + r * (tileH + gap) + tileH / 2;
+      const x2 = wide ? inboxX : inboxX + inboxW / 2, y2 = wide ? inboxY + inboxH * (0.3 + 0.4 * (chans.length > 1 ? r / (chans.length - 1) : 0.5)) : inboxY;
+      const c = item.color || "var(--acc)";
+      const d = wide ? `M${x1 + 10 * u} ${y1} C${(x1 + x2) / 2} ${y1}, ${(x1 + x2) / 2} ${y2}, ${x2 - 6 * u} ${y2}` : `M${x1 - tileW / 2} ${y1 + tileH / 2} L${x2} ${y2}`;
+      // no pathLength: engines have differed on whether getPointAtLength honours it, so the dash and the travelling
+      // dots both work in the path's own length (every motion here is a function of t, drawn by studio.onSeek)
+      const line = document.createElementNS(SVG, "path"); line.setAttribute("d", d);
+      Object.assign(line.style, { fill: "none", stroke: c, strokeWidth: `${4 * u}px`, strokeLinecap: "round", opacity: "0.85" });
+      svg.append(line);
+      const len = line.getTotalLength();
+      line.style.strokeDasharray = `${len} ${len}`; line.style.strokeDashoffset = String(len);
+      const dots = [0, 1, 2].map(() => { const q = document.createElementNS(SVG, "circle"); q.setAttribute("r", String(10 * u)); q.style.filter = `drop-shadow(0 0 ${8 * u}px ${c})`; q.style.fill = c; q.style.opacity = "0"; svg.append(q); return q; });
+      const mini = badge(item.icon, 76 * u, icons); tint(mini.b, item.color); mini.b.style.opacity = "0";
+      merged.push(mini);
+      parts.push({ kind: "channel", i, tile, bd, line, dots, len, mini });
+    });
+    if (soon.length) {
+      const row = el("div", "msoon", all);
+      Object.assign(row.style, { left: `${pad}px`, top: `${colTop + tilesH + soonGap}px`, width: `${tileW}px`, height: `${soonH}px` });
+      el("div", "lbl", row, "Coming soon");
+      soon.forEach(([item, i]) => {
+        const w = el("div", "si", row); const bd = badge(item.icon, soonH * 0.62, w); tint(w, item.color);
+        el("div", "st", w, item.title);
+        parts.push({ kind: "soon", i, w, bd, row });
+      });
+    }
+    const chipW = caps.length ? (inboxW - (caps.length - 1) * 20 * u) / caps.length : 0;
+    caps.forEach(([item, i], k) => {
+      const chip = el("div", "mchip", all);
+      Object.assign(chip.style, { left: `${inboxX + k * (chipW + 20 * u)}px`, top: `${inboxY + inboxH + capGap}px`, width: `${chipW}px`, height: `${capRowH}px` });
+      const bd = badge(item.icon, capRowH * 0.66, chip); tint(chip, item.color);
+      const tx = el("div", null, chip); el("div", "t", tx, item.title); if (item.detail) el("div", "dd", tx, item.detail);
+      parts.push({ kind: "capability", i, chip, bd });
+    });
+    parts.soonFirst = soon.length ? soon[0][1] : -1; parts.inbox = inbox; parts.first = chans.length ? Math.min(...chans.map(([, i]) => i)) : 0;
+  } else {
+    // hero: the item on stage, then a chip in the side list
+    const listW = wide ? W * 0.27 : 0;
+    const chipTop = H * (p.heading ? 0.25 : 0.14), chipGap = Math.min(96 * u, (H * 0.84 - chipTop) / Math.max(1, n));
+    const heroCx = wide ? pad + listW + (W - pad - listW - pad) / 2 + 20 * u : W / 2;
+    const stageW = Math.min((p.captionSafe ? 820 : 1000) * u, (W - pad * 2 - listW) * (p.captionSafe ? 0.78 : 0.9)), stageH = stageW * 0.56;
+    // an item's own colour: its badge, chip and illustration accent (custom properties inherit)
+    const tint = (node, c) => { if (!c) return; node.style.setProperty("--acc", c); node.style.setProperty("--grad", `linear-gradient(135deg, ${c}, color-mix(in srgb, ${c} 55%, #000))`); };
+    p.items.forEach((item, i) => {
+      const chip = el("div", "chip", all); chip.style.left = `${pad}px`; chip.style.top = `${chipTop + i * chipGap}px`;
+      const cb = badge(item.icon, 62 * u, chip); const ct = el("div", null, chip); el("div", "t", ct, item.title);
+      const hero = el("div", "hero", all);
+      const stage = el("div", "stage", hero); stage.style.width = `${stageW}px`; stage.style.height = `${stageH}px`;
+      const art = ART[item.art] ? ART[item.art](stage, stageW, stageH, item) : ART.none(stage, stageW, stageH, item);
+      el("div", "t", hero, item.title); if (item.detail) el("div", "dd", hero, item.detail);
+      hero.style.left = `${heroCx}px`; hero.style.top = `${H * (p.captionSafe ? 0.47 : 0.56)}px`;
+      tint(chip, item.color); tint(hero, item.color);
+      parts.push({ chip, cb, hero, art, stage });
+    });
+  }
+
+
+  // ---- the timeline
+  const out = p.exit ? 0.5 : 0;
+  studio.onSeek(t => {
+    if (g1) {
+      g1.style.left = `${-40 * W / 100 + t * 8}px`; g1.style.top = `${-0.42 * W + t * 5}px`; g1.style.opacity = String(0.5);
+      g2.style.right = `${-0.46 * W + t * 6}px`; g2.style.bottom = `${-0.54 * W + t * 4}px`; g2.style.opacity = String(0.32);
+    }
+    const hk = ease((t - 0.05) / 0.7);
+    h.style.opacity = String(hk); h.style.transform = `translateY(${(1 - hk) * 22 * u}px)`;
+    const fade = out ? 1 - clamp01((t - (D - out)) / out) : 1;
+    all.style.opacity = String(fade);
+    if (p.mode === "list") {
+      parts.forEach(({ row, bd }, i) => {
+        const k = t - times[i], e = ease(k / 0.55);
+        const lit = k >= 0 && (i === n - 1 || t < times[i + 1]);
+        row.style.opacity = String(k < 0 ? 0 : e * (lit ? 1 : 0.78));
+        row.style.transform = `translateX(${(1 - e) * 60 * u}px) scale(${0.96 + 0.04 * e + (lit ? 0.015 * Math.max(0, 1 - k / 0.6) : 0)})`;
+        row.style.filter = `blur(${(1 - e) * 8 * u}px)`;
+        row.style.borderColor = lit ? "color-mix(in srgb, var(--acc) 70%, transparent)" : "rgba(255,255,255,.10)";
+        row.style.boxShadow = lit ? `0 0 ${36 * u}px color-mix(in srgb, var(--acc) 35%, transparent)` : "none";
+        bd.b.style.transform = `scale(${k < 0 ? 0.4 : 0.6 + 0.4 * ease(k / 0.35) + 0.08 * Math.sin(Math.PI * clamp01(k / 0.5))})`;
+        bd.paths.forEach(q => { q.style.strokeDashoffset = String(1 - ease((k - 0.15) / 0.5)); });
+      });
+    } else if (p.mode === "merge") {
+      const t0 = times[parts.first] ?? 0.6;
+      const ik = ease((t - t0 + 0.4) / 0.7);
+      let pulse = 0;
+      parts.forEach(q => {
+        const k = t - times[q.i];
+        if (q.kind === "channel") {
+          const e = ease(k / 0.55);
+          q.tile.style.opacity = String(k < 0 ? 0 : e);
+          q.tile.style.transform = `translateX(${(1 - e) * -50 * u}px)`;
+          q.tile.style.filter = e < 1 ? `blur(${(1 - e) * 8 * u}px)` : "none"; // no filter once in: a blur(0) layer still costs every frame
+          const lit = k >= 0 && k < 1.6;
+          q.tile.style.borderColor = lit ? "color-mix(in srgb, var(--acc) 70%, transparent)" : "rgba(255,255,255,.10)";
+          q.tile.style.boxShadow = lit ? `0 0 ${34 * u}px color-mix(in srgb, var(--acc) 32%, transparent)` : "none";
+          q.bd.b.style.transform = `scale(${k < 0 ? 0.4 : 0.6 + 0.4 * ease(k / 0.35) + 0.08 * Math.sin(Math.PI * clamp01(k / 0.5))})`;
+          q.bd.paths.forEach(z => { z.style.strokeDashoffset = String(1 - ease((k - 0.15) / 0.5)); });
+          const lk = ease((k - 0.35) / 0.7);
+          q.line.style.strokeDashoffset = String(q.len * (1 - lk));
+          q.dots.forEach((dot, j) => {
+            const ph = k - 1.05 - j * 0.55;
+            if (ph < 0 || !q.len) { dot.style.opacity = "0"; return; }
+            const f = (ph % 1.65) / 1.65, pt = q.line.getPointAtLength(f * q.len);
+            dot.setAttribute("cx", String(pt.x)); dot.setAttribute("cy", String(pt.y));
+            dot.style.opacity = String(Math.sin(Math.PI * f) * 0.95);
+          });
+          const mk2 = ease((k - 1.0) / 0.4);
+          q.mini.b.style.opacity = String(k < 1.0 ? 0 : mk2);
+          q.mini.b.style.transform = `scale(${0.5 + 0.5 * mk2 + 0.12 * Math.sin(Math.PI * clamp01((k - 1.0) / 0.45))})`;
+          q.mini.paths.forEach(z => { z.style.strokeDashoffset = String(1 - mk2); });
+          if (k >= 1.0) pulse = Math.max(pulse, 1 - clamp01((k - 1.0) / 0.8));
+        } else if (q.kind === "soon") {
+          const e = ease(k / 0.5);
+          if (q.i === parts.soonFirst) q.row.style.opacity = String(k < 0 ? 0 : e);
+          q.w.style.opacity = String(k < 0 ? 0 : 0.55 * e);
+          q.w.style.transform = `translateY(${(1 - e) * 16 * u}px) scale(${0.9 + 0.1 * e})`;
+          q.bd.paths.forEach(z => { z.style.strokeDashoffset = String(1 - ease((k - 0.1) / 0.5)); });
+        } else {
+          const e = ease(k / 0.5);
+          q.chip.style.opacity = String(k < 0 ? 0 : e);
+          q.chip.style.transform = `translateY(${(1 - e) * 24 * u}px) scale(${0.94 + 0.06 * e})`;
+          q.bd.b.style.transform = `scale(${k < 0 ? 0.4 : 0.6 + 0.4 * ease(k / 0.35)})`;
+          q.bd.paths.forEach(z => { z.style.strokeDashoffset = String(1 - ease((k - 0.15) / 0.5)); });
+        }
+      });
+      parts.inbox.style.opacity = String(ik);
+      parts.inbox.style.transform = `scale(${0.95 + 0.05 * ik + 0.025 * pulse})`;
+      parts.inbox.style.borderColor = pulse > 0 ? `color-mix(in srgb, var(--acc) ${Math.round(30 + 50 * pulse)}%, transparent)` : "rgba(255,255,255,.14)";
+      parts.inbox.style.boxShadow = `0 ${30 * u}px ${80 * u}px rgba(0,0,0,.4), 0 0 ${(40 + 50 * pulse) * u}px color-mix(in srgb, var(--acc) ${Math.round(18 + 30 * pulse)}%, transparent)`;
+    } else {
+      parts.forEach(({ chip, cb, hero, art }, i) => {
+        const k = t - times[i], next = i < n - 1 ? times[i + 1] : Infinity;
+        const inE = ease(k / 0.6), leave = clamp01((t - next + 0.05) / 0.5);
+        hero.style.opacity = String(k < 0 ? 0 : inE * (1 - leave));
+        hero.style.transform = `translate(-50%, -50%) scale(${(0.92 + 0.08 * inE) * (1 - 0.25 * leave)}) translateX(${-leave * 160 * u}px)`;
+        hero.style.filter = `blur(${((1 - inE) + leave) * 10 * u}px)`;
+        if (k >= -0.05 && k < (next - times[i]) + 0.6) art(Math.max(0, k));
+        // the chip lands with its item, on the same cue as the stage (not one item late), then dims once the next one arrives
+        const chipOn = ease(k / 0.5), onStage = t < next;
+        chip.style.opacity = String(k < 0 ? 0 : chipOn * (onStage ? 1 : 0.82));
+        chip.style.transform = `translateX(${(1 - chipOn) * -30 * u}px)`;
+        cb.paths.forEach(q => { q.style.strokeDashoffset = String(1 - chipOn); });
+      });
+    }
+  });
+</script>
+</body>
+</html>

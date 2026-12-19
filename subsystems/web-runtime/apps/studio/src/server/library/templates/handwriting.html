@@ -1,0 +1,181 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "handwriting",
+  "title": "Handwritten lines",
+  "description": "Lines written out as you watch by a hand holding a marker (or a pen dot with hand: none): each line is revealed left to right, at a writing pace, with an optional hand-drawn underline or circle on one line. Marker-style lettering in the system sans font (no script font is installed). For titles, key points and short lists on a whiteboard, blackboard, or transparent over video.",
+  "defaultDuration": 6,
+  "params": {
+    "lines": { "type": "strings", "required": true, "maxItems": 6, "maxLength": 60, "description": "Lines, written in order" },
+    "size": { "type": "enum", "values": ["large", "medium", "small"], "default": "large" },
+    "align": { "type": "enum", "values": ["left", "center"], "default": "left" },
+    "theme": { "type": "enum", "values": ["whiteboard", "blackboard", "transparent"], "default": "whiteboard" },
+    "ink": { "type": "color", "description": "Pen colour (default: dark on whiteboard, white otherwise)" },
+    "accent": { "type": "color", "default": "#7c3aed", "description": "Underline / circle colour" },
+    "emphasis": { "type": "enum", "values": ["none", "underline", "circle"], "default": "underline" },
+    "emphasize": { "type": "integer", "min": 0, "max": 5, "default": 0, "description": "Which line gets the emphasis" },
+    "speed": { "type": "number", "min": 4, "max": 40, "default": 14, "description": "Characters written per second" },
+    "hand": { "type": "enum", "values": ["marker", "none"], "default": "marker", "description": "A hand holding a marker writes the lines (whiteboard-animation style)" },
+    "seed": { "type": "integer", "min": 0, "max": 100000, "default": 3 }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; }
+  body.whiteboard { background: radial-gradient(120% 120% at 30% 20%, #ffffff, #eef0f4 70%, #e3e6ec); }
+  body.blackboard { background: radial-gradient(120% 120% at 30% 20%, #253a33, #18261f 70%, #111b16); }
+  body.transparent { background: transparent; }
+  svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  text { font-family: "Inter", "Noto Sans", "DejaVu Sans", sans-serif; font-weight: 700; dominant-baseline: middle; letter-spacing: -0.01em; }
+</style>
+</head>
+<body>
+<svg id="board" xmlns="http://www.w3.org/2000/svg"></svg>
+<script>
+  const studio = window.__studio, p = studio.params, W = studio.frame.width, H = studio.frame.height;
+  const NS = "http://www.w3.org/2000/svg", svg = document.getElementById("board");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  document.body.className = p.theme;
+  const ink = p.ink || (p.theme === "whiteboard" ? "#1f2430" : "#f4f1e8");
+  const rnd = studio.random(p.seed), U = Math.min(W, H) / 1080;
+  const jit = s => (rnd() - 0.5) * 2 * s * U;
+  const el = (name, attrs, parent = svg) => { const e = document.createElementNS(NS, name); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); parent.append(e); return e; };
+  const size = { large: 96, medium: 72, small: 52 }[p.size] * U, gap = size * 1.45;
+  const firstY = H / 2 - ((p.lines.length - 1) * gap) / 2;
+  const defs = el("defs", {});
+  const pen = el("circle", { r: 7 * U, fill: p.accent, opacity: 0 });
+  // ---- The drawing hand (original artwork): a right hand holding a marker, coming in from the lower right.
+  // Built in the pen's frame (tip at 0,0, the pen along +x, the palm on +y), then turned so the hand rests below
+  // and to the right of what it draws. Every position is a function of t (no state between frames).
+  const makeHand = (inkColor, height) => {
+    const g = el("g", { opacity: 0 });
+    const skin = "#f1c6a3", skinLine = "#c98f6b", shade = "#e2ab86";
+    const part = (name, attrs) => el(name, attrs, g);
+    part("path", { d: "M 300 -95 L 470 -125 L 520 120 L 330 140 Z", fill: "#3b5bdb", stroke: "#2b44a8", "stroke-width": 4 }); // sleeve
+    part("path", { d: "M 292 -88 L 318 -92 L 352 132 L 326 136 Z", fill: "#f4f6fb", stroke: "#c9cfdc", "stroke-width": 3 }); // cuff
+    part("path", { d: "M 118 -38 C 160 -72 250 -86 305 -78 C 330 -20 340 60 330 120 C 270 150 190 140 150 104 C 120 80 104 20 118 -38 Z",
+      fill: skin, stroke: skinLine, "stroke-width": 4 }); // back of the hand
+    // middle, ring and little fingers curled under the pen, one outline with a crease between each
+    part("path", { d: "M 112 22 C 100 46 112 68 138 70 C 134 96 152 112 178 108 C 182 132 206 142 230 132 C 256 136 276 118 270 92 L 240 40 Z",
+      fill: shade, stroke: skinLine, "stroke-width": 4, "stroke-linejoin": "round" });
+    for (const d of ["M 138 70 C 150 66 158 58 160 48", "M 178 108 C 192 104 200 94 202 82"]) {
+      part("path", { d, fill: "none", stroke: skinLine, "stroke-width": 3, "stroke-linecap": "round" });
+    }
+    for (const d of ["M 210 -60 C 222 -50 226 -38 224 -26", "M 250 -66 C 262 -54 266 -40 262 -28"]) {
+      part("path", { d, fill: "none", stroke: shade, "stroke-width": 5, "stroke-linecap": "round" }); // knuckles
+    }
+    part("rect", { x: 14, y: -12, width: 250, height: 24, rx: 10, fill: "#2a2f3a" }); // marker body
+    part("rect", { x: 46, y: -13, width: 40, height: 26, rx: 6, fill: "#4a5162" }); // grip band
+    part("path", { d: "M 0 0 L 16 -9 L 16 9 Z", fill: inkColor }); // nib
+    part("rect", { x: 14, y: -9, width: 8, height: 18, rx: 2, fill: inkColor });
+    part("path", { d: "M 52 -16 C 80 -40 140 -46 176 -34 C 186 -26 184 -14 170 -12 C 140 -14 100 -12 66 -2 C 54 2 44 -6 52 -16 Z",
+      fill: skin, stroke: skinLine, "stroke-width": 4 }); // index finger along the top
+    part("path", { d: "M 60 14 C 96 30 150 34 196 22 C 210 20 214 36 200 44 C 160 60 104 56 66 34 C 54 28 50 18 60 14 Z",
+      fill: skin, stroke: skinLine, "stroke-width": 4 }); // thumb underneath
+    part("path", { d: "M 150 -30 C 156 -26 160 -20 160 -14", fill: "none", stroke: skinLine, "stroke-width": 3, "stroke-linecap": "round" });
+    part("ellipse", { cx: 64, cy: -11, rx: 10, ry: 5.5, fill: "#f8dcc8", stroke: skinLine, "stroke-width": 2, transform: "rotate(-12 64 -11)" }); // nail
+    g.style.filter = "drop-shadow(0 18px 24px rgba(0,0,0,.28))";
+    const scale = height / 470;
+    return {
+      place(x, y, lift = 0) {
+        g.setAttribute("opacity", 1);
+        g.setAttribute("transform", `translate(${x} ${y}) rotate(${32 - lift * 4}) scale(${scale * (1 + lift * 0.04)})`);
+      },
+      hide() { g.setAttribute("opacity", 0); },
+    };
+  };
+  const offscreen = () => ({ x: W * 1.08, y: H * 1.12 });
+  const lerpP = (a, b, k) => ({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k });
+  const smooth = k => k * k * (3 - 2 * k);
+  // Hand position at t, smoothed over the last 60 ms so stroke corners do not jerk it.
+  const handAt = (raw, t) => {
+    let x = 0, y = 0, lift = 0, n = 0;
+    for (let j = 0; j < 4; j++) { const p = raw(t - j * 0.02); if (!p) continue; x += p.x; y += p.y; lift += p.lift ?? 0; n++; }
+    return n ? { x: x / n, y: y / n, lift: lift / n } : null;
+  };
+
+  let at = 0.3;
+  const lines = p.lines.map((text, i) => {
+    const y = firstY + i * gap;
+    const cp = el("clipPath", { id: `l${i}` }, defs);
+    const rect = el("rect", { x: 0, y: y - size, width: 0, height: size * 2 }, cp);
+    // (WebKit ignores a zero-width clip, so unwritten text is also hidden outright)
+    const t = el("text", { x: p.align === "center" ? W / 2 : 140 * U, y, fill: ink, "font-size": size, "text-anchor": p.align === "center" ? "middle" : "start", "clip-path": `url(#l${i})` });
+    t.textContent = text;
+    const b = t.getBBox();
+    const dur = Math.max(0.5, text.length / p.speed);
+    const line = { t, rect, x0: b.x - 6 * U, w: b.width + 12 * U, y, at, dur, b };
+    at += dur + 0.25;
+    return line;
+  });
+  let mark = null;
+  const target = lines[Math.min(p.emphasize, lines.length - 1)];
+  if (p.emphasis !== "none" && target) {
+    const { b } = target;
+    let d;
+    if (p.emphasis === "underline") {
+      const y = b.y + b.height + 8 * U;
+      d = `M ${b.x + jit(6)} ${y + jit(4)} Q ${b.x + b.width / 2 + jit(10)} ${y + 10 * U + jit(5)} ${b.x + b.width + jit(6)} ${y + jit(4)}`;
+    } else {
+      const cx = b.x + b.width / 2, cy = b.y + b.height / 2, rx = b.width / 2 + 34 * U, ry = b.height / 2 + 26 * U, pts = [];
+      for (let i = 0; i <= 30; i++) { const a = -2.2 + (i / 26) * Math.PI * 2; pts.push(`${cx + Math.cos(a) * (rx + jit(6))} ${cy + Math.sin(a) * (ry + jit(5))}`); }
+      d = "M " + pts.join(" L ");
+    }
+    const e = el("path", { d, fill: "none", stroke: p.accent, "stroke-width": 7 * U, "stroke-linecap": "round", "stroke-linejoin": "round" });
+    const len = e.getTotalLength() + 2;
+    e.style.strokeDasharray = `${len} ${len}`;
+    mark = { e, len, at: at + 0.1, dur: 0.6 };
+  }
+  const ease = k => 1 - Math.pow(1 - k, 2);
+  const hand = p.hand === "marker" ? makeHand(ink, H * 0.42) : null;
+  const edge = (l, k) => ({ x: l.x0 + l.w * k, y: l.y + size * 0.22 + Math.sin(k * l.w / (size * 0.55) * Math.PI) * size * 0.1 });
+  const markPoint = k => { const q = mark.e.getPointAtLength(mark.len * ease(k)); return { x: q.x, y: q.y }; };
+  // Where the marker tip is at t: writing a line, travelling (lifted) to the next, drawing the emphasis, leaving.
+  const handRaw = t => {
+    const first = lines[0];
+    if (!first) return null;
+    let prev = offscreen(), prevEnd = first.at - 0.45;
+    const legs = lines.map(l => ({ at: l.at, end: l.at + l.dur, start: edge(l, 0), stop: edge(l, 1), point: k => edge(l, k) }));
+    if (mark) legs.push({ at: mark.at, end: mark.at + mark.dur, start: markPoint(0), stop: markPoint(1), point: markPoint });
+    for (const leg of legs) {
+      if (t < leg.at) {
+        if (t < prevEnd) return null;
+        const k = smooth((t - prevEnd) / Math.max(0.05, leg.at - prevEnd));
+        const q = lerpP(prev, leg.start, k);
+        return { x: q.x, y: q.y - Math.sin(Math.PI * k) * H * 0.025, lift: Math.sin(Math.PI * k) };
+      }
+      if (t <= leg.end) return leg.point(Math.min(1, (t - leg.at) / (leg.end - leg.at)));
+      prev = leg.stop; prevEnd = leg.end;
+    }
+    const k = smooth(Math.min(1, (t - prevEnd) / 0.7));
+    if (k >= 1) return null;
+    const q = lerpP(prev, offscreen(), k);
+    return { x: q.x, y: q.y, lift: k };
+  };
+  studio.onSeek(t => {
+    let writing = null;
+    for (const l of lines) {
+      const k = Math.min(1, Math.max(0, (t - l.at) / l.dur));
+      l.rect.setAttribute("x", l.x0);
+      l.rect.setAttribute("width", l.w * k);
+      l.t.style.visibility = k > 0 ? "visible" : "hidden";
+      if (k > 0 && k < 1) writing = { x: l.x0 + l.w * k, y: l.y + size * 0.2 };
+    }
+    if (mark) {
+      const k = Math.min(1, Math.max(0, (t - mark.at) / mark.dur));
+      mark.e.style.strokeDashoffset = `${mark.len * (1 - ease(k))}`;
+    }
+    if (hand) {
+      const h = handAt(handRaw, t);
+      if (h) hand.place(h.x, h.y, h.lift); else hand.hide();
+      return;
+    }
+    pen.setAttribute("opacity", writing ? 0.9 : 0);
+    if (writing) { pen.setAttribute("cx", writing.x); pen.setAttribute("cy", writing.y); }
+  });
+</script>
+</body>
+</html>

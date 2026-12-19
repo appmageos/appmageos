@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.Files",
+  "kind": "app",
+  "name": "Files",
+  "icon": "appmage-files",
+  "category": "System",
+  "pinned": true,
+  "contributions": [
+    { "kind": "component", "id": "quick-look", "host": "shell:system_overlay", "entry": { "module": "src/client/components/QuickLook.js", "export": "QuickLook" } }
+  ],
+  "aliases": [
+    "explorer",
+    "finder",
+    "directory",
+    "folders",
+    "file manager"
+  ],
+  "mimeTypes": [
+    "inode/directory",
+    "application/zip",
+    "application/x-tar",
+    "application/x-compressed-tar"
+  ],
+  "launch": {
+    "mode": "component",
+    "route": "/files",
+    "policy": "shared",
+    "contextKey": "filePath",
+    "layout": "src/client/files-layout.js",
+    "component": {
+      "module": "src/client/components/OsFileManagerApp.js",
+      "export": "OsFileManagerApp"
+    }
+  },
+  "docs": "docs/index.md",
+  "backend": {
+    "mode": "none"
+  },
+  "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsFileManagerApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsFileManagerApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/file-manager/FileBreadcrumbs.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/file-manager/FileBrowser.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/file-manager/FilePreviewPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/file-manager/FilePropertiesPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/file-manager/FileSidebar.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/file-manager/FileStatusBar.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/file-manager/core/FilesCommandRegistry.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/file-manager/core/FilesDomain.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/file-manager/core/FilesFeature.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/file-manager/core/FilesSearchFeature.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/file-manager/core/filesConfig.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/files-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/files-agent-control.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/files-agent-navigation.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/files-inline-create-empty.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/files-search.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/files-sort-menu.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/files-terminal-drawer.test.js"
+  ]
+}

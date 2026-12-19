@@ -1,0 +1,9 @@
+[Unit]
+Description=Trigger the malware-signature seed step just after boot, off the critical path
+
+[Timer]
+OnBootSec=1s
+Unit=appmage-security-signature-seed.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,5 @@
+enable iwd.service
+enable bluetooth.service
+enable cups.socket
+enable avahi-daemon.service
+enable ipp-usb.service

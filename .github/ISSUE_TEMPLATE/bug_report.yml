@@ -1,0 +1,74 @@
+name: Bug report
+description: Something in AppMageOS does not work as it should.
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. Please check the [known issues](https://os.appmage.online/docs/user/technical-preview/known-issues) and the open issues first.
+        Do not report security problems here. Follow [SECURITY.md](https://github.com/appmageos/appmageos/blob/main/SECURITY.md) instead.
+  - type: input
+    id: version
+    attributes:
+      label: AppMageOS version
+      description: Shown in Settings › About. For example 0.3.0.
+      placeholder: "0.3.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How are you running it?
+      options:
+        - Live USB session
+        - Installed on its own disk
+        - Installed next to another system
+        - Virtual machine
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware or virtual machine
+      description: Computer model, CPU, graphics, RAM. For a VM, the software (QEMU, VirtualBox, …) and its settings.
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open …
+        2. Click …
+        3. See …
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and screenshots
+      description: |
+        Attach relevant logs or screenshots. **Remove personal data first**: names, email addresses, phone numbers, account details, file names and anything else you would not want public.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues and known issues.
+          required: true
+        - label: I removed personal data from the logs and screenshots.
+          required: true

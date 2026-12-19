@@ -1,0 +1,138 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "brand-cards",
+  "title": "Brand cards",
+  "description": "Feature list in the document's brand kit: a heading (last word in the brand gradient) and up to 6 cards that fly in one after another, each with its own line icon that draws itself, a short title and one line. Two columns on wide formats from 4 cards, otherwise one. Background: the brand's night with two slow glows, or transparent (glass cards over video).",
+  "defaultDuration": 6,
+  "brand": true,
+  "params": {
+    "accent": { "type": "color", "description": "The chapter's accent, in place of the brand's (its glows, gradient and marks)" },
+    "heading": { "type": "string", "maxLength": 60, "description": "Heading above the cards, e.g. \"Safe by design\"" },
+    "items": { "type": "list", "required": true, "maxItems": 6, "items": {
+      "icon": { "type": "enum", "values": ["check", "lock", "shield", "layers", "rollback", "key", "user", "package", "seal", "eye-off", "window", "approve", "scan", "terminal", "android", "windows"], "default": "check", "description": "Line icon drawn in the card's badge" },
+      "title": { "type": "string", "required": true, "maxLength": 32, "description": "2 to 4 words" },
+      "detail": { "type": "string", "maxLength": 80, "description": "One line" }
+    }, "description": "Cards, in order" },
+    "background": { "type": "enum", "values": ["brand", "transparent"], "default": "brand" },
+    "stagger": { "type": "number", "min": 0.05, "max": 1.5, "default": 0.3, "description": "Seconds between cards" },
+    "exit": { "type": "boolean", "default": true, "description": "Fade everything out over the last 0.5 s" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  .bg { position: absolute; inset: 0; background: var(--brand-ink); overflow: hidden; }
+  .glow { position: absolute; width: 90vmax; height: 90vmax; border-radius: 50%; filter: blur(8vmax); opacity: .5; }
+  .g1 { background: radial-gradient(circle, var(--brand-accent) 0%, transparent 62%); left: -40vmax; top: -42vmax; animation: drift1 var(--d) linear both; }
+  .g2 { background: radial-gradient(circle, var(--brand-accent2) 0%, transparent 60%); right: -46vmax; bottom: -54vmax; opacity: .34; animation: drift2 var(--d) linear both; }
+  @keyframes drift1 { from { transform: translate(0, 0); } to { transform: translate(6vmax, 4vmax); } }
+  @keyframes drift2 { from { transform: translate(0, 0); } to { transform: translate(-5vmax, -3vmax); } }
+  .all { position: absolute; inset: 0; }
+  .all.exit { animation: out .5s ease-in var(--out) forwards; }
+  .wrap { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 var(--pad); }
+  h1 { margin: 0 0 calc(var(--u) * 44); font: 700 calc(var(--u) * 72)/1.05 var(--brand-font-display); letter-spacing: -.02em; color: var(--brand-text);
+       opacity: 0; animation: rise .7s cubic-bezier(.2, .8, .2, 1) .1s both; }
+  h1 em { font-style: normal; background: var(--brand-gradient); -webkit-background-clip: text; background-clip: text; color: transparent; padding-bottom: .08em; }
+  .grid { display: grid; grid-template-columns: repeat(var(--cols), 1fr); max-width: var(--grid-max); gap: calc(var(--u) * 26); }
+  .card { position: relative; display: flex; gap: calc(var(--u) * 26); align-items: center; padding: calc(var(--u) * 28) calc(var(--u) * 32);
+          border-radius: calc(var(--u) * 24); background: var(--brand-panel); border: 1px solid rgba(255, 255, 255, .10);
+          box-shadow: 0 calc(var(--u) * 18) calc(var(--u) * 46) rgba(0, 0, 0, .38); overflow: hidden;
+          opacity: 0; transform: translateX(calc(var(--u) * 70)) scale(.97); filter: blur(calc(var(--u) * 8));
+          animation: fly .75s cubic-bezier(.16, 1, .3, 1) forwards; animation-delay: calc(.45s + var(--i) * var(--stagger)); }
+  :root[dir=rtl] .card { transform: translateX(calc(var(--u) * -70)) scale(.97); }
+  .card::before { content: ""; position: absolute; inset-block: calc(var(--u) * 16); inset-inline-start: 0; width: calc(var(--u) * 5);
+                  border-radius: calc(var(--u) * 3); background: linear-gradient(180deg, var(--brand-lilac), var(--brand-accent2)); }
+  .icon { flex: none; width: calc(var(--u) * 72); height: calc(var(--u) * 72); border-radius: calc(var(--u) * 20); display: grid; place-items: center;
+          background: var(--brand-gradient); box-shadow: 0 0 calc(var(--u) * 28) color-mix(in srgb, var(--brand-accent) 45%, transparent); }
+  .icon svg { width: 58%; height: 58%; overflow: visible; }
+  .icon path { fill: none; stroke: #fff; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1;
+               animation: draw .6s ease-out forwards; animation-delay: calc(.8s + var(--i) * var(--stagger)); }
+  .t { font: 600 calc(var(--u) * 38)/1.15 var(--brand-font-display); color: var(--brand-text); letter-spacing: -.005em; }
+  .dd { margin-top: calc(var(--u) * 6); font: 500 calc(var(--u) * 25)/1.35 var(--brand-font-text); color: var(--brand-muted); }
+  @keyframes rise { from { opacity: 0; transform: translateY(calc(var(--u) * 22)); } to { opacity: 1; transform: none; } }
+  @keyframes fly { to { opacity: 1; transform: none; filter: blur(0); } }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+  @keyframes out { to { opacity: 0; transform: scale(.985); } }
+</style>
+</head>
+<body>
+<div class="bg" id="bg"><div class="glow g1"></div><div class="glow g2"></div></div>
+<div class="all" id="all"><div class="wrap"><h1 id="h"></h1><div class="grid" id="grid"></div></div></div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration } = studio.frame;
+  const p = studio.params, root = document.documentElement.style;
+  // a chapter accent: the brand's accent and gradient take its colour for this graphic
+  if (p.accent) {
+    root.setProperty("--brand-accent", p.accent);
+    root.setProperty("--brand-lilac", `color-mix(in srgb, ${p.accent} 70%, #fff)`);
+    root.setProperty("--brand-gradient", `linear-gradient(120deg, ${p.accent}, color-mix(in srgb, ${p.accent} 45%, var(--brand-accent2)))`);
+  }
+  const u = Math.min(W, H) / 1080;
+  // Line icons on a 24-unit grid; every path is drawn with pathLength 1 so the stroke animation fits any length.
+  const ICONS = {
+    check: ["M5 12.5l4.2 4.2L19 7"],
+    lock: ["M7 11V8a5 5 0 0 1 10 0v3", "M5 11h14v10H5z", "M12 15v2.5"],
+    shield: ["M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z", "M9 12l2 2 4-4"],
+    layers: ["M12 3l9 5-9 5-9-5z", "M3 12.5l9 5 9-5", "M3 17l9 5 9-5"],
+    rollback: ["M4 4v6h6", "M5.2 15a8 8 0 1 0 1.6-8.4L4 10"],
+    key: ["M18.5 8a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0z", "M10.8 11.2L3 19v2h2.5l1-1v-2h2v-2h2l1.2-1.2"],
+    user: ["M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0z", "M4 21c.8-4 4-6.5 8-6.5s7.2 2.5 8 6.5"],
+    package: ["M12 3l8 4.5v9L12 21l-8-4.5v-9z", "M4 7.5l8 4.5 8-4.5", "M12 12v9"],
+    seal: ["M12 2.5l2.3 1.9 3-.3.8 2.9 2.6 1.5-1 2.8 1 2.8-2.6 1.5-.8 2.9-3-.3L12 21.5l-2.3-1.9-3 .3-.8-2.9-2.6-1.5 1-2.8-1-2.8 2.6-1.5.8-2.9 3 .3z", "M8.8 12l2.2 2.2 4.2-4.4"],
+    "eye-off": ["M3 3l18 18", "M10.6 6.1A9.6 9.6 0 0 1 12 6c5.5 0 9 6 9 6a16 16 0 0 1-2.8 3.4", "M6.5 6.6C4.3 8.2 3 12 3 12s3.5 6 9 6c1.5 0 2.9-.4 4.1-1", "M9.9 9.9a3 3 0 0 0 4.2 4.2"],
+    window: ["M3 5h18v14H3z", "M3 9h18", "M6 7h.01", "M8.5 7h.01"],
+    approve: ["M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z", "M8 12.2l2.8 2.8L16.2 9"],
+    scan: ["M4 8V4h4", "M16 4h4v4", "M20 16v4h-4", "M8 20H4v-4", "M7 12h10"],
+    terminal: ["M3 5h18v14H3z", "M7 9.5l3 2.5-3 2.5", "M12.5 15H17"],
+    // Generic marks for the two app worlds (not the companies' logos): a robot head and a four-pane window.
+    android: ["M6 11a6 6 0 0 1 12 0z", "M8.2 6.4L6.6 4.2", "M15.8 6.4l1.6-2.2", "M6 13h12v5.5a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2z", "M9.5 8.6h.01", "M14.5 8.6h.01"],
+    windows: ["M3 5.2l7.6-1.1v7.4H3z", "M13.2 3.8L21 2.7v8.8h-7.8z", "M3 12.5h7.6v7.4L3 18.8z", "M13.2 12.5H21v8.8l-7.8-1.1z"],
+  };
+  root.setProperty("--u", `${u}px`);
+  root.setProperty("--d", `${duration}s`);
+  root.setProperty("--stagger", `${p.stagger}s`);
+  root.setProperty("--pad", `${W > H ? W * 0.08 : W * 0.07}px`);
+  // Two columns on wide formats for 4 or more cards; fewer cards stay one readable column.
+  const cols = W > H * 1.2 && p.items.length > 3 ? 2 : 1;
+  root.setProperty("--cols", cols);
+  root.setProperty("--grid-max", cols === 1 ? `${Math.min(W * 0.62, 1180 * u)}px` : "none");
+  const last = 0.45 + (p.items.length - 1) * p.stagger + 0.75;
+  root.setProperty("--out", `${Math.max(last + 0.8, duration - 0.5)}s`);
+  if (p.background === "transparent") document.getElementById("bg").remove();
+  if (p.exit) document.getElementById("all").classList.add("exit");
+  const h = document.getElementById("h");
+  if (p.heading) {
+    // The last word of the heading takes the brand gradient.
+    const words = p.heading.split(" ");
+    const tail = words.pop();
+    h.append(document.createTextNode(words.length ? words.join(" ") + " " : ""));
+    const em = document.createElement("em"); em.textContent = tail; h.append(em);
+  } else h.remove();
+  const SVG = "http://www.w3.org/2000/svg";
+  const grid = document.getElementById("grid");
+  p.items.forEach((item, i) => {
+    const card = document.createElement("div"); card.className = "card"; card.style.setProperty("--i", i);
+    const icon = document.createElement("div"); icon.className = "icon";
+    const svg = document.createElementNS(SVG, "svg"); svg.setAttribute("viewBox", "0 0 24 24");
+    for (const d of ICONS[item.icon] ?? ICONS.check) {
+      const path = document.createElementNS(SVG, "path"); path.setAttribute("d", d); path.setAttribute("pathLength", "1"); svg.append(path);
+    }
+    icon.append(svg); card.append(icon);
+    const text = document.createElement("div");
+    const t = document.createElement("div"); t.className = "t"; t.textContent = item.title; text.append(t);
+    if (item.detail) { const d = document.createElement("div"); d.className = "dd"; d.textContent = item.detail; text.append(d); }
+    card.append(text); grid.append(card);
+  });
+  // Never taller than the frame: shrink the whole block when many long cards would overflow.
+  studio.onSeek(() => {
+    const inner = grid.offsetHeight + (p.heading ? h.offsetHeight + 44 * u : 0), room = H * 0.88;
+    if (inner > room && !root.getPropertyValue("--fit")) { root.setProperty("--fit", "1"); root.setProperty("--u", `${u * room / inner}px`); }
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,27 @@
+[package]
+name = "appmage-experience-host"
+version = "0.1.0"
+edition = "2024"
+
+# Phase 0 validation spike (project/docs/architecture/specs/environment-host-asset-engine.md
+# §12-14): deliberately minimal dependency set compared to shell/Cargo.toml --
+# no soup3 (no proxy/auth plumbing needed), no tokio (no toplevel Wayland
+# bridge, no async RPC yet -- Phase 2 will add what the Runtime Bridge
+# actually needs), no reqwest/png/uuid (not used by this crate at all). Kept
+# aligned on gtk4/webkit6/gtk4-layer-shell versions with shell/Cargo.toml so
+# both crates keep building against the same appmage-shell-builder image
+# without Dockerfile changes.
+[dependencies]
+gtk4 = "0.8"
+webkit6 = { version = "0.3", features = ["v2_42"] }
+gtk4-layer-shell = "0.3"
+cairo-rs = "0.19"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

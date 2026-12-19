@@ -1,0 +1,46 @@
+pkgname=appmage-librice
+pkgver=0.4.3
+pkgrel=3
+pkgdesc='ICE C libraries for sandboxed WebKitGTK'
+arch=(x86_64)
+url=https://github.com/ystreet/librice
+license=('MIT OR Apache-2.0')
+depends=(glibc gcc-libs openssl)
+makedepends=(cargo-c rust pkgconf)
+options=(!debug !lto)
+source=("librice-$pkgver.tar.gz::https://codeload.github.com/ystreet/librice/tar.gz/refs/tags/v$pkgver" 0001-rice-tcp-unref.patch 0002-rice-mixed-recv.patch)
+sha256sums=(4671e1835f9ab0f8d87e8d9e22b6bfb06f928aeae442841ab81881dff61e3f4b
+            24d7ff9beadf229bf58140507bd13577bc6a22b6cf3225d07c2316f9f33a0fd6
+            566f7b41e144cb93847ec54caa7bb135b25ff7ff80cf2f4acf03859f5d16a747)
+
+prepare() {
+  cd "librice-$pkgver"
+  echo '2235fad0ca8374fc4e8678dc79fa53918267a244d4582e4aae9c6d9913b2f9f1  Cargo.lock' | sha256sum -c -
+  patch --batch --fuzz=0 -p1 < ../0001-rice-tcp-unref.patch
+  mkdir -p .cargo
+  patch --batch --fuzz=0 -p1 < ../0002-rice-mixed-recv.patch
+  cargo vendor --locked --versioned-dirs vendor > .cargo/config.toml
+}
+
+build() {
+  cd "librice-$pkgver"
+  export CARGO_NET_OFFLINE=true
+  for component in rice-proto rice-io; do
+    cargo cbuild --locked --release --prefix=/usr --libdir=/usr/lib -p "$component"
+  done
+}
+
+check() {
+  cd "librice-$pkgver"
+  CARGO_NET_OFFLINE=true cargo test --locked --release -p rice-io --features capi --lib
+}
+
+package() {
+  cd "librice-$pkgver"
+  export CARGO_NET_OFFLINE=true
+  for component in rice-proto rice-io; do
+    cargo cinstall --locked --release --prefix=/usr --libdir=/usr/lib --destdir="$pkgdir" -p "$component"
+  done
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE-MIT LICENSE-APACHE
+  install -Dm644 Cargo.lock "$pkgdir/usr/share/licenses/$pkgname/Cargo.lock"
+}

@@ -1,0 +1,227 @@
+/**
+ * Settings → AI → Models panel (local-ai-engine-architecture.md §7.1).
+ *
+ * Manages what's actually on disk for the on-device AI engine: browse the catalog, see
+ * per-model eligibility ("can this machine even run it") and install state, download or
+ * delete a model. Deliberately does NOT let a user pick which model an activity uses --
+ * that stays entirely in Settings → AI Agent's routing UI (AiAgentSettingsPanel.js /
+ * AiAgentRpc), by explicit scoping instruction. This panel only manages bytes on disk.
+ */
+// "vision" (image-understanding) and "image" (image-generation) are listed here so they slot
+// in with zero further UI work the day real, verified catalog entries exist for them -- as of
+// this writing LocalModelCatalog.js has none (only llm/stt/tts/embed), so these two groups
+// simply render nothing (see the `rows.length === 0` guard in render()) until that catalog
+// research lands. Deliberately NOT fabricated here: guessing a model's HF repo/quant instead of
+// verifying it against the real listing is exactly the mistake that shipped a dead TTS download
+// URL earlier this same effort (LocalModelDownloadService.js's resolveDownloadSource() header).
+const KIND_LABELS = { llm: "Chat / Tool Agent (LLM)", stt: "Speech-to-Text", tts: "Text-to-Speech", vision: "Vision", image: "Image Generation", embed: "Embeddings" };
+const KIND_ORDER = ["llm", "stt", "tts", "vision", "image", "embed"];
+
+export default class LocalAiModelsPanel {
+  static id = "ai-models";
+  static label = "AI Models";
+  static icon = "bi bi-hdd-stack-fill";
+  static position = 211;
+  static adminOnly = false;
+  static immediate = true; // Each change is saved by the page itself
+
+  t(key, replacements) {
+    if (this.shell?.t) return this.shell.t(key, replacements);
+    if (window.desktopApp?.translationManager?.t) return window.desktopApp.translationManager.t(key, replacements);
+    if (window.translationManager?.t) return window.translationManager.t(key, replacements);
+    return key;
+  }
+
+  async render(shell, container) {
+    this.shell = shell;
+    this._confirmingDeleteId = this._confirmingDeleteId || null;
+    let data;
+    try {
+      data = await shell.rpc("LocalModelsRpc.list");
+    } catch (err) {
+      container.innerHTML = `<div class="settings-section"><p class="text-danger">${this.t("Couldn't load the local model catalog")}: ${err?.message || err}</p></div>`;
+      return;
+    }
+    const { hardware, models } = data;
+
+    const hwStrip = `
+      <div class="settings-section lam-hw-strip">
+        <div><strong>${this.t("Hardware tier")}:</strong> ${hardware?.tier || "?"}</div>
+        <div><strong>${this.t("RAM available")}:</strong> ${hardware?.ramAvailableMb ? Math.round(hardware.ramAvailableMb / 1024 * 10) / 10 + " GB" : "?"}</div>
+        <div><strong>${this.t("GPU")}:</strong> ${hardware?.gpu ? `${hardware.gpu.vendor} (${Math.round((hardware.gpu.vramMb || 0) / 1024 * 10) / 10} GB)` : this.t("None detected")}</div>
+      </div>`;
+
+    const groups = KIND_ORDER.map((kind) => {
+      const rows = models.filter((m) => m.kind === kind);
+      if (rows.length === 0) return "";
+      return `
+        <div class="settings-section">
+          <h6 class="lam-kind-title">${this.t(KIND_LABELS[kind] || kind)}</h6>
+          ${rows.map((m) => this._renderRow(m)).join("")}
+        </div>`;
+    }).join("");
+
+    container.innerHTML = `
+      <style>
+        .lam-hw-strip { display: flex; gap: 24px; flex-wrap: wrap; font-size: var(--os-text-sm); }
+        .lam-kind-title { margin-bottom: 10px; opacity: .75; text-transform: uppercase; font-size: var(--os-text-xs); letter-spacing: .04em; }
+        .lam-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--bs-border-color, rgba(127,127,127,.2)); }
+        .lam-row:last-child { border-bottom: none; }
+        .lam-row-main { flex: 1 1 auto; min-width: 0; }
+        .lam-row-title { font-weight: 500; }
+        .lam-tier-badge { font-size: var(--os-text-2xs); opacity: .65; margin-inline-start: 6px; text-transform: capitalize; }
+        .lam-row-sub { font-size: var(--os-text-xs); }
+        .lam-row-status { flex: 0 0 auto; font-size: var(--os-text-sm); white-space: nowrap; }
+        .lam-row-action { flex: 0 0 auto; }
+        .lam-badge-installed { color: var(--bs-success, #22c55e); }
+        .lam-badge-downloading { color: var(--bs-info, #0dcaf0); }
+        .lam-badge-error { color: var(--bs-danger, #dc3545); }
+        .lam-badge-blocked { opacity: .6; }
+        .lam-badge-waiting { color: var(--bs-warning, #f59e0b); }
+        .lam-row-reason { font-size: var(--os-text-xs); white-space: normal; max-inline-size: 22rem; }
+      </style>
+      <div class="lam-root">
+        <p class="text-muted">${this.t("Download models are stored locally and run entirely on this device. Pick which model each activity uses in Settings → AI Agent.")}</p>
+        ${hwStrip}
+        ${groups}
+      </div>`;
+  }
+
+  _renderRow(m) {
+    const ramLabel = m.ramRequiredMB ? `${m.quant || ""} · ${(m.ramRequiredMB / 1024).toFixed(1)} GB` : (m.quant || "");
+    let statusHtml;
+    let actionHtml;
+    if (m.state === "downloaded") {
+      statusHtml = `<span class="lam-badge lam-badge-installed">● ${this.t("Installed")}</span>`;
+      const confirming = this._confirmingDeleteId === m.id;
+      actionHtml = confirming
+        ? `<button class="btn btn-sm btn-danger lam-delete-btn" data-id="${m.id}" data-confirm="1">${this.t("Confirm delete?")}</button>`
+        : `<button class="btn btn-sm btn-outline-danger lam-delete-btn" data-id="${m.id}">${this.t("Delete")}</button>`;
+    } else if (m.state === "downloading" && m.phase === "waiting-for-network") {
+      // The transfer is paused until the internet is back and then resumes by itself.
+      statusHtml = `<span class="lam-badge lam-badge-downloading lam-badge-waiting">${this.t("Waiting for the internet connection")}</span>`;
+      actionHtml = `<button class="btn btn-sm btn-outline-secondary lam-cancel-btn" data-id="${m.id}">${this.t("Cancel")}</button>`;
+    } else if (m.state === "downloading") {
+      statusHtml = `<span class="lam-badge lam-badge-downloading">${this.t("Downloading")}… <span class="lam-progress" data-progress-id="${m.id}"></span></span>`;
+      actionHtml = `<button class="btn btn-sm btn-outline-secondary lam-cancel-btn" data-id="${m.id}">${this.t("Cancel")}</button>`;
+    } else if (m.state === "error" && m.errorCode) {
+      // A download failure: errorReason is then the server's plain sentence for the code (the
+      // translation key), never a URL or tool output.
+      statusHtml = `<span class="lam-badge lam-badge-error">⚠ ${this.t("Failed")}</span>
+        <div class="lam-row-reason text-muted">${this._escape(this.t(m.errorReason || "The download could not be completed. Try again."))}</div>`;
+      actionHtml = m.runnable
+        ? `<button class="btn btn-sm btn-outline-primary lam-download-btn" data-id="${m.id}">${this.t("Retry")}</button>`
+        : "";
+    } else if (m.state === "error") {
+      statusHtml = `<span class="lam-badge lam-badge-error" title="${(m.errorReason || "").replace(/"/g, "&quot;")}">⚠ ${this.t("Failed")}</span>`;
+      actionHtml = m.runnable
+        ? `<button class="btn btn-sm btn-outline-primary lam-download-btn" data-id="${m.id}">${this.t("Retry")}</button>`
+        : "";
+    } else if (!m.runnable) {
+      statusHtml = `<span class="lam-badge lam-badge-blocked" title="${(m.eligibilityReason || "").replace(/"/g, "&quot;")}">⊘ ${this.t("Not eligible")}</span>`;
+      actionHtml = `<button class="btn btn-sm btn-outline-secondary" disabled title="${(m.eligibilityReason || "").replace(/"/g, "&quot;")}">${this.t("Download")}</button>`;
+    } else {
+      statusHtml = `<span class="lam-badge lam-badge-available">○ ${this.t("Not downloaded")}</span>`;
+      actionHtml = `<button class="btn btn-sm btn-outline-primary lam-download-btn" data-id="${m.id}">${this.t("Download")}</button>`;
+    }
+
+    return `
+      <div class="lam-row" data-model-row="${m.id}">
+        <div class="lam-row-main">
+          <div class="lam-row-title">${m.id} <span class="lam-tier-badge">${this.t(m.qualityTier || "")}</span></div>
+          <div class="lam-row-sub text-muted">${ramLabel}</div>
+        </div>
+        <div class="lam-row-status">${statusHtml}</div>
+        <div class="lam-row-action">${actionHtml}</div>
+      </div>`;
+  }
+
+  _escape(text) {
+    return String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  }
+
+  async bindEvents(shell, container) {
+    container.querySelectorAll(".lam-download-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.id;
+        btn.disabled = true;
+        try {
+          // While trying AppMageOS the model is kept in memory; the server asks first when it is large.
+          await shell.withLiveSpaceConfirm((spaceConfirmed) => shell.rpc("LocalModelsRpc.download", { id, ...(spaceConfirmed ? { spaceConfirmed } : {}) }));
+        } catch (err) {
+          this.log?.warn?.("LocalAiModelsPanel: download failed to start", { id, code: err?.code, error: err?.message });
+          if (err?.code === "LIVE_SPACE_TOO_LARGE") await shell.alertDialog(err.message, { title: shell.t("Little memory left") });
+        }
+        await this.render(shell, container);
+        await this.bindEvents(shell, container);
+        this._startPolling(shell, container);
+      });
+    });
+
+    // Cancel stops the transfer and any wait for the internet connection.
+    container.querySelectorAll(".lam-cancel-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          await shell.rpc("LocalModelsRpc.cancelDownload", { id: btn.dataset.id });
+        } catch (err) {
+          this.log?.warn?.("LocalAiModelsPanel: cancel failed", { id: btn.dataset.id, error: err?.message });
+        }
+        await this.render(shell, container);
+        await this.bindEvents(shell, container);
+      });
+    });
+
+    container.querySelectorAll(".lam-delete-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.id;
+        if (btn.dataset.confirm !== "1") {
+          this._confirmingDeleteId = id;
+          await this.render(shell, container);
+          await this.bindEvents(shell, container);
+          return;
+        }
+        this._confirmingDeleteId = null;
+        btn.disabled = true;
+        try {
+          await shell.rpc("LocalModelsRpc.deleteModel", { id });
+        } catch (err) {
+          this.log?.warn?.("LocalAiModelsPanel: delete failed", { id, error: err?.message });
+        }
+        await this.render(shell, container);
+        await this.bindEvents(shell, container);
+      });
+    });
+
+    this._startPolling(shell, container);
+  }
+
+  get log() {
+    return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("LocalAiModelsPanel") : console);
+  }
+
+  // Every action here (download/delete) commits immediately via its own RPC call -- there is
+  // no separate draft/save step, so this just satisfies the standalone panel contract that
+  // every Settings panel implements save(shell) (tests/settings-panels-contract.test.js).
+  async save() { return { success: true }; }
+
+  /** No panel-level destroy lifecycle exists in OsSettingsShell (confirmed: it just swaps
+   * activePanelInstance), so this loop's own exit condition is `container.isConnected` --
+   * once the user switches tabs, this element is detached and the loop stops itself on its
+   * next tick instead of leaking a timer for the life of the Settings window. Polls (rather
+   * than a socket listener) since progress is only needed while this exact panel is open, and
+   * polling needs no subscribe/unsubscribe bookkeeping to get that lifecycle right. */
+  _startPolling(shell, container) {
+    if (this._polling) return;
+    if (!container.querySelector(".lam-badge-downloading")) return;
+    this._polling = true;
+    const tick = async () => {
+      if (!container.isConnected) { this._polling = false; return; }
+      if (!container.querySelector(".lam-badge-downloading")) { this._polling = false; return; }
+      await this.render(shell, container);
+      await this.bindEvents(shell, container);
+      setTimeout(tick, 1200);
+    };
+    setTimeout(tick, 1200);
+  }
+}

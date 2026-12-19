@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Tasks
+Comment=Monitor and manage system processes and services
+Exec=/usr/bin/appmage-task-manager
+Icon=appmage-taskmanager
+Terminal=false
+Categories=System;Monitor;
+Keywords=tasks;processes;system;cpu;memory;services;performance;
+StartupNotify=true

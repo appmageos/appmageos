@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "action": "wait", "selector": "#os-window-area", "state": "visible", "timeout": 30000 },
+    { "action": "inspect", "selector": "#os-window-area" },
+    { "action": "count", "selector": "[data-app-id]" }
+  ]
+}

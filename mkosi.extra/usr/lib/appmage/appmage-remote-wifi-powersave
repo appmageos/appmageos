@@ -1,0 +1,53 @@
+#!/bin/bash
+# Wi-Fi power saving off while this machine serves a remote session (2026-12-04).
+#
+# A ~24 s Wi-Fi stall on a test laptop (iwlwifi with power saving on) froze a remote session; with
+# it off, the link stays responsive. It costs battery, so it is held per session, not set for
+# good: each session takes a hold, and when the last one is released every interface gets back
+# the setting it had.
+#
+# Usage: appmage-remote-wifi-powersave hold <session-id>
+#        appmage-remote-wifi-powersave release <session-id> [--final]
+# A plain release (the media unit stopping, which includes a worker restart) keeps the hold
+# while the session still exists; Root1 passes --final when it closes the session.
+set -u
+action="${1:-}"; sid="${2:-}"; final="${3:-}"
+[[ "$sid" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "usage: $0 hold|release <session-id> [--final]" >&2; exit 0; }
+state="${APPMAGE_REMOTE_WIFI_STATE:-/run/appmage/remote-wifi}"
+sessions="${APPMAGE_REMOTE_SESSIONS_DIR:-/run/appmage/remote-sessions}"
+mkdir -p "$state/holders"
+exec 9>"$state/lock"
+flock 9
+
+interfaces() { iw dev 2>/dev/null | awk '$1 == "Interface" { iface = $2 } $1 == "type" && $2 == "managed" { print iface }'; }
+
+case "$action" in
+  hold)
+    touch "$state/holders/$sid"
+    for iface in $(interfaces); do
+      [ -e "$state/$iface.orig" ] || iw dev "$iface" get power_save 2>/dev/null | awk '{print $NF}' > "$state/$iface.orig"
+      iw dev "$iface" set power_save off 2>/dev/null || true
+    done
+    ;;
+  release)
+    if [ "$final" = "--final" ] || [ ! -d "$sessions/$sid" ]; then
+      rm -f "$state/holders/$sid"
+    fi
+    # Holders whose session is gone (a close that never ran) do not keep power saving off.
+    for holder in "$state"/holders/*; do
+      [ -e "$holder" ] || continue
+      [ -d "$sessions/$(basename "$holder")" ] || rm -f "$holder"
+    done
+    if [ -z "$(ls -A "$state/holders")" ]; then
+      for saved in "$state"/*.orig; do
+        [ -e "$saved" ] || continue
+        iface="$(basename "$saved" .orig)"
+        original="$(cat "$saved")"
+        [ "$original" = "on" ] && iw dev "$iface" set power_save on 2>/dev/null || true
+        rm -f "$saved"
+      done
+    fi
+    ;;
+  *) echo "usage: $0 hold|release <session-id> [--final]" >&2 ;;
+esac
+exit 0

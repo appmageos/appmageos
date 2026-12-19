@@ -1,0 +1,8 @@
+#!/usr/bin/python3 -I
+"""CLI of the per-account cache policy (appmage_cache_policy.py). See its docstring."""
+import sys
+
+sys.path.insert(0, "/usr/lib/appmage")
+import appmage_cache_policy  # noqa: E402
+
+sys.exit(appmage_cache_policy.main(sys.argv))

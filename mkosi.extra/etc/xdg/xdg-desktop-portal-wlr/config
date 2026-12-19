@@ -1,0 +1,6 @@
+[screencast]
+# AppMageOS capture clients pick monitors or single windows through
+# /usr/lib/appmage/appmage-capture-chooser; 60 fps for recordings and streams.
+chooser_type=dmenu
+chooser_cmd=/usr/lib/appmage/appmage-capture-chooser
+max_fps=60

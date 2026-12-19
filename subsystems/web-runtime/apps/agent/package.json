@@ -1,0 +1,8 @@
+{
+  "name": "@appmage/agent",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@appmage/app-sdk": "file:../../packages/app-sdk" },
+  "scripts": { "test": "bun test tests ../system-ui-server/tests/ai-agent-service-calls-and-threads.test.js ../system-ui-server/tests/agent-thread-flags-search.test.js ../system-ui-server/tests/wake-activation-and-direct-voice.test.js" }
+}

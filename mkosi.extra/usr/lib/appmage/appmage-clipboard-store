@@ -1,0 +1,9 @@
+#!/bin/sh
+# Clipboard history (appmage-clipboard-history.service): called by `wl-paste --watch` with each new
+# clipboard on stdin. A password manager marks a secret (x-kde-passwordManagerHint), which wl-paste
+# reports as CLIPBOARD_STATE=sensitive; those, and a cleared clipboard, are never stored.
+case "${CLIPBOARD_STATE:-data}" in
+  sensitive|clear|nil) cat >/dev/null; exit 0 ;;
+esac
+# The same database ClipboardService reads, whatever XDG_CACHE_HOME the caller has.
+exec /usr/bin/cliphist -db-path "$HOME/.cache/cliphist/db" -max-items 300 store

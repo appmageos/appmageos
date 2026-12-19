@@ -1,0 +1,197 @@
+{
+  "about": "Studio's parity ledger (UI spec §0 items 5-6, §4.10): every StudioRpc mutation that people cannot reach yet from Studio, with the phase that gives it a manual control. It may only shrink: tests/parity.test.js fails when a listed method is already reached from Studio, or when a mutation is neither reached nor listed. uiOnly lists the click handlers in Studio's own files that run no command, each with why.",
+  "gaps": [
+    {
+      "method": "assetsImport",
+      "phase": 5,
+      "control": "Media › Import (resource picker + licence), drag-and-drop onto the bin or timeline",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "autoZoom",
+      "phase": 4,
+      "control": "Inspector › Camera › Auto-zoom…",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "captionsSet",
+      "phase": 5,
+      "control": "Story › caption wording",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "captionsStyle",
+      "phase": 4,
+      "control": "Inspector › Captions style picker",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "captureIndex",
+      "phase": 5,
+      "control": "TakeReview › Re-index take",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "captureMark",
+      "phase": 5,
+      "control": "Media › Takes › Mark (Ctrl+M while recording)",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "captureStart",
+      "phase": 5,
+      "control": "Media › Takes › Record take",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "captureStop",
+      "phase": 5,
+      "control": "Media › Takes › Stop",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "cursorTrack",
+      "phase": 4,
+      "control": "Inspector › Camera › Smooth cursor…",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "generateMusic",
+      "phase": 5,
+      "control": "Media › Music & sound › Generate…",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "generateNarration",
+      "phase": 5,
+      "control": "Story › beat › Narrate / Re-narrate",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "generateSoundEffect",
+      "phase": 5,
+      "control": "Media › Music & sound › Generate…",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "parityCheck",
+      "phase": 4,
+      "control": "Review › Check preview against render",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "previewLanSet",
+      "phase": 2,
+      "control": "Export › Share for review › on this network",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "previewPrepare",
+      "phase": 4,
+      "control": "Edit › Make exact mix",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "projectPatch",
+      "phase": 3,
+      "control": "every editor; Inspector › Edit JSON",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "projectUndo",
+      "phase": 3,
+      "control": "Ctrl+Z / Ctrl+Shift+Z, Review › History",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "regionAdd",
+      "phase": 4,
+      "control": "timeline › track region (select a range on a track)",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "regionChange",
+      "phase": 4,
+      "control": "timeline › track region handles and Inspector",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "regionMigrate",
+      "phase": 4,
+      "control": "Inspector › track regions",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "regionRemove",
+      "phase": 4,
+      "control": "timeline › track region › Delete",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "renderBenchmark",
+      "phase": 5,
+      "control": "Export › Storage › Benchmark",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "renderCancel",
+      "phase": 5,
+      "control": "Export › Render queue › Cancel",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "renderFrames",
+      "phase": 5,
+      "control": "Review › Review frames",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "soundMusic",
+      "phase": 5,
+      "control": "Media › Music & sound › place a bed",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "soundSfx",
+      "phase": 5,
+      "control": "Media › Music & sound › sound effects",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "soundVoice",
+      "phase": 5,
+      "control": "Inspector › Audio › voice chain",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "speedRamp",
+      "phase": 4,
+      "control": "timeline › select a range on a take › Speed ramp…",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "stage",
+      "phase": 4,
+      "control": "Inspector › Stage",
+      "since": "2026-12-12"
+    },
+    {
+      "method": "transitionSet",
+      "phase": 3,
+      "control": "drag a transition onto a cut; Inspector › Transition in",
+      "since": "2026-12-12"
+    }
+  ],
+  "uiOnly": [
+    {
+      "file": "src/client/components/OsStudioApp.js",
+      "count": 1,
+      "why": "Home's New video card opens the dialog; its Create runs studio.project.create"
+    },
+    {
+      "file": "src/client/components/NewVideoDialog.js",
+      "count": 1,
+      "why": "Cancel closes the dialog; nothing changes"
+    }
+  ]
+}

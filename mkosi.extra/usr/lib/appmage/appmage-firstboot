@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""First real boot of a freshly installed AppMageOS system
+(machine-groups-and-sync.md §22.5).
+
+The installer created the first person's home (a homed subvolume home) on the
+target while they were present and recorded it in
+/var/lib/appmage/provisioning/firstboot-provision.json (no secret in it,
+installHome {"state": "created", "staged": {...}}). This unit only finishes
+what belongs to the installed system:
+
+1. The live autologin is dropped before anything else (and stays dropped on
+   failure); appmage-live-session also refuses to start on an installed
+   system, independently of this unit.
+2. The checkpoint must be "created" for the staged identity; anything else
+   (an install interrupted before verification, another identity, a
+   malformed file) fails visibly. Nothing is ever created here, and no
+   secret exists on the disk to create anything with.
+3. uid 1000 must belong to the staged person.
+4. appmage-userctl provision-storage: homed must know exactly the staged
+   identity, its image present and inactive (activatable); then subids and
+   container storage are set up. The installed machine's binding is added by
+   homed at the first login, when the person signs in and unlocks the home.
+5. hostname/locale/keymap/timezone and the live account's linger, each
+   checked.
+
+Failures are logged with a fixed code (never a child's output), recorded in
+firstboot-status.json for the login screen, and the unit fails (no
+SuccessExitStatus masking). The unit runs again on every boot until it
+succeeds, or by hand: systemctl start appmage-firstboot. Every step is
+idempotent, so a retry resumes safely.
+"""
+import json
+import logging
+import os
+import pathlib
+import pwd
+import subprocess
+import sys
+import time
+
+PROVISION_DIR = pathlib.Path("/var/lib/appmage/provisioning")
+# The machine policy written by appmage-provisioning (cloud-try-compute-pool.md §14.4).
+MACHINE_POLICY = pathlib.Path("/var/lib/appmage/config/machine-policy.json")
+USERCTL = "/usr/lib/appmage/appmage-userctl"
+FIRST_UID = 1000
+# Must match appmage-installerd FIRSTBOOT_PROVISION_SCHEMA.
+PROVISION_SCHEMA = 4
+STORAGE_EXIT = {2: "storage-invalid-request", 3: "installed-home-not-found", 4: "storage-tool-failed", 5: "storage-timeout"}
+
+LOG = logging.getLogger("appmage-firstboot")
+
+
+class FirstbootError(Exception):
+    """A provisioning failure with a fixed code; carries no child output."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def run(step, args, *, input_bytes=None, timeout=180):
+    try:
+        return subprocess.run(args, input=input_bytes, capture_output=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        raise FirstbootError(f"{step}-timeout") from None
+    except OSError:
+        raise FirstbootError(f"{step}-unavailable") from None
+
+
+def write_json(path, data, mode=0o600):
+    """Atomic, durable; root-only unless a mode says otherwise."""
+    path = pathlib.Path(path)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    os.fchmod(fd, mode)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(json.dumps(data) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def read_json(path, code):
+    try:
+        data = json.loads(pathlib.Path(path).read_text())
+    except (OSError, ValueError):
+        raise FirstbootError(code) from None
+    if not isinstance(data, dict):
+        raise FirstbootError(code)
+    return data
+
+
+def staged_identity(profile):
+    username = profile["username"]
+    return {"userName": username, "uid": FIRST_UID, "realName": profile.get("fullName") or "",
+            "storage": "subvolume", "imagePath": f"/home/{username}.homedir"}
+
+
+def check_first_uid(username):
+    """The installed system must give uid 1000 to the staged person only."""
+    try:
+        owner = pwd.getpwuid(FIRST_UID).pw_name
+    except KeyError:
+        raise FirstbootError("installed-home-not-found") from None
+    if owner != username:
+        raise FirstbootError("uid-taken")
+
+
+def remove_initial_session(path=pathlib.Path("/etc/greetd/config.toml")):
+    """greetd's [initial_session] auto-logs into the live "appmage" account on
+    every boot (cloned from the live medium). Dropped before provisioning
+    starts, so a failure never ends in the live session."""
+    if not path.exists():
+        return
+    output, skipping = [], False
+    for line in path.read_text().splitlines():
+        stripped = line.strip()
+        if stripped == "[initial_session]":
+            skipping = True
+            continue
+        if skipping and stripped.startswith("[") and stripped.endswith("]"):
+            skipping = False
+        if not skipping:
+            output.append(line)
+    path.write_text("\n".join(output).rstrip() + "\n")
+
+
+# Regional formats next to LANG. Must match appmage-installerd FORMAT_CATEGORIES.
+FORMAT_CATEGORIES = ("LC_TIME", "LC_NUMERIC", "LC_MONETARY", "LC_MEASUREMENT", "LC_PAPER")
+
+
+def locale_assignments(profile):
+    """LANG, and the formats categories when the installer chose other formats (an older
+    provisioning file has no "formats": the language's own formats apply)."""
+    language = profile["language"]
+    formats = profile.get("formats") or language
+    assignments = [f"LANG={language}"]
+    if formats != language:
+        assignments += [f"{category}={formats}" for category in FORMAT_CATEGORIES]
+    return assignments
+
+
+def post_create(profile):
+    steps = [
+        # The live account's lingering user manager would keep its own
+        # PipeWire and win the sound device from the real person's session.
+        ("linger", ["loginctl", "disable-linger", "appmage"]),
+        ("hostname", ["hostnamectl", "set-hostname", profile["computerName"]]),
+        ("locale", ["localectl", "set-locale", *locale_assignments(profile)]),
+        ("keymap", ["localectl", "set-keymap", profile["keyboard"]]),
+        ("timezone", ["timedatectl", "set-timezone", profile["timezone"]]),
+    ]
+    for step, args in steps:
+        if run(step, args, timeout=60).returncode != 0:
+            raise FirstbootError(f"{step}-failed")
+
+
+def provision(provision_dir):
+    provision_file = provision_dir / "firstboot-provision.json"
+    record = read_json(provision_file, "provision-invalid")
+    try:
+        profile = record["profile"]
+        username = profile["username"]
+        staged = staged_identity(profile)
+        for key in ("computerName", "language", "keyboard", "timezone"):
+            str(profile[key])
+    except (KeyError, TypeError):
+        raise FirstbootError("provision-invalid") from None
+    if type(record.get("schemaVersion")) is not int or record["schemaVersion"] != PROVISION_SCHEMA:
+        raise FirstbootError("provision-version-unsupported")
+    install_home = record.get("installHome")
+    if not isinstance(install_home, dict) or install_home.get("staged") != staged:
+        raise FirstbootError("provision-invalid")
+    if install_home.get("state") != "created":
+        raise FirstbootError("install-incomplete")
+
+    check_first_uid(username)
+    LOG.info("user %s was created by the installer; checking its home and setting up storage", username)
+    done = run("storage", [USERCTL, "provision-storage", username],
+               input_bytes=json.dumps({"staged": staged}).encode(), timeout=300)
+    if done.returncode != 0:
+        raise FirstbootError(STORAGE_EXIT.get(done.returncode, "storage-failed"))
+
+    post_create(profile)
+    for path in (provision_file, provision_dir / "firstboot-status.json"):
+        path.unlink(missing_ok=True)
+    LOG.info("first-boot provisioning complete; user %s is ready", username)
+
+
+def first_boot_setup_disabled(policy_path=MACHINE_POLICY):
+    """A machine whose profile turned first-boot setup off (the generic boot
+    switch boot.firstBootSetup == false in the machine policy) skips it."""
+    try:
+        policy = json.loads(pathlib.Path(policy_path).read_text())
+    except (OSError, ValueError):
+        return False
+    boot = policy.get("boot") if isinstance(policy, dict) else None
+    return isinstance(boot, dict) and boot.get("firstBootSetup") is False
+
+
+def main(provision_dir=PROVISION_DIR, policy_path=MACHINE_POLICY):
+    provision_dir = pathlib.Path(provision_dir)
+    if not (provision_dir / "firstboot-provision.json").exists():
+        LOG.info("no provisioning file, nothing to do")
+        return 0
+    if first_boot_setup_disabled(policy_path):
+        LOG.info("first-boot setup is turned off on this computer, skipping")
+        return 0
+    try:
+        remove_initial_session()
+    except OSError:
+        LOG.error("first-boot provisioning: could not drop the live autologin (greetd-config-failed)")
+    try:
+        provision(provision_dir)
+        return 0
+    except FirstbootError as error:
+        code = error.code
+    except Exception:  # noqa: BLE001 - a crash is a failure with a fixed code too
+        code = "internal-error"
+    LOG.error("first-boot provisioning failed: %s; it is retried at the next boot", code)
+    try:
+        # World-readable: the login screen (greeter account) shows the reason. It holds a fixed
+        # code and a time only.
+        write_json(provision_dir / "firstboot-status.json", {"state": "failed", "code": code, "at": int(time.time())}, mode=0o644)
+    except OSError:
+        LOG.error("first-boot provisioning: could not record the failure")
+    return 1
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(name)s: %(message)s")
+    sys.exit(main())

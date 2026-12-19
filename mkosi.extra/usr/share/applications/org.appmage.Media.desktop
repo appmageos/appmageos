@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Media
+Comment=Play music, videos, and internet radio
+Exec=/usr/bin/appmage-media %F
+Icon=appmage-media
+Terminal=false
+Categories=AudioVideo;Audio;Video;Player;
+MimeType=audio/mpeg;audio/mp4;audio/flac;audio/ogg;audio/wav;audio/x-wav;audio/aac;audio/opus;audio/webm;video/mp4;video/webm;video/x-matroska;video/quicktime;video/x-msvideo;video/mpeg;video/ogg;application/x-mpegurl;application/vnd.apple.mpegurl;audio/x-scpls;audio/x-mpegurl;
+StartupNotify=true

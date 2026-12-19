@@ -1,0 +1,32 @@
+enable appmage-dbus-server.service
+enable appmage-installerd.service
+enable appmage-firstboot.service
+# Re-seal automatic drive unlock after a recovery-key startup (protected installs only).
+enable appmage-disk-protection-firstboot.service
+enable appmage-provisioning.service
+enable appmage-machine-agent.service
+# systemd-oomd ships as part of systemd itself but is
+# disabled by upstream's own preset. Real tuning lives in
+# etc/systemd/oomd.conf.d/appmage.conf and the -.slice/app.slice
+# ManagedOOM drop-ins -- enabling alone does nothing until a cgroup opts
+# in via those.
+enable systemd-oomd.service
+enable systemd-oomd.socket
+enable power-profiles-daemon.service
+enable thermald.service
+# Socket-activated, so incus.service itself only actually
+# starts (and pays any real cost) on first genuine use, not at every
+# boot -- enable the socket, not the service.
+enable incus.socket
+enable incus-user.socket
+# Host<->guest clipboard bridge. spice-vdagentd is socket-activated (the
+# vendor service unit has no [Install] section), so enable the socket only.
+# A ConditionVirtualization=/ConditionPathExists= drop-in
+# (spice-vdagentd.socket.d/appmage-virt-condition.conf) keeps it dormant
+# on bare metal and non-QEMU hypervisors.
+enable spice-vdagentd.socket
+enable appmage-incus-permission-watch.service
+enable appmage-streamd-system.service
+# Machines owns the on-demand Android session. Waydroid manages its private DHCP service.
+disable waydroid-container.service
+disable dnsmasq.service

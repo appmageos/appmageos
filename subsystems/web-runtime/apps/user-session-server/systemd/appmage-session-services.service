@@ -1,0 +1,13 @@
+[Unit]
+Description=AppMageOS session D-Bus services
+After=dbus.service
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/appmage-dbus-daemon.py
+Restart=on-failure
+RestartSec=1s
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,57 @@
+// The bun suite guard (scripts/run-bun-suite.mjs) fails a run that ended without bun's summary or ran fewer files
+// than it collected: one test file's process.exit() once hid 45 failures behind a clean-looking run (2026-12-16).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { collectTestFiles, incompleteReason, parseSummary } from "../run-bun-suite.mjs";
+
+const SCRIPT = fileURLToPath(new URL("../run-bun-suite.mjs", import.meta.url));
+
+test("the summary line is read in both singular and plural forms", () => {
+  assert.deepEqual(parseSummary(" 3 pass\nRan 4131 tests across 578 files. [399.13s]\n"), { tests: 4131, files: 578 });
+  assert.deepEqual(parseSummary("Ran 1 test across 1 file. [5ms]"), { tests: 1, files: 1 });
+  assert.equal(parseSummary(" 12 pass\n 0 fail\n"), null);
+});
+
+test("a run with no summary, or fewer files than collected, is incomplete; a full one is not", () => {
+  assert.match(incompleteReason(" 900 pass\n", 578), /no "Ran N tests across M files" line/);
+  assert.match(incompleteReason("Ran 900 tests across 212 files.", 578), /ran 212 of the 578/);
+  assert.equal(incompleteReason("Ran 4131 tests across 578 files.", 578), null);
+});
+
+test("collection follows bun's patterns and skips node_modules and dot directories", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "bun-suite-"));
+  try {
+    for (const p of ["tests/a.test.js", "tests/b_test.ts", "src/c.spec.mjs", "tests/helper.js",
+      "node_modules/x/d.test.js", ".cache/e.test.js"]) {
+      await mkdir(path.dirname(path.join(dir, p)), { recursive: true });
+      await writeFile(path.join(dir, p), "");
+    }
+    const files = (await collectTestFiles(dir)).map(f => path.relative(dir, f));
+    assert.deepEqual(files, ["src/c.spec.mjs", "tests/a.test.js", "tests/b_test.ts"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+const hasBun = spawnSync("bun", ["--version"]).status === 0;
+
+test("end to end: a file that exits 0 mid-run fails the guard although bun exits 0", { skip: !hasBun && "bun not installed" }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "bun-suite-"));
+  try {
+    await writeFile(path.join(dir, "a.test.js"), "import { test } from 'bun:test';\ntest('a', () => { process.exit(0); });\n");
+    await writeFile(path.join(dir, "b.test.js"), "import { test } from 'bun:test';\ntest('b', () => {});\n");
+    const cut = spawnSync("node", [SCRIPT, dir], { encoding: "utf8" });
+    assert.equal(cut.status, 1, cut.stderr);
+    assert.match(cut.stderr, /INCOMPLETE RUN/);
+    await writeFile(path.join(dir, "a.test.js"), "import { test } from 'bun:test';\ntest('a', () => {});\n");
+    const full = spawnSync("node", [SCRIPT, dir], { encoding: "utf8" });
+    assert.equal(full.status, 0, full.stderr);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

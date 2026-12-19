@@ -1,0 +1,463 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Calendar",
+  "operationInventory": {
+    "status": "partial",
+    "scope": "local-core-and-local-rsvp; remaining-human-dialogs-and-provider-outcomes-pending",
+    "sourceDigest": "sha256:96042d439ee29f28160e81b87f6d4fb1e92825eb2395de4f5308401e30d92b62",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/calendar/src/client/components/OsCalendarApp.js",
+        "digest": "sha256:96042d439ee29f28160e81b87f6d4fb1e92825eb2395de4f5308401e30d92b62"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/calendar/src/client/CalendarModel.js",
+        "digest": "sha256:b99df6f17b0bb8857a71b50a47e720ff63535f08e7b67e9c46765951d50599ad"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/calendar/src/client/CalendarStateStore.js",
+        "digest": "sha256:29edccee326c8dd0509c986b1747379213a24bc7a8773585201a799f8d02e7ec"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/calendar/src/client/components/CalendarAgendaView.js",
+        "digest": "sha256:b47c84f756232ac7fd1bcd2ee3ce21e1258002db8ae435d169b114c9f307755a"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/calendar/src/server/rpc/CalendarRpc.js",
+        "digest": "sha256:339872c1057b395cb940c35697817c953f68019c8185f2c0142925a25f60570c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/services/UnifiedCalendarService.js",
+        "digest": "sha256:55dac60e2a1c5a8839e116b6c551cca6ff4c0634ed1bc16499f02a03380e4d6a"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/calendar/CalendarStorage.js",
+        "digest": "sha256:58c11b281f2052397a919116a27876e5d2d5a7b2180279950c7c6461d5fb0d34"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "local-invitation-response",
+        "summary": "Record accepted/tentative/declined participation on an exact local fixture event, observe free/busy and the mounted Agenda Yes binding, and prove durable SQLite reopen without provider delivery.",
+        "execution": { "kind": "rpc", "reference": "CalendarRpc.respondToEvent" },
+        "verification": { "kind": "rpc", "reference": "CalendarRpc.getEvent" },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-local-rsvp.test.js",
+        "limitations": "Only a proven local calendar. This does not authorize or prove remote RSVP delivery, provider freshness, or export of the user's response as a self-attendee PARTSTAT."
+      },
+      {
+        "id": "create-calendar",
+        "summary": "Create a local calendar with name and color; confirmed by owning service list readback.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.calendar.create"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.calendar.create"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      },
+      {
+        "id": "delete-calendar",
+        "summary": "Delete a local calendar and its events by exact ID; confirmed by absence from service list.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.calendar.delete"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.calendar.delete"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      },
+      {
+        "id": "set-date",
+        "summary": "Jump to an ISO date (YYYY-MM-DD) in the current view with refresh outcome verification.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.date.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.date.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      },
+      {
+        "id": "create-event",
+        "summary": "Create an event with title, times, recurrence, and reminders; confirmed by authoritative readback.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.event.create"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.event.create"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      },
+      {
+        "id": "delete-event",
+        "summary": "Delete an event, occurrence, or recurring series by exact ID; confirmed by service absence.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.event.delete"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.event.delete"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      },
+      {
+        "id": "read-event",
+        "summary": "Read bounded event details from owning service; verified by matching returned event ID.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.event.read"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.event.read"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      },
+      {
+        "id": "select-event",
+        "summary": "Focus and select an event by exact ID in the active view.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.event.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.event.select"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      },
+      {
+        "id": "update-event",
+        "summary": "Update event fields with explicit mutation scope (event, following, series); confirmed by readback.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.event.update"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.event.update"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      },
+      {
+        "id": "export-ics",
+        "summary": "Export calendar or event as iCalendar text; verified by VCALENDAR document presence.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.ics.export"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.ics.export"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      },
+      {
+        "id": "import-ics",
+        "summary": "Import iCalendar document into local/specified calendar; verified by readback of created events.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.ics.import"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.ics.import"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      },
+      {
+        "id": "navigate",
+        "summary": "Move visible range to today, previous, or next with date update verification.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.navigate"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.navigate"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      },
+      {
+        "id": "search-events",
+        "summary": "Search events up to 128 characters; verified against independent CalendarRpc count.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.search.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.search.set"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      },
+      {
+        "id": "set-settings",
+        "summary": "Configure display preferences (view, firstDayOfWeek, use24h, defaultCalendarId) with verified readback.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.settings.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.settings.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      },
+      {
+        "id": "sync-now",
+        "summary": "Trigger account synchronization and local re-read; confirms local readback without claiming remote freshness.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.sync.now"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.sync.now"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      },
+      {
+        "id": "set-view",
+        "summary": "Switch between month, week, day and agenda views with verified activeView assertion.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.view.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.view.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      },
+      {
+        "id": "set-visibility",
+        "summary": "Show or hide calendar events in views without altering account state.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calendar.visibility.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calendar.visibility.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "remote-invitation-response",
+        "summary": "Send a real provider invitation response through the existing Calendar RPC.",
+        "reason": "Local participation persistence/free-busy and mounted Agenda acceptance passed separately. Connected-account reply delivery and self-attendee export still require explicit provider fixtures/authorization and are not implied by the local test."
+      },
+      {
+        "id": "conflict-resolution",
+        "summary": "Resolve a calendar synchronization conflict through the existing Calendar RPC/dialog.",
+        "reason": "CalendarRpc.resolveConflict exists; positive conflict-state and mounted dialog proof remain pending. An unavailable connected account is not a passing conflict test."
+      },
+      {
+        "id": "provider-sync-freshness",
+        "summary": "Synchronize a connected calendar and verify remote freshness or outbound delivery.",
+        "reason": "The local sync-now job only runs without connected calendars. It proves the local trigger/state, not real provider account freshness, notifications or remote writes."
+      },
+      {
+        "id": "remaining-human-dialogs",
+        "summary": "Exercise the remaining mounted event/calendar, settings/import, recurrence-scope and delete controls.",
+        "reason": "TASK-588's owned Add Calendar and event create/edit/cancel/invalid-range checks passed before exposing TASK-590's real recurrence-index failure. The complete local-forms mode still fails against the old backend; positive recurring scope changes, other forms and exact destructive effects remain unqualified. Do not infer a confirmation dialog where the current non-recurring delete UI has none."
+      },
+      {
+        "id": "conference-provisioning",
+        "summary": "Generate a real provider conference rather than fabricate a Google Meet URL.",
+        "reason": "TASK-589: existing frontend Generate Code invents a URI without provisioning a meeting. Existing-link entry and locally saved conference metadata are not proof of real creation or provider delivery."
+      },
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Dispatch a current Calendar menu entry.",
+        "reason": "Generic app.menu.invoke reports dispatch only; the named verified capabilities are the actual jobs.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just",
+          "test-app",
+          "org.appmage.Calendar"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/calendar/package.json",
+          "subsystems/web-runtime/apps/calendar/tests/calendar-agent-control.test.js",
+          "subsystems/web-runtime/apps/calendar/tests/agent-calendar-ics-control.test.js",
+          "subsystems/web-runtime/apps/calendar/tests/calendar-local-rsvp.test.js",
+          "subsystems/web-runtime/apps/calendar/tests/calendar-recurrence-persistence.test.js",
+          "subsystems/web-runtime/apps/calendar/tests/helpers/calendar-component-fixture.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "local-invitation-response",
+          "create-calendar",
+          "delete-calendar",
+          "set-date",
+          "create-event",
+          "delete-event",
+          "read-event",
+          "select-event",
+          "update-event",
+          "export-ics",
+          "import-ics",
+          "navigate",
+          "search-events",
+          "set-settings",
+          "sync-now",
+          "set-view",
+          "set-visibility"
+        ]
+      },
+      {
+        "id": "host-backend",
+        "kind": "host",
+        "argv": [
+          "bun",
+          "test",
+          "subsystems/web-runtime/apps/system-ui-server/tests/unified-calendar.test.js"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/unified-calendar.test.js"
+        ],
+        "gates": [
+          "host"
+        ],
+        "jobs": [
+          "create-calendar",
+          "delete-calendar",
+          "create-event",
+          "delete-event",
+          "read-event",
+          "update-event",
+          "export-ics",
+          "import-ics",
+          "search-events"
+        ]
+      },
+      {
+        "id": "installed-local-forms",
+        "kind": "live",
+        "argv": ["just", "test-calendar-live", "{instance}", "{uid}", "local-forms"],
+        "files": ["scripts/just/test-calendar-live.sh", "scripts/test/calendar-live-contract.mjs", "scripts/test/appmage-live-lib.mjs"],
+        "gates": ["semantic", "human-binding", "verification", "negative", "lifecycle", "cleanup"],
+        "jobs": ["create-calendar", "create-event", "update-event", "delete-calendar"]
+      },
+      {
+        "id": "installed-local-rsvp",
+        "kind": "live",
+        "argv": ["just", "test-calendar-live", "{instance}", "{uid}", "local-rsvp"],
+        "files": ["scripts/just/test-calendar-live.sh", "scripts/test/calendar-live-contract.mjs", "scripts/test/appmage-live-lib.mjs"],
+        "gates": ["semantic", "human-binding", "verification", "negative", "lifecycle", "cleanup"],
+        "jobs": ["local-invitation-response", "create-calendar", "delete-calendar"]
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-calendar-live",
+          "{instance}",
+          "{uid}"
+        ],
+        "files": [
+          "scripts/just/test-calendar-live.sh",
+          "scripts/test/calendar-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "create-calendar",
+          "delete-calendar",
+          "set-date",
+          "create-event",
+          "delete-event",
+          "read-event",
+          "select-event",
+          "update-event",
+          "export-ics",
+          "import-ics",
+          "navigate",
+          "search-events",
+          "set-settings",
+          "sync-now",
+          "set-view",
+          "set-visibility"
+        ]
+      },
+      {
+        "id": "failure-restoration",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-calendar-live",
+          "{instance}",
+          "{uid}",
+          "failure-restoration"
+        ],
+        "files": [
+          "scripts/just/test-calendar-live.sh",
+          "scripts/test/calendar-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "set-date",
+          "set-view",
+          "set-settings"
+        ]
+      }
+    ]
+  }
+}

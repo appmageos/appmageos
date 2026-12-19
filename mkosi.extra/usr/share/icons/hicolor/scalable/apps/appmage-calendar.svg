@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Background: Rich crimson to ruby to fuchsia (No orange) -->
+    <linearGradient id="cal-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#9f1239"/>
+      <stop offset="50%" stop-color="#e11d48"/>
+      <stop offset="100%" stop-color="#c026d3"/>
+    </linearGradient>
+
+    <!-- Specular rim highlight -->
+    <linearGradient id="cal-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.08"/>
+    </linearGradient>
+
+    <!-- Calendar sheet pearl white -->
+    <linearGradient id="cal-sheet" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f8fafc"/>
+    </linearGradient>
+
+    <!-- Binder rings metallic chrome -->
+    <linearGradient id="ring-chrome" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="50%" stop-color="#94a3b8"/>
+      <stop offset="100%" stop-color="#cbd5e1"/>
+    </linearGradient>
+
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#cal-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#cal-glow)" stroke-width="1.5"/>
+
+  <!-- Subtle ambient halo in background -->
+  <circle cx="32" cy="36" r="22" fill="none" stroke="#ffffff" stroke-width="1" opacity="0.12"/>
+
+  <!-- 3D Calendar Pad -->
+  <g>
+    <!-- Calendar Body Plate with rounded corners -->
+    <rect x="12" y="16" width="40" height="38" rx="7" fill="url(#cal-sheet)"/>
+
+    <!-- Calendar Header Banner (Crimson-Ruby, No orange) -->
+    <path d="M 12 23 C 12 19.1 15.1 16 19 16 L 45 16 C 48.9 16 52 19.1 52 23 L 52 27 L 12 27 Z" fill="#be123c"/>
+
+    <!-- 3D Metallic Binder Ring Fasteners -->
+    <rect x="20" y="12" width="4" height="8" rx="2" fill="url(#ring-chrome)"/>
+    <rect x="30" y="12" width="4" height="8" rx="2" fill="url(#ring-chrome)"/>
+    <rect x="40" y="12" width="4" height="8" rx="2" fill="url(#ring-chrome)"/>
+
+    <!-- Big Bold Illuminated Date "26" -->
+    <!-- "2" -->
+    <path d="M 22 34 C 22 31.5 24 30 26.5 30 C 29 30 31 31.5 31 34 C 31 36.5 29 38 26 41 L 22 45 L 31.5 45" fill="none" stroke="#be123c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- "6" -->
+    <path d="M 40.5 32 C 39.5 30.5 37.5 30 35.5 30 C 33 30 31 32 31 37 C 31 42 33 45 36 45 C 39 45 41 43 41 40 C 41 37 39 35 36 35 C 33.5 35 32 36.5 31.5 38" fill="none" stroke="#be123c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Status Event Dots (Cyan, Emerald, Violet - No orange) -->
+    <circle cx="25" cy="49.5" r="1.5" fill="#38bdf8"/>
+    <circle cx="32" cy="49.5" r="1.5" fill="#10b981"/>
+    <circle cx="39" cy="49.5" r="1.5" fill="#a855f7"/>
+  </g>
+</svg>

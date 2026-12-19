@@ -1,0 +1,7 @@
+Public half of the AppMageOS download signing key (ECDSA P-384), *.pem.
+
+scripts/build-installer-media.sh signs the image with
+APPMAGE_DOWNLOAD_SIGNING_KEY only if that key's public half is here, and
+publishes it as AppMageOS-download-signing-key.pem. Keys come from
+scripts/release-keys/ (public/download-signing.pub.pem).
+See release-engineering.md §7.

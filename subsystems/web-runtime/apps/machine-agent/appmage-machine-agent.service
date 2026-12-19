@@ -1,0 +1,40 @@
+[Unit]
+Description=AppMageOS machine remote-access agent
+After=network-online.target appmage-dbus-server.service
+Wants=network-online.target
+Requires=appmage-dbus-server.service
+
+[Service]
+Type=simple
+User=appmage-agent
+Group=appmage-agent
+ExecStart=/usr/bin/bun /usr/share/appmage/web-runtime/apps/machine-agent/main.js
+Environment=NODE_ENV=production
+StateDirectory=appmage/machine-agent
+StateDirectoryMode=0700
+RuntimeDirectory=appmage/machine-agent
+RuntimeDirectoryMode=0755
+# Keep the remote-session registry across restarts: live sessions outlive the agent process.
+RuntimeDirectoryPreserve=yes
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictRealtime=yes
+SystemCallArchitectures=native
+Restart=always
+RestartSec=5s
+TimeoutStopSec=15s
+# Never an OOM kill candidate -- see
+# appmage-desktop-shell.service for the full reasoning.
+ManagedOOMPreference=omit
+OOMScoreAdjust=-900
+
+[Install]
+WantedBy=multi-user.target

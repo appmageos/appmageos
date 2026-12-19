@@ -1,0 +1,21 @@
+# AppMageOS, initrd only: the root, usr and verity partitions the initrd opens
+# through /dev/disk/by-partuuid/<uuid> (dev's root=PARTUUID= pin, release's
+# roothash=-derived root and verity UUIDs) must be the ones on the disk this
+# boot came from. An installed AppMageOS root has the same PARTUUID as the
+# stick's, so without this the stick could mount the installed root as its
+# live system (2026-12-17). appmage-boot-disk-filter decides per partition;
+# a partition on another disk loses its by-partuuid link here (after
+# 60-persistent-storage.rules made it), so neither the link nor its .device
+# unit ever names it. image-size-and-partition-layout.md §5.5.
+
+ACTION=="remove", GOTO="appmage_boot_disk_end"
+SUBSYSTEM!="block", GOTO="appmage_boot_disk_end"
+ENV{DEVTYPE}!="partition", GOTO="appmage_boot_disk_end"
+ENV{ID_PART_ENTRY_UUID}=="", GOTO="appmage_boot_disk_end"
+# root, root-verity, usr, usr-verity (x86-64, Discoverable Partitions Specification)
+ENV{ID_PART_ENTRY_TYPE}!="4f68bce3-e8cd-4db1-96e7-fbcaf984b709|2c7357ed-ebd2-46d9-aec1-23d437ec2bf5|8484680c-9521-48c6-9c11-b0720656f69e|77ff5f63-e7b6-4633-acf4-1565b864c0e6", GOTO="appmage_boot_disk_end"
+
+PROGRAM="/usr/lib/appmage/appmage-boot-disk-filter %k", RESULT=="hide", \
+  SYMLINK-="disk/by-partuuid/$env{ID_PART_ENTRY_UUID}", ENV{APPMAGE_NOT_BOOT_DISK}="1"
+
+LABEL="appmage_boot_disk_end"

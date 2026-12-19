@@ -1,0 +1,24 @@
+{
+  "position": "top",
+  "autoHide": false,
+  "opacity": 0.65,
+  "blur": 24,
+  "height": 48,
+  "showWorkspaces": true,
+  "showClock": true,
+  "clockFormat": "12h",
+  "themeOverride": "system",
+  "layout": {
+    "left": ["launcher", "workspaces"],
+    "center": ["dock"],
+    "right": ["tray", "systemmonitor", "clock", "quicksettings"]
+  },
+  "leftExtreme": {
+    "hoverAction": "none",
+    "clickAction": "launcher"
+  },
+  "rightExtreme": {
+    "hoverAction": "peek-desktop",
+    "clickAction": "show-desktop"
+  }
+}

@@ -1,0 +1,339 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "diagram",
+  "title": "Hand-drawn diagram",
+  "description": "A diagram drawn as you watch by a hand holding a marker, like a whiteboard animation: each box is sketched, its label written out, then arrows drawn to what is already there. Nodes are placed by their centre (fractions of the frame); edges join nodes by id. Elements appear in list order, one every `pace` seconds, so a long diagram needs a long clip (about 0.5 + pace x (nodes + edges + 1) seconds, plus time to read). Whiteboard, blackboard or transparent (to draw over video). Deterministic: the same seed draws the same wobble.",
+  "defaultDuration": 8,
+  "captions": "one-line",
+  "params": {
+    "title": { "type": "string", "maxLength": 60, "description": "Heading written at the top first" },
+    "nodes": { "type": "list", "required": true, "maxItems": 16, "items": {
+      "id": { "type": "string", "required": true, "maxLength": 30 },
+      "label": { "type": "string", "maxLength": 40 },
+      "detail": { "type": "string", "maxLength": 60, "description": "Smaller second line" },
+      "x": { "type": "number", "min": 0, "max": 1, "required": true },
+      "y": { "type": "number", "min": 0, "max": 1, "required": true },
+      "w": { "type": "number", "min": 0.04, "max": 0.9, "default": 0.18 },
+      "h": { "type": "number", "min": 0.04, "max": 0.9, "default": 0.12 },
+      "shape": { "type": "enum", "values": ["box", "round", "circle", "note", "none"], "default": "box" },
+      "icon": { "type": "enum", "values": ["none", "theme", "applet", "widget", "app", "wallpaper", "disk", "lock", "key", "shield", "check", "user", "people", "assistant", "building", "store", "mail", "settings", "spark", "code", "package", "cloud", "phone", "devices"], "default": "none", "description": "A line icon sketched in the node, above its label (shape none: the icon alone, its label under it)" },
+      "color": { "type": "color", "description": "Outline colour (default: ink)" }
+    }, "description": "Boxes, in drawing order" },
+    "edges": { "type": "list", "maxItems": 16, "items": {
+      "from": { "type": "string", "required": true, "maxLength": 30 },
+      "to": { "type": "string", "required": true, "maxLength": 30 },
+      "label": { "type": "string", "maxLength": 30 },
+      "bend": { "type": "number", "min": -1, "max": 1, "default": 0, "description": "Curve sideways (-1..1)" },
+      "style": { "type": "enum", "values": ["arrow", "line", "dashed"], "default": "arrow" }
+    }, "description": "Connections; each is drawn as soon as both its ends exist" },
+    "theme": { "type": "enum", "values": ["whiteboard", "blackboard", "glass", "transparent"], "default": "whiteboard", "description": "glass: a dark glass board in the brand palette, light strokes with a soft glow" },
+    "ink": { "type": "color", "description": "Pen colour (default: dark on whiteboard, white otherwise)" },
+    "accent": { "type": "color", "default": "#7c3aed", "description": "Arrows and highlights" },
+    "pace": { "type": "number", "min": 0.2, "max": 3, "default": 0.7, "description": "Seconds per element" },
+    "roughness": { "type": "number", "min": 0, "max": 3, "default": 1, "description": "How hand-drawn the lines look" },
+    "hand": { "type": "enum", "values": ["marker", "tip", "none"], "default": "marker", "description": "marker: a hand holding a marker draws everything (whiteboard-animation style); tip: a small glowing marker tip leads each stroke" },
+    "seed": { "type": "integer", "min": 0, "max": 100000, "default": 7 },
+    "fadeIn": { "type": "number", "min": 0, "max": 3, "default": 0, "description": "Seconds the whole board fades in from what is under it (0: it is there at once)" },
+    "fadeOut": { "type": "number", "min": 0, "max": 3, "default": 0, "description": "Seconds the whole board fades out at the clip's end, onto what is under it (overlap the next shot by as much for a dissolve)" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; }
+  body.whiteboard { background: radial-gradient(120% 120% at 30% 20%, #ffffff, #eef0f4 70%, #e3e6ec); }
+  body.blackboard { background: radial-gradient(120% 120% at 30% 20%, #253a33, #18261f 70%, #111b16); }
+  body.transparent { background: transparent; }
+  body.glass { background: radial-gradient(70% 80% at 12% 8%, color-mix(in srgb, var(--acc) 30%, transparent), transparent 60%),
+                           radial-gradient(60% 70% at 92% 96%, rgba(34, 211, 238, .18), transparent 60%),
+                           linear-gradient(160deg, #141831, #0b0d1c 70%); }
+  body.glass::after { content: ""; position: absolute; inset: 2.2vmin; border-radius: 2.4vmin; border: 1px solid rgba(255, 255, 255, .10);
+                      background: linear-gradient(180deg, rgba(255, 255, 255, .05), rgba(255, 255, 255, .015)); pointer-events: none; }
+  body.glass svg path { filter: drop-shadow(0 0 .35vmin color-mix(in srgb, currentColor 55%, transparent)); }
+  svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .label { font-family: "Inter", "Noto Sans", "DejaVu Sans", sans-serif; font-weight: 650; dominant-baseline: middle; text-anchor: middle; }
+  .detail { font-weight: 500; opacity: .86; }
+  .title { font-weight: 750; text-anchor: start; }
+</style>
+</head>
+<body>
+<svg id="board" xmlns="http://www.w3.org/2000/svg"></svg>
+<script>
+  const studio = window.__studio, p = studio.params, W = studio.frame.width, H = studio.frame.height;
+  const NS = "http://www.w3.org/2000/svg", svg = document.getElementById("board");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  document.body.className = p.theme;
+  const ink = p.ink || (p.theme === "whiteboard" ? "#1f2430" : p.theme === "glass" ? "#eef0ff" : "#f4f1e8");
+  document.documentElement.style.setProperty("--acc", p.accent);
+  // Crisp at any size: labels never under 30 px, details and edge words never under 24 px (at 1080p)
+  const MIN_LABEL = 30, MIN_DETAIL = 24;
+  const rnd = studio.random(p.seed);
+  const U = Math.min(W, H) / 1080, rough = p.roughness;
+  const jit = s => (rnd() - 0.5) * 2 * s * rough * U;
+  const el = (name, attrs, parent = svg) => { const e = document.createElementNS(NS, name); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); parent.append(e); return e; };
+
+  // A hand-drawn line: slightly bowed, overshooting its ends a little.
+  const roughLine = (x1, y1, x2, y2) => {
+    const len = Math.hypot(x2 - x1, y2 - y1), bow = Math.min(len * 0.02, 6 * U);
+    const mx = (x1 + x2) / 2 + jit(bow), my = (y1 + y2) / 2 + jit(bow);
+    const o = 3 * U * rough;
+    return `M ${x1 + jit(o)} ${y1 + jit(o)} Q ${mx} ${my} ${x2 + jit(o)} ${y2 + jit(o)}`;
+  };
+  const shapePath = (shape, cx, cy, w, h) => {
+    const x0 = cx - w / 2, y0 = cy - h / 2, x1 = cx + w / 2, y1 = cy + h / 2;
+    if (shape === "circle") {
+      const pts = [], n = 26, rx = w / 2, ry = h / 2;
+      for (let i = 0; i <= n + 2; i++) { const a = -Math.PI / 2 + (i / n) * Math.PI * 2; pts.push(`${cx + Math.cos(a) * (rx + jit(3))} ${cy + Math.sin(a) * (ry + jit(3))}`); }
+      return "M " + pts.join(" L ");
+    }
+    if (shape === "round") {
+      const r = Math.min(w, h) * 0.25;
+      return `M ${x0 + r + jit(2)} ${y0 + jit(2)} L ${x1 - r + jit(2)} ${y0 + jit(2)} Q ${x1} ${y0} ${x1 + jit(2)} ${y0 + r} L ${x1 + jit(2)} ${y1 - r} Q ${x1} ${y1} ${x1 - r} ${y1 + jit(2)} L ${x0 + r} ${y1 + jit(2)} Q ${x0} ${y1} ${x0 + jit(2)} ${y1 - r} L ${x0 + jit(2)} ${y0 + r} Q ${x0} ${y0} ${x0 + r + jit(3)} ${y0 + jit(3)}`;
+    }
+    const sides = [roughLine(x0, y0, x1, y0), roughLine(x1, y0, x1, y1), roughLine(x1, y1, x0, y1), roughLine(x0, y1, x0, y0)];
+    if (shape === "note") sides.push(roughLine(x1 - w * 0.18, y1, x1, y1 - h * 0.3));
+    return sides.join(" ");
+  };
+  // Where the line from a box's centre towards (tx, ty) leaves the box.
+  const edgePoint = (n, tx, ty) => {
+    const dx = tx - n.cx, dy = ty - n.cy, pad = 8 * U;
+    if (n.shape === "circle") { const k = 1 / Math.hypot(dx / (n.w / 2 + pad), dy / (n.h / 2 + pad)); return [n.cx + dx * k, n.cy + dy * k]; }
+    const k = Math.min((n.w / 2 + pad) / Math.abs(dx || 1e-6), (n.h / 2 + pad) / Math.abs(dy || 1e-6));
+    return [n.cx + dx * k, n.cy + dy * k];
+  };
+
+  // Sketch icons on a 24-unit grid, drawn stroke by stroke like everything else on the board.
+  const ICONS = {
+    theme: ["M12 3a9 9 0 1 0 0 18c1.2 0 1.8-.8 1.8-1.7 0-1.3-1-1.6-1-2.6 0-1 .8-1.7 1.9-1.7H17a4 4 0 0 0 4-4C21 6.4 17 3 12 3z", "M7.5 11h.01", "M10 7.5h.01", "M14.5 7.5h.01"],
+    applet: ["M3 15h18v5H3z", "M6 17.5h3", "M17 17.5h.01", "M14 17.5h.01", "M8 4h8v7H8z"],
+    widget: ["M4 4h16v16H4z", "M12 8v4l3 2", "M12 4.5v1", "M19.5 12h-1"],
+    app: ["M4 4h7v7H4z", "M13 4h7v7h-7z", "M4 13h7v7H4z", "M13 13h7v7h-7z"],
+    wallpaper: ["M3 5h18v14H3z", "M3 16l5-5 4 4 3-3 6 6", "M15.5 9a1.5 1.5 0 1 0 0-.01"],
+    disk: ["M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3z", "M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6", "M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"],
+    lock: ["M7 11V8a5 5 0 0 1 10 0v3", "M5 11h14v10H5z", "M12 15v2.5"],
+    key: ["M18.5 8a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0z", "M10.8 11.2L3 19v2h2.5l1-1v-2h2v-2h2l1.2-1.2"],
+    shield: ["M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z", "M9 12l2 2 4-4"],
+    check: ["M5 12.5l4.2 4.2L19 7"],
+    user: ["M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0z", "M4 21c.8-4 4-6.5 8-6.5s7.2 2.5 8 6.5"],
+    people: ["M13 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z", "M2.5 20c.7-3.5 3.4-5.5 7-5.5s6.3 2 7 5.5", "M16 4.8a3.5 3.5 0 0 1 0 6.6", "M18 14.8c2 .7 3.2 2.5 3.5 5.2"],
+    assistant: ["M12 3l1.8 4.6L18.5 9l-4.7 1.6L12 15l-1.8-4.4L5.5 9l4.7-1.4z", "M18 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"],
+    building: ["M4 21V5l8-2v18", "M12 8h8v13", "M2 21h20", "M7 8h2", "M7 12h2", "M7 16h2", "M15 12h2", "M15 16h2"],
+    store: ["M4 8h16l-1 12H5z", "M8 8a4 4 0 0 1 8 0"],
+    mail: ["M3 5h18v14H3z", "M3 6l9 7 9-7"],
+    settings: ["M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z", "M12 2v3", "M12 19v3", "M2 12h3", "M19 12h3", "M4.9 4.9l2.1 2.1", "M17 17l2.1 2.1", "M4.9 19.1L7 17", "M17 7l2.1-2.1"],
+    spark: ["M12 2l2 6.5L20.5 10 14 12l-2 6.5L10 12 3.5 10 10 8.5z"],
+    code: ["M8 7l-5 5 5 5", "M16 7l5 5-5 5", "M14 4l-4 16"],
+    package: ["M12 3l8 4.5v9L12 21l-8-4.5v-9z", "M4 7.5l8 4.5 8-4.5", "M12 12v9"],
+    cloud: ["M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 8.5a4.8 4.8 0 0 1-1 9.5z"],
+    phone: ["M7 2.5h10v19H7z", "M11 18.5h2"],
+    devices: ["M3 5h13v10H3z", "M7 19h5", "M18 9h3v11h-3z"],
+  };
+  // An icon's paths placed at (cx, cy) with a side of `size` px (a translate+scale baked into the path data).
+  const iconPaths = (name, cx, cy, size) => (ICONS[name] ?? []).map(d => {
+    const k = size / 24, x0 = cx - size / 2, y0 = cy - size / 2;
+    const tmp = el("path", { d, transform: `translate(${x0} ${y0}) scale(${k})` });
+    // flatten: sample the path into a polyline in board coordinates (so the stroke draws on like any other)
+    const len = tmp.getTotalLength(), n = Math.max(8, Math.ceil(len * k / (6 * U)));
+    const pts = [];
+    for (let i = 0; i <= n; i++) { const q = tmp.getPointAtLength(len * i / n); pts.push(`${x0 + q.x * k} ${y0 + q.y * k}`); }
+    tmp.remove();
+    return "M " + pts.join(" L ");
+  });
+
+  const steps = []; // {paths: [{el, len}], texts: [{el, clip}], at}
+  const stroke = (d, color, width, dashed) => {
+    const e = el("path", { d, fill: "none", stroke: color, "stroke-width": width, "stroke-linecap": "round", "stroke-linejoin": "round" });
+    const len = e.getTotalLength() + 2;
+    return { el: e, len, dashed };
+  };
+  let clipN = 0;
+  const writeText = (text, x, y, size, cls, color) => {
+    const id = `c${clipN++}`;
+    const cp = el("clipPath", { id }, el("defs", {}));
+    const rect = el("rect", { x: 0, y: y - size, width: 0, height: size * 2 }, cp);
+    const t = el("text", { x, y, class: `label ${cls}`, fill: color, "font-size": size, "clip-path": `url(#${id})` });
+    t.textContent = text;
+    const box = t.getBBox();
+    return { el: t, rect, x0: box.x - 4, w: box.width + 8, y, size };
+  };
+
+  if (p.title) {
+    const t = writeText(p.title, 90 * U, 95 * U, 58 * U, "title", ink);
+    const u = stroke(roughLine(90 * U, 135 * U, 90 * U + t.w * 0.9, 133 * U), p.accent, 5 * U);
+    steps.push({ texts: [t], paths: [] }, { texts: [], paths: [u], short: true });
+  }
+  const nodes = new Map();
+  const drawn = new Set();
+  const edgeDone = new Set();
+  const addEdges = () => (p.edges ?? []).forEach((e, i) => {
+    if (edgeDone.has(i) || !drawn.has(e.from) || !drawn.has(e.to)) return;
+    edgeDone.add(i);
+    const a = nodes.get(e.from), b = nodes.get(e.to);
+    const [x1, y1] = edgePoint(a, b.cx, b.cy), [x2, y2] = edgePoint(b, a.cx, a.cy);
+    const nx = -(y2 - y1), ny = x2 - x1, len = Math.hypot(nx, ny) || 1;
+    const cx = (x1 + x2) / 2 + (nx / len) * e.bend * len * 0.25 + jit(4), cy = (y1 + y2) / 2 + (ny / len) * e.bend * len * 0.25 + jit(4);
+    const color = p.accent, width = 4.5 * U;
+    const paths = [stroke(`M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`, color, width, e.style === "dashed")];
+    if (e.style !== "line") {
+      const ang = Math.atan2(y2 - cy, x2 - cx), hl = 22 * U;
+      paths.push(stroke(`M ${x2 - Math.cos(ang - 0.45) * hl + jit(2)} ${y2 - Math.sin(ang - 0.45) * hl + jit(2)} L ${x2} ${y2} L ${x2 - Math.cos(ang + 0.45) * hl + jit(2)} ${y2 - Math.sin(ang + 0.45) * hl + jit(2)}`, color, width));
+    }
+    const texts = e.label ? [writeText(e.label, cx, cy - 24 * U, Math.max(MIN_DETAIL, 30) * U, "detail", ink)] : [];
+    steps.push({ paths, texts });
+  });
+  for (const n of p.nodes) {
+    const node = { ...n, cx: n.x * W, cy: n.y * H, w: n.w * W, h: n.h * H };
+    nodes.set(n.id, node);
+    const color = n.color || ink;
+    const paths = n.shape === "none" ? [] : [stroke(shapePath(n.shape, node.cx, node.cy, node.w, node.h), color, 5 * U)];
+    const iconOnly = n.icon && n.icon !== "none" && n.shape === "none";
+    const hasIcon = n.icon && n.icon !== "none";
+    // with an icon: the icon in the top part of the box, the words centred in the rest (no box: words under the icon)
+    const iconSize = hasIcon ? (iconOnly ? Math.min(node.w, node.h) * 0.62 : Math.min(node.h * 0.34, node.w * 0.3)) : 0;
+    const iconCy = iconOnly ? node.cy - 16 * U : node.cy - node.h / 2 + node.h * 0.1 + iconSize / 2;
+    const textCy = !hasIcon ? node.cy : iconOnly ? iconCy + iconSize / 2 + 30 * U : (iconCy + iconSize / 2 + node.cy + node.h / 2) / 2 + 2 * U;
+    if (hasIcon) for (const d of iconPaths(n.icon, node.cx, iconCy, iconSize)) paths.push(stroke(d, n.color || p.accent, 4 * U));
+    const size = iconOnly ? MIN_LABEL * U : Math.max(MIN_LABEL * U, Math.min(46 * U, node.h * (hasIcon ? 0.2 : 0.34), (node.w * 1.6) / Math.max(4, (n.label ?? "").length)));
+    const texts = [];
+    if (n.label) texts.push(writeText(n.label, node.cx, textCy - (n.detail ? size * 0.45 : 0), size, "", ink));
+    // the detail line fits the box too (about 0.55 em per character), never under the minimum
+    if (n.detail) texts.push(writeText(n.detail, node.cx, textCy + size * 0.75, Math.max(MIN_DETAIL * U, Math.min(size * 0.7, (node.w * (n.shape === "circle" ? 0.72 : 0.92)) / (n.detail.length * 0.55))), "detail", ink));
+    steps.push({ paths, texts });
+    drawn.add(n.id);
+    addEdges();
+  }
+
+  // ---- The drawing hand (original artwork): a right hand holding a marker, coming in from the lower right.
+  // Built in the pen's frame (tip at 0,0, the pen along +x, the palm on +y), then turned so the hand rests below
+  // and to the right of what it draws. Every position is a function of t (no state between frames).
+  const makeHand = (inkColor, height) => {
+    const g = el("g", { opacity: 0 });
+    const skin = "#f1c6a3", skinLine = "#c98f6b", shade = "#e2ab86";
+    const part = (name, attrs) => el(name, attrs, g);
+    part("path", { d: "M 300 -95 L 470 -125 L 520 120 L 330 140 Z", fill: "#3b5bdb", stroke: "#2b44a8", "stroke-width": 4 }); // sleeve
+    part("path", { d: "M 292 -88 L 318 -92 L 352 132 L 326 136 Z", fill: "#f4f6fb", stroke: "#c9cfdc", "stroke-width": 3 }); // cuff
+    part("path", { d: "M 118 -38 C 160 -72 250 -86 305 -78 C 330 -20 340 60 330 120 C 270 150 190 140 150 104 C 120 80 104 20 118 -38 Z",
+      fill: skin, stroke: skinLine, "stroke-width": 4 }); // back of the hand
+    // middle, ring and little fingers curled under the pen, one outline with a crease between each
+    part("path", { d: "M 112 22 C 100 46 112 68 138 70 C 134 96 152 112 178 108 C 182 132 206 142 230 132 C 256 136 276 118 270 92 L 240 40 Z",
+      fill: shade, stroke: skinLine, "stroke-width": 4, "stroke-linejoin": "round" });
+    for (const d of ["M 138 70 C 150 66 158 58 160 48", "M 178 108 C 192 104 200 94 202 82"]) {
+      part("path", { d, fill: "none", stroke: skinLine, "stroke-width": 3, "stroke-linecap": "round" });
+    }
+    for (const d of ["M 210 -60 C 222 -50 226 -38 224 -26", "M 250 -66 C 262 -54 266 -40 262 -28"]) {
+      part("path", { d, fill: "none", stroke: shade, "stroke-width": 5, "stroke-linecap": "round" }); // knuckles
+    }
+    part("rect", { x: 14, y: -12, width: 250, height: 24, rx: 10, fill: "#2a2f3a" }); // marker body
+    part("rect", { x: 46, y: -13, width: 40, height: 26, rx: 6, fill: "#4a5162" }); // grip band
+    part("path", { d: "M 0 0 L 16 -9 L 16 9 Z", fill: inkColor }); // nib
+    part("rect", { x: 14, y: -9, width: 8, height: 18, rx: 2, fill: inkColor });
+    part("path", { d: "M 52 -16 C 80 -40 140 -46 176 -34 C 186 -26 184 -14 170 -12 C 140 -14 100 -12 66 -2 C 54 2 44 -6 52 -16 Z",
+      fill: skin, stroke: skinLine, "stroke-width": 4 }); // index finger along the top
+    part("path", { d: "M 60 14 C 96 30 150 34 196 22 C 210 20 214 36 200 44 C 160 60 104 56 66 34 C 54 28 50 18 60 14 Z",
+      fill: skin, stroke: skinLine, "stroke-width": 4 }); // thumb underneath
+    part("path", { d: "M 150 -30 C 156 -26 160 -20 160 -14", fill: "none", stroke: skinLine, "stroke-width": 3, "stroke-linecap": "round" });
+    part("ellipse", { cx: 64, cy: -11, rx: 10, ry: 5.5, fill: "#f8dcc8", stroke: skinLine, "stroke-width": 2, transform: "rotate(-12 64 -11)" }); // nail
+    g.style.filter = "drop-shadow(0 18px 24px rgba(0,0,0,.28))";
+    const scale = height / 470;
+    return {
+      place(x, y, lift = 0) {
+        g.setAttribute("opacity", 1);
+        g.setAttribute("transform", `translate(${x} ${y}) rotate(${32 - lift * 4}) scale(${scale * (1 + lift * 0.04)})`);
+      },
+      hide() { g.setAttribute("opacity", 0); },
+    };
+  };
+  const offscreen = () => ({ x: W * 1.08, y: H * 1.12 });
+  const lerpP = (a, b, k) => ({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k });
+  const smooth = k => k * k * (3 - 2 * k);
+  // Hand position at t, smoothed over the last 60 ms so stroke corners do not jerk it.
+  const handAt = (raw, t) => {
+    let x = 0, y = 0, lift = 0, n = 0;
+    for (let j = 0; j < 4; j++) { const p = raw(t - j * 0.02); if (!p) continue; x += p.x; y += p.y; lift += p.lift ?? 0; n++; }
+    return n ? { x: x / n, y: y / n, lift: lift / n } : null;
+  };
+
+  // Each step: the hand travels to it (lifted), its strokes draw on, then its words are written one after another.
+  const TRAVEL = 0.18;
+  let at = 0.35;
+  for (const s of steps) { s.at = at; s.dur = p.pace * (s.short ? 0.45 : 1); at += s.dur; }
+  for (const s of steps) for (const q of s.paths) q.el.style.strokeDasharray = `${q.len} ${q.len}`;
+  const ease = k => 1 - Math.pow(1 - k, 2.2);
+  const clamp01 = v => Math.min(1, Math.max(0, v));
+  // Progress of a step's drawing (kp) and writing (kt) at k in 0..1 of the step.
+  const phases = (s, k) => {
+    const k2 = clamp01((k - TRAVEL) / (1 - TRAVEL));
+    if (!s.paths.length) return { kp: 1, kt: k2 };
+    return { kp: Math.min(1, k2 / (s.texts.length ? 0.62 : 1)), kt: clamp01((k2 - 0.45) / 0.55) };
+  };
+  const textEdge = (x, k) => ({ x: x.x0 + x.w * k, y: x.y + x.size * 0.25 + Math.sin(k * x.w / (x.size * 0.55) * Math.PI) * x.size * 0.1 });
+  // The marker tip at k of step s (null while it is travelling).
+  const tipOf = (s, k) => {
+    const { kp, kt } = phases(s, k);
+    if (s.paths.length && (kp < 1 || !s.texts.length)) { const q = s.paths[0].el.getPointAtLength(s.paths[0].len * ease(kp)); return { x: q.x, y: q.y }; }
+    const n = s.texts.length, i = Math.min(n - 1, Math.floor(kt * n));
+    return textEdge(s.texts[i], clamp01(kt * n - i));
+  };
+  const handRaw = t => {
+    let prev = offscreen();
+    for (const s of steps) {
+      if (t < s.at) return null; // before the first step
+      const k = (t - s.at) / s.dur;
+      if (k <= 1) {
+        if (k < TRAVEL) {
+          const m = smooth(k / TRAVEL), q = lerpP(prev, tipOf(s, TRAVEL), m);
+          return { x: q.x, y: q.y - Math.sin(Math.PI * m) * H * 0.03, lift: Math.sin(Math.PI * m) };
+        }
+        return tipOf(s, k);
+      }
+      prev = tipOf(s, 1);
+    }
+    const end = steps.length ? steps[steps.length - 1].at + steps[steps.length - 1].dur : 0;
+    const m = smooth(Math.min(1, (t - end) / 0.8));
+    if (m >= 1) return null;
+    const q = lerpP(prev, offscreen(), m);
+    return { x: q.x, y: q.y, lift: m };
+  };
+  const hand = p.hand === "marker" ? makeHand(p.accent, H * 0.4) : null;
+  // tip: a small glowing marker tip leads each stroke; it fades while it travels between strokes
+  let tip = null;
+  if (p.hand === "tip") {
+    tip = el("g", { opacity: 0 });
+    el("circle", { r: 22 * U, fill: p.accent, opacity: 0.28, style: `filter: blur(${10 * U}px)` }, tip);
+    el("circle", { r: 9 * U, fill: p.accent, opacity: 0.9 }, tip);
+    el("circle", { r: 4.5 * U, fill: "#fff" }, tip);
+  }
+  const fadeIn = Number(p.fadeIn) || 0, fadeOut = Number(p.fadeOut) || 0, clipLen = studio.frame.duration;
+  studio.onSeek(t => {
+    // the whole board dissolves in and out (fadeIn / fadeOut), a pure function of t
+    let fade = 1;
+    if (fadeIn > 0) fade = Math.min(fade, clamp01(t / fadeIn));
+    if (fadeOut > 0 && clipLen) fade = Math.min(fade, clamp01((clipLen - t) / fadeOut));
+    document.body.style.opacity = String(fade);
+    if (hand) { const h = handAt(handRaw, t - 1e-6); if (h) hand.place(h.x, h.y, h.lift); else hand.hide(); }
+    if (tip) {
+      const h = handAt(handRaw, t - 1e-6);
+      if (h && h.x < W * 1.02 && h.y < H * 1.02) { tip.setAttribute("opacity", String(Math.max(0, 1 - (h.lift ?? 0) * 0.8))); tip.setAttribute("transform", `translate(${h.x} ${h.y})`); }
+      else tip.setAttribute("opacity", 0);
+    }
+    for (const s of steps) {
+      const k = Math.min(1, Math.max(0, (t - s.at) / s.dur));
+      const { kp, kt } = phases(s, k);
+      for (const q of s.paths) {
+        q.el.style.strokeDashoffset = `${q.len * (1 - ease(kp))}`;
+        if (q.dashed) q.el.style.strokeDasharray = kp >= 1 ? `${14 * U} ${12 * U}` : `${q.len} ${q.len}`;
+      }
+      // the step's words are written one after another
+      s.texts.forEach((x, i) => {
+        const kx = clamp01(kt * s.texts.length - i);
+        x.rect.setAttribute("x", x.x0); x.rect.setAttribute("width", Math.max(0, x.w * kx));
+        x.el.style.visibility = kx > 0 ? "visible" : "hidden"; // WebKit ignores a zero-width clip
+      });
+    }
+  });
+</script>
+</body>
+</html>

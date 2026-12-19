@@ -1,0 +1,300 @@
+#!/usr/bin/env bash
+# Unlock a protected install's var before appmage-initrd-etc-setup mounts it
+# (project/docs/architecture/specs/disk-encryption-and-home-storage.md §5.4).
+#
+# 1. Find the var partition on the disk this boot came from (the partition the
+#    UKI was loaded from, StubDevicePartUUID, else the boot loader's
+#    LoaderDevicePartUUID), so a live medium never touches
+#    an installed disk's var, and two disks with a "var" partition can't be
+#    confused. Fall back to the only "var" partition (when there is exactly
+#    one) ONLY when the boot partition is unknown (neither variable) or
+#    its disk never appeared; a known boot disk without a var (a live stick
+#    next to an installed disk) never borrows another disk's var.
+# 2. Not LUKS (live media, unprotected installs, portable drives, 0.2
+#    machines): touch nothing.
+# 3. LUKS: the TPM2 slot first (systemd-cryptsetup, headless). It is signed
+#    for the enter-initrd phase only (§5.3), so this is the only place that
+#    can use it.
+# 4. Otherwise ask for this computer's recovery key through the boot splash,
+#    in the language recorded in the LUKS header (appmage-locale token), and
+#    keep asking: never a timeout into emergency mode. A wrong key says so and
+#    asks again. The key goes to cryptsetup on stdin, never argv or a log.
+# 5. /run/appmage/var-unlock.json {"method": "tpm2"|"recovery"} for the
+#    first-boot re-seal service (the initrd's /run survives switch-root), and
+#    /run/appmage/var-device for appmage-initrd-etc-setup.
+set -uo pipefail
+
+RESULT=/run/appmage/var-unlock.json
+DEVICE_FILE=/run/appmage/var-device
+STRINGS=${APPMAGE_UNLOCK_STRINGS:-/usr/lib/appmage/var-unlock-strings.tsv}
+EFIVARS=${APPMAGE_EFIVARS:-/sys/firmware/efi/efivars}
+# The partition the UKI was loaded from (systemd-stub >= 257), then the boot
+# loader's ESP. On a coexist install the UKI is on our XBOOTLDR while the
+# boot menu may be another system's ESP; the stub's partition is always on
+# our disk (image-size-and-partition-layout.md §5.5).
+BOOT_PARTUUID_VARS=(StubDevicePartUUID LoaderDevicePartUUID)
+MAPPER_NAME=var
+TPM_WAIT_S=20
+# The whole TPM unseal gets this long; then the recovery prompt. A TPM that
+# stops answering (a firmware TPM that stalls, a busy virtual TPM: the kernel
+# logs "tpm tpm0: Operation Timed out" and retries) must never leave a spinner
+# with no prompt (2026-12-17, a kept install hung 12 minutes here).
+# 120 s, not 45: on 2026-12-18 a laptop's firmware TPM took longer than 45 s on the first boot after
+# a 0.3.0 install (spinner, then the recovery prompt) and 4 s on the next. Long enough for a slow
+# firmware TPM, still a deadline, so a TPM that never answers still ends in the prompt.
+TPM_ATTACH_S=${APPMAGE_TPM_ATTACH_S:-120}
+TPM_DEVICE=${APPMAGE_TPM_DEVICE:-/dev/tpmrm0}
+DEVICE_WAIT_S=10
+POLL_S=0.2
+PCRPHASE_UNIT=systemd-pcrphase-initrd.service
+PCREXTEND=${APPMAGE_PCREXTEND:-/usr/lib/systemd/systemd-pcrextend}
+# systemd's userspace TPM2 measurement log: systemd-pcrextend appends a record
+# for every extension it makes (none when --graceful found no TPM).
+MEASURE_LOG=${APPMAGE_MEASURE_LOG:-/run/log/systemd/tpm2-measure.log}
+PCREXTEND_MARKER=${APPMAGE_PCREXTEND_MARKER:-/run/appmage/var-unlock-pcrextend}
+KEY_ALPHABET='cbdefghijklnrtuv'
+
+mark() { /usr/lib/appmage/appmage-boot-mark "$1" || true; }
+log() { echo "appmage-initrd-var-unlock: $*" >&2; }
+
+SYS_BLOCK=${APPMAGE_SYS_BLOCK:-/sys/class/block}
+DEV_ROOT=${APPMAGE_DEV_ROOT:-/dev}
+
+# The partition named "var" on the disk that holds PARTUUID $1 (the ESP).
+# Exit 1: that partition (so its disk) isn't there (yet). Exit 2: the boot
+# disk is there and has no var partition.
+var_on_disk_of() {
+  local esp_link="$DEV_ROOT/disk/by-partuuid/$1" part disk entry
+  [[ -e "$esp_link" ]] || return 1
+  part=$(basename "$(readlink -f "$esp_link")")
+  disk=$(basename "$(readlink -f "$SYS_BLOCK/$part/..")")
+  for entry in "$SYS_BLOCK"/"$disk"/*/partition; do
+    [[ -e "$entry" ]] || continue
+    entry=$(dirname "$entry")
+    if grep -qx 'PARTNAME=var' "$entry/uevent" 2>/dev/null; then
+      echo "$DEV_ROOT/$(basename "$entry")"
+      return 0
+    fi
+  done
+  return 2
+}
+
+# The only partition named "var" on this machine, or nothing.
+only_var_partition() {
+  local found=() uevent
+  for uevent in "$SYS_BLOCK"/*/uevent; do
+    grep -qx 'PARTNAME=var' "$uevent" 2>/dev/null && found+=("$DEV_ROOT/$(basename "$(dirname "$uevent")")")
+  done
+  (( ${#found[@]} == 1 )) && echo "${found[0]}"
+}
+
+boot_partuuid() {
+  local name file
+  for name in "${BOOT_PARTUUID_VARS[@]}"; do
+    file="$EFIVARS/$name-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
+    [[ -r "$file" ]] || continue
+    # 4 bytes of attributes, then a UTF-16LE string.
+    tail -c +5 "$file" | tr -d '\0' | tr 'A-F' 'a-f'
+    return 0
+  done
+  return 1
+}
+
+resolve_var() {
+  local uuid device rc=1 deadline=$((SECONDS + DEVICE_WAIT_S))
+  uuid=$(boot_partuuid || true)
+  if [[ -n "$uuid" ]]; then
+    while :; do
+      device=$(var_on_disk_of "$uuid")
+      rc=$?
+      if (( rc == 0 )); then
+        echo "$device"; return 0
+      fi
+      (( SECONDS >= deadline )) && break
+      udevadm settle --timeout=1 >/dev/null 2>&1 || true
+      # settle returns at once on an idle queue: never spin.
+      sleep "$POLL_S"
+    done
+    if (( rc == 2 )); then
+      # The boot disk is known and has no var: never take another disk's.
+      log "the boot disk has no var partition"
+      return 1
+    fi
+    log "the boot partition did not appear; looking for the only var partition"
+  fi
+  device=$(only_var_partition) && [[ -n "$device" ]] && { echo "$device"; return 0; }
+  return 1
+}
+
+# Strings in the language the installer recorded (falls back to English).
+LANGUAGE=en
+say() {
+  local id="$1" lang key text english=""
+  if [[ -r "$STRINGS" ]]; then
+    while IFS=$'\t' read -r lang key text; do
+      [[ "$key" == "$id" ]] || continue
+      [[ "$lang" == "en" ]] && english="$text"
+      if [[ "$lang" == "$LANGUAGE" ]]; then echo "$text"; return; fi
+    done < "$STRINGS"
+  fi
+  echo "${english:-$id}"
+}
+
+header_json() {
+  cryptsetup luksDump --dump-json-metadata "$1" 2>/dev/null | tr -d ' \n\t'
+}
+
+prompt_language() {
+  local token
+  token=$(header_json "$1" | grep -o '{[^{}]*"type":"appmage-locale"[^{}]*}' | head -n1)
+  token=$(grep -o '"language":"[a-z]\{2,3\}"' <<<"$token" | head -n1 | cut -d'"' -f4)
+  [[ -n "$token" ]] && echo "$token"
+}
+
+has_tpm2_token() { header_json "$1" | grep -q '"type":"systemd-tpm2"'; }
+
+splash_message() {
+  command -v plymouth >/dev/null 2>&1 && plymouth --ping 2>/dev/null && plymouth display-message --text="$1" 2>/dev/null
+  true
+}
+
+# The slot's signed PCR 11 policy holds for the enter-initrd phase only: PCR 11
+# must have been extended with "enter-initrd" exactly once. This unit is
+# ordered after systemd-pcrphase-initrd.service, which normally did that. But
+# when the TPM appeared after tpm2.target gave up (the 5 s JobTimeoutSec
+# drop-in), systemd-pcrextend --graceful found no TPM, measured nothing and
+# still exited 0. Then extend it here, once.
+#
+# Double extension is the risk: PCR 11 would no longer match the signed value,
+# the unseal fails and the recovery prompt appears (never a brick, but no
+# silent unlock either). So extend only when the measurement certainly did not
+# happen: the unit ran (its condition held, so this is a measured UKI boot)
+# and systemd's userspace measurement log, which systemd-pcrextend appends to
+# for every extension it makes, has no enter-initrd record. A missing unit or
+# a failed condition (unmeasured boot) means: do nothing. The marker file
+# keeps this to one extension even if this function ran twice.
+ensure_enter_initrd_measured() {
+  local condition active
+  [[ -e "$PCREXTEND_MARKER" ]] && return 0
+  condition=$(systemctl show -P ConditionResult "$PCRPHASE_UNIT" 2>/dev/null || true)
+  active=$(systemctl show -P ActiveState "$PCRPHASE_UNIT" 2>/dev/null || true)
+  if [[ "$condition" != "yes" || "$active" != "active" ]]; then
+    return 0
+  fi
+  if [[ -r "$MEASURE_LOG" ]] && grep -q 'enter-initrd' "$MEASURE_LOG" 2>/dev/null; then
+    return 0
+  fi
+  : > "$PCREXTEND_MARKER"
+  log "PCR 11 has no enter-initrd measurement (the TPM came late); measuring it now"
+  "$PCREXTEND" --graceful enter-initrd || log "systemd-pcrextend failed (exit $?)"
+}
+
+try_tpm2() {
+  local device="$1" deadline=$((SECONDS + TPM_WAIT_S)) rc
+  has_tpm2_token "$device" || return 1
+  until [[ -e "$TPM_DEVICE" ]]; do
+    (( SECONDS >= deadline )) && { log "no TPM device after ${TPM_WAIT_S}s"; return 1; }
+    sleep "$POLL_S"
+  done
+  ensure_enter_initrd_measured
+  # The signed PCR policy (.pcrsig) and its key come from systemd-stub in
+  # /.extra; systemd-cryptsetup finds them at their default paths.
+  timeout --kill-after=5 "$TPM_ATTACH_S" \
+    systemd-cryptsetup attach "$MAPPER_NAME" "$device" - "tpm2-device=auto,headless=yes,discard" >/dev/null 2>&1
+  rc=$?
+  (( rc == 0 )) && return 0
+  if (( rc == 124 || rc == 137 )); then
+    log "the TPM did not answer within ${TPM_ATTACH_S}s; asking for the recovery key"
+    # A killed attach may have left the mapping half set up.
+    [[ -b "/dev/mapper/$MAPPER_NAME" ]] && { systemd-cryptsetup detach "$MAPPER_NAME" >/dev/null 2>&1 || true; }
+  else
+    log "the TPM2 slot did not unlock (exit $rc)"
+  fi
+  return 1
+}
+
+# Normalize a typed key the way the installer and Settings do (case, spaces
+# and dashes don't matter) and print the dashed form, or fail.
+normalize_key() {
+  local raw compact out="" i
+  raw=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+  compact=$(printf '%s' "$raw" | tr -d ' \t-')
+  [[ "$compact" =~ ^[$KEY_ALPHABET]{64}$ ]] || return 1
+  for ((i = 0; i < 64; i += 8)); do
+    out+="${compact:i:8}"
+    (( i < 56 )) && out+="-"
+  done
+  printf '%s' "$out"
+}
+
+open_with_key() {
+  local device="$1" key="$2"
+  printf '%s' "$key" | cryptsetup open --type luks2 --key-file=- --tries=1 --allow-discards "$device" "$MAPPER_NAME" 2>/dev/null
+}
+
+ask_recovery_key() {
+  local device="$1" title help wrong typed key rc
+  LANGUAGE=$(prompt_language "$device" || echo en)
+  title=$(say title)
+  help=$(say help)
+  wrong=$(say wrong)
+  splash_message "$help"
+  while :; do
+    # No --timeout: wait as long as it takes (§5.4 step 4). The splash
+    # (systemd-ask-password-plymouth) or the console agent answers.
+    if ! typed=$(systemd-ask-password --timeout=0 --id="appmage-var:$device" --icon=drive-harddisk "$title"); then
+      log "the password prompt failed; asking again"
+      sleep 1
+      continue
+    fi
+    if ! key=$(normalize_key "$typed"); then
+      typed=""
+      splash_message "$wrong"
+      continue
+    fi
+    typed=""
+    open_with_key "$device" "$key"
+    rc=$?
+    key=""
+    if (( rc == 0 )); then
+      splash_message ""
+      return 0
+    fi
+    # Exit 2: no keyslot opened with it. Anything else is logged by exit code only.
+    (( rc == 2 )) || log "cryptsetup open failed (exit $rc)"
+    splash_message "$wrong"
+    sleep 1
+  done
+}
+
+main() {
+  local device type
+  install -d -m0700 /run/appmage
+  if [[ -b "/dev/mapper/$MAPPER_NAME" ]]; then
+    exit 0
+  fi
+  if ! device=$(resolve_var); then
+    log "no var partition found"
+    exit 0  # appmage-initrd-etc-setup reports a missing var itself
+  fi
+  printf '%s\n' "$device" > "$DEVICE_FILE"
+  type=$(blkid -p -s TYPE -o value "$device" 2>/dev/null || true)
+  if [[ "$type" != "crypto_LUKS" ]]; then
+    exit 0
+  fi
+  mark var-unlock-start
+  if try_tpm2 "$device"; then
+    printf '{"method":"tpm2"}\n' > "$RESULT"
+    mark var-unlock-tpm
+  else
+    ask_recovery_key "$device"
+    printf '{"method":"recovery"}\n' > "$RESULT"
+    mark var-unlock-recovery
+  fi
+  mark var-unlocked
+}
+
+# Sourced by tests (tests/test_disk_protection_initrd.py) without running.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

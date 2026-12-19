@@ -1,0 +1,37 @@
+schemaVersion: 1
+kind: action
+id: org.appmage.settings.wifi.set
+version: 1.0.0
+owner: { app: org.appmage.Settings, component: WifiPanel }
+maturity: preview
+description: Set Wi-Fi power through the exact live Settings Wi-Fi control and verify backend state.
+inputSchema:
+  type: object
+  required: [enabled]
+  additionalProperties: false
+  properties: { enabled: { type: boolean } }
+outputSchema:
+  type: object
+  required: [dispatched, verification, state]
+  additionalProperties: false
+  properties:
+    dispatched: { const: true }
+    verification: { type: object }
+    state: { type: [object, "null"] }
+capabilities: [settings.wifi.write]
+effect: local-write
+permissions: []
+idempotency: idempotent
+retry: { classification: safe, maxAttempts: 1, backoffMs: 0 }
+timeout: { defaultMs: 5000, maximumMs: 15000 }
+preconditions: [Settings is open on the Wi-Fi panel and the exact live target is ready.]
+verification:
+  - { kind: ui-state, description: SystemRpc.getWifiStatus confirms the requested power state. }
+cancellation: cooperative
+redaction: { inputPaths: [], outputPaths: [] }
+implementation: { adapter: semantic-ui, target: "control:wifi.enabled" }
+source:
+  - { root: system-ui, path: src/client/components/settings/WifiPanel.js, symbols: [bindEvents] }
+  - { root: system-ui, path: src/server/services/UiControllerService.js, symbols: [executeSemantic] }
+docs: [/usr/share/doc/appmage/ai-agent/ui-and-rpc-automation.md]
+tests: [subsystems/web-runtime/apps/system-ui-server/tests/semantic-application-control.test.js]

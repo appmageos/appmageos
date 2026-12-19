@@ -1,0 +1,8 @@
+disable swaync.service
+disable os-shell-lock.service
+disable appmage-session@.service
+enable spice-vdagent.service
+disable appmage-wakeword.service
+enable podman.socket
+enable appmage-streamd.service
+

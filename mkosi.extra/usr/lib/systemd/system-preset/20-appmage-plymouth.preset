@@ -1,0 +1,14 @@
+# The stock units quit the boot splash on generic target-reached ordering,
+# with no idea whether a compositor has taken the display. These preset lines
+# alone never stopped them: the plymouth package links both statically into
+# multi-user.target.wants, so they ran at multi-user.target on every boot
+# (measured 2026-12-16: splash gone at 19.9 s, first compositor frame at
+# 28.0 s). The lines stay as documentation; the effective switch-off is the
+# drop-in plymouth-quit(-wait).service.d/50-appmage-splash-handoff.conf.
+# appmage-plymouth-handoff.service (root, pulled in by greetd) quits the splash
+# once the login page or desktop reports its first painted frame, with a
+# deadline; greetd's PAM session deactivates Plymouth right before the
+# compositor opens the display. Session code never calls plymouth itself:
+# plymouthd refuses non-root clients.
+disable plymouth-quit.service
+disable plymouth-quit-wait.service

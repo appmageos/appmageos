@@ -1,0 +1,8 @@
+#!/usr/bin/python3 -I
+"""CLI of the per-user data location resolver (appmage_user_dirs.py). See its docstring."""
+import sys
+
+sys.path.insert(0, "/usr/lib/appmage")
+import appmage_user_dirs  # noqa: E402
+
+sys.exit(appmage_user_dirs._main(sys.argv))

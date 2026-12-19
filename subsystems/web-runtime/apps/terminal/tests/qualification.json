@@ -1,0 +1,420 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Terminal",
+  "operationInventory": {
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:8816f9ebe1fb5939ed479d8760e40ff98baf9a4438a9bef031b3aa0559109266",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/client/components/terminal/TerminalPanel.js",
+        "digest": "sha256:8ba3ca5ac7407807fb234f21806045a738cc745cdeb01071744d92a7153f6306"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/client/components/terminal/TerminalSurface.js",
+        "digest": "sha256:1d0f89fcc45967959b9cbf321d356908ab6f1cd653242191973e9ca737a171f4"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/terminal/src/client/TerminalModel.js",
+        "digest": "sha256:51c8519caffe9366f6e053f307845fae32ca702f0c70e57f00dd6e95ff6b7fc3"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/terminal/src/client/components/OsTerminalApp.js",
+        "digest": "sha256:8816f9ebe1fb5939ed479d8760e40ff98baf9a4438a9bef031b3aa0559109266"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/services/PtySessionService.js",
+        "digest": "sha256:6349a7b69561906c16514612173c1c5627113f7473bde9c328aaafd9eddcda99"
+      },
+      {
+        "path": "subsystems/web-runtime/pty-helper/src/main.rs",
+        "digest": "sha256:32a8d67d19a1ee6e5aa2c2866cdbff8b4332fcd7c5c64130410017ed89a78125"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/rpc/TerminalRpc.js",
+        "digest": "sha256:1edb5bf4efc38676af6bb1249d713050798a66f79c9ae0b7afd18b75e4ee3696"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/client/components/terminal/TerminalSessionAccess.js",
+        "digest": "sha256:1bdb4b5c22103b5b522c8c87f8d64ed59a2189bd16e60cb222e712082baeafc8"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "new-tab",
+        "summary": "Open a new shell tab, optionally with an exact profile id; it becomes the active tab. Verified by the window state and the owning PTY service.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "terminal.new-tab"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.new-tab"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/new-tab.json",
+        "limitations": "A shell process is started in the user's account; nothing is typed into it."
+      },
+      {
+        "id": "close-tab",
+        "summary": "Close exactly one tab by session id; closing the last tab opens a fresh shell.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "terminal.tab.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.tab.close"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/close-tab.json"
+      },
+      {
+        "id": "select-tab",
+        "summary": "Activate one tab by exact id or relatively (next/previous).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "terminal.tab.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.tab.select"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/select-tab.json"
+      },
+      {
+        "id": "rename-tab",
+        "summary": "Set an exact tab title; it stays locked until reset.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "terminal.tab.rename"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.tab.rename"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/rename-tab.json"
+      },
+      {
+        "id": "reset-tab-title",
+        "summary": "Return a renamed tab to its automatic title.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "terminal.tab.reset-title"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.tab.reset-title"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/reset-tab-title.json"
+      },
+      {
+        "id": "find-open",
+        "summary": "Show or hide the in-terminal find bar to an exact state.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "terminal.find.set-open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.find.set-open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/find-open.json"
+      },
+      {
+        "id": "find-text",
+        "summary": "Search the active tab's scrollback for bounded text; the result says whether a match was found and selected.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "terminal.find"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.find"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/find-text.json"
+      },
+      {
+        "id": "clear-scrollback",
+        "summary": "Clear the active tab's scrollback view (the shell process is untouched).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "terminal.scrollback.clear"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.scrollback.clear"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/clear-scrollback.json"
+      },
+      {
+        "id": "change-settings",
+        "summary": "Change closeBehavior, renderer, tabsOrientation, defaultProfile or restoreLastSession to exact values.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "terminal.settings.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.settings.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/change-settings.json"
+      },
+      {
+        "id": "new-window",
+        "summary": "Ask the desktop to open another Terminal window.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "terminal.window.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.window.new"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/new-window.json",
+        "limitations": "The command cannot verify the new window; the live script observes it in the window list and closes it by exact id."
+      },
+      {
+        "id": "search-tabs",
+        "summary": "Find tabs by title: ids, positions and titles of matching tabs, bounded, never shell output.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": { "id": "terminal.tabs" }
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.tabs"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/search-tabs.json",
+        "limitations": "The visual tab-search overlay belongs to the shared app shell; this state is the agent equivalent."
+      },
+      {
+        "id": "reorder-tabs",
+        "summary": "Move one tab to an exact position; the human drag of a tab ends in the same command and the order is persisted.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "terminal.tab.move"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.tab.move"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/reorder-tabs.json",
+        "limitations": "The live script verifies the semantic move against state and the visible strip order; a real pointer drag is not driven."
+      },
+      {
+        "id": "type-shell-input",
+        "summary": "Send printable text (optionally with Enter) to one owned shell as the user. Needs confirm:true; bounded; output is never returned; admission is not success.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "terminal.input.send"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.input.send"
+        },
+        "permission": "privileged",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/type-shell-input.json",
+        "limitations": "Arbitrary execution as the user with no elevation. The live test sends one harmless arithmetic echo into a session it owns and reads the answer through the owned read path."
+      },
+      {
+        "id": "copy-selection",
+        "summary": "Ask the user to approve copying the terminal selection to the clipboard; the selection is never returned.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "terminal.selection.copy.request"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.selection.copy.request"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/copy-selection.json",
+        "humanApproval": true,
+        "limitations": "A synthetic click carries no browser user activation, so the automated run may see the platform refuse the write and report failed; completion is claimed only if it really ran."
+      },
+      {
+        "id": "paste-clipboard",
+        "summary": "Ask the user to approve pasting the clipboard into the active shell; the clipboard content is never read by the agent.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "terminal.clipboard.paste.request"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.clipboard.paste.request"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/paste-clipboard.json",
+        "humanApproval": true,
+        "limitations": "Pasting feeds the user's clipboard to a shell, so the automated run proves only the prompt and the denial."
+      },
+      {
+        "id": "read-state",
+        "summary": "Read the bounded Terminal state: tabs, settings, profiles, find-bar visibility.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": { "id": "terminal.state" }
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/read-state.json"
+      },
+      {
+        "id": "shared-new-tab",
+        "summary": "Invoke the inherited new-tab capability and independently observe a new owned shell in Terminal state and the PTY service.",
+        "execution": { "kind": "semantic-command", "reference": "app.tab.new" },
+        "verification": { "kind": "semantic-state", "reference": "terminal.state" },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/shared-new-tab.json"
+      },
+      {
+        "id": "shared-select-tab",
+        "summary": "Invoke inherited exact-ID selection and observe the same active shell in Terminal state without changing controller generation.",
+        "execution": { "kind": "semantic-command", "reference": "app.tab.select" },
+        "verification": { "kind": "semantic-state", "reference": "terminal.state" },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/shared-select-tab.json"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Invoke an arbitrary Terminal menu leaf through generic live-menu dispatch.",
+        "reason": "The generic app.menu.invoke callback reports dispatch only and has no semantic verifier. Menu entries with a verified command are covered by that command.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just", "test-app", "org.appmage.Terminal"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "subsystems/web-runtime/apps/terminal/package.json",
+          "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+          "subsystems/web-runtime/apps/terminal/tests/helpers/terminal-component-fixture.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/terminal-panel-embedded-cwd.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/terminal-rpc-restore-schema.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/pty-session-close.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/pty-session-restore.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "new-tab",
+          "close-tab",
+          "select-tab",
+          "rename-tab",
+          "reset-tab-title",
+          "find-open",
+          "find-text",
+          "clear-scrollback",
+          "change-settings",
+          "new-window",
+          "search-tabs",
+          "reorder-tabs",
+          "type-shell-input",
+          "copy-selection",
+          "paste-clipboard",
+          "read-state", "shared-new-tab", "shared-select-tab"
+        ]
+      },
+      {
+        "id": "installed-human-paste",
+        "kind": "live",
+        "argv": ["just", "test-terminal-live", "{instance}", "{uid}", "human-paste"],
+        "files": [
+          "scripts/just/test-terminal-live.sh",
+          "scripts/test/terminal-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": ["semantic", "human-binding", "verification", "cleanup"],
+        "jobs": ["paste-clipboard", "copy-selection"],
+        "requiresHuman": true
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-terminal-live",
+          "{instance}",
+          "{uid}"
+        ],
+        "files": [
+          "scripts/just/test-terminal-live.sh",
+          "scripts/test/terminal-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "new-tab",
+          "close-tab",
+          "select-tab",
+          "rename-tab",
+          "reset-tab-title",
+          "find-open",
+          "find-text",
+          "clear-scrollback",
+          "change-settings",
+          "new-window",
+          "search-tabs",
+          "reorder-tabs",
+          "type-shell-input",
+          "read-state", "shared-new-tab", "shared-select-tab"
+        ]
+      }
+    ]
+  }
+}

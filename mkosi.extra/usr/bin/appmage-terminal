@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+instance="window-$(cat /proc/sys/kernel/random/uuid)"
+startup="default"
+if [ "${1:-}" = "--new" ]; then
+  startup="new"
+fi
+url="http://localhost:7070/terminal?windowInstanceId=${instance}&startup=${startup}"
+exec /usr/bin/shell --app-mode --client-decorated --app-id org.appmage.Terminal --window-instance "$instance" --app-url "$url"

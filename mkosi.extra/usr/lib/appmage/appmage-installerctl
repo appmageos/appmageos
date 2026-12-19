@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Typed client for the AppMageOS installer system service."""
+import json
+import re
+import sys
+import dbus
+
+args = sys.argv[1:]
+command = args[0] if args else "status"
+
+
+ERROR_PREFIX = "org.appmage.Installer1.Error."
+CODE = re.compile(r"([A-Z][A-Z0-9_]{2,63}): (.*)", re.S)
+
+
+def bus_failure(error):
+    """(code, detail) of a D-Bus error. The installer service sends
+    "<CODE>: <detail>"; anything else, such as the service not
+    running, gets a code of its own. The detail is for logs only."""
+    name = str(getattr(error, "get_dbus_name", lambda: "")() or "")
+    message = str(getattr(error, "get_dbus_message", lambda: str(error))() or "")
+    match = CODE.fullmatch(message)
+    if name.startswith(ERROR_PREFIX) and match:
+        return match.group(1), match.group(2)
+    if name.startswith(ERROR_PREFIX):
+        return "INSTALLER_FAILED", message
+    return "INSTALLER_UNREACHABLE", f"{name}: {message}"
+
+
+def fail(code, detail):
+    """One JSON line on stderr: the session reads the code from it."""
+    print(json.dumps({"code": code, "detail": detail}), file=sys.stderr)
+    raise SystemExit(1)
+
+
+def profile_from_stdin():
+    """The profile (with the first person's password) comes on stdin, never
+    argv: any local user can read another process's argv through /proc."""
+    raw = sys.stdin.read()
+    if not raw.strip():
+        raise ValueError("The installer profile is read from standard input.")
+    json.loads(raw)
+    return raw.strip()
+
+
+try:
+    api = dbus.Interface(
+        dbus.SystemBus().get_object("org.appmage.Installer1", "/org/appmage/Installer1"),
+        "org.appmage.Installer1",
+    )
+    if command == "status" and len(args) == 1:
+        result = api.GetStatus(timeout=30)
+    elif command == "disks" and len(args) == 1:
+        result = api.ListDisks(timeout=30)
+    elif command == "plan-erase" and len(args) == 2:
+        result = api.CreateErasePlan(args[1], profile_from_stdin(), timeout=30)
+    elif command == "plan-portable" and len(args) == 1:
+        result = api.CreatePortablePlan(profile_from_stdin(), timeout=30)
+    elif command == "plan-coexist" and len(args) == 3:
+        result = api.CreateCoexistPlan(args[1], args[2], profile_from_stdin(), timeout=30)
+    elif command == "plan-reinstall" and len(args) == 3:
+        result = api.CreateReinstallPlan(args[1], args[2], profile_from_stdin(), timeout=30)
+    elif command == "execute" and len(args) == 2:
+        result = api.ExecutePlan(args[1], timeout=1800)
+    elif command == "get-progress" and len(args) == 1:
+        result = api.GetExecutionProgress(timeout=10)
+    elif command == "key-drives" and len(args) == 2:
+        result = api.ListRecoveryKeyDrives(args[1], timeout=30)
+    elif command == "save-key" and len(args) == 3:
+        # The file's own lines (translated by the window) come on stdin, like a profile.
+        result = api.SaveRecoveryKey(args[1], args[2], profile_from_stdin(), timeout=120)
+    else:
+        raise ValueError(
+            "Usage: appmage-installerctl {status|disks|"
+            "plan-erase <stable-id>|"
+            "plan-portable|"
+            "plan-coexist <stable-id> <strategy-json>|"
+            "plan-reinstall <stable-id> <reset|retain>|"
+            "execute <plan-id>|get-progress|key-drives <plan-id>|save-key <plan-id> <device>}\n"
+            "  plan-* read the profile JSON (with the password) from standard input.\n"
+            "  save-key reads {\"before\": [lines], \"after\": [lines]} from standard input.\n"
+            "  strategy-json: "
+            '{"useFreeSpaceBytes": N, "shrink": null | {"partition": "/dev/...", "toBytes": N}}'
+        )
+    json.loads(str(result))
+    print(str(result))
+except dbus.DBusException as error:
+    fail(*bus_failure(error))
+except ValueError as error:  # json.JSONDecodeError is a ValueError
+    fail("INSTALLER_BAD_REQUEST", str(error))

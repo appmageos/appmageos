@@ -1,0 +1,22 @@
+[Unit]
+Description=AppMageOS Remote Streaming Engine (System / Infrastructure Scope)
+Documentation=man:appmage-streamd(1)
+After=network.target
+
+[Service]
+Type=simple
+User=appmage-agent
+Group=appmage-agent
+EnvironmentFile=-/etc/default/appmage-streamd
+RuntimeDirectory=appmage/streamd
+RuntimeDirectoryMode=0755
+ExecStart=/usr/bin/appmage-streamd --system
+Restart=always
+RestartSec=2s
+KillMode=control-group
+Nice=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

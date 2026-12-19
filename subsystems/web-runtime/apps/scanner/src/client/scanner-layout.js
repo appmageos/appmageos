@@ -1,0 +1,1 @@
+export default { defaultRoute:"/scanner", defaultRoutes:{public:"/scanner",user:"/scanner",entry:"/scanner"}, layers:{base:{template:'<main id="scanner-app-host" class="appmage-shell-root shell-route"></main>',components:[{name:"scanner-app",type:"OsScannerApp",container:"scanner-app-host"},{name:"os-theme-selector",type:"OSThemeSelector",container:"scanner-app-host"}]}} };

@@ -1,0 +1,10 @@
+{
+  "steps": [
+    { "action": "wait", "selector": ".camera-app", "state": "visible", "timeout": 30000 },
+    { "action": "inspect", "selector": ".oas-chrome" },
+    { "action": "text", "selector": ".camera-status" },
+    { "action": "inspect", "selector": "[data-tb-item=\"camera.device\"] > button" },
+    { "action": "inspect", "selector": "button[data-command=\"camera.panel.set\"]" },
+    { "action": "inspect", "selector": "video" }
+  ]
+}

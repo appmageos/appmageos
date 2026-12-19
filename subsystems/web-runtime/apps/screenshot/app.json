@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.Screenshot",
+  "kind": "app",
+  "name": "Screenshot",
+  "icon": "appmage-screenshot",
+  "category": "Utilities",
+  "pinned": false,
+  "aliases": ["snipping tool", "snip", "capture", "screen capture", "printscreen", "prtscr"],
+  "launch": {
+    "mode": "transient",
+    "surface": "screenshot",
+    "component": { "module": "src/client/components/ScreenshotTool.js", "export": "ScreenshotTool" }
+  },
+  "docs": "docs/index.md",
+  "backend": { "mode": "none" },
+  "permissions": [],
+  "contributions": [
+    { "kind": "component", "id": "recording-indicator", "host": "shell:panel", "entry": { "module": "src/client/components/RecordingIndicatorApplet.js", "export": "RecordingIndicatorApplet" } },
+    { "kind": "component", "id": "recording-session", "host": "shell:panel", "entry": { "module": "src/client/components/RecordingSession.js", "export": "RecordingSession" } },
+    { "kind": "component", "id": "capture-card", "host": "shell:system_overlay", "entry": { "module": "src/client/components/CaptureCard.js", "export": "CaptureCard" } }
+  ],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/panel-applets/RecordingIndicatorApplet.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/screenshot/core/RecordingModel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/screenshot/core/RecordingFeature.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsScreenshotOverlay.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/ScreenshotTool.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/ScreenshotTool.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/screenshot/core/ScreenshotDomain.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/screenshot/core/ScreenshotFeature.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/screenshot/core/ScreenshotCommandRegistry.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/screenshot-agent-control.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/screenshot-recording-panel.test.js"
+  ]
+}

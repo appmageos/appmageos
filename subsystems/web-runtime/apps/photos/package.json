@@ -1,0 +1,7 @@
+{
+  "name": "@appmage/photos",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@appmage/app-sdk": "file:../../packages/app-sdk" },
+  "scripts": { "test": "bun test tests" }
+}

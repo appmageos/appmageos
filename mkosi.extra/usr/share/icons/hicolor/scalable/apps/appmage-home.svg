@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Background: Lush emerald to vibrant mint jade (No red, no orange) -->
+    <linearGradient id="home-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#047857"/>
+      <stop offset="50%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+
+    <!-- Specular top-lit rim highlight -->
+    <linearGradient id="home-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.08"/>
+    </linearGradient>
+
+    <!-- Home glyph jewel gradient: Deep emerald to mint -->
+    <linearGradient id="home-glyph-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#065f46"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#home-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#home-glow)" stroke-width="1.5"/>
+
+  <!-- Subtle concentric architectural aura rings (Media style) -->
+  <circle cx="32" cy="32" r="23" fill="none" stroke="#ffffff" stroke-width="1" opacity="0.15"/>
+  <circle cx="32" cy="32" r="17" fill="none" stroke="#ffffff" stroke-width="1" opacity="0.2"/>
+
+  <!-- Luminous Focal Emblem (Pearl disc with sharp emerald home glyph) -->
+  <g>
+    <!-- Prominent Pearl-White Floating Shield / Circle -->
+    <circle cx="32" cy="32" r="15" fill="#ffffff" opacity="0.96"/>
+
+    <!-- Sharp Modern Minimalist Home Glyph -->
+    <path d="M 32 21.5 C 31.3 21.5 30.6 21.8 30.1 22.3 L 23.2 28.5 C 22.8 28.9 22.5 29.5 22.5 30.1 L 22.5 40 C 22.5 41.1 23.4 42 24.5 42 L 39.5 42 C 40.6 42 41.5 41.1 41.5 40 L 41.5 30.1 C 41.5 29.5 41.2 28.9 40.8 28.5 L 33.9 22.3 C 33.4 21.8 32.7 21.5 32 21.5 Z" fill="url(#home-glyph-grad)"/>
+
+    <!-- Clean Arched Entrance Opening (White Negative Space) -->
+    <path d="M 29.5 42 L 29.5 34.5 C 29.5 33.1 30.6 32 32 32 C 33.4 32 34.5 33.1 34.5 34.5 L 34.5 42 Z" fill="#ffffff"/>
+  </g>
+
+  <!-- Side Architectural Beam Accents -->
+  <path d="M 12 34 Q 14 28 16 34" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.6"/>
+  <path d="M 48 34 Q 50 28 52 34" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.6"/>
+</svg>

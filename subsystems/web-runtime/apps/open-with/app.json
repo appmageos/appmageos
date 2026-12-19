@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.OpenWith",
+  "kind": "app",
+  "name": "Open With",
+  "icon": "preferences-desktop-applications",
+  "category": "System",
+  "pinned": false,
+  "launch": {
+    "mode": "component",
+    "route": "/open-with",
+    "layout": "src/client/open-with-layout.js",
+    "component": { "module": "src/client/components/OsOpenWithApp.js", "export": "OsOpenWithApp" },
+    "policy": "shared",
+    "contextKey": "filePath",
+    "width": 480,
+    "height": 460
+  },
+  "docs": "docs/index.md",
+  "backend": { "mode": "none" },
+  "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsOpenWithApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsOpenWithApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/open-with/core/OpenWithCommandRegistry.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/open-with/core/OpenWithDomain.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/open-with/core/OpenWithFeature.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/open-with-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/open-with-agent-control.test.js"
+  ]
+}

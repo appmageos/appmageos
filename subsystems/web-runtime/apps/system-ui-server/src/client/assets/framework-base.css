@@ -1,0 +1,483 @@
+/**
+ * AppBuilder Base Utility Classes — framework-base.css
+ *
+ * Pattern-level utility classes used by all framework and app components.
+ * Use these directly in component HTML instead of reimplementing the pattern.
+ * All values reference --os-* tokens so they respond to theme overrides.
+ *
+ * Load order: Bootstrap → framework-tokens.css → this file → framework-layout.css
+ */
+
+/* The same layer order as themes.css: this file loads first, and the first statement fixes it. */
+@layer reset, bootstrap, tokens, base, shell, apps, theme-overrides, user-overrides;
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Keyboard focus, everywhere (ui-token-consistency)
+   One visible ring in the accent for every control reached by keyboard. A component that
+   draws its own ring opts out with its own `:focus-visible { outline: none }` rule, which is
+   more specific; a plain `outline: none` on the base class no longer hides focus.
+   ───────────────────────────────────────────────────────────────────────────── */
+:is(button, a[href], select, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [role="switch"],
+    input[type="checkbox"], input[type="radio"], input[type="range"]):focus-visible {
+  outline: var(--os-focus-outline-width) solid var(--os-focus-border);
+  outline-offset: var(--os-focus-outline-offset);
+}
+/* Text fields: the same ring, at the lowest weight, so a field that shows focus its own way (a
+   border colour) opts out with a plain `.x:focus { outline: none }`. */
+:where(input:not([type="button"], [type="submit"], [type="reset"], [type="checkbox"], [type="radio"], [type="range"],
+    [type="color"], [type="file"], [type="image"], [type="hidden"]), textarea, [contenteditable]:not([contenteditable="false"])):focus-visible {
+  outline: var(--os-focus-outline-width) solid var(--os-focus-border);
+  outline-offset: 0;
+}
+/* The ring is for keyboard use only (core/FocusModality.js). After a mouse, pen or
+   touch press, <html data-input-modality="pointer"> hides it, whatever focused the element: the press
+   itself, WebKitGTK restoring focus when a layer surface or window takes the keyboard, or a script's
+   focus() when a panel, menu or page opens. The ring token goes too, so a component's own shadow
+   ring drawn with --os-focus-ring disappears with it. Text fields keep their focus look: where the
+   caret is always matters. This is the only place that decides; no component re-adds a ring on `:focus`.
+   A ring a component draws itself (an inset box-shadow, an indicator on a child or on `:has(:focus-visible)`)
+   uses the token, or starts its selector with `:root:not([data-input-modality="pointer"])`
+   (tests/focus-ring-keyboard-only.test.js). */
+:root[data-input-modality="pointer"] :focus-visible:not(input:not([type="button"], [type="submit"], [type="reset"],
+    [type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="image"]), textarea,
+    [contenteditable]:not([contenteditable="false"])) {
+  outline: none !important;
+  --os-focus-ring: 0 0 #0000;
+  --ab-focus-ring: 0 0 #0000;
+}
+/* A container or heading a script focuses (a dialog card, a menu, a page region, a new page's heading
+   given tabindex="-1" so a screen reader reads it) is not a control: it never shows a ring, with any input. */
+:is(h1, h2, h3, h4, h5, h6, main, section, article, aside, nav, form, dialog, [role="region"], [role="main"], [role="dialog"], [role="alertdialog"],
+    [role="document"], [role="application"], [role="group"], [role="tabpanel"], [role="menu"], [role="listbox"],
+    [role="list"], [role="grid"], [role="tree"], [role="toolbar"], [role="status"], [role="log"])[tabindex="-1"]:focus {
+  outline: none;
+  --os-focus-ring: 0 0 #0000;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Ghost Icon Button  (.os-icon-btn)
+   Square button with icon — all 6 interaction states included.
+   Usage: <button class="os-icon-btn" aria-label="Close"><i class="bi bi-x-lg"></i></button>
+   ───────────────────────────────────────────────────────────────────────────── */
+.os-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--os-ctrl);
+  height: var(--os-ctrl);
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: var(--os-radius-sm);
+  color: var(--bs-secondary-color);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--os-t-fast), color var(--os-t-fast);
+  -webkit-app-region: no-drag; /* Electron: prevent drag from consuming clicks */
+}
+@media (hover: hover) {
+  .os-icon-btn:hover {
+    background: var(--os-hover-bg);
+    color: var(--bs-body-color);
+  }
+}
+.os-icon-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--os-focus-ring);
+}
+.os-icon-btn:active {
+  background: var(--os-hover-bg);
+  opacity: 0.75;
+}
+.os-icon-btn.active {
+  background: var(--os-active-bg);
+  color: var(--os-active-color);
+}
+.os-icon-btn[disabled],
+.os-icon-btn[aria-disabled="true"] {
+  opacity: 0.4;
+  pointer-events: none;
+  cursor: not-allowed;
+}
+
+/* Small variant */
+.os-icon-btn.os-icon-btn-sm {
+  width: var(--os-ctrl-sm);
+  height: var(--os-ctrl-sm);
+  border-radius: var(--os-radius-xs);
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Nav / Sidebar List Item  (.os-nav-item)
+   Standard interactive row for sidebars, nav panels, config menus.
+   Usage: <div class="os-nav-item active" role="option" aria-selected="true">Label</div>
+   ───────────────────────────────────────────────────────────────────────────── */
+.os-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-block-size: var(--os-sidebar-item-height);
+  padding: 0 var(--os-sidebar-item-pad-x);
+  border-radius: var(--os-sidebar-item-radius);
+  font-family: var(--os-sidebar-item-font);
+  font-size: var(--os-sidebar-item-size);
+  font-weight: var(--os-sidebar-item-weight);
+  color: var(--os-sidebar-item-color);
+  cursor: pointer;
+  user-select: none;
+  transition: background var(--os-t-base), color var(--os-t-base);
+}
+@media (hover: hover) {
+  .os-nav-item:hover {
+    background: var(--os-hover-bg);
+  }
+}
+.os-nav-item:focus-visible {
+  outline: none;
+  box-shadow: var(--os-focus-ring);
+}
+.os-nav-item:active {
+  background: var(--os-hover-bg);
+}
+.os-nav-item.active,
+.os-nav-item[aria-selected="true"],
+.os-nav-item[aria-current="true"] {
+  background: var(--os-sidebar-item-active-bg);
+  color: var(--os-sidebar-item-active-color);
+  font-weight: var(--os-sidebar-item-weight-active);
+}
+.os-nav-item[aria-disabled="true"] {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Section Label  (.os-section-label)
+   Uppercase group header above a list or set of controls.
+   Usage: <span class="os-section-label">Conversations</span>
+   ───────────────────────────────────────────────────────────────────────────── */
+.os-section-label {
+  display: block;
+  font-family: var(--os-sidebar-heading-font);
+  font-size: var(--os-sidebar-heading-size);
+  font-weight: var(--os-sidebar-heading-weight);
+  letter-spacing: var(--os-sidebar-heading-spacing);
+  text-transform: var(--os-sidebar-heading-transform);
+  color: var(--os-sidebar-heading-color);
+  line-height: 1.4;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Empty State  (.os-empty)
+   Centred empty-state container with icon, title, and body text slots.
+   Usage:
+     <div class="os-empty">
+       <i class="bi bi-inbox os-empty-icon"></i>
+       <div class="os-empty-title">No items yet</div>
+       <div class="os-empty-body">Create one to get started.</div>
+     </div>
+   ───────────────────────────────────────────────────────────────────────────── */
+.os-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 3rem 1.5rem;
+  text-align: center;
+  min-height: 200px;
+  color: var(--bs-secondary-color);
+}
+
+.os-empty-icon {
+  font-size: 2.5rem;
+  opacity: 0.35;
+  margin-bottom: 1rem;
+  line-height: 1;
+}
+
+.os-empty-title {
+  font-size: var(--os-text-md);
+  font-weight: var(--os-weight-semibold);
+  color: var(--bs-emphasis-color);
+  margin-bottom: 0.375rem;
+}
+
+.os-empty-body {
+  font-size: var(--os-text-sm);
+  max-width: 280px;
+  line-height: 1.5;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Loading State  (.os-loading)
+   Centred spinner wrapper.
+   Usage:
+     <div class="os-loading">
+       <div class="spinner-border spinner-border-sm text-primary" role="status">
+         <span class="visually-hidden">Loading…</span>
+       </div>
+     </div>
+   ───────────────────────────────────────────────────────────────────────────── */
+.os-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem;
+  color: var(--bs-secondary-color);
+  gap: 0.5rem;
+  font-size: var(--os-text-sm);
+}
+
+/* Inline loading (next to text) */
+.os-loading-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: var(--os-text-sm);
+  color: var(--bs-secondary-color);
+}
+
+/* ═════════════════════════════════════════════════════════════════════════════
+   UI kit (project/docs/architecture/design/ui/ui-kit.md)
+   One look for each kind of element in every first-party app and shell surface.
+   Every value is a --os-* token (themes.css), so themes and Settings restyle all apps at once.
+   In @layer base: an app's own rules and a theme's overrides both win over it, so an app
+   that adopts a class must drop its own font/size/weight/height for that element.
+   ═════════════════════════════════════════════════════════════════════════════ */
+@layer base {
+  /* Images (core/ImagePaintFix.js). Every image gets its own compositing layer
+     before its first paint, or WebKitGTK 2.54 leaves a raster image in a rounded clip undrawn or
+     drops it on the next repaint (the flash). One not loaded yet stays
+     invisible until loaded and decoded (never half-drawn, alt text or a broken glyph), then fades
+     in; a failed one stays hidden. A sibling `.os-img-fallback` (initials, a generic icon) is
+     hidden once its image has loaded, so it never shows through a transparent logo. Base layer:
+     an app's own rules win. */
+  img.os-img-layer { transform: translateZ(0); }
+  img[data-os-img="loading"] { opacity: 0; }
+  img[data-os-img="loaded"] { opacity: 1; transition: opacity 120ms ease-out; }
+  img[data-os-img="error"] { visibility: hidden; }
+  :has(> img[data-os-img="loaded"]) > .os-img-fallback { visibility: hidden; }
+
+  /* Form controls use the page's font, never the browser's own (13.33px system font). */
+  :where(button, input, select, textarea, optgroup) { font-family: inherit; font-size: inherit; }
+
+  /* App and shell roots: UI font, base size. Page titles alone use the display font. */
+  .os-ui-root { font-family: var(--os-font-ui); font-size: var(--os-text-base); }
+  :where(.os-ui-root, .oas-root) :where(h1, h2) { font-family: var(--os-page-title-font); }
+
+  /* ── Sidebar ─────────────────────────────────────────────────────────────── */
+  .os-sidebar {
+    display: flex; flex-direction: column; gap: var(--os-sidebar-section-gap);
+    min-inline-size: 0; box-sizing: border-box;
+    padding: var(--os-sidebar-padding);
+    overflow-x: hidden; overflow-y: auto;
+    background: var(--os-sidebar-bg);
+    font-family: var(--os-sidebar-item-font);
+    user-select: none;
+  }
+  .os-sidebar-section { display: flex; flex-direction: column; gap: var(--os-sidebar-gap); min-inline-size: 0; }
+  .os-sidebar-heading {
+    display: block; margin: 0; padding: var(--os-space-1) var(--os-sidebar-item-pad-x);
+    font-family: var(--os-sidebar-heading-font); font-size: var(--os-sidebar-heading-size);
+    font-weight: var(--os-sidebar-heading-weight); letter-spacing: var(--os-sidebar-heading-spacing);
+    text-transform: var(--os-sidebar-heading-transform); color: var(--os-sidebar-heading-color);
+    line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .os-sidebar-item {
+    display: flex; align-items: center; gap: var(--os-sidebar-item-gap);
+    box-sizing: border-box; inline-size: 100%; min-inline-size: 0; max-inline-size: 100%;
+    min-block-size: var(--os-sidebar-item-height); margin: 0;
+    padding: 0 var(--os-sidebar-item-pad-x);
+    border: 0; border-radius: var(--os-sidebar-item-radius);
+    background: transparent; color: var(--os-sidebar-item-color);
+    font-family: var(--os-sidebar-item-font); font-size: var(--os-sidebar-item-size);
+    font-weight: var(--os-sidebar-item-weight); line-height: 1.3; text-align: start; text-decoration: none;
+    cursor: pointer;
+    transition: background var(--os-t-fast), color var(--os-t-fast);
+  }
+  .os-sidebar-item > i, .os-sidebar-item > .bi, .os-sidebar-item > svg {
+    flex: 0 0 auto; font-size: var(--os-sidebar-item-icon-size); color: var(--os-sidebar-item-icon-color);
+  }
+  /* The label: the one flexible child; long names ellipsize (put the full name in title=""). */
+  .os-sidebar-item > span:not(.os-sidebar-badge), .os-sidebar-label {
+    flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .os-sidebar-badge {
+    flex: 0 0 auto; min-inline-size: 1.6em; padding: 1px var(--os-space-1); border-radius: var(--os-radius-pill);
+    background: color-mix(in srgb, var(--os-text-primary, currentColor) 10%, transparent);
+    font-size: var(--os-text-2xs); font-weight: var(--os-weight-medium); text-align: center; font-variant-numeric: tabular-nums;
+  }
+  .os-sidebar-badge:empty { display: none; }
+  @media (hover: hover) { .os-sidebar-item:hover { background: var(--os-sidebar-item-hover-bg); } }
+  .os-sidebar-item:active { background: var(--os-sidebar-item-hover-bg); }
+  .os-sidebar-item:is(.active, [aria-selected="true"], [aria-current="page"], [aria-current="true"], [data-active="true"]) {
+    background: var(--os-sidebar-item-active-bg); color: var(--os-sidebar-item-active-color);
+    font-weight: var(--os-sidebar-item-weight-active);
+  }
+  .os-sidebar-item:is(.active, [aria-selected="true"], [aria-current="page"], [aria-current="true"], [data-active="true"]) > :is(i, .bi, svg) { color: inherit; }
+  .os-sidebar-item:is([disabled], [aria-disabled="true"]) { opacity: .45; cursor: not-allowed; }
+
+  /* ── List row, toolbar, tabs ─────────────────────────────────────────────── */
+  .os-list-row {
+    display: flex; align-items: center; gap: var(--os-space-2); min-inline-size: 0;
+    min-block-size: var(--os-list-row-height); padding: 0 var(--os-list-row-pad-x);
+    font-family: var(--os-font-ui); font-size: var(--os-list-row-size);
+  }
+  @media (hover: hover) { .os-list-row:is(button, [role="option"], [role="row"], .interactive):hover { background: var(--os-hover-bg); } }
+  .os-list-row:is(.active, [aria-selected="true"]) { background: var(--os-active-bg); color: var(--os-active-color); }
+  .os-toolbar {
+    display: flex; align-items: center; gap: var(--os-toolbar-gap); min-inline-size: 0;
+    min-block-size: var(--os-toolbar-height); padding: 0 var(--os-toolbar-pad-x);
+    font-family: var(--os-font-ui); font-size: var(--os-text-sm);
+  }
+  .os-tabs { display: flex; align-items: stretch; gap: var(--os-space-1); min-inline-size: 0; overflow-x: auto; scrollbar-width: none; }
+  .os-tab {
+    display: inline-flex; align-items: center; gap: var(--os-space-2); flex: 0 0 auto;
+    min-block-size: var(--os-tab-height); padding: 0 var(--os-space-3);
+    border: 0; border-block-end: 2px solid transparent; border-radius: 0; background: transparent;
+    color: var(--os-text-secondary, var(--bs-secondary-color));
+    font-family: var(--os-font-ui); font-size: var(--os-tab-size); font-weight: var(--os-tab-weight); cursor: pointer;
+    transition: color var(--os-t-fast), border-color var(--os-t-fast);
+  }
+  @media (hover: hover) { .os-tab:hover { color: var(--os-text-primary, var(--bs-body-color)); } }
+  .os-tab:is(.active, [aria-selected="true"]) { color: var(--os-text-primary, var(--bs-body-color)); border-block-end-color: var(--os-accent, var(--bs-primary)); }
+
+  /* ── Buttons, fields, cards ──────────────────────────────────────────────── */
+  .os-button {
+    display: inline-flex; align-items: center; justify-content: center; gap: var(--os-space-2);
+    min-block-size: var(--os-button-height); padding: 0 var(--os-button-pad-x);
+    border: var(--os-border-width, 1px) solid var(--os-border-color, var(--bs-border-color)); border-radius: var(--os-button-radius);
+    background: var(--os-surface-2, var(--bs-tertiary-bg)); color: var(--os-text-primary, var(--bs-body-color));
+    font-family: var(--os-button-font); font-size: var(--os-button-size); font-weight: var(--os-button-weight);
+    white-space: nowrap; cursor: pointer;
+    transition: background var(--os-t-fast), border-color var(--os-t-fast), color var(--os-t-fast);
+  }
+  @media (hover: hover) { .os-button:hover { background: var(--os-hover-bg); } }
+  .os-button:is([disabled], [aria-disabled="true"]) { opacity: .45; cursor: not-allowed; }
+  .os-button-primary { background: var(--os-accent, var(--bs-primary)); border-color: transparent; color: var(--os-on-accent, #fff); }
+  @media (hover: hover) { .os-button-primary:hover { background: var(--os-accent-strong, var(--os-accent)); } }
+  .os-button-danger { background: var(--os-danger); border-color: transparent; color: var(--os-on-color, #fff); }
+  .os-button-ghost { background: transparent; border-color: transparent; }
+  .os-button-sm { min-block-size: calc(var(--os-button-height) * .8); padding: 0 var(--os-space-2); font-size: var(--os-text-xs); }
+  .os-field {
+    box-sizing: border-box; min-block-size: var(--os-field-height); padding: 0 var(--os-space-3);
+    border: var(--os-border-width, 1px) solid var(--os-border-color, var(--bs-border-color)); border-radius: var(--os-field-radius);
+    background: var(--os-field-bg); color: var(--os-text-primary, var(--bs-body-color));
+    font-family: var(--os-font-ui); font-size: var(--os-field-size);
+  }
+  textarea.os-field { padding-block: var(--os-space-2); }
+  /* Keyboard focus: the one ring at the top of this file (buttons, tabs, items); fields show it on focus. */
+  .os-field:focus { outline: var(--os-focus-outline-width) solid var(--os-focus-border); outline-offset: 0; border-color: var(--os-focus-border); }
+  .os-card {
+    background: var(--os-card-bg); border: var(--os-border-width, 1px) solid var(--os-border-color, var(--bs-border-color));
+    border-radius: var(--os-card-radius); padding: var(--os-card-pad);
+  }
+
+  /* ── Page header ─────────────────────────────────────────────────────────── */
+  .os-page-header { display: flex; align-items: center; gap: var(--os-space-3); min-inline-size: 0; }
+  .os-page-title {
+    margin: 0; font-family: var(--os-page-title-font); font-size: var(--os-page-title-size);
+    font-weight: var(--os-page-title-weight); line-height: 1.2; text-transform: var(--os-text-transform-heading, none);
+  }
+  .os-page-subtitle { margin: 0; font-family: var(--os-font-ui); font-size: var(--os-page-subtitle-size); color: var(--os-text-secondary, var(--bs-secondary-color)); }
+  .os-section-title { margin: 0; font-family: var(--os-font-ui); font-size: var(--os-section-title-size); font-weight: var(--os-section-title-weight); }
+
+  /* ── Adaptive layout ───────────────────────────────────────────
+     Every app window carries its width class on .oas-root[data-os-size]: phone (< 600 px),
+     tablet (600-899 px) or desktop (AdaptiveLayout.js). The rules below adapt the kit's own
+     pieces, so an app that uses the kit adapts with no breakpoints of its own. Rules that must
+     win over an app's own (unlayered) layout are !important; they apply only on a phone.
+     A mini window (data-window-mode="mini") keeps its own compact layout. */
+  /* Not a CSS size container: container-type adds layout containment, which would make the
+     workspace the containing block and stacking context of every app's position:fixed overlay
+     (modals, toasts) and clip them. The width class is measured on the app root instead. */
+  .oas-root[data-os-size="tablet"] { --os-sidebar-width: min(200px, 30vw); }
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) {
+    /* Touch: 44 px targets (Apple HIG; Material's 48 dp rows), readable 16 px fields. */
+    --os-touch-target: 44px;
+    --os-sidebar-item-height: 44px; --os-list-row-height: 48px; --os-button-height: 44px;
+    --os-field-height: 44px; --os-tab-height: 44px; --os-toolbar-height: 52px;
+    --os-field-size: max(16px, var(--os-text-base, 14px));
+    --os-sidebar-width: min(84vw, 320px);
+    --os-page-pad: var(--os-space-3, 12px);
+  }
+
+  /* Sidebar → drawer: out of the layout, slid in from the start edge over the content. */
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .oas-workspace :is(.os-sidebar, [data-os-adaptive="sidebar"]):not(:is([role="dialog"], dialog, .modal, .os-sidebar, [data-os-adaptive="sidebar"]) *) {
+    position: absolute !important; inset-block: 0 !important; inset-inline-start: 0 !important; inset-inline-end: auto !important;
+    inline-size: min(84vw, 320px) !important; min-inline-size: 0 !important; max-inline-size: none !important;
+    block-size: auto !important; max-block-size: none !important; margin: 0 !important;
+    z-index: var(--os-z-dropdown, 1000) !important; overflow-y: auto !important;
+    background: var(--os-sidebar-bg, var(--os-surface-1, var(--bs-body-bg))) !important;
+    box-shadow: var(--os-shadow-lg); translate: -105% 0; visibility: hidden;
+    transition: translate var(--os-motion-duration-base) ease, visibility 0s linear var(--os-motion-duration-base);
+  }
+  [dir="rtl"] .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .oas-workspace :is(.os-sidebar, [data-os-adaptive="sidebar"]):not(:is([role="dialog"], dialog, .modal, .os-sidebar, [data-os-adaptive="sidebar"]) *) { translate: 105% 0; }
+  .oas-root[data-os-size="phone"][data-sidebar-open]:not([data-window-mode="mini"]) .oas-workspace :is(.os-sidebar, [data-os-adaptive="sidebar"]):not(:is([role="dialog"], dialog, .modal, .os-sidebar, [data-os-adaptive="sidebar"]) *) {
+    translate: 0 0 !important; visibility: visible; transition: translate var(--os-motion-duration-base) ease;
+  }
+  /* The sidebar's column goes with it: its parent becomes one column. */
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .oas-workspace :has(> :is(.os-sidebar, [data-os-adaptive="sidebar"])) {
+    grid-template-columns: minmax(0, 1fr) !important; grid-template-areas: none !important;
+  }
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .oas-workspace :has(> :is(.os-sidebar, [data-os-adaptive="sidebar"])) > :not(.os-sidebar, [data-os-adaptive="sidebar"], .oas-drawer-scrim) {
+    grid-area: auto !important; grid-column: 1 / -1 !important; min-inline-size: 0 !important;
+  }
+  /* A navigation rail (icons down the side) becomes a bottom tab bar on a phone. */
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .oas-workspace :has(> [data-os-adaptive="rail"]) {
+    display: flex !important; flex-direction: column-reverse !important;
+  }
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .oas-workspace [data-os-adaptive="rail"] {
+    flex-direction: row !important; justify-content: space-around; flex: 0 0 auto !important;
+    inline-size: auto !important; min-inline-size: 0 !important; block-size: auto !important; overflow-x: auto;
+    border-inline-end: 0 !important; border-block-start: var(--os-border-width, 1px) solid var(--os-border-color, var(--bs-border-color));
+  }
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .oas-workspace :has(> [data-os-adaptive="rail"]) > :not([data-os-adaptive="rail"]) {
+    flex: 1 1 auto !important; min-block-size: 0 !important; min-inline-size: 0 !important;
+  }
+  /* Asides that only add detail (previews, inspectors) step out on a phone. */
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .oas-workspace :is([data-os-adaptive="aside"], [data-os-adaptive="splitter"]) { display: none !important; }
+
+  /* List / detail panes: one at a time on a phone, the back button returns to the list. */
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .oas-workspace :is([data-os-adaptive="panes"], :has(> [data-os-adaptive="detail"])) {
+    grid-template-columns: minmax(0, 1fr) !important; grid-template-areas: none !important;
+  }
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .oas-workspace :is([data-os-adaptive="list"], [data-os-adaptive="detail"]) {
+    grid-area: auto !important; grid-column: 1 / -1 !important;
+    inline-size: auto !important; min-inline-size: 0 !important; max-inline-size: none !important; flex: 1 1 auto !important;
+  }
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]):not([data-os-pane="detail"]) .oas-workspace [data-os-adaptive="detail"],
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"])[data-os-pane="detail"] .oas-workspace [data-os-adaptive="list"] { display: none !important; }
+
+  /* Toolbars: one scrolling row; icon buttons drop their labels; secondary controls go to "more". */
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .os-toolbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .os-toolbar .os-button:has(> :is(i, .bi, svg)) > span:not(.os-sidebar-badge) { display: none; }
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .os-toolbar [data-os-adaptive="secondary"] { display: none !important; }
+  .os-toolbar-overflow { display: none; }
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .os-toolbar > .os-toolbar-overflow { display: inline-flex; margin-inline-start: auto; flex: 0 0 auto; }
+  /* Anything an app marks [data-os-adaptive="desktop-only"] (dense extras) hides on a phone. */
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .oas-workspace [data-os-adaptive="desktop-only"] { display: none !important; }
+
+  /* Page headers wrap; cards and dialogs fit the window. */
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .os-page-header { flex-wrap: wrap; row-gap: var(--os-space-2); }
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .os-card { max-inline-size: 100%; }
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) :is(.modal-dialog, [role="dialog"]:not(.os-sidebar)) { max-inline-size: calc(100vw - 16px) !important; min-inline-size: 0 !important; }
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) :is(img, video, canvas, svg, iframe, table) { max-inline-size: 100%; }
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .os-adaptive-stack { flex-direction: column !important; align-items: stretch !important; }
+  .oas-root[data-os-size="phone"]:not([data-window-mode="mini"]) .os-adaptive-grid { grid-template-columns: minmax(0, 1fr) !important; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .os-sidebar-item, .os-tab, .os-button, img[data-os-img] { transition: none; }
+    .oas-workspace :is(.os-sidebar, [data-os-adaptive="sidebar"]) { transition: none !important; }
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Reduced motion — disable transitions for all os-* classes
+   ───────────────────────────────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .os-icon-btn,
+  .os-nav-item {
+    transition: none;
+  }
+}

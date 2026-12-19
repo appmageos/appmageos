@@ -1,0 +1,179 @@
+#!/usr/bin/python3 -I
+"""Copies session logs from memory to the disk, so that no program waits for the disk to log.
+
+The desktop shell, its page processes, Wayfire, the Browser and the login screen write to
+$XDG_RUNTIME_DIR/appmage-log/<name>.log. That is memory: a write there never waits for a slow USB stick.
+This program appends those lines to <target folder>/<name>.log about once a second.
+
+The folder is its own small memory file system (appmage-log-memory), so even without this program the logs
+can never fill the session's runtime folder.
+
+The file in memory is the buffer. What is on the disk is released with a hole, so the writers' append
+position stays right and no line is lost between reading and releasing. When the disk is behind by more
+than LIMIT bytes, the oldest lines are dropped and the log says so. Nothing waits for this program: if it
+dies, the writers go on, and the next start continues at the first byte that was not copied.
+
+Measured 2026-12-17 on a USB stick with one app saving all the time: with the log on the stick a key press
+took up to 4.5 s, because the shell's main thread waited in write(). With the log in memory, 42 ms.
+"""
+import argparse
+import ctypes
+import errno
+import os
+import re
+import signal
+import stat
+import sys
+import threading
+
+NAME = re.compile(r"[a-z][a-z0-9-]*\.log\Z")
+LIMIT = 8 * 1024 * 1024
+CHUNK = 256 * 1024
+EVERY = 1.0
+KEEP_SIZE, PUNCH_HOLE = 1, 2
+
+_libc = ctypes.CDLL(None, use_errno=True)
+_libc.fallocate.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_int64)
+
+
+def release(fd, end):
+    """Gives the memory of everything before `end` back. The length of the file does not change."""
+    if end > 0 and _libc.fallocate(fd, KEEP_SIZE | PUNCH_HOLE, 0, end) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+class Log:
+    def __init__(self, source, target, limit=LIMIT):
+        self.target, self.limit = target, limit
+        self.fd = os.open(source, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        info = os.fstat(self.fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            os.close(self.fd)
+            raise OSError(errno.EPERM, "not this account's own file", source)
+        os.fchmod(self.fd, 0o600)
+        self.inode = info.st_ino
+        self.lock = threading.Lock()
+        self.dropped = 0
+        self.position = self._first_byte(info.st_size)
+
+    def _first_byte(self, size):
+        """Where an earlier run stopped: released bytes read as zero, and a log line never holds one."""
+        try:
+            at = os.lseek(self.fd, 0, os.SEEK_DATA)
+        except OSError:
+            return size
+        block = os.pread(self.fd, 65536, at)
+        return at + len(block) - len(block.lstrip(b"\0"))
+
+    def trim(self):
+        """Keeps the memory bounded. Never touches the disk, so it also works while copy() waits."""
+        with self.lock:
+            size = os.fstat(self.fd).st_size
+            if size < self.position:  # somebody emptied the file
+                self.position = 0
+            behind = size - self.position
+            if behind > self.limit:
+                cut = size - self.limit // 2
+                self.dropped += cut - self.position
+                self.position = cut
+                release(self.fd, cut)
+
+    def copy(self):
+        """Moves what is there now to the disk. This is the only place that may wait for it."""
+        end = os.fstat(self.fd).st_size
+        out = None
+        try:
+            while True:
+                with self.lock:
+                    start, dropped = self.position, self.dropped
+                    data = os.pread(self.fd, min(CHUNK, max(0, end - start)), start)
+                if not data:
+                    return
+                if out is None:
+                    out = os.open(self.target, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                    if os.fstat(out).st_mode & 0o077:
+                        os.fchmod(out, 0o600)  # page addresses can be in a log: for this account only
+                copied = start + len(data)
+                if dropped:
+                    data = b"\n[log-keeper] the disk was too slow: %d bytes of older lines are missing here\n" % dropped + data
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(out, view):]
+                with self.lock:
+                    self.dropped -= dropped
+                    # trim() may have moved on while the disk was busy; never go back.
+                    self.position = max(self.position, copied)
+                    release(self.fd, self.position)
+        finally:
+            if out is not None:
+                os.close(out)
+
+
+class Keeper:
+    def __init__(self, source_dir, target_dir, limit=LIMIT):
+        self.source_dir, self.target_dir, self.limit = source_dir, target_dir, limit
+        self.logs = {}
+        self.stop = threading.Event()
+        self.told = set()
+
+    def say(self, key, text):
+        if key not in self.told:
+            self.told.add(key)
+            print(f"log-keeper: {text}", file=sys.stderr, flush=True)
+
+    def find(self):
+        try:
+            names = os.listdir(self.source_dir)
+        except OSError as error:
+            self.say(("folder", error.errno), f"{self.source_dir}: {error.strerror}")
+            return
+        for name in names:
+            if not NAME.match(name):
+                continue
+            source = os.path.join(self.source_dir, name)
+            try:
+                known = self.logs.get(name)
+                if known and known.inode == os.stat(source, follow_symlinks=False).st_ino:
+                    continue
+                self.logs[name] = Log(source, os.path.join(self.target_dir, name), self.limit)
+            except OSError as error:
+                self.say((name, error.errno), f"{name}: {error.strerror}")
+
+    def each(self, action):
+        for name, log in list(self.logs.items()):
+            try:
+                getattr(log, action)()
+            except OSError as error:
+                self.say((name, action, error.errno), f"{name}: {action}: {error.strerror}")
+
+    def guard(self):
+        while not self.stop.wait(EVERY):
+            self.each("trim")
+
+    def run(self):
+        threading.Thread(target=self.guard, daemon=True).start()
+        while not self.stop.wait(EVERY):
+            self.find()
+            self.each("copy")
+        self.find()
+        self.each("copy")  # the last lines before a logout or a shutdown
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Copies session logs from memory to the disk.")
+    parser.add_argument("--from", dest="source", required=True)
+    parser.add_argument("--to", dest="target", required=True)
+    parser.add_argument("--or", dest="instead", help="used by an account without a home, the login screen's")
+    args = parser.parse_args()
+    target = args.target
+    if args.instead and (target == "/" or not os.access(target, os.W_OK)):
+        target = args.instead
+    keeper = Keeper(args.source, target)
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(number, lambda *_: keeper.stop.set())
+    keeper.run()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Tray & Notification Tester
+Comment=Test AppMageOS System Tray and Freedesktop Notifications
+Exec=/usr/local/bin/appmage-tray-test.py
+Icon=bi-bell-fill
+Type=Application
+Categories=Utility;
+Terminal=false
+NoDisplay=true

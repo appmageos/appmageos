@@ -1,0 +1,47 @@
+[package]
+name = "appmage-meshd"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "AppMage mesh daemon (TASK-831): signed peer maps, last-known-good, atomic apply, control and status sockets, kernel WireGuard/rtnetlink/conntrack backends and Root1 nft."
+
+[lib]
+name = "appmage_meshd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "appmage-meshd"
+path = "src/main.rs"
+
+[dependencies]
+appmage-mesh-relay-proto = { path = "../relay-proto" }
+base64 = "0.22"
+# Disco (P2 slice 3): NaCl box for call-me-maybe, ICE checks from the sans-IO `is` agent.
+crypto_box = { version = "=0.9.1", default-features = false, features = ["salsa20", "std"] }
+hmac = "0.12"
+is = "=0.12.1"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+getrandom = "0.3"
+rustix = { version = "1", features = ["net", "event"] }
+# Relay client (P2): blocking TLS + WebSocket on the relay thread, no async runtime.
+# aws-lc-rs is the provider appmage-edge already uses: one crypto library across the mesh.
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "=0.8.5"
+tungstenite = { version = "=0.28.0", default-features = false, features = ["handshake"] }
+# The shared-port raw socket and its BPF filter, through a safe API (we forbid unsafe).
+socket2 = { version = "=0.6.7", features = ["all"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+
+[dev-dependencies]
+# The netns test moves threads between network namespaces (setns).
+rustix = { version = "1", features = ["net", "event", "thread"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

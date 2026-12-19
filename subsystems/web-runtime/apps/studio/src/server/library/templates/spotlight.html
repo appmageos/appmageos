@@ -1,0 +1,76 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "spotlight",
+  "title": "Spotlight",
+  "description": "Focuses attention on one region: the rest of the frame dims, an outline draws itself around `box` with a soft glow, and an optional label appears beside it. Transparent; lay it over a recording. `box` is a fraction of the frame (element boxes from os-cfg ui map directly).",
+  "defaultDuration": 3,
+  "params": {
+    "box": { "type": "box", "required": true, "description": "Region to highlight, as fractions of the frame" },
+    "label": { "type": "string", "maxLength": 80, "description": "Optional label beside the region" },
+    "dim": { "type": "number", "min": 0, "max": 0.9, "default": 0.55, "description": "How dark the rest of the frame gets" },
+    "radius": { "type": "number", "min": 0, "max": 200, "default": 18, "description": "Corner radius in 1080p pixels" },
+    "padding": { "type": "number", "min": 0, "max": 100, "default": 12, "description": "Space around the box in 1080p pixels" },
+    "accent": { "type": "color", "default": "#19c3ff" },
+    "exit": { "type": "boolean", "default": true }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  .hole { position: absolute; border-radius: var(--r); box-shadow: 0 0 0 200vmax rgba(2, 4, 12, var(--dim));
+          opacity: 0; animation: in .5s ease-out forwards; }
+  svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  rect { fill: none; stroke: var(--accent); stroke-width: var(--sw); stroke-dasharray: 1000; stroke-dashoffset: 1000;
+         animation: draw .8s cubic-bezier(.6,0,.2,1) forwards .2s; filter: drop-shadow(0 0 var(--glow) var(--accent)); }
+  .label { position: absolute; padding: .5em .9em; border-radius: .6em; background: var(--accent); color: #04111d;
+           font: 700 var(--fs) "Inter", "Noto Sans", "Noto Sans Arabic", "Noto Sans Tamil", "Noto Sans Devanagari", sans-serif;
+           white-space: nowrap; box-shadow: 0 .4em 1.2em rgba(0,0,0,.4); opacity: 0; transform: translateY(.6em); animation: rise .45s cubic-bezier(.2,1.4,.4,1) forwards .7s; }
+  .all { position: absolute; inset: 0; }
+  .all.exit { animation: out .45s ease-in forwards; animation-delay: var(--exit-at); }
+  @keyframes in { to { opacity: 1; } }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+  @keyframes rise { to { opacity: 1; transform: none; } }
+  @keyframes out { to { opacity: 0; } }
+</style>
+</head>
+<body>
+<div class="all" id="all">
+  <div class="hole" id="hole"></div>
+  <svg><rect id="outline" pathLength="1000"></rect></svg>
+  <div class="label" id="label"></div>
+</div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration } = studio.frame;
+  const p = studio.params, u = Math.min(W, H) / 1080, root = document.documentElement.style;
+  root.setProperty("--accent", p.accent);
+  root.setProperty("--dim", p.dim);
+  root.setProperty("--r", `${p.radius * u}px`);
+  root.setProperty("--sw", `${Math.max(2, 4 * u)}px`);
+  root.setProperty("--glow", `${10 * u}px`);
+  root.setProperty("--fs", `${30 * u}px`);
+  root.setProperty("--exit-at", `${Math.max(1.2, duration - 0.45)}s`);
+  if (p.exit) document.getElementById("all").classList.add("exit");
+  const pad = p.padding * u;
+  const x = p.box.x * W - pad, y = p.box.y * H - pad, w = p.box.w * W + 2 * pad, h = p.box.h * H + 2 * pad;
+  Object.assign(document.getElementById("hole").style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+  const r = document.getElementById("outline");
+  for (const [k, v] of Object.entries({ x, y, width: w, height: h, rx: p.radius * u })) r.setAttribute(k, v);
+  const label = document.getElementById("label");
+  if (!p.label) label.remove();
+  else {
+    label.textContent = p.label;
+    const lw = label.offsetWidth, lh = label.offsetHeight, m = 24 * u;
+    // Above the region if there is room, otherwise below; kept inside the frame.
+    let ly = y - lh - 18 * u;
+    if (ly < m) ly = y + h + 18 * u;
+    const lx = Math.min(Math.max(x, m), W - m - lw);
+    label.style.left = `${lx}px`; label.style.top = `${Math.min(ly, H - m - lh)}px`;
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+[Unit]
+Description=Apply AppMageOS firewall and Supernet routing policy
+Documentation=https://os.appmage.online/docs/architecture/specs/firewall-and-supernet-routing-policy
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target
+Wants=network-pre.target
+RequiresMountsFor=/var/lib/appmage/firewall
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/appmage-firewall-apply
+RemainAfterExit=yes
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/appmage/firewall /run/appmage/firewall /proc/sys/net/ipv4/ip_forward /proc/sys/net/ipv6/conf/all/forwarding
+PrivateTmp=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

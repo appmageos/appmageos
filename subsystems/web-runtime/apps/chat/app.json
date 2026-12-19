@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.Chat",
+  "kind": "app",
+  "name": "Chat",
+  "icon": "appmage-chat",
+  "category": "Network",
+  "pinned": false,
+  "aliases": [
+    "messages",
+    "im",
+    "sms",
+    "whatsapp",
+    "telegram",
+    "messaging"
+  ],
+  "mimeTypes": [
+    "x-scheme-handler/whatsapp",
+    "x-scheme-handler/tg"
+  ],
+  "agentCommandCategories": [
+    "chat"
+  ],
+  "launch": {
+    "mode": "component",
+    "route": "/chat",
+    "layout": "src/client/chat-layout.js",
+    "component": {
+      "module": "src/client/components/OsChatApp.js",
+      "export": "OsChatApp"
+    },
+    "policy": "singleton",
+    "contextKey": "contactId",
+    "width": 1140,
+    "height": 760
+  },
+  "docs": "docs/index.md",
+  "backend": {
+    "mode": "none"
+  },
+  "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/chat-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsChatApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsChatApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/chat/ChatComposer.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/chat/ChatConversationHeader.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/chat/ChatConversationList.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/chat/ChatInfoPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/chat/ChatMessageTimeline.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/chat/ChatSidebar.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/chat/ChatStateStore.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/chat/ChatThreadPanel.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/chat/NewChatModal.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/chat-rpc-ownership.test.js"
+  ]
+}

@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "click-ripple",
+  "title": "Click ripple",
+  "description": "Shows where clicks happen: a ring expands and fades at each click (time in seconds from the clip start, position as fractions of the frame). Lay it over a screen recording so viewers see what was pressed. Transparent.",
+  "defaultDuration": 4,
+  "params": {
+    "clicks": { "type": "list", "maxItems": 40, "items": { "t": { "type": "number", "min": 0, "max": 600 }, "x": { "type": "number", "min": 0, "max": 1 }, "y": { "type": "number", "min": 0, "max": 1 } }, "default": [], "description": "Clicks: {t, x, y}" },
+    "size": { "type": "number", "min": 20, "max": 300, "default": 90, "description": "Largest ring diameter at 1080p, px" },
+    "accent": { "type": "color", "default": "#19c3ff" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  :root { --u: calc(min(100vw, 100vh) / 1080); }
+  .click { position: absolute; width: 0; height: 0; }
+  .click div { position: absolute; border-radius: 50%; transform: translate(-50%, -50%); }
+  .ring { border: calc(4 * var(--u)) solid var(--accent); box-shadow: 0 0 calc(16 * var(--u)) var(--accent); }
+  .dot { background: var(--accent); }
+</style>
+</head>
+<body>
+<script>
+  const studio = window.__studio, p = studio.params;
+  document.documentElement.style.setProperty("--accent", p.accent);
+  const u = Math.min(innerWidth, innerHeight) / 1080, LIFE = 0.7;
+  const marks = p.clicks.map(c => {
+    const el = document.createElement("div");
+    el.className = "click";
+    el.style.left = `${c.x * 100}%`; el.style.top = `${c.y * 100}%`;
+    const ring = document.createElement("div"), dot = document.createElement("div");
+    ring.className = "ring"; dot.className = "dot";
+    el.append(ring, dot); document.body.append(el);
+    return { c, ring, dot };
+  });
+  studio.onSeek(t => {
+    for (const { c, ring, dot } of marks) {
+      const k = (t - c.t) / LIFE;
+      const on = k >= 0 && k <= 1;
+      const ease = 1 - Math.pow(1 - Math.min(1, Math.max(0, k)), 3);
+      const d = p.size * u * (0.25 + 0.75 * ease);
+      Object.assign(ring.style, { width: `${d}px`, height: `${d}px`, opacity: on ? 1 - ease : 0 });
+      const dd = p.size * u * 0.22 * (1 - ease * 0.4);
+      Object.assign(dot.style, { width: `${dd}px`, height: `${dd}px`, opacity: on ? 0.9 * (1 - ease) : 0 });
+    }
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,107 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>AppMage Experience — Solar System</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  #renderCanvas { width: 100%; height: 100%; display: block; touch-action: none; background: transparent; }
+</style>
+</head>
+<body>
+<canvas id="renderCanvas"></canvas>
+<script src="babylon.bundle.js"></script>
+<script src="frame-scheduler.js"></script>
+<script src="sdk/experience-context.js"></script>
+<script src="sdk/entity.js"></script>
+<script src="sdk/world.js"></script>
+<script src="sdk/entry-point.js"></script>
+<script src="sdk/solar-system-entrypoint.js"></script>
+<script>
+  // Phase 1 vertical slice: the first real Experience Project content,
+  // built on the SDK (not a one-off demo bypassing it -- spec §45).
+  console.log(`[solar-system] script start unix_ts=${(Date.now() / 1000).toFixed(3)}`);
+
+  const { Engine, Scene, ArcRotateCamera, HemisphericLight, Vector3, Color3, Color4,
+          MeshBuilder, StandardMaterial, PointLight } = window.AppMageBabylon;
+  const SchedulerNS = window.AppMageFrameScheduler;
+  const SDK = window.AppMageExperienceSDK;
+
+  const params = new URLSearchParams(window.location.search);
+  const mode = params.get("mode") || "bounded";
+  const isOverlay = mode === "overlay";
+
+  const canvas = document.getElementById("renderCanvas");
+  const engine = new Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true, alpha: isOverlay });
+  const scene = new Scene(engine);
+  if (isOverlay) scene.clearColor = new Color4(0, 0, 0, 0);
+
+  const camera = new ArcRotateCamera("camera", Math.PI / 3, Math.PI / 2.8, 20, Vector3.Zero(), scene);
+  camera.attachControl(canvas, !isOverlay);
+  camera.lowerRadiusLimit = 2;
+  camera.upperRadiusLimit = 60;
+  new HemisphericLight("ambient", new Vector3(0, 1, 0), scene).intensity = 0.35;
+
+  const scheduler = new SchedulerNS.ExperienceFrameScheduler(engine, scene, { mode: SchedulerNS.FrameSchedulerMode.ANIMATED });
+  window.__experienceScheduler = scheduler;
+
+  const ctx = new SDK.ExperienceContext({ engine, scene, scheduler, babylon: window.AppMageBabylon });
+  const app = new SDK.ExperienceApplication(ctx);
+
+  let firstFrameLogged = false;
+  const originalRenderFn = scheduler._renderFn;
+  scheduler._renderFn = () => {
+    originalRenderFn();
+    app.update(engine.getDeltaTime() / 1000);
+    if (!firstFrameLogged) {
+      firstFrameLogged = true;
+      console.log(`[solar-system] first frame rendered unix_ts=${(Date.now() / 1000).toFixed(3)}`);
+    }
+  };
+
+  app.loadEntryPoint("solar-system", SDK.SolarSystemEntryPoint).then(() => {
+    console.log(`[solar-system] entrypoint ready unix_ts=${(Date.now() / 1000).toFixed(3)}`);
+  });
+
+  // Live-mutation surface for the Runtime Bridge relay (native
+  // evaluate_javascript call from desktop.rs's "desktop" handler, per the
+  // documented Phase 1 scoping decision -- see experience-host-shared-
+  // shell-hosting-model.md). Structured runtime.getX introspection needs
+  // the fuller transport; this is deliberately the minimal real control
+  // surface proving live mutation works end-to-end.
+  window.AppMageExperience = {
+    focusOn(entityId, radius = 3) {
+      const entity = ctx.world?.getEntity(entityId);
+      if (!entity) return false;
+      const targetPos = entity.mesh.position.clone();
+      const startTarget = camera.target.clone();
+      const startRadius = camera.radius;
+      let t = 0;
+      const durationSec = 0.8;
+      const obs = scene.onBeforeRenderObservable.add(() => {
+        t += engine.getDeltaTime() / 1000 / durationSec;
+        const k = Math.min(1, t);
+        camera.target = Vector3.Lerp(startTarget, targetPos, k);
+        camera.radius = startRadius + (radius - startRadius) * k;
+        if (k >= 1) scene.onBeforeRenderObservable.remove(obs);
+      });
+      scheduler.invalidate();
+      return true;
+    },
+    setSimSpeed(value) {
+      ctx.state.set("simSpeed", Number(value));
+      return true;
+    },
+    addMoon(planetId) {
+      return ctx.addMoon ? ctx.addMoon(planetId) : false;
+    },
+    getStatus() {
+      return app.describe();
+    },
+  };
+
+  window.addEventListener("resize", () => { engine.resize(); scheduler.invalidate(); });
+  console.log(`[solar-system] mode=${mode} boot script done unix_ts=${(Date.now() / 1000).toFixed(3)}`);
+</script>
+</body>
+</html>

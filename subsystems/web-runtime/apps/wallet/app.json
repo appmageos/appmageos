@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1, "id": "org.appmage.Wallet", "kind": "app",
+  "name": "Wallet", "icon": "appmage-wallet", "category": "Utilities",
+  "aliases": ["crypto", "payments", "cards"], "pinned": false,
+  "launch": {"mode": "component", "route": "/wallet", "layout": "src/client/wallet-layout.js",
+    "component": {"module": "src/client/components/OsWalletApp.js", "export": "OsWalletApp"}, "policy": "singleton"},
+  "docs": "docs/index.md", "backend": {"mode": "none"}, "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsWalletApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsWalletApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/wallet/core/WalletCommandRegistry.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/wallet/core/WalletDomain.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/wallet/core/WalletFeature.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/wallet-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/wallet-agent-control.test.js"
+  ]
+}

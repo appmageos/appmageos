@@ -1,0 +1,8 @@
+{
+  "steps": [
+    { "action": "wait", "selector": "#installer-developer-setup", "state": "visible", "timeout": 30000 },
+    { "action": "click", "selector": "#installer-developer-setup" },
+    { "action": "wait", "selector": "[data-testid='installer-notice']", "text": "Restart", "timeout": 30000 },
+    { "action": "inspect", "selector": "[data-testid='installer-notice']" }
+  ]
+}

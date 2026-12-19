@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# The desktop session's compositor is the first wayland socket in the user's runtime dir
+# (wayland-1). Later sockets belong to private headless compositors (Studio overlays, creation
+# renders); picking the newest one once streamed a hidden overlay screen (2026-12-08).
+# A glob, not find: find exits 1 on the unreadable xdg-document-portal mount (<runtime>/doc), and
+# under `set -euo pipefail` that failed the assignment and ended every media worker silently
+# with status 1, so MageLink waited for a remote worker forever (2026-12-08).
+session_wayland_socket() {
+  local candidate best="" best_n=-1 n
+  for candidate in "$1"/wayland-[0-9]*; do
+    [[ -S "$candidate" ]] || continue
+    n="${candidate##*/wayland-}"
+    [[ "$n" =~ ^[0-9]+$ ]] || continue
+    if (( best_n < 0 || n < best_n )); then best="$candidate"; best_n="$n"; fi
+  done
+  printf '%s' "$best"
+  return 0
+}
+
+CALLER_ENGINE="${REMOTE_STREAM_ENGINE:-}"
+if [[ -f /etc/default/appmage-streamd ]]; then
+  # shellcheck source=/dev/null
+  source /etc/default/appmage-streamd
+fi
+REMOTE_STREAM_ENGINE="${CALLER_ENGINE:-${REMOTE_STREAM_ENGINE:-rust}}"
+
+# Drop to a user without opening a login session (2026-12-04). runuser went through PAM, which
+# put the worker in a logind session scope outside this unit's cgroup: stopping the unit could
+# not reap it or its children (orphaned pactl processes, leftover audio modules).
+user_prefix() {
+  local u g
+  u="$(id -u "$1")" && g="$(id -g "$1")" || { echo "unknown user $1" >&2; exit 3; }
+  prefix=(setpriv --reuid="$u" --regid="$g" --init-groups env USER="$1" LOGNAME="$1")
+}
+
+mode="${1:?usage: appmage-remote-sessionctl <session|media|input> <session-id>}"
+session_id="${2:?usage: appmage-remote-sessionctl <session|media|input> <session-id>}"
+descriptor="/run/appmage/remote-sessions/${session_id}/descriptor.json"
+
+if [[ ! -f "$descriptor" ]]; then
+  echo "Remote session descriptor not found: $descriptor" >&2
+  exit 2
+fi
+
+# Immediate dispatch for session mode -- does not require target user or uid
+if [[ "$mode" == "session" ]]; then
+  exec /usr/lib/appmage/appmage-remote-login-session.py "$session_id"
+fi
+
+username="$(jq -r '.username // empty' "$descriptor")"
+uid="$(jq -r '.uid // empty' "$descriptor")"
+gid="$(jq -r '.gid // empty' "$descriptor")"
+login_state="$(jq -r '.loginState // empty' "$descriptor")"
+descriptor_display="$(jq -r '.waylandDisplay // empty' "$descriptor")"
+session_mode="$(jq -r '.mode // "shadow"' "$descriptor")"
+
+# For shadow mode, dynamically detect if a logged-in user (uid >= 1000) has taken over seat0
+if [[ "$session_mode" == "shadow" ]]; then
+  for udir in /run/user/*; do
+    if [[ -d "$udir" ]]; then
+      u_id="$(basename "$udir")"
+      if [[ "$u_id" =~ ^[0-9]+$ && "$u_id" -ge 1000 ]]; then
+        comp_sock="$(session_wayland_socket "$udir")"
+        if [[ -n "$comp_sock" && -S "$udir/bus" ]]; then
+          u_name="$(id -nu "$u_id" 2>/dev/null || true)"
+          if [[ -n "$u_name" ]]; then
+            uid="$u_id"
+            username="$u_name"
+            gid="$(id -g "$u_id" 2>/dev/null || id -u "$u_id")"
+            descriptor_display="$(basename "$comp_sock")"
+            python3 -c '
+import sys, json
+path = sys.argv[1]
+try:
+    with open(path, "r") as f:
+        d = json.load(f)
+    d.update({
+        "uid": int(sys.argv[2]),
+        "gid": int(sys.argv[3]),
+        "username": sys.argv[4],
+        "waylandDisplay": sys.argv[5],
+        "consoleState": "active_desktop"
+    })
+    with open(path, "w") as f:
+        json.dump(d, f, indent=2)
+except Exception:
+    pass
+' "$descriptor" "$uid" "$gid" "$username" "$descriptor_display" || true
+            break
+          fi
+        fi
+      fi
+    fi
+  done
+fi
+
+target_user="${username:-$(id -nu "$uid" 2>/dev/null || true)}"
+runtime_dir="/run/user/${uid:-0}"
+wayland_display="${descriptor_display:-$(basename "$(session_wayland_socket "$runtime_dir")" 2>/dev/null || true)}"
+wayland_display="${wayland_display:-wayland-1}"
+
+if [[ -n "$uid" && -n "$gid" && "$uid" != "0" ]]; then
+  chown -R "${uid}:${gid}" "/run/appmage/remote-sessions/${session_id}" 2>/dev/null || true
+  chmod 0755 "/run/appmage/remote-sessions/${session_id}" 2>/dev/null || true
+  chmod 0644 "$descriptor" 2>/dev/null || true
+fi
+
+
+case "$mode" in
+  session)
+    exec /usr/lib/appmage/appmage-remote-login-session.py "$session_id"
+    ;;
+  media)
+    if [[ "$login_state" == "awaiting-credentials" && "$session_mode" != "shadow" ]]; then
+      user_prefix appmage-agent
+      exec "${prefix[@]}" \
+        APPMAGE_REMOTE_SESSION_ID="$session_id" \
+        REMOTE_STREAM_ENGINE="${REMOTE_STREAM_ENGINE:-rust}" \
+        /usr/bin/appmage-remote-sessiond --session-id "$session_id"
+    fi
+
+    # In shadow mode on greeter, supervise seat0 so when the user submits credentials on the login
+    # screen and their desktop starts on seat0, we seamlessly re-attach streamd to the desktop user.
+    if [[ "$session_mode" == "shadow" && ("$target_user" == "greeter" || "$target_user" == "appmage-agent" || -z "$target_user") ]]; then
+      while true; do
+        [[ -f "$descriptor" ]] || exit 0
+
+        # Check if an authenticated user (uid >= 1000) has taken over seat0
+        active_user=""
+        active_uid=""
+        active_gid=""
+        active_sock=""
+        for udir in /run/user/*; do
+          if [[ -d "$udir" ]]; then
+            u_id="$(basename "$udir")"
+            if [[ "$u_id" =~ ^[0-9]+$ && "$u_id" -ge 1000 ]]; then
+              comp_sock="$(session_wayland_socket "$udir")"
+              if [[ -n "$comp_sock" && -S "$udir/bus" ]]; then
+                u_name="$(id -nu "$u_id" 2>/dev/null || true)"
+                if [[ -n "$u_name" ]]; then
+                  active_user="$u_name"
+                  active_uid="$u_id"
+                  active_gid="$(id -g "$u_id" 2>/dev/null || id -u "$u_id")"
+                  active_sock="$(basename "$comp_sock")"
+                  break
+                fi
+              fi
+            fi
+          fi
+        done
+
+        if [[ -n "$active_user" ]]; then
+          python3 -c '
+import sys, json
+path = sys.argv[1]
+try:
+    with open(path, "r") as f:
+        d = json.load(f)
+    d.update({
+        "uid": int(sys.argv[2]),
+        "gid": int(sys.argv[3]),
+        "username": sys.argv[4],
+        "waylandDisplay": sys.argv[5],
+        "consoleState": "active_desktop"
+    })
+    with open(path, "w") as f:
+        json.dump(d, f, indent=2)
+except Exception:
+    pass
+' "$descriptor" "$active_uid" "$active_gid" "$active_user" "$active_sock" || true
+
+          # Grant authenticated desktop user full access to session runtime directory
+          chown -R "${active_uid}:${active_gid}" "/run/appmage/remote-sessions/${session_id}" || true
+          chmod 0755 "/run/appmage/remote-sessions/${session_id}" || true
+          chmod 0644 "$descriptor" || true
+          rm -f "/run/appmage/remote-sessions/${session_id}/input.sock" || true
+
+          user_prefix "$active_user"
+          "${prefix[@]}" \
+            XDG_RUNTIME_DIR="/run/user/${active_uid}" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${active_uid}/bus" \
+            WAYLAND_DISPLAY="$active_sock" \
+            XDG_CURRENT_DESKTOP="AppMageOS" \
+            XDG_SESSION_TYPE="wayland" \
+            systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE || true
+
+          # Start, never restart: a restart ends every capture in progress (2026-12-04).
+          user_prefix "$active_user"
+          "${prefix[@]}" \
+            XDG_RUNTIME_DIR="/run/user/${active_uid}" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${active_uid}/bus" \
+            systemctl --user start xdg-desktop-portal-wlr.service xdg-desktop-portal.service || true
+
+          systemctl restart "appmage-remote-input@${session_id}.service" || true
+
+          user_home="$(getent passwd "$active_user" | cut -d: -f6 || echo "/run/user/${active_uid}")"
+          user_prefix "$active_user"
+          exec "${prefix[@]}" \
+            HOME="$user_home" \
+            XDG_CACHE_HOME="/run/user/${active_uid}/cache" \
+            XDG_RUNTIME_DIR="/run/user/${active_uid}" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${active_uid}/bus" \
+            WAYLAND_DISPLAY="$active_sock" \
+            APPMAGE_REMOTE_SESSION_ID="$session_id" \
+            REMOTE_STREAM_ENGINE="${REMOTE_STREAM_ENGINE:-rust}" \
+            /usr/bin/appmage-remote-sessiond --session-id "$session_id"
+        fi
+
+        # Still on greeter: launch streamd in background and monitor
+        target_greeter="${target_user:-greeter}"
+        user_prefix "$target_greeter"
+        "${prefix[@]}" \
+          HOME="$runtime_dir" \
+          XDG_CACHE_HOME="${runtime_dir}/cache" \
+          XDG_RUNTIME_DIR="$runtime_dir" \
+          DBUS_SESSION_BUS_ADDRESS="unix:path=${runtime_dir}/bus" \
+          WAYLAND_DISPLAY="$wayland_display" \
+          APPMAGE_REMOTE_SESSION_ID="$session_id" \
+          REMOTE_STREAM_ENGINE="${REMOTE_STREAM_ENGINE:-rust}" \
+          /usr/bin/appmage-remote-sessiond --session-id "$session_id" &
+        streamd_pid=$!
+
+        while kill -0 "$streamd_pid" 2>/dev/null; do
+          for udir in /run/user/*; do
+            if [[ -d "$udir" ]]; then
+              u_id="$(basename "$udir")"
+              if [[ "$u_id" =~ ^[0-9]+$ && "$u_id" -ge 1000 ]]; then
+                comp_sock="$(session_wayland_socket "$udir")"
+                if [[ -n "$comp_sock" && -S "$udir/bus" ]]; then
+                  kill "$streamd_pid" 2>/dev/null || true
+                  wait "$streamd_pid" 2>/dev/null || true
+                  break 2
+                fi
+              fi
+            fi
+          done
+          sleep 0.5
+        done
+        wait "$streamd_pid" 2>/dev/null || true
+        [[ -f "$descriptor" ]] || exit 0
+        sleep 1
+      done
+    fi
+
+    [[ -n "$target_user" && -n "$uid" ]] || { echo "Remote session has no valid target user or uid" >&2; exit 3; }
+    user_home="$(getent passwd "$target_user" | cut -d: -f6 || echo "$runtime_dir")"
+    user_prefix "$target_user"
+    exec "${prefix[@]}" \
+      HOME="$user_home" \
+      XDG_CACHE_HOME="${runtime_dir}/cache" \
+      XDG_RUNTIME_DIR="$runtime_dir" \
+      DBUS_SESSION_BUS_ADDRESS="unix:path=${runtime_dir}/bus" \
+      WAYLAND_DISPLAY="$wayland_display" \
+      APPMAGE_REMOTE_SESSION_ID="$session_id" \
+      REMOTE_STREAM_ENGINE="${REMOTE_STREAM_ENGINE:-rust}" \
+      /usr/bin/appmage-remote-sessiond --session-id "$session_id"
+    ;;
+
+  input)
+    if [[ "$login_state" == "awaiting-credentials" && "$session_mode" != "shadow" ]]; then
+      echo "Input broker waits for authenticated virtual session"
+      exit 0
+    fi
+    [[ -n "$uid" && -n "$gid" ]] || { echo "Remote session has no valid uid/gid" >&2; exit 3; }
+    rm -f "/run/appmage/remote-sessions/${session_id}/input.sock" || true
+    exec setpriv --reuid="$uid" --regid="$gid" --init-groups env \
+      HOME="$runtime_dir" \
+      XDG_CACHE_HOME="${runtime_dir}/cache" \
+      XDG_RUNTIME_DIR="$runtime_dir" \
+      WAYLAND_DISPLAY="$wayland_display" \
+      /usr/lib/appmage/appmage-remote-inputd "$session_id"
+    ;;
+
+  *)
+    echo "Unsupported remote session control mode: $mode" >&2
+    exit 2
+    ;;
+esac

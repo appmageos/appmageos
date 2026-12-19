@@ -1,0 +1,7 @@
+{
+  "name": "@appmage/files", "version": "0.2.0", "type": "module", "private": true,
+  "dependencies": { "@appmage/app-sdk": "file:../../packages/app-sdk" },
+  "scripts": {
+    "test": "bun test tests ../system-ui-server/tests/file-manager.test.js ../system-ui-server/tests/file-manager-rpc-ownership.test.js ../system-ui-server/tests/files-agent-file-operations.test.js ../system-ui-server/tests/files-permissions.test.js ../system-ui-server/tests/files-backend-conflict.test.js ../system-ui-server/tests/files-transfer-worker.test.js ../system-ui-server/tests/files-virtual-cache-lib.test.js ../system-ui-server/tests/files-virtual-archive.test.js ../system-ui-server/tests/files-archive-worker.test.js ../system-ui-server/tests/terminal-panel-embedded-cwd.test.js"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "keepAwakeRemote": true,
+  "dimWhenIdle": true,
+  "screenOffMinutes": 5,
+  "lockAfterScreenOff": true,
+  "suspendOnBatteryMinutes": 15,
+  "suspendOnAcMinutes": 0,
+  "lidOnBattery": "suspend",
+  "lidOnAc": "suspend",
+  "powerButton": "ask",
+  "showBatteryPercent": false,
+  "lowBatteryWarning": true,
+  "autoPowerSaver": true
+}

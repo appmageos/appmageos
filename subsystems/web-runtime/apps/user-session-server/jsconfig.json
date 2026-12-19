@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@appmage/runtime-kit": ["./src/runtime-kit/index.js"]
+    }
+  }
+}

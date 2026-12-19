@@ -1,0 +1,238 @@
+name: Build dev image
+
+# Builds a dev image from a fresh checkout on a GitHub-hosted runner, the same way
+# project/docs/developer/building/build-from-source.md tells a person to:
+# ./scripts/bootstrap.sh, then `just build-os dev`. Unused preinstalled toolchains are
+# removed first, because a dev build needs about 35 GB free.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-dev-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          echo "::group::before"; df -h; free -h; nproc; echo "::endgroup::"
+          # Preinstalled toolchains this build never uses (Node.js and Docker stay).
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache \
+            /usr/share/swift /usr/local/share/boost /opt/microsoft /usr/local/share/powershell \
+            /usr/local/julia* /opt/az /usr/share/miniconda /usr/local/share/chromium /opt/google \
+            /usr/lib/jvm /usr/lib/google-cloud-sdk /usr/local/aws-cli /usr/local/aws-sam-cli /usr/lib/firefox
+          docker image prune --all --force >/dev/null
+          mkdir -p "$GITHUB_WORKSPACE/logs"
+          # Runners with a second disk on /mnt: join it and / into one LVM volume for the checkout
+          # (which holds .runtime and dist) and Docker. Runners with one disk build on / directly.
+          if [[ "$(stat -c %d /mnt)" != "$(stat -c %d /)" ]]; then
+            sudo swapoff -a
+            sudo rm -f /mnt/swapfile /swapfile
+            sudo systemctl stop docker.service docker.socket
+            root_gb=$(( $(df -Pk / | awk 'NR==2 {print $4}') / 1024 / 1024 - 8 ))
+            mnt_gb=$(( $(df -Pk /mnt | awk 'NR==2 {print $4}') / 1024 / 1024 - 2 ))
+            sudo fallocate -l "${root_gb}G" /pv-root.img
+            sudo fallocate -l "${mnt_gb}G" /mnt/pv-mnt.img
+            devs=("$(sudo losetup --find --show /pv-root.img)" "$(sudo losetup --find --show /mnt/pv-mnt.img)")
+            sudo pvcreate -q "${devs[@]}"
+            sudo vgcreate -q buildvg "${devs[@]}"
+            sudo lvcreate -q -l 100%FREE -n build buildvg
+            sudo mkfs.ext4 -q -m 0 /dev/buildvg/build
+            sudo mount /dev/buildvg/build "$GITHUB_WORKSPACE"
+            sudo chown "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+            mkdir -p "$GITHUB_WORKSPACE/logs"
+            sudo fallocate -l 8G "$GITHUB_WORKSPACE/swapfile"
+            sudo chmod 600 "$GITHUB_WORKSPACE/swapfile"
+            sudo mkswap -q "$GITHUB_WORKSPACE/swapfile"
+            sudo swapon "$GITHUB_WORKSPACE/swapfile"
+            sudo mkdir -p "$GITHUB_WORKSPACE/docker"
+            conf=/etc/docker/daemon.json
+            [[ -s $conf ]] || echo '{}' | sudo tee $conf >/dev/null
+            jq --arg root "$GITHUB_WORKSPACE/docker" '. + {"data-root": $root}' $conf | sudo tee $conf.new >/dev/null
+            sudo mv $conf.new $conf
+            sudo systemctl start docker.service
+          fi
+          echo "::group::after"; df -h; free -h; echo "::endgroup::"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: src
+
+      - name: Record disk and memory use
+        run: |
+          # One line every 30 s: time, used GB on the build volume, used GB on /, used and available RAM in MB.
+          nohup bash -c 'while :; do
+            printf "%s %s %s %s\n" "$(date -u +%H:%M:%S)" \
+              "$(df -BG --output=used "$GITHUB_WORKSPACE" | tail -1 | tr -dc 0-9)" \
+              "$(df -BG --output=used / | tail -1 | tr -dc 0-9)" \
+              "$(free -m | awk "/^Mem:/ {print \$3, \$7}")"
+            sleep 30
+          done' > "$GITHUB_WORKSPACE/logs/resources.txt" 2>&1 &
+
+      # Cache keys, worked out once on the clean checkout (after the build, root-owned files there
+      # make hashFiles fail).
+      - name: Cache keys
+        id: keys
+        run: |
+          echo "builder=builder-${{ hashFiles('src/subsystems/web-runtime/shell/Dockerfile.build') }}" >> "$GITHUB_OUTPUT"
+          echo "tflite=tflite-${{ hashFiles('src/mkosi.custom-packages/tflite-c/**', 'src/scripts/build-tflite-c.sh') }}" >> "$GITHUB_OUTPUT"
+          echo "cargo-prefix=cargo-${{ hashFiles('src/**/Cargo.lock', 'src/subsystems/web-runtime/shell/Dockerfile.build') }}-" >> "$GITHUB_OUTPUT"
+          echo "mkosi-prefix=mkosi-${{ hashFiles('src/mkosi.pacman/etc/pacman.d/mirrorlist') }}-" >> "$GITHUB_OUTPUT"
+          echo "mkosi-conf=${{ hashFiles('src/mkosi.conf', 'src/mkosi.profiles/**/mkosi.conf') }}-" >> "$GITHUB_OUTPUT"
+
+      # Caches between runs, so a rerun after a failure skips the stages that already finished.
+      # Each is keyed on the inputs that decide its content. The builder image and the TensorFlow Lite
+      # build are exact; the Rust output and the mkosi package cache are saved by every run under a new
+      # key and restored from the newest earlier one. They are saved even when the build fails.
+      # GitHub keeps 10 GB per repository and drops the least recently used entries beyond that.
+      - name: Restore the builder image
+        id: builder-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ci-cache/builder
+          key: ${{ steps.keys.outputs.builder }}
+
+      - name: Load the builder image
+        if: steps.builder-cache.outputs.cache-hit == 'true'
+        run: zstd -dc ci-cache/builder/appmage-shell-builder.tar.zst | docker load
+
+      - name: Restore the TensorFlow Lite build
+        id: tflite-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src/.runtime/tflite-c/out
+          key: ${{ steps.keys.outputs.tflite }}
+
+      - name: Restore the Rust build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            src/.runtime/cargo-container-home/registry
+            src/.runtime/cargo-container-home/git
+            src/.runtime/cargo-target
+          key: ${{ steps.keys.outputs.cargo-prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.keys.outputs.cargo-prefix }}
+            cargo-
+
+      - name: Prepare the mkosi package cache
+        run: sudo install -d -o "$(id -u)" -g "$(id -g)" /var/cache/mkosi
+
+      - name: Restore the mkosi package cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/mkosi
+          key: ${{ steps.keys.outputs.mkosi-prefix }}${{ steps.keys.outputs.mkosi-conf }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.keys.outputs.mkosi-prefix }}
+
+      - name: Bootstrap
+        working-directory: src
+        run: |
+          set -o pipefail
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          start=$(date +%s)
+          ./scripts/bootstrap.sh 2>&1 | tee "$GITHUB_WORKSPACE/logs/bootstrap.log"
+          echo "bootstrap: $(( $(date +%s) - start )) s" >> "$GITHUB_WORKSPACE/logs/durations.txt"
+
+      - name: Build the dev image
+        working-directory: src
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          just build-os dev 2>&1 | while IFS= read -r line; do printf '%(%H:%M:%S)T %s\n' -1 "$line"; done \
+            | tee "$GITHUB_WORKSPACE/logs/build-os.log"
+          echo "build-os dev: $(( $(date +%s) - start )) s" >> "$GITHUB_WORKSPACE/logs/durations.txt"
+
+      - name: Measure the caches
+        id: caches
+        if: always()
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          if [[ "${{ steps.builder-cache.outputs.cache-hit }}" != true ]] && docker image inspect appmage-shell-builder >/dev/null 2>&1; then
+            mkdir -p ci-cache/builder
+            docker save appmage-shell-builder | zstd -T0 -3 -q -o ci-cache/builder/appmage-shell-builder.tar.zst
+          fi
+          # mkosi (as root) downloads packages to /var/cache/mkosi; the cache action reads them as this
+          # user. Only downloaded package files live there. mkosi's incremental images in
+          # .runtime/mkosi.cache are root-owned file trees and are not cached.
+          if [[ -d /var/cache/mkosi ]]; then sudo chown -R "$(id -u):$(id -g)" /var/cache/mkosi; fi
+          { echo "## Cache sizes"; du -sh ci-cache/builder src/.runtime/tflite-c/out src/.runtime/cargo-container-home/registry \
+              src/.runtime/cargo-container-home/git src/.runtime/cargo-target /var/cache/mkosi 2>/dev/null || true; } \
+            | tee -a "$GITHUB_STEP_SUMMARY" logs/cache-sizes.txt
+          for d in builder:ci-cache/builder tflite:src/.runtime/tflite-c/out cargo:src/.runtime/cargo-target mkosi:/var/cache/mkosi; do
+            [[ -n "$(ls -A "${d#*:}" 2>/dev/null)" ]] && echo "${d%%:*}=yes" >> "$GITHUB_OUTPUT" || true
+          done
+
+      - name: Save the builder image
+        if: always() && steps.builder-cache.outputs.cache-hit != 'true' && steps.caches.outputs.builder == 'yes'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ci-cache/builder
+          key: ${{ steps.keys.outputs.builder }}
+
+      - name: Save the TensorFlow Lite build
+        if: always() && steps.tflite-cache.outputs.cache-hit != 'true' && steps.caches.outputs.tflite == 'yes'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src/.runtime/tflite-c/out
+          key: ${{ steps.keys.outputs.tflite }}
+
+      - name: Save the Rust build
+        if: always() && steps.caches.outputs.cargo == 'yes'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            src/.runtime/cargo-container-home/registry
+            src/.runtime/cargo-container-home/git
+            src/.runtime/cargo-target
+          key: ${{ steps.keys.outputs.cargo-prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save the mkosi package cache
+        if: always() && steps.caches.outputs.mkosi == 'yes'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/mkosi
+          key: ${{ steps.keys.outputs.mkosi-prefix }}${{ steps.keys.outputs.mkosi-conf }}${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Summarize
+        if: always()
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          {
+            echo "## Durations"; cat logs/durations.txt 2>/dev/null || true
+            echo "## Peak use"
+            awk 'BEGIN {d=0; r=0; m=0} {if ($2>d) d=$2; if ($3>r) r=$3; if ($4>m) m=$4}
+                 END {printf "build volume %d GB, root %d GB, RAM %d MB\n", d, r, m}' logs/resources.txt
+            echo "## Output"; ls -l src/dist/dev 2>/dev/null || echo "no image"
+          } | tee -a "$GITHUB_STEP_SUMMARY" logs/summary.txt
+          shopt -s nullglob
+          for f in src/dist/dev/*.raw; do sudo sha256sum "$f" | sed 's#  .*/#  #' >> logs/SHA256SUMS; done
+          mkdir -p upload
+          cp -r logs upload/
+          cp src/.runtime/build-manifests/*.json upload/ 2>/dev/null || true
+          for f in src/dist/dev/*.manifest src/dist/dev/*.json; do sudo cp "$f" upload/; done
+          # Free private repositories have 500 MB of artifact storage: the image itself only if it fits.
+          for f in src/dist/dev/*.raw; do
+            size=$(stat -c %s "$f")
+            if (( size < 400 * 1024 * 1024 )); then sudo cp "$f" upload/; else echo "$(basename "$f"): $size bytes, not uploaded" >> upload/logs/summary.txt; fi
+          done
+          sudo chown -R "$(id -u):$(id -g)" upload
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: dev-image-build
+          path: ${{ github.workspace }}/upload
+          retention-days: 14

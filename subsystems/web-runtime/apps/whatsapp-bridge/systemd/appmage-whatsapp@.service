@@ -1,0 +1,31 @@
+[Unit]
+Description=AppMageOS WhatsApp Sandboxed Bridge (%i)
+Documentation=https://os.appmage.online/docs/architecture/subsystems/web-runtime/apps/online-accounts-and-unified-engines
+PartOf=appmage-session.target
+
+[Service]
+Type=simple
+# The image ships bun, not node (/usr/bin/bun dispatches to the AVX2 or
+# baseline build); WhatsAppBridgeManager spawns the bridge with bun too.
+ExecStart=/usr/bin/bun /usr/share/appmage/web-runtime/apps/whatsapp-bridge/src/bridge-server.js --account %i --socket %t/appmage/whatsapp/%i.sock
+Restart=on-failure
+RestartSec=3s
+
+# Security Hardening & Sandboxing
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=/usr /lib /etc
+ReadWritePaths=%t/appmage/whatsapp
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+UMask=0077
+
+# Resource & Environment Constraints
+MemoryMax=256M
+CPUQuota=50%
+Environment=NODE_ENV=production

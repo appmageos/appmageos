@@ -1,0 +1,21 @@
+[Unit]
+Description=Copy the session logs from memory to the disk
+# Started by the programs whose output it copies (Wants= + After=), so it also
+# stops after them and still gets their last lines.
+DefaultDependencies=no
+Before=shutdown.target
+Conflicts=shutdown.target
+StartLimitIntervalSec=0
+
+[Service]
+# Normally a memory file system of its own already (appmage-log-memory, at login).
+# This creates a plain folder in a session that started before that existed.
+RuntimeDirectory=appmage-log
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/lib/appmage/appmage-log-keeper --from %t/appmage-log --to %h --or /var/log/appmage
+Restart=always
+RestartSec=200ms
+TimeoutStopSec=10
+OOMScoreAdjust=100
+Nice=5

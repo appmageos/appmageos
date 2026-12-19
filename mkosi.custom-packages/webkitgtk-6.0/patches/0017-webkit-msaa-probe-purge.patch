@@ -1,0 +1,18 @@
+Release the surface that only tests whether MSAA works; it stayed in Skia's cache with 9 MiB in every
+web process. Upstream WebKit e4c677362420 (329888@main, https://bugs.webkit.org/show_bug.cgi?id=335581),
+newer than 2.54.5.
+--- a/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
++++ b/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
+@@ -226,6 +226,12 @@
+         // If the creation of the surface failed, disable MSAA.
+         if (!surface)
+             sampleCount = 0;
++
++        // The surface is only allocated, to be cleared, on the next flush, and it would then stay in the cache
++        // as a scratch resource (9 MiB with 8 samples). Flush now to be able to purge it.
++        surface = nullptr;
++        grContext->flushAndSubmit();
++        grContext->purgeUnlockedResources(GrPurgeResourceOptions::kScratchResourcesOnly);
+     });
+
+     return sampleCount;

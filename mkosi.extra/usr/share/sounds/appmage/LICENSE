@@ -1,0 +1,10 @@
+AppMage default sound set
+=========================
+
+Every file in this directory (stereo/*.oga) was synthesised by scripts/gen-default-sounds.mjs in
+the AppMageOS repository from the recipes in that script: additive synthesis and seeded noise,
+no samples, recordings or third-party sounds. The recipes and the sounds are the AppMageOS
+project's own work, dedicated to the public domain under CC0 1.0 Universal:
+https://creativecommons.org/publicdomain/zero/1.0/
+
+manifest.json lists every file with its event name, sha256, length and measured loudness.

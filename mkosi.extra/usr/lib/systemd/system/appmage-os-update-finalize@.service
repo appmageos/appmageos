@@ -1,0 +1,22 @@
+[Unit]
+Description=Finalize the staged AppMageOS update %i
+After=appmage-dbus-server.service network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/appmage/provisioning/installed.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/appmage-os-update-finalize %i
+TimeoutStartSec=45min
+User=root
+NoNewPrivileges=yes
+# Writes the inactive verity partition + UKI on the ESP, edits GPT of the
+# target disk. UpdateEngine has validated the target slots are the
+# inactive pair before starting this.
+PrivateDevices=no
+DeviceAllow=block-* rw
+ProtectSystem=strict
+ReadWritePaths=/var/lib/appmage/system-update /var/cache/appmage/system-update /boot /efi
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryDenyWriteExecute=no

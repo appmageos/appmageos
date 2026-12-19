@@ -1,0 +1,7 @@
+{
+  "about": "Speed budget: the median of each measure must stay at or under its target (ms). Targets are set from the measured baseline on the default VM (6 vCPU QEMU, software-composited) and the human thresholds in the design doc (100 ms feels instant, 1 s keeps flow). Real hardware is expected to beat them.",
+  "surface": { "default": 150 },
+  "layoutShiftPx": 8,
+  "appCold": { "default": 1200, "org.appmage.Browser": 1500, "org.appmage.Mail": 1500 },
+  "appWarm": { "default": 400 }
+}

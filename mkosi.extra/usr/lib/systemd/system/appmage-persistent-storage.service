@@ -1,0 +1,14 @@
+[Unit]
+Description=Prepare AppMageOS persistent writable subvolumes
+ConditionKernelCommandLine=!systemd.volatile=state
+DefaultDependencies=no
+RequiresMountsFor=/var
+Before=home.mount systemd-homed.service local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/prepare-persistent-storage
+RemainAfterExit=yes
+
+[Install]
+WantedBy=local-fs-pre.target

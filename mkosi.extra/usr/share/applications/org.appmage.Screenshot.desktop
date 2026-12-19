@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Screenshot
+Comment=Capture screenshots and screencasts
+Exec=/usr/bin/os-cfg rpc call DesktopAppRegistryRpc.launchApp --params-base64 eyJpZCI6Im9yZy5hcHBtYWdlLlNjcmVlbnNob3QifQ
+Icon=appmage-screenshot
+Terminal=false
+Categories=Utility;
+Keywords=snapshot;capture;screen;screencast;screenshot;snip;
+StartupNotify=false

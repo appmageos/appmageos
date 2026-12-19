@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Daily update-check oneshot: ask the Root1 UpdateEngine to run discovery,
+then, if policy allows, kick off an automatic download. Runs in seconds
+and exits -- no resident process.
+"""
+import json
+import subprocess
+import sys
+
+import dbus
+
+
+def root1(method, *args):
+    bus = dbus.SystemBus()
+    obj = bus.get_object("org.appmage.Root1", "/org/appmage/Root1")
+    return json.loads(dbus.Interface(obj, "org.appmage.Root1").get_dbus_method(method)(*args))
+
+
+def main():
+    try:
+        prefs = root1("GetUpdatePreferences").get("preferences", {})
+    except Exception:  # noqa: BLE001
+        prefs = {}
+    if not prefs.get("checkAutomatically", True):
+        return 0
+    try:
+        status = root1("CheckForUpdate")
+    except dbus.DBusException as e:
+        print(f"update check failed: {e}", file=sys.stderr)
+        return 1
+    state = status.get("state")
+    if state == "AVAILABLE" and prefs.get("downloadAutomatically"):
+        # Metered-network guard is enforced by the DownloadManager worker
+        # via networkPolicy; here we just start it.
+        try:
+            root1("StartUpdate")
+        except dbus.DBusException as e:
+            print(f"auto-download did not start: {e}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

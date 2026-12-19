@@ -1,0 +1,25 @@
+--- a/Source/WebKit/NetworkProcess/webrtc/rice/RiceBackend.cpp
++++ b/Source/WebKit/NetworkProcess/webrtc/rice/RiceBackend.cpp
+@@ -445,5 +445,4 @@
+             return G_SOURCE_REMOVE;
+
+-        bool isClosed = false;
+         RiceIoRecv recv;
+         std::array<uint8_t, 16384> data;
+@@ -463,10 +462,14 @@
+         }
+         case RICE_IO_RECV_CLOSED:
+-            isClosed = true;
++            // EOF belongs to one TCP connection. Keep the shared receive source alive.
++            if (recv.closed.transport == RICE_TRANSPORT_TYPE_TCP) {
++                if (auto* removed = rice_sockets_remove_tcp(sockets.get(), recv.closed.to, recv.closed.from))
++                    rice_tcp_socket_unref(removed);
++            }
+             break;
+         }
+         rice_recv_clear(&recv);
+-        return isClosed ? G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
++        return G_SOURCE_CONTINUE;
+     }), recvData, reinterpret_cast<GDestroyNotify>(destroyRecvSourceData));
+
+     g_source_attach(source.get(), m_runLoop->mainContext());

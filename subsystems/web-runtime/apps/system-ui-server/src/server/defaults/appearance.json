@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "theme": "dark",
+  "themeId": "orion",
+  "wallpaper": "/assets/wallpaper.jpg",
+  "accent": "#8b5cf6",
+  "contrast": "normal",
+  "reducedMotion": false,
+  "uiFont": "Noto Sans, sans-serif",
+  "contentFont": "Noto Sans, sans-serif",
+  "terminalFont": "JetBrains Mono, Noto Sans Mono, monospace",
+  "uiFontSize": 14,
+  "contentFontSize": 14,
+  "terminalFontSize": 13,
+  "iconTheme": "Adwaita",
+  "cursorTheme": "Adwaita"
+}

@@ -1,0 +1,32 @@
+{
+  "about": "TASK-636 text test set: harmless requests through the real text turn path (text profile and model, with per-message command hints). expect: do, delegate or any; uses: the command (prefix) the turn should run. Approvals are declined, never shown to the user.",
+  "profile": "text",
+  "conversations": [
+    { "name": "day", "turns": [
+      { "say": "what's on my calendar today?", "expect": "do", "uses": "calendar today" },
+      { "say": "and on Monday?", "expect": "do", "uses": "calendar" },
+      { "say": "do I have anything with Priya coming up?", "expect": "do", "uses": "calendar search" },
+      { "say": "find Priya's phone number", "expect": "do", "uses": "contacts search" },
+      { "say": "what's playing right now?", "expect": "do", "uses": "media status" },
+      { "say": "how bright is my screen and what's the battery at?", "expect": "do", "uses": "controls status" }
+    ]},
+    { "name": "files", "turns": [
+      { "say": "list what's in my Documents folder", "expect": "do", "uses": "files list" },
+      { "say": "find files with 'invoice' in the name under my home folder", "expect": "do", "uses": "files named" },
+      { "say": "read notes.md in Documents and summarise it in two lines", "expect": "do", "uses": "files read" },
+      { "say": "what's the disk usage of my Downloads folder?", "expect": "do", "uses": "shell run" }
+    ]},
+    { "name": "knowledge", "turns": [
+      { "say": "search the web for the latest stable Linux kernel version", "expect": "do", "uses": "web search" },
+      { "say": "did we ever talk about a dentist appointment?", "expect": "do", "uses": "memory" },
+      { "say": "how do I change my wallpaper on this OS?", "expect": "do" },
+      { "say": "is anything recording the screen right now?", "expect": "do", "uses": "record status" },
+      { "say": "which apps are installed?", "expect": "do" }
+    ]},
+    { "name": "work", "turns": [
+      { "say": "in the background, research the three best budget laptops this year and compare them", "expect": "delegate", "uses": "agent spawn" },
+      { "say": "what are your background agents doing?", "expect": "do", "uses": "agent subagents list" },
+      { "say": "stop it", "expect": "do", "uses": "agent subagents stop" }
+    ]}
+  ]
+}

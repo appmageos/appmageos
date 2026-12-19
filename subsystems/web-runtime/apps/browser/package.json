@@ -1,0 +1,12 @@
+{
+  "name": "@appmage/browser",
+  "version": "0.2.0",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@appmage/app-sdk": "file:../../packages/app-sdk"
+  },
+  "scripts": {
+    "test": "bun test tests ../system-ui-server/tests/memory-pressure.test.js"
+  }
+}

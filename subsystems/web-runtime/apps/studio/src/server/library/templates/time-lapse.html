@@ -1,0 +1,79 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "time-lapse",
+  "title": "Time-lapse label",
+  "description": "Labels a long wait that plays compressed: a pill in the top start corner with a fast-forward mark, the label (e.g. \"Building\") and a clock running from 0:00 to the real length (minutes) over the clip, and a short checklist of steps that tick off one after another. Put it over a speed-ramped stretch so the viewer knows minutes passed in seconds.",
+  "defaultDuration": 7,
+  "brand": true,
+  "params": {
+    "label": { "type": "string", "maxLength": 32, "default": "Building", "description": "What the wait is, e.g. \"Building\" or \"In review\"" },
+    "minutes": { "type": "number", "min": 0.1, "max": 600, "default": 4, "description": "How long the wait really took, in minutes (the clock runs to it)" },
+    "steps": { "type": "strings", "maxItems": 6, "description": "Steps that tick off in order (optional), e.g. Plan, Write the code, Test, Install" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  #box { position: absolute; top: var(--top); inset-inline-start: var(--side); display: grid; gap: calc(var(--u) * 14); direction: ltr;
+         padding: calc(var(--u) * 20) calc(var(--u) * 28); border-radius: calc(var(--u) * 26); min-width: calc(var(--u) * 420);
+         background: rgba(8, 9, 14, .84); box-shadow: 0 calc(var(--u) * 10) calc(var(--u) * 34) rgba(0, 0, 0, .4), inset 0 0 0 calc(var(--u) * 1.5) color-mix(in srgb, var(--brand-accent) 55%, transparent); }
+  .top { display: flex; align-items: center; gap: calc(var(--u) * 16); font: 700 calc(var(--u) * 40)/1 var(--brand-font-display); color: var(--brand-text); }
+  .chev { display: flex; }
+  .chev i { width: 0; height: 0; border-block: calc(var(--u) * 14) solid transparent; border-inline-start: calc(var(--u) * 19) solid var(--brand-accent2); margin-inline-end: calc(var(--u) * -4); }
+  .chev i + i { border-inline-start-color: var(--brand-lilac); }
+  #clock { margin-inline-start: auto; font: 700 calc(var(--u) * 40)/1 var(--brand-font-display); font-variant-numeric: tabular-nums; color: var(--brand-accent2); }
+  .bar { height: calc(var(--u) * 8); border-radius: 99px; background: rgba(255, 255, 255, .12); overflow: hidden; }
+  .bar b { display: block; height: 100%; width: 0; background: var(--brand-gradient); }
+  #steps { display: grid; gap: calc(var(--u) * 10); font: 600 calc(var(--u) * 30)/1.2 var(--brand-font-text); color: #e9ebf5; }
+  #steps div { display: flex; align-items: center; gap: calc(var(--u) * 14); opacity: .5; }
+  #steps div.on { opacity: 1; }
+  #steps em { width: calc(var(--u) * 30); height: calc(var(--u) * 30); border-radius: 50%; border: calc(var(--u) * 3) solid #8b93a7; display: grid; place-items: center;
+              font: 800 calc(var(--u) * 20)/1 var(--brand-font-text); font-style: normal; color: #0b0d16; flex: none; }
+  #steps div.done em { background: var(--brand-accent2); border-color: var(--brand-accent2); }
+</style>
+</head>
+<body>
+<div id="box">
+  <div class="top"><span class="chev"><i></i><i></i></span><span id="label"></span><span id="clock">0:00</span></div>
+  <div class="bar"><b id="fill"></b></div>
+  <div id="steps"></div>
+</div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration: D } = studio.frame;
+  const p = studio.params, root = document.documentElement.style;
+  const u = Math.min(W, H) / 1080;
+  root.setProperty("--u", `${u}px`);
+  // clear of the recorded desktop's panel when it is in view (studio.frame.safe)
+  const safe = studio.frame.safe ?? {}, gap = H * 0.025;
+  root.setProperty("--top", `${Math.max(H * 0.06, (safe.top ?? 0) * H + gap)}px`);
+  root.setProperty("--side", `${Math.max(W * 0.045, Math.max(safe.left ?? 0, safe.right ?? 0) * W + gap)}px`);
+  document.getElementById("label").textContent = `${p.label ?? "Building"}…`;
+  const steps = (p.steps ?? []).map(t => {
+    const row = document.createElement("div"), em = document.createElement("em"), s = document.createElement("span");
+    s.textContent = t; row.append(em, s); document.getElementById("steps").append(row); return { row, em };
+  });
+  const box = document.getElementById("box"), clock = document.getElementById("clock"), fill = document.getElementById("fill");
+  const ease = x => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+  const clamp01 = x => Math.max(0, Math.min(1, x));
+  studio.onSeek(t => {
+    const run = clamp01((t - 0.3) / Math.max(0.5, D - 0.9)); // the clock runs across the clip, between the fades
+    const secs = Math.round(run * (p.minutes ?? 4) * 60);
+    clock.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+    fill.style.width = `${run * 100}%`;
+    steps.forEach((s, i) => {
+      const at = (i + 0.6) / steps.length;
+      s.row.classList.toggle("on", run >= i / steps.length);
+      s.row.classList.toggle("done", run >= at);
+      s.em.textContent = run >= at ? "✓" : "";
+    });
+    const k = ease(clamp01(t / 0.35)) * (1 - ease(clamp01((t - (D - 0.3)) / 0.3)));
+    box.style.opacity = String(k); box.style.transform = `translateY(${(1 - k) * -12 * u}px) scale(${0.95 + 0.05 * k})`;
+  });
+</script>
+</body>
+</html>

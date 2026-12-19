@@ -1,0 +1,196 @@
+import { readFile, writeFile, rename } from "node:fs/promises";
+import path from "node:path";
+import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import CaretFollow from "../../desktop/CaretFollow.js";
+
+/**
+ * Settings > Accessibility. The magnifier (zoom, what it follows, full screen or lens)
+ * and colour filters live in the compositor (the appmage-a11y Wayfire plugin, over IPC); the pointer size in wayfire.ini's [input] and
+ * the GTK cursor size; live captions in LiveCaptionService; the screen reader is Orca, run as
+ * a transient user unit. Settings are applied when they change and again when the session
+ * starts, so they survive a login.
+ */
+
+export const SCREEN_READER_UNIT = "appmage-screen-reader";
+
+/**
+ * The user-session shell command that turns the screen reader on or off. Orca reads our
+ * WebKitGTK surfaces over the AT-SPI bus; the GNOME a11y keys tell toolkits a reader is there.
+ * Exit 3 means Orca is not installed. A crash restarts it; another Orca taking over with
+ * --replace (SIGKILL) does not, so two readers never fight over the screen.
+ */
+export function screenReaderCommand(enabled) {
+  const flag = enabled ? "true" : "false";
+  const keys = `gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled ${flag}; gsettings set org.gnome.desktop.interface toolkit-accessibility ${flag}`;
+  if (!enabled) return `${keys}; systemctl --user stop ${SCREEN_READER_UNIT}.service 2>/dev/null; true`;
+  return `command -v orca >/dev/null || exit 3; ${keys}; systemctl --user is-active -q ${SCREEN_READER_UNIT}.service || systemd-run --user --quiet --collect --unit=${SCREEN_READER_UNIT} -p Restart=on-failure -p RestartSec=2 -p RestartPreventExitStatus=SIGKILL /usr/bin/orca --replace`;
+}
+
+export const CURSOR_SIZES = Object.freeze({ normal: 24, large: 32, larger: 48, largest: 64 });
+export const COLOR_FILTERS = Object.freeze(["none", "invert", "grayscale", "grayscale-inverted", "protanopia", "deuteranopia", "tritanopia"]);
+
+export const MAGNIFIER_FOLLOW = Object.freeze(["pointer", "focus"]);
+export const MAGNIFIER_MODES = Object.freeze(["full", "lens"]);
+export const LENS_SIZE = Object.freeze({ min: 200, max: 800, default: 400 });
+
+/**
+ * What the compositor should show for these settings: { zoom, filter, follow, mode, lensSize }.
+ * follow "focus" centres a window that gets keyboard focus (and a point sent as {center}) until
+ * the pointer moves; mode "lens" magnifies a bordered square of lensSize around the pointer.
+ */
+export function compositorStateFor(settings = {}) {
+  const zoom = Number(settings.magnifierZoom);
+  const lens = Number(settings.magnifierLensSize);
+  return {
+    zoom: settings.magnifier ? Math.min(8, Math.max(2, Number.isFinite(zoom) ? zoom : 2)) : 1,
+    filter: COLOR_FILTERS.includes(settings.colorFilter) ? settings.colorFilter : "none",
+    follow: MAGNIFIER_FOLLOW.includes(settings.magnifierFollow) ? settings.magnifierFollow : "pointer",
+    mode: MAGNIFIER_MODES.includes(settings.magnifierMode) ? settings.magnifierMode : "full",
+    lensSize: Number.isFinite(lens) ? Math.min(LENS_SIZE.max, Math.max(LENS_SIZE.min, Math.round(lens))) : LENS_SIZE.default,
+  };
+}
+
+/** True when the magnifier should follow the text caret (on, and following focus). */
+export function followsCaret(settings = {}) {
+  const state = compositorStateFor(settings);
+  return state.zoom > 1 && state.follow === "focus";
+}
+
+export function cursorPixels(size) {
+  return CURSOR_SIZES[size] || CURSOR_SIZES.normal;
+}
+
+/** wayfire.ini text with [input] cursor_size set, everything else kept as it was. */
+export function withCursorSize(text, pixels) {
+  const lines = String(text).split("\n");
+  let start = -1;
+  let end = lines.length;
+  for (let i = 0; i < lines.length; i += 1) {
+    const head = /^\s*\[(.+)\]\s*$/u.exec(lines[i]);
+    if (!head) continue;
+    if (start >= 0) { end = i; break; }
+    if (head[1] === "input") start = i + 1;
+  }
+  const line = `cursor_size = ${pixels}`;
+  if (start < 0) return `${String(text).replace(/\s*$/u, "")}\n\n[input]\n${line}\n`;
+  for (let i = start; i < end; i += 1) {
+    if (/^\s*cursor_size\s*=/u.test(lines[i])) {
+      if (lines[i].trim() === line) return text;
+      lines[i] = line;
+      return lines.join("\n");
+    }
+  }
+  lines.splice(start, 0, line);
+  return lines.join("\n");
+}
+
+export default class Accessibility extends BaseClass {
+  constructor(service) {
+    super(service?.appServer);
+    this.service = service;
+    this.boundSettingsName = "accessibility";
+    // The text caret, from first-party surfaces to the magnifier (only while it follows focus).
+    this.caretFollow = new CaretFollow(service?.appServer);
+  }
+
+  async onInitialize() {
+    this.caretFollow.attach();
+    // The session server can start before Wayfire (and its plugins) are up; try for a while.
+    this._startupApply().catch((error) => this.log.warn("Accessibility: startup apply failed", { error: error?.message }));
+  }
+
+  async _startupApply() {
+    let user;
+    try {
+      user = this.service.identity.requireCurrentUser();
+    } catch {
+      return;
+    }
+    const settings = await this.service.getSettings("accessibility", user).catch(() => null);
+    if (!settings) return;
+    this.caretFollow.setActive(followsCaret(settings));
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      if (await this.applyCompositor(settings, { quiet: true })) break;
+      await new Promise((resolve) => setTimeout(resolve, 3000).unref?.());
+    }
+    // Loading the captions service costs nothing to skip when they are off.
+    if (settings.liveCaptions) await this.applyLiveCaptions(settings);
+    if (settings.screenReader) await this.applyScreenReader(settings, user);
+  }
+
+  async onSettingsChanged(settings, { user } = {}) {
+    if (!settings) return;
+    await this.applyCompositor(settings);
+    this.caretFollow.setActive(followsCaret(settings));
+    if (user) await this.applyCursor(settings, user);
+    await this.applyLiveCaptions(settings);
+    if (user) await this.applyScreenReader(settings, user);
+  }
+
+  /** Starts or stops Orca when the setting differs from what was last applied. */
+  async applyScreenReader(settings, user) {
+    const enabled = Boolean(settings.screenReader);
+    if (this._screenReader === enabled) return true;
+    try {
+      const processService = await this.service.appServer.getService("OSProcessService");
+      const result = await processService.runUserCommand(screenReaderCommand(enabled), { user, timeout: 15_000 });
+      if (result && result.success === false) {
+        throw new Error(result.code === 3 ? "Orca is not installed" : (result.stderr || result.error || "the command failed").trim());
+      }
+      this._screenReader = enabled;
+      return true;
+    } catch (error) {
+      this.log.warn("Accessibility: screen reader not switched", { enabled, error: error?.message });
+      return false;
+    }
+  }
+
+  /** Returns true once the compositor took the state. */
+  async applyCompositor(settings, { quiet = false } = {}) {
+    try {
+      const compositor = await this.service.appServer.getService("AppMageCompositorService");
+      const result = await compositor.call("appmage-a11y/set", compositorStateFor(settings));
+      if (result?.result !== "ok") throw new Error(result?.error || "the compositor did not accept it");
+      return true;
+    } catch (error) {
+      if (!quiet) this.log.warn("Accessibility: magnifier/colour filter not applied", { error: error?.message });
+      return false;
+    }
+  }
+
+  async applyCursor(settings, user) {
+    const pixels = cursorPixels(settings.cursorSize);
+    const iniPath = this.service.getCurrentUserPath(user, ".config", "wayfire.ini");
+    try {
+      const text = await readFile(iniPath, "utf8");
+      const next = withCursorSize(text, pixels);
+      if (next !== text) {
+        const tmp = path.join(path.dirname(iniPath), `.wayfire.ini.a11y-${process.pid}`);
+        await writeFile(tmp, next, "utf8");
+        await rename(tmp, iniPath);
+        this.service.chownToUser(iniPath, user);
+      }
+    } catch (error) {
+      this.log.warn("Accessibility: pointer size not written to wayfire.ini", { error: error?.message });
+    }
+    // GTK apps (and WebKit pages) that draw their own pointer read the GTK setting.
+    try {
+      const processService = await this.service.appServer.getService("OSProcessService");
+      await processService.runUserCommand(
+        `gsettings set org.gnome.desktop.interface cursor-size ${pixels}; systemctl --user set-environment XCURSOR_SIZE=${pixels}`,
+        { user }
+      );
+    } catch (error) {
+      this.log.warn("Accessibility: GTK pointer size not set", { error: error?.message });
+    }
+  }
+
+  async applyLiveCaptions(settings) {
+    try {
+      const captions = await this.service.appServer.getService("LiveCaptionService");
+      await captions?.configure?.({ enabled: Boolean(settings.liveCaptions), source: settings.liveCaptionsSource === "microphone" ? "microphone" : "system" });
+    } catch (error) {
+      this.log.debug?.("Accessibility: live captions not available", { error: error?.message });
+    }
+  }
+}

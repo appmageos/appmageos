@@ -1,0 +1,45 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "light-sweep",
+  "title": "Light sweep transition",
+  "description": "A soft diagonal band of brand light sweeps across the frame and peaks (a bright, slightly blurred flash) at the clip's midpoint, hiding the cut under it. For chapter changes; pair it with a crossfade or zoom-through on the incoming clip. Centre it on a cut (at = cut − duration/2). Transparent before and after.",
+  "defaultDuration": 1.0,
+  "brand": true,
+  "params": {
+    "direction": { "type": "enum", "values": ["right", "left"], "default": "right", "description": "Direction the light travels" },
+    "strength": { "type": "number", "min": 0.2, "max": 1, "default": 0.75, "description": "Peak brightness of the flash" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  .band { position: absolute; inset: -40% -80%; transform: translateX(var(--from)) rotate(-14deg);
+          background: linear-gradient(90deg, transparent 38%, color-mix(in srgb, var(--brand-lilac) 55%, transparent) 46%,
+            rgba(255,255,255,.95) 50%, color-mix(in srgb, var(--brand-accent2) 55%, transparent) 54%, transparent 62%);
+          filter: blur(calc(var(--u) * 18)); mix-blend-mode: screen; animation: sweep var(--d) cubic-bezier(.65, 0, .35, 1) both; }
+  @keyframes sweep { from { transform: translateX(var(--from)) rotate(-14deg); } to { transform: translateX(var(--to)) rotate(-14deg); } }
+  .flash { position: absolute; inset: 0; background: radial-gradient(120% 90% at 50% 50%, rgba(255,255,255,.9), color-mix(in srgb, var(--brand-lilac) 60%, transparent) 70%);
+           mix-blend-mode: screen; opacity: 0; animation: flash var(--d) linear both; }
+  @keyframes flash { 0%, 36% { opacity: 0; } 50% { opacity: var(--peak); } 64%, 100% { opacity: 0; } }
+</style>
+</head>
+<body>
+<div class="band"></div>
+<div class="flash"></div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration } = studio.frame;
+  const p = studio.params, root = document.documentElement.style;
+  root.setProperty("--u", `${Math.min(W, H) / 1080}px`);
+  root.setProperty("--d", `${duration}s`);
+  root.setProperty("--peak", String(p.strength));
+  const rtl = p.direction === "left";
+  root.setProperty("--from", rtl ? "60%" : "-60%");
+  root.setProperty("--to", rtl ? "-60%" : "60%");
+</script>
+</body>
+</html>

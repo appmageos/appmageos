@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Installer
+Comment=Set up AppMageOS on this computer
+Exec=/usr/bin/shell --app-mode --client-decorated --app-id org.appmage.Installer --app-url http://127.0.0.1:7070/install
+Icon=appmage-installer
+Terminal=false
+Categories=System;
+NoDisplay=false
+StartupNotify=true

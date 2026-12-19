@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+set -ex
+
+# Current mkosi runs post-install scripts from its tools sandbox and exposes
+# the target at $BUILDROOT. Re-enter the target root so every absolute path and
+# systemctl operation below applies to the image, not the read-only tools tree.
+if [[ -n "${BUILDROOT:-}" && "$BUILDROOT" != "/" ]]; then
+    # Locale data for the UI languages only, with every regional variant
+    # (image-size-and-partition-layout.md §2). The language list comes from the
+    # staged system-ui-server i18n directory; this runs before the chroot
+    # because the generator lives in the source tree, not in the image.
+    python3 "$SRCDIR/scripts/image-size-guard.py" locale-gen --root "$BUILDROOT"
+    target_root="$BUILDROOT"
+    unset BUILDROOT
+    exec chroot "$target_root" /bin/bash -s -- < "$0"
+fi
+
+# Unit enablement is declarative in system-preset/user-preset files. mkosi
+# applies the system presets, but does not materialize global user-unit presets
+# for this image. Live and installed accounts now share the same default
+# desktop-shell session (2026-08-18: installer became a launchable app, not a
+# forced first session) -- establish that invariant explicitly before /etc is
+# captured into /usr/share/factory/etc.
+mkdir -p /etc/systemd/user/graphical-session.target.wants
+ln -sfn /usr/lib/systemd/user/appmage-desktop-shell.service \
+    /etc/systemd/user/graphical-session.target.wants/appmage-desktop-shell.service
+
+# Completely silence systemd-firstboot by hardcoding the required files
+ln -sf /usr/share/zoneinfo/UTC /etc/localtime
+echo "LANG=en_US.UTF-8" > /etc/locale.conf
+# /etc/locale.gen was written before the chroot: every UTF-8 locale of every
+# UI language. Fail rather than ship an image without en_US.
+grep -qx 'en_US.UTF-8 UTF-8' /etc/locale.gen
+echo "KEYMAP=us" > /etc/vconsole.conf
+systemd-machine-id-setup || true
+locale-gen || true
+
+# Link systemd-resolved to resolv.conf
+ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+
+# Enable sudo for the wheel group
+mkdir -p /etc/sudoers.d
+echo "%wheel ALL=(ALL:ALL) ALL" > /etc/sudoers.d/wheel
+chmod 440 /etc/sudoers.d/wheel
+
+# CUPS authorizes local printer administration through SystemGroup. AppMageOS
+# administrative users already belong to wheel, so use the same system group
+# for driverless discovery, queue creation, defaults, and removal.
+if [ -f /etc/cups/cups-files.conf ]; then
+    sed -i 's/^SystemGroup .*/SystemGroup sys root wheel/' /etc/cups/cups-files.conf
+fi
+
+# Initialize system users and groups if they don't exist yet
+systemd-sysusers
+
+# Create the legacy test user only in the explicitly identified dev image.
+# On every other profile (release/live-boot included), mkosi.extra's own
+# usr/lib/sysusers.d/appmage-live.conf already creates this same account via
+# systemd-sysusers (line 41, above) -- but that unit has no password field,
+# which systemd-sysusers renders as a genuinely locked account (`!*` in
+# shadow), not an empty/any-password one. That's why elevation on a live-
+# boot/release image always failed with "authentication failed" no matter
+# what was typed: there was never a real password to check against outside
+# the dev image, only here.
+#
+# ensure-default-homed-user (run every boot via appmage-default-user.service)
+# already handles this correctly and more carefully than a blanket chpasswd
+# here would -- it only touches an account actually reporting as locked
+# (`passwd -S` == "L"), so it can never clobber a real homed user's own
+# chosen password, unlike setting it unconditionally at build time would.
+# That service just wasn't enabled anywhere (confirmed live 2026-08-16: not
+# in any *.preset file, not called from here) -- fixed at the source by
+# adding it to mkosi.extra/etc/systemd/system-preset/10-greetd.preset
+# instead of duplicating its logic here.
+if [[ "${IMAGE_ID:-}" =~ ^appmageos-dev(-container)?$ ]] && [ -f /etc/passwd ] && ! grep -q "^appmage:" /etc/passwd; then
+    # Ensure standard groups exist before adding the user
+    for g in wheel video audio render input; do
+        grep -q "^$g:" /etc/group || groupadd -r "$g" || true
+    done
+    # Generate SHA-512 hash for 'appmage' to bypass PAM chpasswd issues in chroot
+    ENC_PASS=$(openssl passwd -6 appmage)
+    useradd -m -G wheel,video,audio,render,input -p "$ENC_PASS" -s /bin/bash appmage
+fi
+
+# Rootless Podman requires subordinate ID ranges. Keep this conditional so the
+# regular preview image remains free of container-runtime configuration.
+if [[ "${IMAGE_ID:-}" == "appmageos-dev-container" ]] && getent passwd appmage >/dev/null; then
+    grep -q '^appmage:' /etc/subuid || usermod --add-subuids 100000-165535 appmage
+    grep -q '^appmage:' /etc/subgid || usermod --add-subgids 100000-165535 appmage
+fi
+# Account setup (allocate_subids) refuses a subuid/subgid file that is not
+# root-owned 0644, so seal them that way whatever the build umask or the
+# mkosi.extra working-tree mode was (2026-12-16: 0664 blocked every login).
+for idmap in /etc/subuid /etc/subgid; do
+    if [[ -e "$idmap" ]]; then
+        chown root:root "$idmap"
+        chmod 0644 "$idmap"
+    fi
+done
+
+
+
+# Configure AccountsService only for the development fixture account.
+if [[ "${IMAGE_ID:-}" == "appmageos-dev" ]] && [ -x /usr/lib/appmage/ensure-accounts-user ]; then
+    /usr/lib/appmage/ensure-accounts-user || true
+fi
+
+
+# Resolve greeter UID and GID directly from /etc/passwd to avoid NSS resolution issues in chroot
+if [ -f /etc/passwd ]; then
+    # Prioritize cosmic-greeter, then fallback to greeter
+    GREETER_UID=$(grep "^greeter:" /etc/passwd | cut -d: -f3 || true)
+
+
+    GREETER_GID=$(grep "^greeter:" /etc/passwd | cut -d: -f4 || true)
+
+
+    if [ -n "$GREETER_UID" ]; then
+        if [ -d /etc/greetd ]; then
+            chown -R "$GREETER_UID:$GREETER_GID" /etc/greetd || true
+        fi
+
+        # Prepare wallpaper caching and default locations with proper access for the greeter
+        mkdir -p /var/cache/appmage /usr/share/backgrounds
+        chown -R "$GREETER_UID:$GREETER_GID" /var/cache/appmage /usr/share/backgrounds || true
+        chmod 755 /var/cache/appmage /usr/share/backgrounds || true
+        if [ -f /usr/share/backgrounds/default.png ]; then
+            chmod 644 /usr/share/backgrounds/default.png || true
+        fi
+    fi
+fi
+
+# Plymouth branding uses the upstream two-step plugin with AppMage-owned assets.
+# The same complete theme is installed in the root image and generated UKI initrd.
+
+# Enable VM-specific services if they are installed in the profile
+true # qemu-guest-agent is statically activated by its packaged dependencies.
+
+# Enable nerd font fallback fontconfig
+if [ -f /usr/share/fontconfig/conf.avail/10-nerd-font-symbols.conf ]; then
+    ln -sf /usr/share/fontconfig/conf.avail/10-nerd-font-symbols.conf \
+        /etc/fonts/conf.d/10-nerd-font-symbols.conf || true
+fi
+if command -v fc-cache >/dev/null 2>&1; then
+    fc-cache -f || true
+fi
+
+# Pre-create appmage config dir and configure the Virtio-9p folder mount tag 'configshare'
+if [ -d /home/appmage ]; then
+    mkdir -p /home/appmage/.config
+    if [ -n "$APPMAGE_UID" ]; then
+        chown -R "$APPMAGE_UID:$APPMAGE_GID" /home/appmage/.config || true
+    fi
+fi
+
+# Enable the host config share only for development images.
+if [[ "${IMAGE_ID:-}" == "appmageos-dev" ]]; then
+    mkdir -p /etc/systemd/system/multi-user.target.wants
+    ln -sf /etc/systemd/system/home-appmage-.config.mount /etc/systemd/system/multi-user.target.wants/home-appmage-.config.mount
+fi
+
+# Compile dconf system-wide databases
+if command -v dconf > /dev/null 2>&1; then
+    dconf update || true
+fi
+
+# Pre-create appmage log directory in /var/log
+mkdir -p /var/log/appmage
+chmod 777 /var/log/appmage
+
+
+# ── Web-Native Runtime Setup ───────────────────────────────────────────────
+
+# Enable the AppMageOS gateway and runtime key services
+true # Runtime services are enabled by 10-greetd.preset.
+
+# The packaged user@.service drop-in starts the matching session server. The
+# legacy appmage-session@ unit must not coexist with that canonical unit.
+true
+# Mask the legacy appmage-session@ unit if it was ever deployed. Both units
+# share RuntimeDirectory=appmage/sessions/%i; if the old one idle-exits while
+# the new one is running, systemd's RuntimeDirectory cleanup wipes the live
+# sockets out from under the running session, breaking all new connections.
+true
+# Remove stale wants symlinks for the old unit name
+rm -f /etc/systemd/system/user@.service.wants/appmage-session@.service || true
+
+
+# ── SSH Dev-VM Config ──────────────────────────────────────────────────────
+
+# Enable members of group wheel (like appmage) to use sudo
+if [ -f /etc/sudoers ]; then
+    sed -i 's/# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/g' /etc/sudoers
+fi
+
+# Root + password SSH login is a development-image convenience only (just sync / run over SSH).
+# The dev profile ships it as a drop-in, /etc/ssh/sshd_config.d/permit-root.conf
+# (mkosi.profiles/dev/mkosi.extra). The stock /etc/ssh/sshd_config is never edited: this block
+# used to append "PermitRootLogin yes" + "PasswordAuthentication yes" to it on EVERY profile,
+# so a release machine with remote login turned on accepted root password logins (found by the
+# erase e2e remote-login check, 2026-12-17; tests/test_sshd_release_config.py).
+if [[ "${IMAGE_ID:-}" =~ ^appmageos-dev(-container)?$ ]] && [ -d /etc/ssh/sshd_config.d ] \
+        && [ ! -e /etc/ssh/sshd_config.d/permit-root.conf ]; then
+    printf 'PermitRootLogin yes\nPasswordAuthentication yes\n' > /etc/ssh/sshd_config.d/permit-root.conf
+fi
+
+# Set appmage as the default Plymouth theme on the main OS filesystem.
+# appmage uses Plymouth's maintained two-step plugin to render a centered logo
+# on a dark background without relying on package-owned distribution artwork.
+# The UKI initrd receives Plymouth and its configuration from the composed
+# image; both the image and generated initrd use Theme=appmage.
+if command -v plymouth-set-default-theme > /dev/null 2>&1; then
+    plymouth-set-default-theme appmage || true
+fi
+
+# Clean up unwanted desktop files from dependencies
+for app in avahi-discover bssh bvnc io.elementary.granite-7.demo lstopo qv4l2 qvidcap org.gnupg.pinentry-qt org.gnupg.pinentry-qt5 xfce4-about uuctl vkcube vkcubepp com.github.baresip; do
+    rm -f "/usr/share/applications/${app}.desktop" || true
+done
+
+# mkosi's ExtraTrees copy (mkosi.extra/etc/...) preserves the *source*
+# file ownership from the host checkout rather than normalizing to root --
+# confirmed live (2026-08-19): every file under /etc/sudoers.d, /etc/skel,
+# /etc/dconf, /etc/pam.d, etc. came out owned by uid 1000 (whichever uid
+# happened to run the build) on a real installed system, and `sudo` itself
+# refuses to honor a sudoers.d directory it doesn't own as root. Every
+# package-installed file under /etc is already correctly root-owned at this
+# point (pacman always installs as root) -- nothing under /etc should ever
+# be non-root before the factory snapshot below captures it verbatim and
+# every future `appmage-etc-sync --seed` faithfully reproduces whatever
+# ownership was captured here, forever.
+chown -R root:root /etc
+
+# sudo separately refuses to honor any sudoers.d entry that's writable by
+# group or other, regardless of ownership -- confirmed live (2026-08-19):
+# the git-tracked mkosi.extra/etc/sudoers.d/{appmage-users,wheel} files
+# were 664/644. Fixed at the source too, but enforced here as well
+# (scoped only to sudoers.d, not a blanket /etc chmod -- directory
+# traversal, script executability, and other files' own required modes
+# must not be touched) so a future sudoers.d addition can't silently
+# reintroduce this.
+chmod 0440 /etc/sudoers.d/*
+
+# Capture the fully assembled configuration tree only after packages, mkosi
+# overlays, sysusers and all image customization have finished. Runtime /etc
+# is seeded and converged from this standard systemd factory location.
+/usr/lib/appmage/appmage-etc-factory-generate /

@@ -1,0 +1,15 @@
+{
+  "steps": [
+    { "action": "wait", "selector": ".ac-grid[aria-busy=\"false\"]", "state": "visible", "timeout": 30000 },
+    { "action": "count", "selector": ".ac-card" },
+    { "action": "count", "selector": ".ac-runtime-badge" },
+    { "action": "inspect", "selector": ".ac-filterbar" },
+    { "action": "inspect", "selector": "[data-command=\"appcenter.view.set\"][aria-checked=\"true\"]" },
+    { "action": "click", "selector": "[data-command=\"appcenter.view.set\"][data-value=\"manage\"]" },
+    { "action": "wait", "selector": ".ac-manage-view", "state": "visible", "timeout": 30000 },
+    { "action": "count", "selector": ".ac-list-row" },
+    { "action": "inspect", "selector": "[data-tb-item=\"appcenter.queue\"]", "optional": true },
+    { "action": "semantic", "kind": "command", "id": "appcenter.view.set", "value": { "view": "discover" } },
+    { "action": "wait", "selector": ".ac-card", "state": "visible", "timeout": 30000 }
+  ]
+}

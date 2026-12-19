@@ -1,0 +1,397 @@
+{
+  "schemaVersion": 1,
+  "id": "appmage",
+  "about": "The default AppMage sound set: Orion's sounds and the fallback for every theme (AudioEngineService.playEvent). Event names follow the freedesktop sound naming spec; non-standard ones start with appmage-. kind: alert plays with Reduce Sounds; event is notifications, the Assistant and captures; feedback is UI feedback, off unless turned on (Settings › Sound).",
+  "generator": "scripts/gen-default-sounds.mjs",
+  "license": {
+    "id": "CC0-1.0",
+    "source": "self-synthesised by AppMageOS (recipes in scripts/gen-default-sounds.mjs)",
+    "attribution": null
+  },
+  "format": {
+    "codec": "vorbis",
+    "container": "ogg",
+    "sampleRate": 48000,
+    "channels": 2
+  },
+  "ringtones": {
+    "classic": "appmage-ringtone-classic",
+    "chime": "appmage-ringtone-chime",
+    "pulse": "appmage-ringtone-pulse"
+  },
+  "totalBytes": 276102,
+  "sounds": [
+    {
+      "event": "message-new-instant",
+      "file": "stereo/message-new-instant.oga",
+      "kind": "event",
+      "title": "New message or notification",
+      "seconds": 0.7,
+      "bytes": 9032,
+      "sha256": "38a97d14fbb909328fced0fb6a0f952774c7038382ad2413b0d3e25fbe5b001b",
+      "loudness": {
+        "levelledBy": "momentaryMax",
+        "target": -20,
+        "integrated": -23.6,
+        "momentaryMax": -20,
+        "truePeak": -13
+      }
+    },
+    {
+      "event": "message-new-email",
+      "file": "stereo/message-new-email.oga",
+      "kind": "event",
+      "title": "New email",
+      "seconds": 0.9,
+      "bytes": 11494,
+      "sha256": "d8bdf1d62bcb937a9cdf02367f044fca515554900e0fd927fb5e9574bd680a07",
+      "loudness": {
+        "levelledBy": "momentaryMax",
+        "target": -20,
+        "integrated": -23.4,
+        "momentaryMax": -19.9,
+        "truePeak": -13.6
+      }
+    },
+    {
+      "event": "dialog-warning",
+      "file": "stereo/dialog-warning.oga",
+      "kind": "alert",
+      "title": "Warning or urgent notification",
+      "seconds": 1,
+      "bytes": 11391,
+      "sha256": "efbae336a04d07261f9ec7c73ffaf38f97efd34fd8006c743fa9372a17990cfe",
+      "loudness": {
+        "levelledBy": "integrated",
+        "target": -20,
+        "integrated": -20,
+        "momentaryMax": -17.9,
+        "truePeak": -13
+      }
+    },
+    {
+      "event": "dialog-error",
+      "file": "stereo/dialog-error.oga",
+      "kind": "event",
+      "title": "Something went wrong",
+      "seconds": 0.65,
+      "bytes": 8631,
+      "sha256": "485a14cb34f8f6f4d6b84ef5fdec811812213f2aeaaee5d6c335eecaaaf3fcae",
+      "loudness": {
+        "levelledBy": "momentaryMax",
+        "target": -20,
+        "integrated": -22.7,
+        "momentaryMax": -20,
+        "truePeak": -12.6
+      }
+    },
+    {
+      "event": "complete",
+      "file": "stereo/complete.oga",
+      "kind": "event",
+      "title": "Task complete",
+      "seconds": 0.95,
+      "bytes": 12446,
+      "sha256": "039f528b72f536885798954d849bfc22cb4ee4e3f9f97696634106645ad48077",
+      "loudness": {
+        "levelledBy": "momentaryMax",
+        "target": -20,
+        "integrated": -22.8,
+        "momentaryMax": -20,
+        "truePeak": -12.2
+      }
+    },
+    {
+      "event": "screen-capture",
+      "file": "stereo/screen-capture.oga",
+      "kind": "event",
+      "title": "Screenshot taken",
+      "seconds": 0.4,
+      "bytes": 9691,
+      "sha256": "be314b7ce2866299de193a0abd9481f82939a7ea7c038b1d4e7b7e148fdf2ee8",
+      "loudness": {
+        "levelledBy": "momentaryMax",
+        "target": -20,
+        "integrated": -22.8,
+        "momentaryMax": -20,
+        "truePeak": -13.2
+      }
+    },
+    {
+      "event": "camera-shutter",
+      "file": "stereo/camera-shutter.oga",
+      "kind": "event",
+      "title": "Camera shutter",
+      "seconds": 0.3,
+      "bytes": 8916,
+      "sha256": "f77e9ec625aeee89968c189133c0256cfd7c3afada6fac94db719f3845572766",
+      "loudness": {
+        "levelledBy": "momentaryMax",
+        "target": -25,
+        "integrated": -28.2,
+        "momentaryMax": -25.5,
+        "truePeak": -7.4
+      }
+    },
+    {
+      "event": "appmage-camera-timer",
+      "file": "stereo/appmage-camera-timer.oga",
+      "kind": "event",
+      "title": "Camera timer tick",
+      "seconds": 0.18,
+      "bytes": 5498,
+      "sha256": "4b9d8c27d892d68552e8762089294aa2408d105fd2978dba394626f2eafa84a4",
+      "loudness": {
+        "levelledBy": "momentaryMax",
+        "target": -25,
+        "integrated": -25.6,
+        "momentaryMax": -25.6,
+        "truePeak": -13.9
+      }
+    },
+    {
+      "event": "audio-volume-change",
+      "file": "stereo/audio-volume-change.oga",
+      "kind": "feedback",
+      "title": "Volume changed",
+      "seconds": 0.2,
+      "bytes": 5696,
+      "sha256": "0bfff960347c46b5537913fe79c8ac4f97259b634b629b93c86bf62677d0a226",
+      "loudness": {
+        "levelledBy": "momentaryMax",
+        "target": -25,
+        "integrated": -25,
+        "momentaryMax": -25,
+        "truePeak": -12.9
+      }
+    },
+    {
+      "event": "appmage-avatar-cue",
+      "file": "stereo/appmage-avatar-cue.oga",
+      "kind": "event",
+      "title": "Avatar step",
+      "seconds": 0.25,
+      "bytes": 6196,
+      "sha256": "d53c7fb43a3a85db166b15b7a08aa4b650bfb490a93f1263ebf00a94c518a267",
+      "loudness": {
+        "levelledBy": "momentaryMax",
+        "target": -25,
+        "integrated": -27.6,
+        "momentaryMax": -24.9,
+        "truePeak": -13.7
+      }
+    },
+    {
+      "event": "appmage-assistant-wake",
+      "file": "stereo/appmage-assistant-wake.oga",
+      "kind": "event",
+      "title": "Assistant listening",
+      "seconds": 0.75,
+      "bytes": 10946,
+      "sha256": "f55e0b5ab6ed9e88bbd867f4bc8552bc20ef3741f3e8f388e9c876b5fbb34f61",
+      "loudness": {
+        "levelledBy": "momentaryMax",
+        "target": -20,
+        "integrated": -23.3,
+        "momentaryMax": -20,
+        "truePeak": -12.7
+      }
+    },
+    {
+      "event": "desktop-login",
+      "file": "stereo/desktop-login.oga",
+      "kind": "feedback",
+      "title": "Signed in",
+      "seconds": 2,
+      "bytes": 19234,
+      "sha256": "5ee621e4a844e91f614dc6f28c03cbd2168473d517bd778581b567c72ffbed98",
+      "loudness": {
+        "levelledBy": "integrated",
+        "target": -20,
+        "integrated": -19.9,
+        "momentaryMax": -16.5,
+        "truePeak": -9.5
+      }
+    },
+    {
+      "event": "desktop-logout",
+      "file": "stereo/desktop-logout.oga",
+      "kind": "feedback",
+      "title": "Signing out",
+      "seconds": 1.4,
+      "bytes": 14297,
+      "sha256": "94e3666810f0576755d9c51a4dffd63872dcd8e59399e6d3344396c3fdbf81e3",
+      "loudness": {
+        "levelledBy": "integrated",
+        "target": -20,
+        "integrated": -19.9,
+        "momentaryMax": -16.7,
+        "truePeak": -9.7
+      }
+    },
+    {
+      "event": "device-added",
+      "file": "stereo/device-added.oga",
+      "kind": "feedback",
+      "title": "Device connected",
+      "seconds": 0.55,
+      "bytes": 8342,
+      "sha256": "81ffbe97ab619e4ee1478ce385b9d7496de3e73781ca5888ea8851382de441bb",
+      "loudness": {
+        "levelledBy": "momentaryMax",
+        "target": -20,
+        "integrated": -23,
+        "momentaryMax": -20,
+        "truePeak": -11.5
+      }
+    },
+    {
+      "event": "device-removed",
+      "file": "stereo/device-removed.oga",
+      "kind": "feedback",
+      "title": "Device disconnected",
+      "seconds": 0.55,
+      "bytes": 8507,
+      "sha256": "b1a7043378642ada2fa8798ff23f8398d668b67e0a68baff483c3973a02fefd5",
+      "loudness": {
+        "levelledBy": "momentaryMax",
+        "target": -20,
+        "integrated": -22.9,
+        "momentaryMax": -19.9,
+        "truePeak": -11.4
+      }
+    },
+    {
+      "event": "power-plug",
+      "file": "stereo/power-plug.oga",
+      "kind": "feedback",
+      "title": "Charger connected",
+      "seconds": 0.7,
+      "bytes": 8902,
+      "sha256": "acb77046ee401bf113176ab85c9079124f1e89a8a8205d4415245e5eb7932dbd",
+      "loudness": {
+        "levelledBy": "momentaryMax",
+        "target": -20,
+        "integrated": -23,
+        "momentaryMax": -19.9,
+        "truePeak": -12.6
+      }
+    },
+    {
+      "event": "power-unplug",
+      "file": "stereo/power-unplug.oga",
+      "kind": "feedback",
+      "title": "Charger disconnected",
+      "seconds": 0.7,
+      "bytes": 8896,
+      "sha256": "ae905401faf2333f4ff99d7698b00ab6983dca271b38de1c8b3e91d9caa30b8d",
+      "loudness": {
+        "levelledBy": "momentaryMax",
+        "target": -20,
+        "integrated": -23.1,
+        "momentaryMax": -20,
+        "truePeak": -12.3
+      }
+    },
+    {
+      "event": "battery-low",
+      "file": "stereo/battery-low.oga",
+      "kind": "alert",
+      "title": "Battery low",
+      "seconds": 1.3,
+      "bytes": 12989,
+      "sha256": "efa00e905782788e4423f224f0c99e29ef8e9a2cc242791066d1c8fdd150cd18",
+      "loudness": {
+        "levelledBy": "integrated",
+        "target": -20,
+        "integrated": -19.9,
+        "momentaryMax": -17.4,
+        "truePeak": -11.3
+      }
+    },
+    {
+      "event": "trash-empty",
+      "file": "stereo/trash-empty.oga",
+      "kind": "feedback",
+      "title": "Bin emptied",
+      "seconds": 0.6,
+      "bytes": 12099,
+      "sha256": "d1721c4b09c8eca03cbedafa972b73c5fac290a253df6696657d374d7a8a3853",
+      "loudness": {
+        "levelledBy": "momentaryMax",
+        "target": -20,
+        "integrated": -21.6,
+        "momentaryMax": -20.1,
+        "truePeak": -11.4
+      }
+    },
+    {
+      "event": "phone-incoming-call",
+      "file": "stereo/phone-incoming-call.oga",
+      "kind": "alert",
+      "title": "Incoming call (AppMage)",
+      "loop": true,
+      "seconds": 3.4,
+      "bytes": 23517,
+      "sha256": "50b04c39441a9dcd9f50c16a495526c64ac545d5f62561946b6dfc22f03d882f",
+      "loudness": {
+        "levelledBy": "integrated",
+        "target": -16,
+        "integrated": -16,
+        "momentaryMax": -13.6,
+        "truePeak": -6.2
+      }
+    },
+    {
+      "event": "appmage-ringtone-classic",
+      "file": "stereo/appmage-ringtone-classic.oga",
+      "kind": "alert",
+      "title": "Ringtone: Classic",
+      "loop": true,
+      "seconds": 3,
+      "bytes": 19607,
+      "sha256": "ba0da88b2bc71b3ea4dee72d5bc34b5776953c9ddaa4af564fccc81e837c4d99",
+      "loudness": {
+        "levelledBy": "integrated",
+        "target": -16,
+        "integrated": -16,
+        "momentaryMax": -13.4,
+        "truePeak": -8
+      }
+    },
+    {
+      "event": "appmage-ringtone-chime",
+      "file": "stereo/appmage-ringtone-chime.oga",
+      "kind": "alert",
+      "title": "Ringtone: Chime",
+      "loop": true,
+      "seconds": 3.2,
+      "bytes": 24279,
+      "sha256": "124e1fe3fc300712e5d1235ca41c4914aa1750c809a2420f31aa5245cbec0fc0",
+      "loudness": {
+        "levelledBy": "integrated",
+        "target": -16,
+        "integrated": -16,
+        "momentaryMax": -12.8,
+        "truePeak": -6
+      }
+    },
+    {
+      "event": "appmage-ringtone-pulse",
+      "file": "stereo/appmage-ringtone-pulse.oga",
+      "kind": "alert",
+      "title": "Ringtone: Pulse",
+      "loop": true,
+      "seconds": 2.6,
+      "bytes": 15496,
+      "sha256": "c020426402dd0848a70e53e13fff187b11093d0d79c2fa12fdcac6e79b72199d",
+      "loudness": {
+        "levelledBy": "integrated",
+        "target": -16,
+        "integrated": -15.9,
+        "momentaryMax": -13.3,
+        "truePeak": -5.6
+      }
+    }
+  ]
+}

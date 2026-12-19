@@ -1,0 +1,14 @@
+[package]
+name = "appmage-pam-auth"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+pam = "0.8"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

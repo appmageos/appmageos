@@ -1,0 +1,16 @@
+# This file pins the repository snapshot so a rebuild cannot silently change
+# the kernel or graphics stack. The August 2026 Waydroid failures led to a
+# Binder investigation, which also recorded a successful run on Rust Binder.
+# A driver change has not been established as the cause.
+# The image, mkosi tools and shell builder use the same dated snapshot.
+# scripts/check-build-provenance.sh, which checks all three.
+#
+# To update this pin: pick a new date, confirm
+# https://archive.archlinux.org/repos/<year>/<month>/<day>/ actually
+# exists (snapshots aren't taken every single day), update the date
+# below, add a CHANGELOG.md entry naming the date and *why* (not just
+# "bump pin"), and rebuild+test before committing -- an unpinned dev
+# testing session first, matching how this specific 2026-08-21 date was
+# chosen, is what makes a future regression traceable instead of another
+# multi-hour blind investigation.
+Server = https://archive.archlinux.org/repos/2026/11/30/$repo/os/$arch

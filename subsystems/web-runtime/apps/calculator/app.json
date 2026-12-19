@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.Calculator",
+  "kind": "app",
+  "name": "Calculator",
+  "icon": "appmage-calculator",
+  "category": "Utilities",
+  "aliases": ["calc", "arithmetic", "scientific calculator"],
+  "pinned": false,
+  "launch": {
+    "mode": "component",
+    "route": "/calculator",
+    "layout": "src/client/calculator-layout.js",
+    "component": { "module": "src/client/components/OsCalculatorApp.js", "export": "OsCalculatorApp" },
+    "policy": "singleton",
+    "width": 360,
+    "height": 580
+  },
+  "docs": "docs/index.md",
+  "backend": { "mode": "none" },
+  "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/calculator-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsCalculatorApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsCalculatorApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/calculator/core/CalculatorCommandRegistry.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/calculator/core/CalculatorDomain.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/calculator/core/CalculatorFeature.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/calculator/core/CalculatorShortcutManager.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/calculator-agent-control.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/calculator-layout.test.js"
+  ]
+}

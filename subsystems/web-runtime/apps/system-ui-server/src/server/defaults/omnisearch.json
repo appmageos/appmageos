@@ -1,0 +1,19 @@
+{
+  "general": {
+    "maxResults": 20,
+    "searchHistoryEnabled": true
+  },
+  "providers": {
+    "apps": { "enabled": true },
+    "settings": { "enabled": true },
+    "contacts": { "enabled": true },
+    "system": { "enabled": true },
+    "files": { "enabled": true },
+    "calculator": { "enabled": true },
+    "units": { "enabled": true },
+    "currency": { "enabled": true },
+    "timezone": { "enabled": true },
+    "commands": { "enabled": true },
+    "web": { "enabled": false }
+  }
+}

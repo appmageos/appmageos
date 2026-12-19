@@ -1,0 +1,13 @@
+{
+  "steps": [
+    { "action": "wait", "selector": "#quick-pro-account", "state": "visible", "timeout": 30000 },
+    { "action": "inspect", "selector": "#quick-pro-account" },
+    { "action": "click", "selector": "#quick-pro-account" },
+    { "action": "wait", "selector": "#quick-detail[data-kind='pro-account']:not(.hidden)", "state": "visible", "timeout": 15000 },
+    { "action": "wait", "selector": "[data-testid='quick-account-devices'] .quick-device-row", "state": "visible", "timeout": 30000, "retries": 3, "retryDelayMs": 1000 },
+    { "action": "count", "selector": ".quick-device-row" },
+    { "action": "count", "selector": ".quick-device-row[data-online='true']" },
+    { "action": "count", "selector": "[data-device-action='remote-desktop']" },
+    { "action": "inspect", "selector": "#quick-detail" }
+  ]
+}

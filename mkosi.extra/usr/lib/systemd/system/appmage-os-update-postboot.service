@@ -1,0 +1,18 @@
+[Unit]
+Description=Record AppMageOS update boot result (success / rollback)
+# boot-complete.target is reached only on a genuinely desktop-ready boot
+# (greetd up). systemd-bless-boot has already cleared the tries counter by
+# the time we run; we only record SUCCESS or detect a boot-count fallback.
+After=boot-complete.target appmage-dbus-server.service
+Requires=appmage-dbus-server.service
+ConditionPathExists=/var/lib/appmage/provisioning/installed.json
+ConditionPathExists=/var/lib/appmage/system-update/transaction.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/appmage-rootctl system-update-mark-boot-result
+TimeoutStartSec=60
+User=root
+
+[Install]
+WantedBy=boot-complete.target

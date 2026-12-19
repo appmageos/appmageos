@@ -1,0 +1,118 @@
+#!/usr/bin/python3
+"""Source chooser for xdg-desktop-portal-wlr (chooser_type=dmenu).
+
+xdg-desktop-portal-wlr writes one line per source on stdin:
+    Monitor: <name> <description>
+    Window: <title> (<identifier>)
+and shares whatever line this prints. AppMageOS capture clients (Studio, the
+Screenshot recorder, streamd per-app streaming) queue what they want just before
+they open a portal session, as a JSON file in
+$XDG_RUNTIME_DIR/appmage/capture-requests/ (directory 0700):
+    {"type": "window", "identifier": "..."}      exact window
+    {"type": "window", "appId": "...", "title": "..."}   first match
+    {"type": "output", "name": "DP-1"}           a monitor
+The oldest unexpired request (30 s) is answered and removed. A request that names
+something that is not there prints nothing, so the portal session fails instead of
+sharing the wrong thing. Without a request: the first monitor (previous behaviour);
+an interactive picker for third-party apps is follow-up work.
+"""
+import json
+import os
+import re
+import sys
+import time
+
+MAX_AGE = 30.0
+
+
+def parse(lines):
+    outputs, windows = [], []
+    for line in lines:
+        line = line.rstrip("\n")
+        if line.startswith("Monitor: "):
+            rest = line[len("Monitor: "):]
+            outputs.append({"line": line, "name": rest.split(" ", 1)[0]})
+        elif line.startswith("Window: "):
+            m = re.match(r"^Window: (.*) \(([^()]*)\)$", line)
+            if m:
+                windows.append({"line": line, "title": m.group(1), "identifier": m.group(2)})
+    return outputs, windows
+
+
+def next_request():
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    folder = os.path.join(runtime, "appmage", "capture-requests")
+    try:
+        names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
+    except OSError:
+        return None
+    now = time.time()
+    for name in names:
+        path = os.path.join(folder, name)
+        try:
+            age = now - os.stat(path).st_mtime
+            with open(path) as f:
+                request = json.load(f)
+        except (OSError, ValueError):
+            request, age = None, MAX_AGE + 1
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        if request is not None and age <= MAX_AGE:
+            return request
+    return None
+
+
+def choose(request, outputs, windows, app_ids):
+    if request is None:
+        return outputs[0]["line"] if outputs else None
+    kind = request.get("type")
+    if kind == "output":
+        name = request.get("name")
+        for o in outputs:
+            if not name or o["name"] == name:
+                return o["line"]
+        return None
+    if kind == "window":
+        ident = request.get("identifier")
+        if ident:
+            return next((w["line"] for w in windows if w["identifier"] == ident), None)
+        title, app_id = request.get("title"), request.get("appId")
+        for w in windows:
+            if title and w["title"] != title:
+                continue
+            if app_id and app_ids.get(w["identifier"]) not in (None, app_id) and not title:
+                continue
+            return w["line"]
+    return None
+
+
+def record(lines, request, line):
+    """Keeps the last decision in $XDG_RUNTIME_DIR/appmage/capture-chooser.json for diagnosis."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    try:
+        folder = os.path.join(runtime, "appmage")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        with open(os.path.join(folder, "capture-chooser.json"), "w") as f:
+            json.dump({"time": time.time(), "offered": [l.rstrip("\n") for l in lines],
+                       "request": request, "chosen": line}, f)
+    except OSError:
+        pass
+
+
+def main():
+    lines = sys.stdin.readlines()
+    outputs, windows = parse(lines)
+    request = next_request()
+    # appId matching needs the compositor's window list; the identifier from
+    # `appmage-capture/list-windows` is the reliable key, so callers should pass it.
+    line = choose(request, outputs, windows, {})
+    record(lines, request, line)
+    if line:
+        print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,22 @@
+[Unit]
+Description=Desktop services for Box %i
+PartOf=graphical-session.target
+After=dbus.socket
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 -I -B /usr/lib/appmage/box_session.py %i
+# Sound or Microphone changed: restart only the Box's audio server.
+ExecReload=/bin/kill -HUP $MAINPID
+RuntimeDirectory=appmage-box-%i
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+Restart=on-failure
+TimeoutStartSec=10
+TimeoutStopSec=5

@@ -1,0 +1,117 @@
+template:
+  id: org.appmage.environment.default
+  version: 0.1.0
+
+sdk:
+  version: 0.1
+  # The AppMageExperience.defineModule({...}) reloadable-module contract's
+  # own version (sdk/module-loader.js's "FROZEN CONTRACT") -- NOT the same
+  # axis as sdk.version above (that's the broader SDK surface; this is
+  # specifically what runtime.reloadModule depends on). createSession
+  # compares this against the runtime's own MODULE_ABI_VERSION and fails
+  # clearly (INCOMPATIBLE_PROJECT) on a mismatch, rather than reloading a
+  # module unpredictably against a contract it wasn't written for. Optional
+  # -- a project that omits it is assumed compatible (v1 soft check, not
+  # enforced for every project).
+  moduleAbiVersion: "1.0"
+
+project:
+  id: user-default-experience
+  title: "Default Environment"
+  description: "The factory-shipped Experience project: demonstration entrypoints (solar system, outdoor scene, atom model, presentation deck, water cycle, racing, interactive overlay, a Rogue Squadron-style space dogfight, an interactive 3D detective comic and an animated human anatomy) proving the runtime end to end."
+  tags: [demo, factory-shipped, environments]
+
+# Each entrypoint MAY be a bare string (legacy shorthand: just the file
+# path, no metadata -- still fully supported, ExperienceRuntimeService
+# falls back to filename-derived heuristics for presentation) or an object
+# with `file` plus agent-facing discovery metadata (2026-09-16 UX pass,
+# item 1/5/8). `preferredPresentation` is the explicit override; when
+# omitted, `category` drives the same object-centric/control-heavy/
+# immersive heuristic createSession() applies to any entrypoint that
+# declares neither (see ExperienceRuntimeService.js's
+# _derivePresentation()).
+entrypoints:
+  default:
+    file: src/entrypoints/default.js
+    title: "Default"
+    description: "Blank bootstrap scene (builds nothing) -- proves the runtime host boots, not a real demo."
+    tags: [demo, minimal, blank]
+    category: object-centric
+    preferredPresentation: overlay
+  object-viewer:
+    file: src/entrypoints/object-viewer.js
+    title: "Object Viewer"
+    description: "A single detailed object (a faceted gem on a stand) shown on a transparent overlay with automatic framing -- a readability/legibility test against arbitrary desktop backgrounds."
+    tags: [object, viewer, demo]
+    category: object-centric
+    preferredPresentation: overlay
+  solar-system:
+    file: src/entrypoints/solar-system.js
+    title: "Solar System"
+    description: "Orbiting planets around a sun, with camera-focus and simulation-speed controls -- an immersive, explorable world."
+    tags: [space, science, astronomy, education]
+    category: immersive
+    preferredPresentation: fullscreen
+  atom:
+    file: src/entrypoints/atom.js
+    title: "Atom Model"
+    description: "A nucleus with orbiting electrons -- a small educational/scientific visualization, built from the same orbital system as solar-system."
+    tags: [science, education, physics, atom]
+    category: explanatory
+    preferredPresentation: overlay
+  outdoor-scene:
+    file: src/entrypoints/outdoor-scene.js
+    title: "Outdoor Scene"
+    description: "A small ground/tree/rock/building composition -- proves the Asset Engine's asset-backed prefabs (real downloaded content hot-swapping placeholders) in a realistic outdoor setting."
+    tags: [environment, outdoor, nature, assets]
+    category: ambient
+    preferredPresentation: overlay
+  presentation:
+    file: src/entrypoints/presentation.js
+    title: "Presentation Deck"
+    description: "A sequenced slide deck on a 3D screen, driven by library/controllers/presentation -- an information-heavy, control-driven Experience."
+    tags: [presentation, slides, info]
+    category: control-heavy
+    preferredPresentation: bounded
+  water-cycle:
+    file: src/entrypoints/water-cycle.js
+    title: "Water Cycle"
+    description: "Interactive 4-stage visualization of evaporation/cloud formation/precipitation/collection, with camera transitions and a rising-vapor/falling-rain particle effect -- a museum/scientific/educational piece."
+    tags: [science, education, water, weather]
+    category: explanatory
+    preferredPresentation: overlay
+  racing:
+    file: src/entrypoints/racing.js
+    title: "Racing"
+    description: "A small drivable-vehicle game with checkpoints/laps/respawn and a chase camera -- a genuinely interactive, game-like Experience."
+    tags: [game, racing, vehicle, interactive]
+    category: immersive
+    preferredPresentation: fullscreen
+  overlay-interactive:
+    file: src/entrypoints/overlay-interactive.js
+    title: "Interactive Overlay"
+    description: "A floating object and a clickable control on an otherwise click-through overlay, with the real desktop usable underneath -- proves the 'regions' input mode."
+    tags: [overlay, interactive, demo]
+    category: object-centric
+    preferredPresentation: overlay
+  space-flight:
+    file: src/entrypoints/space-flight.js
+    title: "Space Flight"
+    description: "A Rogue Squadron-style third-person space dogfight: fly a starfighter past fixed planets and a Star Destroyer, fight a squadron of fighters that shoot back, proton torpedoes with lock-on, radar, mission objective with win/lose and restart. Keyboard-driven (W/S throttle, A/D turn, arrows pitch, Shift afterburner, Space fire, B torpedo, R restart, Esc fullscreen or release keyboard). Flight model is the reloadable systems/flight."
+    tags: [game, space, dogfight, starwars, interactive, keyboard]
+    category: immersive
+    preferredPresentation: overlay
+  detective-comic:
+    file: src/entrypoints/detective-comic.js
+    title: "The Vanishing Emerald (3D detective comic)"
+    description: "An interactive clear-line 3D comic in six panels (reporter Rex and terrier Snap): find clues, question suspects, make an accusation that matters, rooftop chase. Click hotspots/suspects or use the Next/Back buttons; has sound, comic effects and an event log an agent can read. In overlay mode it is a centered card over the live desktop. Entrypoint state (place, clues) survives hot reload."
+    tags: [story, comic, interactive, detective, sound, education]
+    category: control-heavy
+    preferredPresentation: overlay
+  human-anatomy:
+    file: src/entrypoints/human-anatomy.js
+    title: "Human Anatomy (animated)"
+    description: "Twelve real organ models (Human Reference Atlas / Visible Human male, CC BY 4.0) in their true relative positions inside a translucent skin shell. Beating heart and breathing lungs driven by adjustable vitals (Sleep/Rest/Walk/Run), click-to-focus with reference facts, system layers, isolate, exploded view, labels, optional heartbeat and breath sound. Not included: skeleton, stomach, vessels. Motion is schematic; shapes and positions are real."
+    tags: [anatomy, biology, education, science, medical, interactive, real-assets]
+    category: explanatory
+    preferredPresentation: bounded

@@ -1,0 +1,8 @@
+{
+  "name": "@appmage/chat",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@appmage/app-sdk": "file:../../packages/app-sdk" },
+  "scripts": { "test": "bun test tests ../system-ui-server/tests/unified-chat.test.js ../system-ui-server/tests/chat-outbox.test.js" }
+}

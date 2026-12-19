@@ -1,0 +1,39 @@
+[Unit]
+Description=AppMageOS Browser
+# The Browser's own UI process, one for all its windows.
+# Started on the first Browser launch by DesktopAppRegistryService.launchApp
+# (desktop-behavior setting browserProcess: "own"), which then runs
+# `shell --browser-mode --window-instance ... --app-url ...`: that launcher
+# forwards its command line to this process over D-Bus and exits. A busy or
+# hung page no longer shares the desktop shell's main loop, and a Browser
+# crash restarts only the Browser.
+After=graphical-session.target wayland-session-waitenv.service
+Wants=appmage-log-keeper.service
+After=appmage-log-keeper.service
+PartOf=graphical-session.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+# Ready once it owns its GApplication name, so the launcher that follows
+# `systemctl --user start` always finds it.
+Type=dbus
+BusName=org.appmage.Browser
+# libsoup/WebKit read the next two from the process environment, so they apply
+# to every web view in the process: they stay out of the desktop shell, which
+# hosts every other app (webkit-webrtc.md 1.6). The Browser's own switches
+# (DNS prefetch, preconnect, prewarm, page cache) are on in every process mode
+# by default in the shell binary; set one to 0 here to compare.
+Environment=APPMAGE_SOUP_H2_REUSE=1
+Environment=APPMAGE_H2_LOW_PRIORITY=4
+# Environment shared with the desktop shell: <unit>.d/50-appmage-web-shell.conf.
+ExecStart=/usr/bin/shell --browser-mode --service
+Restart=on-failure
+RestartSec=1
+# In memory, never on the disk: a write to a file on a slow USB stick made the
+# main thread wait for seconds. appmage-log-keeper copies it to ~/shell-browser.log.
+StandardOutput=append:%t/appmage-log/shell-browser.log
+StandardError=append:%t/appmage-log/shell-browser.log
+# Under memory pressure the Browser goes before the desktop shell (100, see
+# appmage-desktop-shell.service); its pages go first (500, web_process_oom.rs).
+OOMScoreAdjust=200

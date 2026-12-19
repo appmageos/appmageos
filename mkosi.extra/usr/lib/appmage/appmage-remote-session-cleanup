@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Removes what a remote session's workers leave in the users' audio servers (2026-12-04).
+# Audio modules live in the audio server, not in the process that loaded them: a worker that
+# is killed or crashes leaves them loaded, and its successor used to load duplicates. Runs as
+# ExecStopPost, so it runs after every stop, restart, crash or SIGKILL.
+#   mic: the remote microphone of one media worker (appmage_remote_mic_<id>)
+#   all: everything named for the session, including a private desktop's sink (appmage_remote_<id>)
+set -u
+scope="${1:?usage: appmage-remote-session-cleanup <mic|all> <session-id>}"
+sid="${2:?usage: appmage-remote-session-cleanup <mic|all> <session-id>}"
+[[ "$sid" =~ ^[A-Za-z0-9-]{1,64}$ ]] || { echo "invalid session id" >&2; exit 2; }
+safe="${sid//-/_}"
+case "$scope" in
+  mic) pattern="appmage_remote_mic_${safe}" ;;
+  all) pattern="appmage_remote_" ;;
+  *) echo "scope must be mic or all" >&2; exit 2 ;;
+esac
+for udir in /run/user/*; do
+  uid="$(basename "$udir")"
+  [[ "$uid" =~ ^[0-9]+$ && -S "$udir/pulse/native" ]] || continue
+  gid="$(id -g "$uid" 2>/dev/null)" || continue
+  as_user=(setpriv --reuid="$uid" --regid="$gid" --init-groups env -i PATH=/usr/bin:/bin
+           XDG_RUNTIME_DIR="$udir" PULSE_SERVER="unix:$udir/pulse/native")
+  # Newest first: a remap source goes before the sink it reads from.
+  "${as_user[@]}" timeout 5 pactl list short modules 2>/dev/null \
+    | awk -v p="$pattern" -v id="$safe" 'index($0, p) && index($0, id) {print $1}' \
+    | sort -rn \
+    | while read -r module; do
+        "${as_user[@]}" timeout 5 pactl unload-module "$module" \
+          && echo "removed audio module $module of remote session $sid (uid $uid)"
+      done
+done
+exit 0

@@ -1,0 +1,13 @@
+[Unit]
+Description=Schedule bounded AppMageOS malware signature refresh
+
+[Timer]
+OnBootSec=30sec
+OnUnitActiveSec=6h
+OnUnitInactiveSec=30min
+RandomizedDelaySec=2min
+Persistent=true
+AccuracySec=5min
+
+[Install]
+WantedBy=timers.target

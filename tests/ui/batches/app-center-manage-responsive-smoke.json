@@ -1,0 +1,9 @@
+{
+  "steps": [
+    { "action": "wait", "selector": ".ac-grid[aria-busy=\"false\"]", "state": "visible", "timeout": 30000 },
+    { "action": "semantic", "kind": "command", "id": "appcenter.view.set", "value": { "view": "manage" } },
+    { "action": "wait", "selector": ".ac-manage-view", "state": "visible", "timeout": 30000 },
+    { "action": "count", "selector": ".ac-list-row" },
+    { "action": "inspect", "selector": ".ac-list-row .ac-list-actions" }
+  ]
+}

@@ -1,0 +1,384 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Wallet",
+  "operationInventory": {
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:4ca534a0bb12a33f6916dc4ae2f603a87f90ae5b4836e8f1fd9af531e6e71565",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/wallet/src/client/WalletModel.js",
+        "digest": "sha256:65d18c2f0c3c845166fd551e6597e4f41ca6f0264aca0b69bd8065f6b848bd35"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "list-databases",
+        "summary": "List registered keyring databases with name, path, default and lock state.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": {
+            "id": "wallet.state"
+          }
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/list-databases.json"
+      },
+      {
+        "id": "select-database",
+        "summary": "Select a registered keyring database.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "wallet.database.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.database.select"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/select-database.json"
+      },
+      {
+        "id": "lock-database",
+        "summary": "Lock the selected unlocked database.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "wallet.database.lock"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.database.lock"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/lock-database.json"
+      },
+      {
+        "id": "search-credentials",
+        "summary": "Filter the credential cards by text.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "wallet.search.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.search.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/search-credentials.json"
+      },
+      {
+        "id": "list-credentials",
+        "summary": "List credential ids and labels of the unlocked database (never secrets).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": {
+            "id": "wallet.credentials"
+          }
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.credentials"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/list-credentials.json"
+      },
+      {
+        "id": "read-request-outcome",
+        "summary": "Read the pending or last human-approval request outcome.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": {
+            "id": "wallet.request"
+          }
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.request"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/read-request-outcome.json"
+      },
+      {
+        "id": "delete-credential",
+        "summary": "Delete one credential (confirm required, verified by re-query).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "wallet.credential.delete"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.credential.delete"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/delete-credential.json",
+        "limitations": "Live positive coverage uses a synthetic credential in a synthetic owned database.",
+        "livePositive": true
+      },
+      {
+        "id": "request-unlock",
+        "summary": "Open the unlock prompt for a locked keyring; the user types the passphrase. Completion is read from wallet.request after the keyring service confirms.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "wallet.database.unlock.request"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.database.unlock.request"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/request-unlock.json",
+        "humanApproval": true,
+        "limitations": "Prompt rendering is verified at execution; the outcome (completed, cancelled, failed, timed-out) is a separate state. The timeout path is covered by host tests only."
+      },
+      {
+        "id": "request-create-database",
+        "summary": "Open the create-keyring dialog with name and path prefilled; the user types and confirms the passphrase.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "wallet.database.create.request"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.database.create.request"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/request-create-database.json",
+        "humanApproval": true,
+        "limitations": "Same two-step verification; cancel is live-tested, timeout is host-tested."
+      },
+      {
+        "id": "request-compose-credential",
+        "summary": "Open the add or edit credential dialog with label, username and URL prefilled; the user types the secret.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "wallet.credential.compose.request"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.credential.compose.request"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/request-compose-credential.json",
+        "humanApproval": true,
+        "limitations": "Same two-step verification; an edit dialog holds the stored secret in the window exactly like the Edit button."
+      },
+      {
+        "id": "request-reveal-secret",
+        "summary": "Ask the user to approve showing one password on screen; the user allows or denies. The password is never returned to the agent.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "wallet.credential.reveal.request"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.credential.reveal.request"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/request-reveal-secret.json",
+        "humanApproval": true,
+        "limitations": "Two-step verification: the approval prompt is rendered, then the outcome is read from wallet.request."
+      },
+      {
+        "id": "request-copy-credential",
+        "summary": "Ask the user to approve copying a password or username to the clipboard; the value is never returned to the agent.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "wallet.credential.copy.request"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.credential.copy.request"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/request-copy-credential.json",
+        "humanApproval": true,
+        "limitations": "The live test compares a hash of what reached the clipboard with the expected value; it never exports the value."
+      },
+      {
+        "id": "request-open-credential-url",
+        "summary": "Ask the user to approve opening a credential's http(s) web page.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "wallet.credential.open-url.request"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.credential.open-url.request"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/request-open-credential-url.json",
+        "humanApproval": true,
+        "limitations": "The live test replaces window.open with a recorder so no real page opens."
+      },
+      {
+        "id": "add-database-reference",
+        "summary": "Register an existing database path (confirm required). The Browse button is a native file chooser that only fills this path in; the exact path is given to this command instead.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "wallet.database.add"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.database.add"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/add-database-reference.json",
+        "limitations": "The native file chooser itself is not driven; the coordinator accepted the exact-path command as the agent alternative."
+      },
+      {
+        "id": "remove-database-reference",
+        "summary": "Remove a registered database reference without deleting the file (confirm required; the default cannot be removed).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "wallet.database.remove"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.database.remove"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/remove-database-reference.json"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Invoke an arbitrary Wallet menu leaf through generic live-menu dispatch.",
+        "reason": "The generic app.menu.invoke callback reports dispatch only and has no semantic verifier.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just",
+          "test-app",
+          "org.appmage.Wallet"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/wallet/package.json",
+          "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
+          "subsystems/web-runtime/apps/wallet/tests/helpers/wallet-component-fixture.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "list-databases",
+          "select-database",
+          "lock-database",
+          "search-credentials",
+          "list-credentials",
+          "read-request-outcome",
+          "delete-credential",
+          "request-unlock",
+          "request-create-database",
+          "request-compose-credential",
+          "request-reveal-secret",
+          "request-copy-credential",
+          "request-open-credential-url",
+          "add-database-reference",
+          "remove-database-reference"
+        ]
+      },
+      {
+        "id": "installed-human-delete",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-wallet-live",
+          "{instance}",
+          "{uid}",
+          "human-delete"
+        ],
+        "files": [
+          "scripts/just/test-wallet-live.sh",
+          "scripts/test/wallet-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "human-binding",
+          "verification",
+          "cleanup"
+        ],
+        "jobs": [
+          "delete-credential"
+        ],
+        "requiresHuman": true
+      },
+      {
+        "id": "installed-human-copy",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-wallet-live",
+          "{instance}",
+          "{uid}",
+          "human-copy"
+        ],
+        "files": [
+          "scripts/just/test-wallet-live.sh",
+          "scripts/test/wallet-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "cleanup"
+        ],
+        "jobs": [
+          "request-copy-credential"
+        ],
+        "requiresHuman": true
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": ["just", "test-wallet-live", "{instance}", "{uid}"],
+        "files": [
+          "scripts/just/test-wallet-live.sh",
+          "scripts/test/wallet-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": ["semantic", "human-binding", "verification", "negative", "lifecycle", "cleanup"],
+        "jobs": [
+          "list-databases", "select-database", "lock-database", "search-credentials",
+          "list-credentials", "read-request-outcome", "delete-credential", "request-unlock",
+          "request-create-database", "request-compose-credential", "request-reveal-secret",
+          "request-open-credential-url", "add-database-reference", "remove-database-reference"
+        ]
+      }
+    ]
+  }
+}

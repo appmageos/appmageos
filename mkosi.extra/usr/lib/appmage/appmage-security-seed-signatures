@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""Seed mutable ClamAV state from the signed immutable image baseline."""
+import os,pathlib,pwd,shutil,subprocess,tempfile
+from appmage_logging import StructuredLogger
+
+LOG=StructuredLogger("appmage-security-signature-seed")
+SOURCE=pathlib.Path("/usr/share/appmage/security/signatures")
+TARGET=pathlib.Path("/var/lib/clamav")
+
+def main():
+    account=pwd.getpwnam("clamav");TARGET.mkdir(parents=True,exist_ok=True,mode=0o755)
+    installed=0
+    for name in ("main.cvd","daily.cvd","bytecode.cvd"):
+        source=SOURCE/name;target=TARGET/name
+        if target.exists():continue
+        if not source.is_file() or source.is_symlink():raise RuntimeError("signed-signature-seed-missing")
+        check=subprocess.run(["/usr/bin/sigtool","--info",str(source)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30,check=False)
+        if check.returncode:raise RuntimeError("signed-signature-seed-invalid")
+        descriptor,temporary=tempfile.mkstemp(prefix=f".{name}.",dir=TARGET)
+        try:
+            with os.fdopen(descriptor,"wb") as output,source.open("rb") as input_file:descriptor=-1;shutil.copyfileobj(input_file,output,1024*1024);output.flush();os.fsync(output.fileno())
+            os.chown(temporary,account.pw_uid,account.pw_gid);os.chmod(temporary,0o644);os.replace(temporary,target);installed+=1
+        finally:
+            if descriptor>=0:os.close(descriptor)
+            pathlib.Path(temporary).unlink(missing_ok=True)
+    LOG.event("info","security.signatures.seeded","Immutable malware signature baseline applied.",installed=installed)
+    return 0
+
+if __name__=="__main__":raise SystemExit(main())

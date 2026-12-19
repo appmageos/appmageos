@@ -1,0 +1,12 @@
+{
+  "name": "@appmage/settings",
+  "version": "0.2.0",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@appmage/app-sdk": "file:../../packages/app-sdk"
+  },
+  "scripts": {
+    "test": "bun test --isolate tests ../system-ui-server/tests/storage-security-panels.test.js ../system-ui-server/tests/my-account.test.js ../system-ui-server/tests/online-accounts.test.js ../system-ui-server/tests/resource-pickers.test.js ../system-ui-server/tests/greeter-panel-regressions.test.js ../system-ui-server/tests/installer-regressions.test.js"
+  }
+}

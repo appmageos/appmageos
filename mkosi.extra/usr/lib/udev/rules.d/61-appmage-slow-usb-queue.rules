@@ -1,0 +1,6 @@
+# A USB disk on the usb-storage driver gets a request queue of 2 slots (twice the driver's depth of 1). One large copy
+# fills them, and every small forced save then waits for a slot before the scheduler can put it first. BFQ with 64 slots
+# lets it sort. UAS disks and SD cards start with more than 2 and are left alone. The scheduler comes first: switching it
+# resets the number. The disk that holds /var gets the same from appmage-portable-write-policy.sh (SLOW_QUEUE_SLOTS).
+ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", SUBSYSTEMS=="usb", ATTR{queue/nr_requests}=="2", \
+  ATTR{queue/scheduler}="bfq", ATTR{queue/nr_requests}="64"

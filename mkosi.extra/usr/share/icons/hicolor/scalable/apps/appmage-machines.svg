@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Background: Deep cosmic indigo to electric violet -->
+    <linearGradient id="mbg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e1b4b"/>
+      <stop offset="50%" stop-color="#312e81"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+
+    <!-- Specular rim highlight -->
+    <linearGradient id="m-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.6"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.2"/>
+      <stop offset="100%" stop-color="#a855f7" stop-opacity="0.2"/>
+    </linearGradient>
+
+    <!-- Top active compute plate -->
+    <linearGradient id="plate-active" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#c084fc"/>
+    </linearGradient>
+
+    <!-- Middle plate -->
+    <linearGradient id="plate-mid" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#4338ca"/>
+    </linearGradient>
+
+    <!-- Bottom plate -->
+    <linearGradient id="plate-base" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3730a3"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
+    </linearGradient>
+
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#mbg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#m-glow)" stroke-width="1.5"/>
+
+  <!-- 3D Layered Virtualization / Compute Plates -->
+  <g>
+    <!-- 1. Bottom Host OS Plate -->
+    <path d="M 12 43 L 32 52 L 52 43 L 32 34 Z" fill="url(#plate-base)"/>
+    <path d="M 12 43 L 32 52 L 32 55 L 12 46 Z" fill="#1e1b4b"/>
+    <path d="M 52 43 L 32 52 L 32 55 L 52 46 Z" fill="#0f0c29"/>
+
+    <!-- 2. Middle Hypervisor / Container Layer -->
+    <path d="M 12 32 L 32 41 L 52 32 L 32 23 Z" fill="url(#plate-mid)"/>
+    <path d="M 12 32 L 32 41 L 32 44 L 12 35 Z" fill="#312e81"/>
+    <path d="M 52 32 L 32 41 L 32 44 L 52 35 Z" fill="#1e1b4b"/>
+
+    <!-- 3. Top Active Virtual Machine Node -->
+    <path d="M 12 21 L 32 30 L 52 21 L 32 12 Z" fill="url(#plate-active)"/>
+    <path d="M 12 21 L 32 30 L 32 33 L 12 24 Z" fill="#4f46e5"/>
+    <path d="M 52 21 L 32 30 L 32 33 L 52 24 Z" fill="#4338ca"/>
+
+    <!-- Central Glowing Quantum Activity Core -->
+    <g>
+      <circle cx="32" cy="21" r="3.2" fill="#ffffff"/>
+      <circle cx="32" cy="21" r="1.5" fill="#38bdf8"/>
+    </g>
+  </g>
+</svg>

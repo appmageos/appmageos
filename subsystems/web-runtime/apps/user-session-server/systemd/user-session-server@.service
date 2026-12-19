@@ -1,0 +1,125 @@
+[Unit]
+Description=AppMageOS per-user runtime for UID %i
+Wants=appmage-box-capacity.socket
+After=appmage-box-capacity.socket
+After=user-runtime-dir@%i.service
+Requires=user-runtime-dir@%i.service
+BindsTo=user@%i.service
+PartOf=user@%i.service
+
+[Service]
+Type=simple
+User=%i
+# The session reads the mesh status socket (/run/appmage/mesh/status.sock, 0660 group
+# appmage-mesh-read; reads only) for Settings, os-cfg mesh and the Assistant. sysusers can't add
+# every (homed/dynamic) desktop user to a group, so the group is given to this unit instead. The
+# group comes from sysusers.d/appmage-mesh.conf (image; `just sync` runs systemd-sysusers on it
+# before any session restart); a missing group would fail this unit (216/GROUP).
+SupplementaryGroups=appmage-mesh-read
+SupplementaryGroups=appmage-box-capacity
+ExecStart=/usr/bin/bun /usr/share/appmage/web-runtime/apps/user-session-server/src/session/main.js --unix=/run/appmage/sessions/%i/runtime.sock
+Environment=NODE_ENV=production
+Environment=XDG_RUNTIME_DIR=/run/user/%i
+# XDG_CONFIG/DATA/STATE/CACHE_HOME, FLATPAK_USER_DIR, APPMAGE_USER_STORE and APPMAGE_HOME_DATA come
+# from the one resolver (appmage_user_dirs.py; user-home-persistence.md section 1b): a person's
+# data in their home (~/.config, ~/.local/share, ~/.local/state), greeter/system/live accounts in
+# /var/lib/appmage/users/%i, the cache in /var/cache/appmage/users/%i for everyone. Never add
+# a path here. appmage-home-data@%i writes the file before user@%i starts; it is refreshed
+# here so a synced resolver applies on a service restart. It refuses (and this unit fails) when a
+# person's home is not active, so nothing is ever written under an inactive /home/<name>.
+# "-": systemd loads environment files for every command it spawns, the ExecStartPre= included,
+# so a required file that only the ExecStartPre= writes failed every first start (test VM, 2026-12-16).
+# The main command is spawned after it and reads the file the resolver just wrote; if the resolver
+# refuses, the ExecStartPre= fails and the unit never starts.
+ExecStartPre=+/usr/lib/appmage/appmage-user-dirs %i --env-file /run/appmage/user-dirs/%i.env
+EnvironmentFile=-/run/appmage/user-dirs/%i.env
+Environment=APPMAGE_RUNTIME_DIR=/run/user/%i/appmage/framework
+Environment=APPMAGE_SOCKET_MODE=0600
+Environment=APPMAGE_GATEWAY_USER=user-session-gateway
+# One release/deployment endpoint file configures enrollment, marketplace,
+# subsystem artifacts, and other OSPortal-owned services.
+EnvironmentFile=-/etc/appmage/endpoints.env
+# Machine-local OAuth application credentials. This file is provisioned with
+# mode 0600 by the administrator and is intentionally absent from OS images
+# and source control. systemd reads it before dropping to the session UID.
+EnvironmentFile=-/etc/appmage/online-accounts.env
+RuntimeDirectory=appmage/sessions/%i
+RuntimeDirectoryMode=0700
+StateDirectory=appmage/users/%i
+StateDirectoryMode=0700
+# No CacheDirectory=: it recreated the plaintext /var cache for encrypted (LUKS) homes, whose cache
+# is inside the home. The ExecStartPre resolver call creates the cache tier folder for the accounts
+# that use it (appmage_user_dirs.ensure_var_cache).
+# NoNewPrivileges=yes
+# PrivateTmp=yes
+# ProtectControlGroups=yes and ProtectKernelLogs=yes intentionally left off.
+# Rootless podman's pause process keeps the mount namespace of the first podman
+# call, which is this service's when a Box starts first after login, and every
+# Box container is created inside it. ProtectKernelLogs covers /proc/kmsg, so
+# the kernel refuses the container its own /proc ("error mounting proc ...
+# operation not permitted"); ProtectControlGroups makes cgroupfs read-only, so
+# runc cannot set the container's limits in the user's own delegated cgroup
+# ("pids.max: read-only file system"). Either one stopped every Linux Box. The
+# session UID can write only its own delegated cgroups and cannot read
+# /proc/kmsg (mode 0400) or the kernel log (dmesg_restrict) anyway.
+ProtectKernelModules=yes
+# ProtectKernelTunables=yes intentionally left off: it makes /proc/sys a
+# restricted read-only bind mount for this unit and everything it spawns,
+# which breaks bubblewrap's own nested mount-namespace setup for /proc/sys
+# entries like /proc/sys/user/max_user_namespaces. Flatpak relies on bwrap
+# both for app sandboxes at launch and for "apply_extra" install scripts
+# (e.g. VS Code's), so this broke Flatpak app installs and launches outright
+# ("bwrap: cannot open /proc/sys/user/max_user_namespaces: Read-only file
+# system"). This service already spawns all user-facing app processes inside
+# their own per-app sandboxes (Flatpak/bwrap, Wine, Waydroid); the kernel
+# already provides that isolation, so this extra layer isn't worth breaking
+# every Flatpak install for.
+# ProtectSystem=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# RestrictNamespaces=yes
+RestrictRealtime=yes
+# Wine's WoW64 setup and many Windows applications issue i386 compatibility
+# syscalls even when launched by the x86-64 Wine preloader. Keep the service
+# architecture boundary explicit while admitting the supported Windows ABI.
+SystemCallArchitectures=native x86
+UMask=0077
+Restart=always
+RestartSec=1s
+KillSignal=SIGTERM
+# How Ubuntu/GNOME actually avoid this class of slow-logout problem: not by
+# auditing every service's spawned children (real fixes for that landed
+# here too -- ServiceRegistry.destroy(), WhatsAppBridgeManager,
+# PtySessionService, SecurityService, the rootctl watchers -- but that's
+# whack-a-mole against every future spawn() call, not a structural fix), but
+# by trusting KillMode=control-group (the default -- SIGTERM to the WHOLE
+# cgroup, not just the main PID) and keeping TimeoutStopSec short enough
+# that a forgotten child just gets SIGKILLed quickly rather than stalling
+# the next login. Our own graceful path (main.js's SIGTERM handler) already
+# caps at ~5s worst case (its own Promise.race safety net; the individual
+# service/child-kill timeouts inside it are 1.5-2s each, run in parallel,
+# not summed) -- 15s here was pure unclaimed slack once that existed,
+# confirmed live 2026-09-02 as directly responsible for a ~15s stall on
+# every logout that also blocked the NEXT login (systemd won't start a
+# fresh instance of this service until the old one's cgroup is fully
+# empty). 6s leaves real margin over the 5s internal cap without
+# reintroducing that stall for whatever spawn() call gets missed next.
+TimeoutStopSec=6s
+# No desktop-shell restart here. That ExecStartPost
+# restarted the shell the moment this service forked, so every shell page
+# booted while the transport socket did not exist yet; its session refresh was
+# refused and it never opened a socket ("AuthRpc.getClientConfig timed out",
+# no UI surfaces). Shell pages now recover in place: WebSocketRelay keeps their
+# WebSocket, reports the runtime's loss and return, and NativeTransport then
+# resubscribes, resets event sequences and fires "connect", on which surfaces
+# re-register (UiController, transient hosts, ComponentBase.onReconnect). A
+# page that starts during the restart retries its boot (BootRetry.js).
+# Never target wayland-wm@wayfire.service from here: it is uwsm-managed and
+# stopping it ends the whole login session.
+# This is the backend every desktop RPC/service call
+# depends on -- never an OOM kill candidate. See
+# appmage-desktop-shell.service for the full reasoning.
+ManagedOOMPreference=omit
+OOMScoreAdjust=-900
+
+[Install]
+WantedBy=user@%i.service

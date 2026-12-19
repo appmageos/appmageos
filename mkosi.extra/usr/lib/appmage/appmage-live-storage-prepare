@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+state_dir=/var/lib/appmage/provisioning
+baseline=/var/lib/appmage/live-var-baseline.tar
+
+# A read-only medium is seeded into a fresh tmpfs by the initrd state setup.
+# There is nothing to reset because the entire filesystem disappears at poweroff.
+if [[ "$(findmnt -n -o FSTYPE /var 2>/dev/null || true)" == "tmpfs" ]]; then
+  /usr/lib/appmage/prepare-persistent-storage
+  exit 0
+fi
+
+# installed.json is the single "has this system been made persistent"
+# marker now (consolidated 2026-08-18 from three separate markers checked
+# in parallel -- see appmage-installerd.py/appmage-mark-installed). A
+# committed persistent setup owns /var from now on. Never reset it.
+if [[ -s "$state_dir/installed.json" ]]; then
+  /usr/lib/appmage/prepare-persistent-storage
+  exit 0
+fi
+
+if [[ ! -s "$baseline" ]]; then
+  install -d -m 0700 /var/lib/appmage
+  temporary="${baseline}.tmp"
+  tar --one-file-system --exclude='./lib/appmage/live-var-baseline.tar*' -C /var -cf "$temporary" .
+  chmod 0600 "$temporary"
+  mv "$temporary" "$baseline"
+  sync -f "$baseline"
+  /usr/lib/appmage/prepare-persistent-storage
+  exit 0
+fi
+
+# Restore the pristine image baseline before any live user session starts.
+install -d -m 0700 /run/appmage
+cp "$baseline" /run/appmage/live-var-baseline.tar
+find /var -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+tar -C /var -xf /run/appmage/live-var-baseline.tar
+install -d -m 0700 /var/lib/appmage
+mv /run/appmage/live-var-baseline.tar "$baseline"
+/usr/lib/appmage/prepare-persistent-storage

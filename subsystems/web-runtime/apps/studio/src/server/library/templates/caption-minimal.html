@@ -1,0 +1,50 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "caption-minimal",
+  "title": "Caption: minimal",
+  "description": "Caption style 'minimal': one quiet line of light text with a soft shadow and no band, low in the frame; for calm explainers where the picture carries the story. Set presentation.captions.style to 'minimal'.",
+  "defaultDuration": 2.5,
+  "brand": true,
+  "params": {
+    "text": { "type": "string", "required": true, "maxLength": 400, "description": "Cue text" },
+    "words": { "type": "list", "maxItems": 80, "items": { "w": { "type": "string", "required": true }, "s": { "type": "number", "required": true }, "e": { "type": "number", "required": true } }, "description": "Word timings relative to the cue start (seconds)" },
+    "position": { "type": "enum", "values": ["bottom", "upper-third"], "default": "bottom" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  .zone { position: absolute; inset-inline: var(--side); display: flex; justify-content: center; }
+  .line { max-width: var(--maxw); text-align: center; font: 500 var(--size)/1.3 var(--brand-font-text); letter-spacing: .01em; text-wrap: balance;
+          color: rgba(255, 255, 255, .95);
+          text-shadow: 0 0 calc(var(--u) * 3) rgba(0, 0, 0, .55), 0 calc(var(--u) * 2) calc(var(--u) * 14) rgba(0, 0, 0, .7), 0 0 calc(var(--u) * 40) rgba(0, 0, 0, .35);
+          animation: in .25s ease-out 0s both, out .2s ease-in var(--out) forwards; }
+  @keyframes in { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes out { from { opacity: 1; } to { opacity: 0; } }
+</style>
+</head>
+<body>
+<div class="zone" id="zone"><div class="line" id="line"></div></div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration } = studio.frame;
+  const p = studio.params, root = document.documentElement.style;
+  const vertical = H > W * 1.1, u = Math.min(W, H) / 1080;
+  root.setProperty("--u", `${u}px`);
+  root.setProperty("--size", `${(vertical ? 46 : 40) * u}px`);
+  root.setProperty("--side", `${W * (vertical ? 0.07 : 0.1)}px`);
+  root.setProperty("--maxw", `${W * (vertical ? 0.86 : 0.8)}px`);
+  root.setProperty("--out", `${Math.max(0.2, duration - 0.2)}s`);
+  const zone = document.getElementById("zone");
+  // clear of a recorded desktop panel in view on that edge (studio.frame.safe)
+  const safe = studio.frame.safe ?? {};
+  if (p.position === "upper-third") zone.style.top = `${Math.max(H * (vertical ? 0.14 : 0.1), (safe.top ?? 0) * H + H * 0.03)}px`;
+  else zone.style.bottom = `${Math.max(H * (vertical ? 0.2 : 0.065), (safe.bottom ?? 0) * H + H * 0.03)}px`;
+  document.getElementById("line").textContent = p.text;
+</script>
+</body>
+</html>

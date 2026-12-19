@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+username="${1:-}"
+payload="$(cat)"
+password="$(jq -er '.password' <<<"$payload")"
+[[ "$username" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || { echo "Invalid username" >&2; exit 2; }
+homectl inspect "$username" >/dev/null 2>&1 && exit 0
+
+entry="$(getent passwd "$username")" || { echo "Classic user not found: $username" >&2; exit 3; }
+if loginctl list-sessions --no-legend 2>/dev/null | awk -v user="$username" '$3 == user { found=1 } END { exit !found }'; then
+  echo "User $username still has an active login session; migration requires logout." >&2
+  exit 4
+fi
+
+IFS=: read -r _ _ uid gid real_name home shell <<<"$entry"
+[[ "$home" == "/home/$username" ]] || { echo "Unexpected home path: $home" >&2; exit 5; }
+password_hash="$(getent shadow "$username" | cut -d: -f2)"
+groups_json="$(jq -cn --arg primary "$username" --arg groups "$(id -nG "$username")" '$groups | split(" ") | map(select(length > 0 and . != $primary))')"
+staging="/var/home/.${username}.classic-migration"
+install -d -m 0755 /var/home
+[[ ! -e "$staging" ]] || { echo "Migration staging path already exists" >&2; exit 6; }
+
+mv "$home" "$staging"
+userdel "$username"
+
+rollback() {
+  homectl remove "$username" --no-ask-password >/dev/null 2>&1 || true
+  if ! getent group "$username" >/dev/null; then groupadd -g "$gid" "$username"; fi
+  useradd -u "$uid" -g "$gid" -d "$home" -s "$shell" -c "$real_name" -p "$password_hash" "$username"
+  supplementary="$(jq -r 'join(",")' <<<"$groups_json")"
+  [[ -z "$supplementary" ]] || usermod -aG "$supplementary" "$username"
+  mv "$staging" "$home"
+}
+trap rollback ERR
+
+jq -n --arg user "$username" --arg real "$real_name" --arg shell "$shell" --arg hash "$password_hash" --argjson uid "$uid" --argjson members "$groups_json" \
+  --arg password "$password" \
+  '{userName:$user,uid:$uid,realName:$real,shell:$shell,disposition:"regular",storage:"directory",imagePath:("/home/"+$user+".homedir"),memberOf:$members,privileged:{hashedPassword:[$hash]},secret:{password:[$password]}}' |
+  homectl create --identity=- --no-ask-password
+
+cp -a "$staging"/. "/home/${username}.homedir"/
+chown -R "$uid:$uid" "/home/${username}.homedir"
+rm -rf "$staging"
+trap - ERR

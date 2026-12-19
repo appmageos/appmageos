@@ -1,0 +1,7 @@
+# AppMageOS release keys, made 2026-12-18T12:48:45Z
+secureboot-root     rsa:2048  22e575e92cd6828c34136c904ff424b5e2eded533438e74c1825bbe0cf09fd45
+secureboot-signing  rsa:2048  d5c253e61157e10e1225122237ab8f34a4e62a961c272c190c328568697460ab
+pcr-signing         rsa:2048  3515e7a4689fafebf86f98bd10257e52a163c6271f2cb44269aa7b7a30f61048
+verity              rsa:4096  2cc55cf3df835e913c98ba64793fc48d347cb934f50eecaaf44784381701b03e
+update-signing      ec:P-384  65dbeff8239f4871b0289125df8a58e489583286c701c6af8ba69dc1cd8a3130
+download-signing    ec:P-384  886df6bb2dd1c7d9cb220929ccff72ff3e0524d2542fe51cbc20ed638088ba90

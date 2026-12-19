@@ -1,0 +1,556 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.TextEditor",
+  "operationInventory": {
+    "status": "partial",
+    "scope": "verified-source-and-rich-editing-tabs-search-save-and-drawer; native-save-as-replacement-pending",
+    "sourceDigest": "sha256:a90831b7d13bd37a9ca661193483b2d36320b8ce1f257f822422e721cd2056e3",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/text-editor/src/client/components/OsTextEditorApp.js",
+        "digest": "sha256:a90831b7d13bd37a9ca661193483b2d36320b8ce1f257f822422e721cd2056e3"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/text-editor/src/client/TextEditorModel.js",
+        "digest": "sha256:8dcecea33e9bf71a3e78efe026078cd7864e09fdb71de7e1aa538b52c20d7a6c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/text-editor/src/client/RegexSearchRunner.js",
+        "digest": "sha256:50a96f2dbc137ec785623cccb9ea216a56d2c0d5640ac351cb696ee00e3a0155"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/text-editor/src/client/MarkdownCodec.js",
+        "digest": "sha256:37ca342bc7d834d64eb64eb1c1144c1296da7f0e182fa8f5e727edfa264e5824"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/client/components/terminal/TerminalPanel.js",
+        "digest": "sha256:8ba3ca5ac7407807fb234f21806045a738cc745cdeb01071744d92a7153f6306"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/client/components/terminal/TerminalSessionAccess.js",
+        "digest": "sha256:1bdb4b5c22103b5b522c8c87f8d64ed59a2189bd16e60cb222e712082baeafc8"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "read-state",
+        "summary": "Read the bounded Text Editor state: tabs (id, title, path, dirty, mode), active tab, find panel and cursor; never document text.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": { "id": "text-editor.state" }
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "read-buffer",
+        "summary": "Read a bounded slice of the live, possibly unsaved, text of the active tab.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": { "id": "text-editor.buffer" }
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.buffer"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "new-document",
+        "summary": "Create a new empty untitled tab and make it active.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.document.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.document.new"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "open-document",
+        "summary": "Open an existing supported text or source file by exact absolute path (at most 5 MB), or activate its open tab. Never writes.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.document.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.document.open"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "save-path-bound-tab",
+        "summary": "Save one already-path-bound active tab to its exact approved path and verify owning FileManager readback plus a clean same tab.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "document.save"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "document.save"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-find.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/save-path-bound-tab.json"
+      },
+      {
+        "id": "save-as-new-file",
+        "summary": "Save the active document under a new absolute path with a supported extension; create-only, an existing destination is refused, the bytes are read back and the tab is bound.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.document.save-as"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.document.save-as"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "select-tab",
+        "summary": "Activate one tab by exact id or relatively (next, previous, wrapping).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.tab.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.tab.select"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "close-tab",
+        "summary": "Close one tab by exact id; unsaved changes are refused unless discardChanges is true.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.tab.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.tab.close"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "rename-tab",
+        "summary": "Set an exact tab title; renames only the label, never the file.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.tab.rename"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.tab.rename"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "set-mode",
+        "summary": "Switch the active tab between source-code and rich-text mode (Markdown only). Markdown with an image, table or task list, and every HTML file, is refused RICH_WOULD_LOSE_CONTENT and stays in source-code mode with a visible notice; such a file also opens in source-code mode.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.mode.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.mode.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "limitations": "HTML files are source-code only by decision (TASK-476); Markdown outside the representable set is refused rather than converted."
+      },
+      {
+        "id": "duplicate-tab",
+        "summary": "Copy one live document buffer to an independent unsaved tab without writing or rebinding the source; verify separate edits and unchanged source bytes.",
+        "execution": { "kind": "semantic-command", "reference": "text-editor.tab.duplicate" },
+        "verification": { "kind": "semantic-state", "reference": "text-editor.tab.duplicate" },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "shared-new-tab",
+        "summary": "Create exactly one document tab through the inherited app tab command; independently observe canonical document state.",
+        "execution": { "kind": "semantic-command", "reference": "app.tab.new" },
+        "verification": { "kind": "semantic-state", "reference": "app.tab.new" },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "shared-select-tab",
+        "summary": "Select an existing exact document tab through the inherited app tab command and verify canonical active-tab identity.",
+        "execution": { "kind": "semantic-command", "reference": "app.tab.select" },
+        "verification": { "kind": "semantic-state", "reference": "app.tab.select" },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "append-literal-text",
+        "summary": "Append 1–8192 literal characters to the active CodeMirror or TipTap buffer and positively verify same-tab dirty content.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.append-plain-text"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.append-plain-text"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-find.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/append-literal-text.json"
+      },
+      {
+        "id": "find-in-active-document",
+        "summary": "Find bounded literal text in one loaded active tab and verify same-tab matches and visible search state.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.find"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.find"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-find.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/find-in-active-document.json"
+      },
+      {
+        "id": "toggle-find-panel",
+        "summary": "Show or hide the find and replace panel.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.search.set-open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.search.set-open"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "set-search-options",
+        "summary": "Set the match-case, whole-word and regular-expression options (useRegex is sandbox-checked first) and recount matches.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.search.options"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.search.options"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "navigate-matches",
+        "summary": "Jump to the next or previous find match, wrapping, and select it.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.search.navigate"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.search.navigate"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "replace-matches",
+        "summary": "Replace the selected match or every match with literal text (source-code mode only).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.search.replace"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.search.replace"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "regex-find-replace",
+        "summary": "Find with a JavaScript regular expression (text-editor.find regex, or search.options useRegex) on the shared bounded path a human's regex toggle uses: a persistent worker computes offsets (1500 ms, 128/1,000,000/10,000 limits), applied only for the exact tab and document revision; typed INVALID_PATTERN, REGEX_TIMEOUT, SEARCH_TOO_BROAD, REGEX_SANDBOX_UNAVAILABLE, STALE_TARGET; a refused pattern restores the previous search. Replacement stays literal like the human Replace box. Installed on a test laptop 2026-10-13 (agent and human path, real WebKitGTK Blob worker).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.find"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.find"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "undo",
+        "summary": "Undo the last edit in the active editor.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.edit.undo"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.edit.undo"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "redo",
+        "summary": "Redo the last undone edit in the active editor.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.edit.redo"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.edit.redo"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "toggle-format",
+        "summary": "Toggle one inline or block format on the rich-text selection; the document or the stored mark must change.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.format.toggle"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.format.toggle"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "set-word-wrap",
+        "summary": "Turn word wrap in the source-code editor on or off (idempotent). The same editor view is kept, so its undo history, text, selection, scroll and unsaved state are left as they were; the result is checked against the editor's wrapping class and measured layout. The toolbar button runs the same command. Refused CONTROL_NOT_ACTIONABLE in rich mode.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.view.word-wrap"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.view.word-wrap"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "limitations": "Applies to the source-code editor only; the preference is not persisted per file."
+      },
+      {
+        "id": "toggle-terminal-drawer",
+        "summary": "Show or hide the embedded terminal drawer (toolbar button, Ctrl+` and the command share one executor). Opening starts one shell session that belongs to this window and is closed when the window closes; the close reports the shell state as observed and never claims descendant jobs ended. The user's Terminal app sessions are never adopted or changed. Verified by bounded drawer state and by the owning PTY service listing the drawer's session as not exited. Typing and output are the separate drawer-send-input and drawer-read-output jobs.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.terminal.set-open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.terminal.set-open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+      },
+      {
+        "id": "drawer-send-input",
+        "summary": "RUNS TEXT IN THE DRAWER'S SHELL AS THE USER (arbitrary execution, no elevation): printable text, optionally followed by Enter, to one session this window's open drawer owns. Needs confirm:true after the user approves; at most 1024 characters, no control characters; the Terminal app's input policy. Admission is not success: only that the owned, still-live shell accepted the bytes.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.terminal.send-input"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.terminal.send-input"
+        },
+        "permission": "privileged",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "limitations": "Does not sync the working directory, use the clipboard, or change profiles. The user's Terminal app sessions are not addressable."
+      },
+      {
+        "id": "drawer-read-output",
+        "summary": "Read the bounded recent raw output (256-8192 bytes) of one session this window's open drawer owns. Opt-in and separate from state; may contain ANSI escapes and private data; returned only to the caller and never in state, events or evidence.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.terminal.read-output"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.terminal.read-output"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "limitations": "A bounded tail of the scrollback, not a stream; completion of a command is judged by the caller from the output."
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "native-save-as-replace",
+        "summary": "Use the real Save As picker to replace an existing owned document after its confirmation.",
+        "reason": "The existing human-save-as test remains pending fresh native approval. Automatic create-only Save As and refusal of an existing destination do not prove the human replacement path. Drawer visibility, input, output and window-lifetime cleanup passed the full installed scenario; it does not offer Terminal's separate profile/clipboard controls or automatic directory synchronization."
+      },
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Generic menu transport; actual jobs are named by their semantic capability.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true,
+        "reason": "Generic menu dispatch reports dispatch only and has no semantic verification; every supported job above has its own verified command."
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "node",
+          "--import",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "--test",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-find.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-regex.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-rich-guard.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-entrypoints.test.js"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-find.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-regex.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-rich-guard.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-entrypoints.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "read-state",
+          "read-buffer",
+          "new-document",
+          "open-document",
+          "save-path-bound-tab",
+          "save-as-new-file",
+          "select-tab",
+          "close-tab",
+          "rename-tab",
+          "duplicate-tab",
+          "shared-new-tab",
+          "shared-select-tab",
+          "set-mode",
+          "append-literal-text",
+          "find-in-active-document",
+          "toggle-find-panel",
+          "set-search-options",
+          "navigate-matches",
+          "replace-matches",
+          "regex-find-replace",
+          "undo",
+          "redo",
+          "toggle-format",
+          "set-word-wrap",
+          "toggle-terminal-drawer",
+          "drawer-send-input",
+          "drawer-read-output"
+        ]
+      },
+      {
+        "id": "host-editor",
+        "kind": "host",
+        "argv": [
+          "bun",
+          "test",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-markdown-codec.test.js"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-markdown-codec.test.js"
+        ],
+        "gates": [
+          "host"
+        ],
+        "jobs": [
+          "read-state",
+          "open-document",
+          "save-path-bound-tab"
+        ]
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-text-editor-live",
+          "{instance}",
+          "{uid}"
+        ],
+        "files": [
+          "scripts/just/test-text-editor-live.sh",
+          "scripts/test/text-editor-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "read-state",
+          "read-buffer",
+          "new-document",
+          "open-document",
+          "save-path-bound-tab",
+          "save-as-new-file",
+          "select-tab",
+          "close-tab",
+          "rename-tab",
+          "duplicate-tab",
+          "shared-new-tab",
+          "shared-select-tab",
+          "set-mode",
+          "append-literal-text",
+          "find-in-active-document",
+          "toggle-find-panel",
+          "set-search-options",
+          "navigate-matches",
+          "replace-matches",
+          "regex-find-replace",
+          "undo",
+          "redo",
+          "toggle-format",
+          "set-word-wrap",
+          "toggle-terminal-drawer",
+          "drawer-send-input",
+          "drawer-read-output"
+        ]
+      }
+    ]
+  }
+}

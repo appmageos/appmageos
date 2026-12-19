@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "about": "Studio's built-in sounds. Each one is synthesised on the machine by ffmpeg from its recipe below (render/SoundLibrary.js); nothing is downloaded and no samples or recordings are used. The AppMageOS project dedicates these recipes and the sounds made from them to the public domain (CC0-1.0).",
+  "sounds": [
+    {
+      "id": "click-soft",
+      "kind": "sfx",
+      "title": "Soft UI click",
+      "description": "A short, light tick for a mouse click on a screen recording.",
+      "license": { "id": "CC0-1.0", "attribution": null, "source": "self-synthesised by AppMageOS Studio (ffmpeg aevalsrc recipe in this manifest)" },
+      "recipe": {
+        "type": "eval", "duration": 0.07,
+        "expr": "0.5*sin(2*PI*2400*t)*exp(-t*240)+0.32*sin(2*PI*1300*t)*exp(-t*170)+0.18*(random(0)*2-1)*exp(-t*1100)",
+        "filters": ["highpass=f=250", "afade=t=out:st=0.05:d=0.02"]
+      }
+    },
+    {
+      "id": "click-tap",
+      "kind": "sfx",
+      "title": "Rounder UI tap",
+      "description": "A lower, rounder tap; for a touch screen or a softer click.",
+      "license": { "id": "CC0-1.0", "attribution": null, "source": "self-synthesised by AppMageOS Studio (ffmpeg aevalsrc recipe in this manifest)" },
+      "recipe": {
+        "type": "eval", "duration": 0.09,
+        "expr": "0.55*sin(2*PI*1100*t)*exp(-t*140)+0.3*sin(2*PI*620*t)*exp(-t*90)+0.12*(random(0)*2-1)*exp(-t*800)",
+        "filters": ["highpass=f=150", "afade=t=out:st=0.07:d=0.02"]
+      }
+    },
+    {
+      "id": "pop-soft",
+      "kind": "sfx",
+      "title": "Soft pop",
+      "description": "A small rising pop for a card or graphic appearing.",
+      "license": { "id": "CC0-1.0", "attribution": null, "source": "self-synthesised by AppMageOS Studio (ffmpeg aevalsrc recipe in this manifest)" },
+      "recipe": {
+        "type": "eval", "duration": 0.2,
+        "expr": "0.6*(1-exp(-t*900))*exp(-t*26)*(sin(2*PI*(1100*t-20*(1-exp(-30*t))))+0.25*sin(4*PI*(1100*t-20*(1-exp(-30*t)))))",
+        "filters": ["afade=t=out:st=0.17:d=0.03"]
+      }
+    },
+    {
+      "id": "whoosh-soft",
+      "kind": "sfx",
+      "title": "Soft whoosh",
+      "description": "Airy filtered noise that rises to its loudest at 0.4 s and falls away; for a transition (placed so 0.4 s lands on the cut).",
+      "license": { "id": "CC0-1.0", "attribution": null, "source": "self-synthesised by AppMageOS Studio (ffmpeg anoisesrc recipe in this manifest)" },
+      "recipe": {
+        "type": "noise", "duration": 0.9, "color": "pink", "amplitude": 0.7, "seed": 7,
+        "filters": ["highpass=f=300", "lowpass=f=4500", "asetnsamples=n=64:p=0", "volume='if(lt(t,0.4),pow(sin(PI*t/0.8),2),exp(-(t-0.4)*7))':eval=frame",
+          "aphaser=in_gain=0.6:out_gain=0.9:delay=2:decay=0.5:speed=1.2", "volume=11dB", "afade=t=out:st=0.8:d=0.1"]
+      }
+    },
+    {
+      "id": "phone-ring",
+      "kind": "sfx",
+      "title": "Phone ring (double ring, 3 s cycle)",
+      "description": "A telephone ringing: two 0.4 s bursts of 400 + 450 Hz with a 20 Hz warble (the classic electronic ringer cadence), then a pause; the 3 s cycle loops, so a longer clip keeps ringing. For an incoming call in a scene.",
+      "loop": true,
+      "license": { "id": "CC0-1.0", "attribution": null, "source": "self-synthesised by AppMageOS Studio (ffmpeg aevalsrc recipe in this manifest)" },
+      "recipe": {
+        "type": "eval", "duration": 3,
+        "expr": "0.3*(sin(2*PI*400*t)+sin(2*PI*450*t))*(0.7+0.3*sin(2*PI*20*t))*(clip(mod(t,3)/0.012,0,1)*clip((0.4-mod(t,3))/0.012,0,1)+clip((mod(t,3)-0.6)/0.012,0,1)*clip((1-mod(t,3))/0.012,0,1))",
+        "filters": ["highpass=f=200", "lowpass=f=3400"]
+      }
+    },
+    {
+      "id": "calm-pad",
+      "kind": "music",
+      "title": "Calm pad (ambient bed, 32 s loop)",
+      "description": "Warm sustained chords (Cmaj9, Am9, Fmaj9, G9sus), slowly breathing; sits under narration. Loops seamlessly.",
+      "loop": true,
+      "license": { "id": "CC0-1.0", "attribution": null, "source": "self-synthesised by AppMageOS Studio (ffmpeg aevalsrc recipe in this manifest)" },
+      "recipe": {
+        "type": "bed", "period": 32, "slot": 8, "xf": 2, "gain": 0.12, "detune": 3, "rate": 24000, "lowpass": 2000,
+        "chords": [["C3", "G3", "B3", "D4", "E4"], ["A2", "E3", "G3", "B3", "C4"], ["F2", "C3", "E3", "G3", "A3"], ["G2", "D3", "F3", "A3", "C4"]]
+      }
+    },
+    {
+      "id": "soft-pulse",
+      "kind": "music",
+      "title": "Soft pulse (ambient bed with a gentle arpeggio, 120 bpm, 32 s loop)",
+      "description": "Am, F, C, G pads with a quiet plucked arpeggio and a low heartbeat; a little more forward motion for product demos. Loops seamlessly.",
+      "loop": true,
+      "license": { "id": "CC0-1.0", "attribution": null, "source": "self-synthesised by AppMageOS Studio (ffmpeg aevalsrc recipe in this manifest)" },
+      "recipe": {
+        "type": "bed", "period": 32, "slot": 8, "xf": 2, "gain": 0.1, "detune": 3, "rate": 24000, "lowpass": 3500,
+        "chords": [["A2", "E3", "A3", "C4", "E4"], ["F2", "C3", "F3", "A3", "C4"], ["C3", "G3", "C4", "E4", "G4"], ["G2", "D3", "G3", "B3", "D4"]],
+        "pulse": { "bpm": 120, "gain": 0.08, "decay": 18, "arp": [["A4", "C5", "E5", "C5"], ["F4", "A4", "C5", "A4"], ["E4", "G4", "C5", "G4"], ["D4", "G4", "B4", "G4"]] }
+      }
+    }
+  ]
+}

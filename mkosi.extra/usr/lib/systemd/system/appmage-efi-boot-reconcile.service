@@ -1,0 +1,23 @@
+[Unit]
+Description=Ensure this AppMageOS install's UEFI NVRAM boot entry exists
+Documentation=https://os.appmage.online/docs/architecture/design/subsystems/provisioning/installation-and-cloud-init
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target
+ConditionPathExists=/sys/firmware/efi
+ConditionVirtualization=!container
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/appmage-efi-boot-reconcile
+RemainAfterExit=yes
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=sysinit.target

@@ -1,0 +1,58 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "typewriter",
+  "title": "Typewriter",
+  "description": "Text typed out character by character with a blinking caret: a prompt being written to the assistant, a command in a terminal, or a search. `look` picks plain, terminal or search styling; `box` places it (fractions of the frame). Transparent around the box.",
+  "defaultDuration": 4,
+  "params": {
+    "text": { "type": "string", "required": true, "maxLength": 300, "description": "What gets typed" },
+    "prefix": { "type": "string", "maxLength": 30, "description": "Fixed text before it, e.g. \"$ \" or \"> \"" },
+    "look": { "type": "enum", "values": ["plain", "terminal", "search"], "default": "search", "description": "Styling" },
+    "box": { "type": "box", "default": { "x": 0.2, "y": 0.42, "w": 0.6, "h": 0.16 }, "description": "Where it sits, fractions of the frame" },
+    "charsPerSecond": { "type": "number", "min": 2, "max": 80, "default": 18, "description": "Typing speed" },
+    "delay": { "type": "number", "min": 0, "max": 10, "default": 0.4, "description": "Seconds before typing starts" },
+    "accent": { "type": "color", "default": "#19c3ff" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  :root { --u: calc(min(100vw, 100vh) / 1080); }
+  .box { position: absolute; display: flex; align-items: center; box-sizing: border-box; padding: 0 calc(36 * var(--u));
+         color: #fff; font: 600 calc(44 * var(--u)) "Inter", "Noto Sans", sans-serif; opacity: 0; transform: translateY(calc(16 * var(--u)));
+         animation: rise .35s cubic-bezier(.2,.8,.2,1) forwards; white-space: pre-wrap; overflow: hidden; }
+  .box.search { border-radius: 999px; background: rgba(12,18,34,.86); border: calc(3 * var(--u)) solid var(--accent);
+                box-shadow: 0 0 calc(40 * var(--u)) color-mix(in srgb, var(--accent) 35%, transparent), 0 calc(20 * var(--u)) calc(50 * var(--u)) rgba(0,0,0,.45); }
+  .box.terminal { border-radius: calc(18 * var(--u)); background: rgba(6,10,18,.92); font-family: "JetBrains Mono", "Noto Sans Mono", monospace;
+                  font-weight: 500; border: calc(2 * var(--u)) solid rgba(255,255,255,.12); box-shadow: 0 calc(24 * var(--u)) calc(60 * var(--u)) rgba(0,0,0,.5); }
+  .box.plain { text-shadow: 0 calc(4 * var(--u)) calc(20 * var(--u)) rgba(0,0,0,.6); }
+  .prefix { color: var(--accent); }
+  .caret { display: inline-block; width: calc(4 * var(--u)); height: 1.1em; margin-left: calc(4 * var(--u)); background: var(--accent); vertical-align: -0.15em; }
+  @keyframes rise { to { opacity: 1; transform: none; } }
+</style>
+</head>
+<body>
+<div class="box" id="box"><span class="prefix" id="prefix"></span><span id="typed"></span><span class="caret" id="caret"></span></div>
+<script>
+  const studio = window.__studio, p = studio.params;
+  document.documentElement.style.setProperty("--accent", p.accent);
+  const box = document.getElementById("box");
+  box.className = `box ${p.look}`;
+  Object.assign(box.style, { left: `${p.box.x * 100}%`, top: `${p.box.y * 100}%`, width: `${p.box.w * 100}%`, height: `${p.box.h * 100}%` });
+  document.getElementById("prefix").textContent = p.prefix ?? "";
+  const typed = document.getElementById("typed"), caret = document.getElementById("caret");
+  const chars = [...p.text]; // whole code points: emoji and accents are never split
+  studio.onSeek(t => {
+    const n = Math.max(0, Math.min(chars.length, Math.floor((t - p.delay) * p.charsPerSecond)));
+    typed.textContent = chars.slice(0, n).join("");
+    // The caret stays solid while typing and blinks once the text is complete.
+    const done = n >= chars.length;
+    caret.style.opacity = !done || Math.floor(t * 2) % 2 === 0 ? 1 : 0;
+  });
+</script>
+</body>
+</html>

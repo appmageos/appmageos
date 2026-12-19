@@ -1,0 +1,247 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Screenshot",
+  "operationInventory": {
+    "status": "pending-review",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:3f2f4434899a78b0f98db3813da7488b746896fbf206b73e567c1e4adbf4fd76",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/screenshot/src/client/components/ScreenshotTool.js",
+        "digest": "sha256:3f2f4434899a78b0f98db3813da7488b746896fbf206b73e567c1e4adbf4fd76"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/screenshot/src/client/ScreenshotModel.js",
+        "digest": "sha256:96c48db63503607f9f731f891832fba3d276eb46d9d5b2060dcc275bd8a011c4"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/screenshot/src/client/components/RecordingSession.js",
+        "digest": "sha256:77d356bfe62912c33ee423cc9f6b08fd2c308ae108bfd775005b6fa6a8c6aac4"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/screenshot/src/client/components/RecordingIndicatorApplet.js",
+        "digest": "sha256:861fdf493b43e222589101baf14d7f413a10eec70c145839ceab94d3ebca843d"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/helpers/screenshot-capture.js",
+        "digest": "sha256:6060141f50a4373f797fa0a2fe17e503139a74eb3946a6f52eda93e6dec2a1c0"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/helpers/screencast-session.js",
+        "digest": "sha256:94c28c57ca1ddac8367a93daff49449ed453ed6f5e0b15dbe79e51468014c6a1"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/rpc/SystemRpc.js",
+        "digest": "sha256:703050b4ee863dc5e273373b5d8acd5d5b6c352fe347b1f26a2f2bfd36e5200f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/screenshot/src/client/ScreenshotSchemas.js",
+        "digest": "sha256:2f244c29bc1781742f1f7c5c633e237a46287f702cafc60f51e23e696bac3ea1"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "set-mode",
+        "summary": "Switch capture mode (selection, screen, or window) with verified state assertion.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.mode.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.mode.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "select-window",
+        "summary": "Select an authoritative window by ID on the active workspace for window capture.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.window.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.window.select"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "set-media",
+        "summary": "Select output media type (screenshot or screencast).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.media.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.media.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "set-cursor",
+        "summary": "Toggle mouse pointer inclusion in captured output.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.cursor.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.cursor.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "set-region",
+        "summary": "Set selection box bounding coordinates (x, y, width, height) in screen space.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.region.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.region.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "capture",
+        "summary": "Execute screenshot capture and persist verified PNG output to user Pictures/Screenshots directory.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.capture"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.capture"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "close",
+        "summary": "Close and dismiss the screenshot capture overlay.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.close"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "recording-refresh",
+        "summary": "Read the authoritative screen recording state from the backend into the shared panel state.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.recording.refresh"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.recording.refresh"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-recording-panel.test.js"
+      },
+      {
+        "id": "recording-stop",
+        "summary": "Stop the owned screen recording by exact recording identity and verify the finalized video file.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.recording.stop"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.recording.stop"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-recording-panel.test.js"
+      }
+    ],
+    "unsupportedJobs": []
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "bun",
+          "test",
+          "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/screenshot-recorder.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/screenshot-recording-panel.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/managed-scope.test.js"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/screenshot-recorder.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/screenshot-recording-panel.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/managed-scope.test.js"
+        ],
+        "gates": [
+          "host",
+          "semantic",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "set-mode",
+          "select-window",
+          "set-media",
+          "set-cursor",
+          "set-region",
+          "capture",
+          "close",
+          "recording-refresh",
+          "recording-stop"
+        ]
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-screenshot-live",
+          "{instance}",
+          "{uid}"
+        ],
+        "files": [
+          "scripts/just/test-screenshot-live.sh",
+          "scripts/test/screenshot-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/owned-app-fixture.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "set-mode",
+          "select-window",
+          "set-media",
+          "set-cursor",
+          "set-region",
+          "capture",
+          "close",
+          "recording-refresh",
+          "recording-stop"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "wifi": true,
+  "bluetooth": false,
+  "airplane": false,
+  "nightLight": false,
+  "powerMode": "balanced"
+}

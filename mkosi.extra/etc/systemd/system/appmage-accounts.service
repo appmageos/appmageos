@@ -1,0 +1,10 @@
+[Unit]
+Description=Ensure AppMageOS desktop account metadata
+Before=greetd.service accounts-daemon.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/ensure-accounts-user
+
+[Install]
+WantedBy=multi-user.target

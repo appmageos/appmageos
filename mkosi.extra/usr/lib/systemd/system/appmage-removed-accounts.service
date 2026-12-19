@@ -1,0 +1,28 @@
+# Erases the data of removed accounts when an administrator chose that, and measures what is kept.
+# Started by Root1; a power cut or an error only delays it, the record in
+# /var/lib/appmage/removed-accounts says what is left to do.
+[Unit]
+Description=Data of removed accounts
+After=local-fs.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/lib/appmage"); from appmage_dbus_server.account_erase import main; sys.exit(main())'
+Restart=on-failure
+# Later each time, up to an hour. After a few failures the record itself says stop (account_erase.py).
+RestartSec=60s
+RestartSteps=5
+RestartMaxDelaySec=1h
+UMask=0077
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=idle
+# No option that gives it its own mount namespace: it must see the mounts of the computer, to
+# never erase through one.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_LINUX_IMMUTABLE
+RestrictAddressFamilies=AF_UNIX
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native

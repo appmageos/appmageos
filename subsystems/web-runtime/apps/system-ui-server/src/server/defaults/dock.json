@@ -1,0 +1,9 @@
+{
+  "pinnedAppIds": [
+    "org.appmage.Browser",
+    "org.appmage.Terminal",
+    "org.appmage.Files",
+    "org.appmage.TextEditor",
+    "org.appmage.Office"
+  ]
+}

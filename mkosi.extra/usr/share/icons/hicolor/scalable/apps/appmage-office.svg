@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Background: Imperial Ruby Velvet to Deep Amethyst (No blue, no orange) -->
+    <linearGradient id="office-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6b21a8"/>
+      <stop offset="50%" stop-color="#881337"/>
+      <stop offset="100%" stop-color="#9f1239"/>
+    </linearGradient>
+
+    <!-- Outer rim highlight -->
+    <linearGradient id="office-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.08"/>
+    </linearGradient>
+
+    <!-- Presentation Sheet (Electric Cyan - No Orange) -->
+    <linearGradient id="slide-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+
+    <!-- Spreadsheet Sheet (Emerald) -->
+    <linearGradient id="sheet-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+
+    <!-- Document Sheet (Pearl White) -->
+    <linearGradient id="doc-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+
+    <!-- Folded Corner Gradient -->
+    <linearGradient id="fold-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#cbd5e1"/>
+      <stop offset="100%" stop-color="#94a3b8"/>
+    </linearGradient>
+
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#office-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#office-glow)" stroke-width="1.5"/>
+
+  <!-- Office Suite Multi-Document Stack -->
+  <g>
+    <!-- 1. Back Layer: Presentation Slide (Orange) tilted slightly -->
+    <g transform="translate(32, 32) rotate(10) translate(-32, -32)">
+      <rect x="23" y="11" width="28" height="36" rx="4" fill="url(#slide-grad)"/>
+      <!-- Slide pie / bar preview -->
+      <circle cx="37" cy="22" r="5" fill="#e0f2fe" opacity="0.9"/>
+      <rect x="27" y="32" width="16" height="2" rx="1" fill="#f0f9ff"/>
+      <rect x="27" y="37" width="10" height="2" rx="1" fill="#f0f9ff" opacity="0.8"/>
+    </g>
+
+    <!-- 2. Middle Layer: Spreadsheet Calc Sheet (Green) tilted left -->
+    <g transform="translate(32, 32) rotate(-8) translate(-32, -32)">
+      <rect x="13" y="13" width="28" height="37" rx="4" fill="url(#sheet-grad)"/>
+      <!-- Grid lines -->
+      <rect x="17" y="18" width="20" height="3" rx="1" fill="#ecfdf5"/>
+      <line x1="17" y1="26" x2="37" y2="26" stroke="#a7f3d0" stroke-width="1.2"/>
+      <line x1="17" y1="32" x2="37" y2="32" stroke="#a7f3d0" stroke-width="1.2"/>
+      <line x1="17" y1="38" x2="37" y2="38" stroke="#a7f3d0" stroke-width="1.2"/>
+      <line x1="27" y1="23" x2="27" y2="43" stroke="#a7f3d0" stroke-width="1.2"/>
+    </g>
+
+    <!-- 3. Front Layer: Main Word/Text Document (Crisp White) upright -->
+    <g>
+      <!-- Main body with folded top-right corner: 26 wide, 38 high. (18, 14) to (44, 52) -->
+      <path d="M 18 18 C 18 15.8 19.8 14 22 14 L 38 14 L 46 22 L 46 48 C 46 50.2 44.2 52 42 52 L 22 52 C 19.8 52 18 50.2 18 48 Z" fill="url(#doc-grad)"/>
+      <!-- Folded corner flap -->
+      <path d="M 38 14 L 38 22 L 46 22 Z" fill="url(#fold-grad)"/>
+
+      <!-- Document Header Bar (Cobalt) -->
+      <rect x="23" y="21" width="11" height="3" rx="1.5" fill="#2563eb"/>
+
+      <!-- Document Text Lines -->
+      <rect x="23" y="28" width="18" height="2" rx="1" fill="#64748b"/>
+      <rect x="23" y="33" width="18" height="2" rx="1" fill="#94a3b8"/>
+      <rect x="23" y="38" width="14" height="2" rx="1" fill="#94a3b8"/>
+      <rect x="23" y="43" width="16" height="2" rx="1" fill="#94a3b8"/>
+    </g>
+  </g>
+</svg>

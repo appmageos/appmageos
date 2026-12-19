@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+sysroot=/sysroot
+source_device=/dev/disk/by-partlabel/var
+backing=/run/appmage/live-var-backing
+install -d -m0700 /run/appmage
+# Disk encryption (disk-encryption-and-home-storage.md §5.4): appmage-initrd-var-unlock
+# ran first. A protected install's var is its unlocked container; otherwise the
+# var partition it found on the boot disk (a live medium never mounts another
+# disk's var).
+if [[ -b /dev/mapper/var ]]; then
+  source_device=/dev/mapper/var
+elif [[ -s /run/appmage/var-device && -b "$(< /run/appmage/var-device)" ]]; then
+  source_device="$(< /run/appmage/var-device)"
+fi
+# Common boot-timing API -- journald-backed, persists across
+# reboot (Storage=persistent), no directory/ownership to get right at
+# this early, pre-switch-root privilege level. Never allowed to abort
+# this boot-critical script (`|| true`): a missing/unreachable journald
+# socket this early must not fail the actual etc-setup work.
+mark() { /usr/lib/appmage/appmage-boot-mark "$1" || true; }
+mark start
+
+# The host root is already mounted read-only here (EROFS in release). Even
+# `install -d` on an existing directory attempts chmod(2), so never mutate a
+# sysroot mountpoint from the initrd.
+[[ -d "$sysroot/var" ]] || { echo "AppMageOS root is missing the /var mountpoint" >&2; exit 1; }
+[[ -d "$sysroot/etc" ]] || { echo "AppMageOS root is missing the /etc mountpoint" >&2; exit 1; }
+install -d -m0755 "$backing"
+[[ -b "$source_device" ]] || { echo "AppMageOS var partition is missing" >&2; exit 1; }
+mark preflight-done
+
+# Growth is no longer this script's concern at all (2026-08-18): it only
+# ever needs to happen once, and now happens entirely in the installer
+# (appmage-installerd.py's apply_portable_profile/apply_development_profile,
+# and appmage-mark-installed for a disk install), while /var is still
+# tmpfs-mounted live -- systemd-repart operates on the raw partition table,
+# not whatever's currently mounted at a VFS path, so that's not a problem
+# (confirmed live). Removing the repart call here (even the one-time
+# marker-gated version tried earlier tonight) means this script just mounts
+# whatever size the var partition already is, no GPT/btrfs-superblock I/O
+# on the boot-critical path at all anymore -- this alone accounted for most
+# of the 13s-92s variance measured in this initrd phase tonight.
+if ! findmnt -n "$backing" >/dev/null 2>&1; then
+  mount -t btrfs -o noatime,compress=zstd "$source_device" "$backing"
+fi
+mark var-backing-mounted
+
+# installed.json is the single marker for "has this system been made
+# persistent" (disk install, a persisted live USB, or a provisioned dev
+# fixture all write it the same way via appmage-mark-installed -- see
+# appmage-installerd.py, consolidated 2026-08-18 from three separate
+# markers checked in parallel).
+persistent=false
+[[ -s "$backing/lib/appmage/provisioning/installed.json" ]] && persistent=true
+mark persistent-check-done
+
+if findmnt -n "$sysroot/var" >/dev/null 2>&1; then
+  umount "$sysroot/var"
+fi
+if [[ "$persistent" == true ]]; then
+  mount --bind "$backing" "$sysroot/var"
+else
+  memory_kib=0
+  while read -r key value _; do
+    if [[ "$key" == "MemTotal:" ]]; then
+      memory_kib="$value"
+      break
+    fi
+  done < /proc/meminfo
+  [[ "$memory_kib" =~ ^[0-9]+$ && "$memory_kib" -gt 0 ]] || { echo "Unable to determine live /var size" >&2; exit 1; }
+  live_var_bytes=$((memory_kib * 1024 / 4))
+  (( live_var_bytes < 268435456 )) && live_var_bytes=268435456
+  mount -t tmpfs -o "mode=0755,size=${live_var_bytes},nosuid,nodev" appmage-live-var "$sysroot/var"
+  cp -a "$backing/." "$sysroot/var/"
+  printf '%s\n' "$live_var_bytes" > /run/appmage/live-var-size
+fi
+mark var-mounted
+
+# /var/lib/appmage must already be a real btrfs subvolume before anything
+# bind-mounts /etc from inside it. prepare-persistent-storage (host
+# userspace, runs after switch-root) used to be the only place that turned
+# plain directories under /var into subvolumes, including this one -- on a
+# first-ever install boot that ran too late: /etc was already bind-mounted
+# from var/lib/appmage/etc by the time it ran, and its seed-then-swap-then-
+# delete migration (mv path -> path.seed, create subvolume, copy back, rm -rf
+# the seed) deleted the live /etc mount's backing content out from under it,
+# leaving /etc bind-mounted to an empty, unlinked directory (confirmed live
+# 2026-08-16: findmnt showed "[...]/lib/appmage.seed/etc//deleted]", /etc
+# was completely empty, and nearly every early service failed as a result).
+# Doing it here, before the /etc bind-mount below, means /var/lib/appmage is
+# always already a subvolume by the time anything depends on a path inside
+# it -- matches the spec's ordering requirement that /etc's backing be fully
+# prepared before it's ever bind-mounted or seeded.
+if [[ "$persistent" == true ]] && ! btrfs subvolume show "$sysroot/var/lib/appmage" >/dev/null 2>&1; then
+  appmage_dir="$sysroot/var/lib/appmage"
+  seed_dir="${appmage_dir}.seed"
+  if [[ -d "$appmage_dir" && -n "$(find "$appmage_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+    mv "$appmage_dir" "$seed_dir"
+    btrfs subvolume create "$appmage_dir" >/dev/null
+    cp -a "$seed_dir"/. "$appmage_dir"/
+    rm -rf "$seed_dir"
+  else
+    rmdir "$appmage_dir" 2>/dev/null || true
+    btrfs subvolume create "$appmage_dir" >/dev/null
+  fi
+fi
+mark subvolume-ready
+
+install -d -m0755 "$sysroot/var/lib/appmage/etc"
+install -d -m0700 "$sysroot/var/lib/appmage/etc-state"
+mount --bind "$sysroot/var/lib/appmage/etc" "$sysroot/etc"
+mount --make-private "$sysroot/etc"
+mark etc-bind-mounted
+chroot "$sysroot" /usr/lib/appmage/appmage-etc-sync --seed
+mark etc-sync-done
+if [[ -s "$sysroot/var/lib/appmage/provisioning/live-account-disabled" ]]; then
+  chroot "$sysroot" /usr/bin/usermod --lock appmage
+fi
+mark end

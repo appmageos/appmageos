@@ -1,0 +1,4 @@
+{
+  "_comment": "OS default for shared app storage (docs: architecture/specs/shared-application-storage). A provider is true only after it passed the release gate on a real installed system. Admin override: /var/lib/appmage/config/shared-app-storage.json.",
+  "store": true
+}

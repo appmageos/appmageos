@@ -1,0 +1,16 @@
+{
+  "steps": [
+    { "action": "wait", "selector": ".installer-page", "state": "visible", "timeout": 30000 },
+    { "action": "inspect", "selector": ".installer-page" },
+    { "action": "count", "selector": ".installer-topbar" },
+    { "action": "count", "selector": ".installer-footer" },
+    { "action": "count", "selector": ".installer-choice" },
+    { "action": "count", "selector": ".installer-secondary-actions" },
+    { "action": "click", "selector": "[data-installer-view='interactive']" },
+    { "action": "wait", "selector": "#installer-profile-form", "state": "visible", "timeout": 10000 },
+    { "action": "inspect", "selector": ".installer-topbar" },
+    { "action": "inspect", "selector": ".installer-navigation" },
+    { "action": "inspect", "selector": ".installer-footer" },
+    { "action": "text", "selector": ".installer-context" }
+  ]
+}

@@ -1,0 +1,11 @@
+// The time zone is the computer's (timedated), and whoever sits at it may set it without a
+// password: the installer's Language, region and time page and Settings ›
+// Date & Time both save it through OSConfigurationService -> timedated SetTimezone. Only
+// org.freedesktop.timedate1.set-timezone, and only for a local, active session; a remote session
+// still needs an administrator (20-datetime.rules covers wheel and the live user), and setting the
+// clock, network time or the RTC mode is unchanged. Per-user zones for remote sessions: 0.4.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.timedate1.set-timezone" && subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

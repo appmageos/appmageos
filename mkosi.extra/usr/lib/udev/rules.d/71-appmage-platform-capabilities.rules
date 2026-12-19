@@ -1,0 +1,3 @@
+# A GPU render node appeared (the driver can finish after the boot snapshot): take the platform
+# capability snapshot again, so desktop.drm is not left "no-dri-device" (see the refresh unit).
+ACTION=="add", SUBSYSTEM=="drm", KERNEL=="renderD*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="appmage-platform-capabilities-refresh.service"

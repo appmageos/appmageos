@@ -1,0 +1,53 @@
+[Unit]
+Description=AppMageOS transfer worker %i
+After=appmage-dbus-server.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/appmage/appmage-download-worker %i
+Restart=no
+# 75: the network is down or behind a sign-in page. The job record says
+# waiting-for-network and its owner starts it again when the connectivity
+# signal is back (the .part resumes); not a unit failure.
+SuccessExitStatus=75
+KillSignal=SIGINT
+TimeoutStopSec=45s
+User=root
+Group=root
+UMask=0077
+NoNewPrivileges=yes
+# internal-update-target jobs reconstruct straight into the inactive root
+# block device -- needs device access (UpdateEngine validates the target
+# is the true inactive slot before creating the job, and that destination
+# class is unreachable over D-Bus). Ordinary downloads only touch
+# /var/cache/appmage. The dev-image update preview reconstructs into a file
+# and chunk cache under /var/lib/appmage/system-update/preview (on disk:
+# /var/cache is a 1.5 GB tmpfs); only Root1's UpdateEngine names that path.
+PrivateDevices=no
+DeviceAllow=block-* rw
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/appmage/storage/jobs /var/cache/appmage -/var/lib/appmage/system-update/preview -/run/appmage
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+LockPersonality=yes
+# desync (Go) needs W^X-friendly mappings; MemoryDenyWriteExecute breaks it.
+MemoryDenyWriteExecute=no
+MemoryHigh=768M
+MemoryMax=1G
+
+[Install]
+# Started on demand by the Root1 DownloadManager; never enabled.

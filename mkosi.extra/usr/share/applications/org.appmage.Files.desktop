@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Files
+Comment=File Manager
+Exec=/usr/bin/os-app-launch org.appmage.Files %U
+Icon=appmage-files
+Terminal=false
+Type=Application
+Categories=System;FileManager;Utility;
+MimeType=inode/directory;
+X-AppMage-Aliases=explorer;finder;directory;folders;file manager;

@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Supervise one read-only, idle-expiring Restic repository browse mount."""
+import os,pathlib,signal,subprocess,sys,tempfile,time
+
+from appmage_logging import StructuredLogger
+from appmage_storage_server.backup import BackupStore,backup_secret_store
+from appmage_storage_server.secrets import SecretStore
+from appmage_storage_server.store import AccountStore
+from appmage_storage_server.worker_handlers import _backup_context,_backup_error
+
+LOG=StructuredLogger("appmage-storage-backup-browse")
+IDLE_SECONDS=15*60
+activity=time.monotonic();stopping=False
+
+def notify(message):
+    socket=os.environ.get("NOTIFY_SOCKET")
+    if not socket:return
+    import socket as sockets
+    address=("\0"+socket[1:]) if socket.startswith("@") else socket
+    client=sockets.socket(sockets.AF_UNIX,sockets.SOCK_DGRAM)
+    try:client.connect(address);client.sendall(message.encode())
+    finally:client.close()
+
+def main():
+    global activity,stopping
+    if len(sys.argv)!=2:raise SystemExit("a backup UUID is required")
+    identifier=sys.argv[1];policy=BackupStore().get(identifier);account=AccountStore().get(policy["accountId"])
+    directory=process=None
+    mount=pathlib.Path("/run/appmage/backup-browse")/str(policy["ownerUid"])/identifier
+    mount.parent.mkdir(parents=True,exist_ok=True,mode=0o711);os.chmod(mount.parent,0o711)
+    mount.mkdir(parents=True,exist_ok=True,mode=0o700);os.chmod(mount,0o700)
+    if not os.access(mount,os.W_OK|os.X_OK):raise RuntimeError("backup-browse-mountpoint-inaccessible")
+    def stop(*_args):
+        nonlocal process
+        global stopping
+        stopping=True
+        if process and process.poll() is None:process.send_signal(signal.SIGINT)
+    def touch(*_args):
+        global activity
+        activity=time.monotonic()
+    signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop);signal.signal(signal.SIGUSR1,touch)
+    try:
+        directory,environment,base=_backup_context(policy,account,SecretStore().get(account["accountId"]),backup_secret_store().get(identifier))
+        errors=tempfile.TemporaryFile(mode="w+",encoding="utf-8")
+        # Restic 0.19.1 validates local-repository overlap before loading
+        # --repository-file. With no --repo argv it otherwise resolves the
+        # empty value against systemd's cwd (/), falsely classifying every
+        # mountpoint as nested below a local repository. A private sibling
+        # cwd avoids that upstream ordering bug without exposing repository
+        # metadata or credentials in argv/environment.
+        # Mounted by root but browsed by the owning user's file manager. Add
+        # --allow-other ONLY when every source is the owner's own home -- then
+        # the read-only snapshot exposes nothing the user cannot already read.
+        # A backup that also covers system state or another user's home stays
+        # root-only; those are browsed with elevation.
+        personal=policy["sources"] and all(
+            s.get("classId")=="user-home" and s.get("assignedUid")==policy["ownerUid"]
+            for s in policy["sources"]
+        )
+        allow_other=["--allow-other"] if personal else []
+        process=subprocess.Popen([*base,"mount",*allow_other,"--tag",f"appmage-policy:{identifier}",str(mount)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=errors,text=True,env=environment,cwd=directory)
+        deadline=time.monotonic()+30
+        while process.poll() is None and not os.path.ismount(mount) and time.monotonic()<deadline:time.sleep(.1)
+        if not os.path.ismount(mount):
+            if process.poll() is None:
+                process.send_signal(signal.SIGINT)
+                try:process.wait(timeout=20)
+                except subprocess.TimeoutExpired:process.terminate();process.wait(timeout=10)
+            errors.seek(0);raise RuntimeError(f"backup-browse-mount-failed:{_backup_error(errors.read(65536))}")
+        notify("READY=1\nSTATUS=Read-only backup snapshots mounted")
+        LOG.event("info","storage.backup.browse-mounted","Backup snapshots mounted read-only.",backupId=identifier)
+        while process.poll() is None and not stopping:
+            if time.monotonic()-activity>=IDLE_SECONDS:stop();break
+            time.sleep(1)
+        if process.poll() is None:
+            try:process.wait(timeout=20)
+            except subprocess.TimeoutExpired:process.terminate();process.wait(timeout=10)
+        return process.returncode or 0
+    finally:
+        if os.path.ismount(mount):subprocess.run(["/usr/bin/fusermount3","-u",str(mount)],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        try:mount.rmdir()
+        except OSError:pass
+        if directory:
+            for path in sorted(directory.rglob("*"),reverse=True):
+                try:path.unlink() if path.is_file() or path.is_symlink() else path.rmdir()
+                except OSError:pass
+            try:directory.rmdir()
+            except OSError:pass
+
+if __name__=="__main__":raise SystemExit(main())

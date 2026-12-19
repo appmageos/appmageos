@@ -1,0 +1,24 @@
+# AppMageOS Remote Streaming Engine Configuration
+# Changes to this file take effect immediately on next session start without recompiling.
+
+# Engine selector:
+#   rust   - Unified high-performance Rust media & input daemon (appmage-streamd)
+#   python - Legacy Python media worker (media_worker.py)
+REMOTE_STREAM_ENGINE=rust
+
+# Video Streaming Settings
+# Codec: vp8 (recommended, low latency, universal software/hardware isolation) or openh264
+STREAMD_VIDEO_CODEC=auto
+STREAMD_VIDEO_BITRATE=4500000
+STREAMD_VIDEO_FPS=60
+STREAMD_HARDWARE_ACCELERATION=true
+
+# Audio Streaming Settings
+STREAMD_AUDIO_BITRATE=64000
+STREAMD_AUDIO_SINK="pulsesink client-name=appmage-remote-mic"
+
+# WebRTC STUN / TURN: none here. Each session uses only the appmage-edge STUN and TURN
+# servers the portal hands out (appmage-mesh-network.md P4-TURN-2).
+
+# Logging & Diagnostic level (trace, debug, info, warn, error)
+STREAMD_LOG_LEVEL=debug

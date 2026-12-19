@@ -1,0 +1,30 @@
+schemaVersion: 1
+namespace: system
+revision: sha256:0d49ed6211685809effe1fc08737c5c7fa6c4c37ed4e3c49921cfd1fc7ba9217
+generatedAt: 2026-09-13T00:00:00.000Z
+artifacts:
+  - kind: action
+    id: org.appmage.asset.validate
+    version: 1.0.0
+    path: actions/org.appmage.asset.validate.yaml
+    digest: sha256:4457d736b65e97ab4f229965825b584c8a081219f94a2a78419f71195532984a
+  - kind: action
+    id: org.appmage.window.list
+    version: 1.0.0
+    path: actions/org.appmage.window.list.yaml
+    digest: sha256:47afd0616e15c95bff3f4b68e372f0a8174bcda63def0e7a9379fa8d5e49ac7e
+  - kind: action
+    id: org.appmage.settings.wifi.set
+    version: 1.0.0
+    path: actions/org.appmage.settings.wifi.set.yaml
+    digest: sha256:938228d0c0cfd550f8e864cdc0d8ae341aee9d2a715cea68e78f211882346d71
+  - kind: action
+    id: org.appmage.terminal.new-tab
+    version: 1.0.0
+    path: actions/org.appmage.terminal.new-tab.yaml
+    digest: sha256:c81563c4d2b201a198d40cbb884989d93f431274fe3b3ae02ecd827db03beca5
+  - kind: action
+    id: org.appmage.text-editor.save
+    version: 1.0.0
+    path: actions/org.appmage.text-editor.save.yaml
+    digest: sha256:8fbc6767c2824b002e0941cc0818d5f0e4e06759f26fe1b0b95b9139139fc15f

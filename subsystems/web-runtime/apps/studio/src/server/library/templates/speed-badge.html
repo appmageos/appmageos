@@ -1,0 +1,53 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "speed-badge",
+  "title": "Speed badge",
+  "description": "A small fast-forward badge (two chevrons and the speed, e.g. 6x) in the top end corner (below the recorded desktop's panel when it is in view) while a speed ramp plays, so the viewer knows time was compressed. os-cfg studio ramp --badge places it over each ramp automatically.",
+  "defaultDuration": 3,
+  "brand": true,
+  "params": {
+    "rate": { "type": "number", "min": 1, "max": 100, "default": 4, "description": "Speed shown, e.g. 6 for 6x" },
+    "label": { "type": "string", "maxLength": 24, "description": "Optional word after the speed, e.g. \"Building\"" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
+  .b { position: absolute; top: var(--top); inset-inline-end: var(--side); display: flex; align-items: center; gap: calc(var(--u) * 12);
+       padding: calc(var(--u) * 12) calc(var(--u) * 22) calc(var(--u) * 12) calc(var(--u) * 18); border-radius: 999px;
+       background: rgba(8, 9, 12, .78); box-shadow: 0 calc(var(--u) * 8) calc(var(--u) * 26) rgba(0, 0, 0, .35), inset 0 0 0 calc(var(--u) * 1.5) rgba(167, 139, 250, .45);
+       font: 700 calc(var(--u) * 30)/1 var(--brand-font-display); color: var(--brand-text); letter-spacing: .01em; direction: ltr;
+       opacity: 0; animation: in .35s cubic-bezier(.2, 1.3, .4, 1) 0s both, out .25s ease-in var(--out) forwards; }
+  @keyframes in { from { opacity: 0; transform: translateY(calc(var(--u) * -12)) scale(.9); } to { opacity: 1; transform: none; } }
+  @keyframes out { from { opacity: 1; } to { opacity: 0; transform: translateY(calc(var(--u) * -8)); } }
+  .chev { display: flex; }
+  .chev i { width: 0; height: 0; border-block: calc(var(--u) * 11) solid transparent; border-inline-start: calc(var(--u) * 15) solid var(--brand-accent2);
+            margin-inline-end: calc(var(--u) * -3); animation: blink .5s ease-in-out infinite alternate; }
+  .chev i + i { border-inline-start-color: var(--brand-lilac); animation-delay: .25s; }
+  @keyframes blink { from { opacity: .45; } to { opacity: 1; } }
+  .l { font-weight: 500; color: var(--brand-muted); font-family: var(--brand-font-text); font-size: calc(var(--u) * 26); }
+</style>
+</head>
+<body>
+<div class="b" id="b"><span class="chev"><i></i><i></i></span><span id="rate"></span></div>
+<script>
+  const studio = window.__studio;
+  const { width: W, height: H, duration } = studio.frame;
+  const p = studio.params, root = document.documentElement.style;
+  const vertical = H > W * 1.1, u = Math.min(W, H) / 1080;
+  root.setProperty("--u", `${u}px`);
+  // Clear of the recorded desktop's panel (its clock, meters and dock) when it is in view: studio.frame.safe.
+  const safe = studio.frame.safe ?? {}, gap = H * 0.025;
+  root.setProperty("--top", `${Math.max(H * (vertical ? 0.1 : 0.06), (safe.top ?? 0) * H + gap)}px`);
+  root.setProperty("--side", `${Math.max(W * (vertical ? 0.07 : 0.045), Math.max(safe.left ?? 0, safe.right ?? 0) * W + gap)}px`);
+  root.setProperty("--out", `${Math.max(0.35, duration - 0.25)}s`);
+  const r = Math.round(p.rate * 10) / 10;
+  document.getElementById("rate").textContent = `${r}×`;
+  if (p.label) { const l = document.createElement("span"); l.className = "l"; l.textContent = p.label; document.getElementById("b").append(l); }
+</script>
+</body>
+</html>

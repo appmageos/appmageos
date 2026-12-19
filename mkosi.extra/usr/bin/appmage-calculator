@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+instance="window-$(cat /proc/sys/kernel/random/uuid)"
+startup="default"
+url="http://localhost:7070/calculator?windowInstanceId=${instance}&startup=${startup}"
+exec /usr/bin/shell --app-mode --client-decorated --app-id org.appmage.Calculator --window-instance "$instance" --app-url "$url"

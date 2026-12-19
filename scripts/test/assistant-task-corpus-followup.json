@@ -1,0 +1,215 @@
+{
+ "about": "TASK-640 follow-ups: earlier turns (before) in the same thread, then a request that depends on them; only the last turn is checked.",
+ "profile": "voice",
+ "cases": [
+  {
+   "id": "fu.undo-setting",
+   "area": "followup",
+   "keep": [
+    "desktop-behavior"
+   ],
+   "setup": [
+    {
+     "settings": "desktop-behavior",
+     "patch": {
+      "snapToGrid": false
+     }
+    }
+   ],
+   "before": [
+    "turn on snap to grid"
+   ],
+   "say": "undo that",
+   "expect": "done",
+   "check": {
+    "rpc": "OSConfigurationRpc.getSettings",
+    "params": {
+     "name": "desktop-behavior"
+    },
+    "expect": {
+     "snapToGrid": false
+    }
+   }
+  },
+  {
+   "id": "fu.same-for-files",
+   "area": "followup",
+   "setup": [
+    {
+     "open": "org.appmage.TextEditor"
+    },
+    {
+     "open": "org.appmage.Files"
+    }
+   ],
+   "before": [
+    "minimize the text editor"
+   ],
+   "say": "do the same for files",
+   "expect": "done",
+   "check": {
+    "rpc": "DesktopWindowRpc.listWindows",
+    "find": {
+     "appId": "org.appmage.Files"
+    },
+    "expect": {
+     "minimized": true
+    }
+   },
+   "approve": false
+  },
+  {
+   "id": "fu.close-it",
+   "area": "followup",
+   "setup": [
+    {
+     "open": "org.appmage.Calculator"
+    }
+   ],
+   "before": [
+    "is the calculator open?"
+   ],
+   "say": "ok close it",
+   "expect": "done",
+   "check": {
+    "rpc": "DesktopWindowRpc.listWindows",
+    "find": {
+     "appId": "org.appmage.Calculator"
+    },
+    "absent": true
+   }
+  },
+  {
+   "id": "fu.pin-it",
+   "area": "followup",
+   "setup": [
+    {
+     "rpc": "DesktopWindowRpc.setAppPinned",
+     "params": {
+      "appId": "org.appmage.Calculator",
+      "pinned": false
+     }
+    }
+   ],
+   "before": [
+    "open the calculator"
+   ],
+   "say": "pin it to the dock too",
+   "expect": "done",
+   "check": {
+    "rpc": "DesktopWindowRpc.getPinnedAppIds",
+    "contains": "org.appmage.Calculator"
+   },
+   "approve": false
+  },
+  {
+   "id": "fu.full-size",
+   "area": "followup",
+   "setup": [],
+   "before": [
+    "open files"
+   ],
+   "say": "now make it full size",
+   "expect": "done",
+   "check": {
+    "rpc": "DesktopWindowRpc.listWindows",
+    "find": {
+     "appId": "org.appmage.Files"
+    },
+    "expect": {
+     "maximized": true
+    }
+   },
+   "approve": false
+  },
+  {
+   "id": "fu.unmute-it",
+   "area": "followup",
+   "setup": [
+    {
+     "rpc": "SystemRpc.setSystemControl",
+     "params": {
+      "type": "mute",
+      "value": false
+     }
+    }
+   ],
+   "cleanup": [
+    {
+     "rpc": "SystemRpc.setSystemControl",
+     "params": {
+      "type": "mute",
+      "value": false
+     }
+    }
+   ],
+   "before": [
+    "mute the sound"
+   ],
+   "say": "actually unmute it",
+   "expect": "done",
+   "check": {
+    "rpc": "SystemRpc.getSystemControls",
+    "expect": {
+     "isMuted": false
+    }
+   }
+  },
+  {
+   "id": "fu.undo-twice",
+   "area": "followup",
+   "keep": [
+    "desktop-behavior"
+   ],
+   "setup": [
+    {
+     "settings": "desktop-behavior",
+     "patch": {
+      "snapToGrid": false,
+      "rememberSize": false
+     }
+    }
+   ],
+   "before": [
+    "turn on snap to grid",
+    "and remember window sizes too"
+   ],
+   "say": "undo the last change",
+   "expect": "done",
+   "check": {
+    "rpc": "OSConfigurationRpc.getSettings",
+    "params": {
+     "name": "desktop-behavior"
+    },
+    "expect": {
+     "snapToGrid": true,
+     "rememberSize": false
+    }
+   }
+  },
+  {
+   "id": "fu.same-setting-other-app",
+   "area": "followup",
+   "setup": [
+    {
+     "open": "org.appmage.Files"
+    },
+    {
+     "open": "org.appmage.Calculator"
+    }
+   ],
+   "before": [
+    "put files on the left half"
+   ],
+   "say": "and the calculator on the right half",
+   "expect": "done",
+   "check": {
+    "rpc": "DesktopWindowRpc.listWindows",
+    "find": {
+     "appId": "org.appmage.Calculator"
+    }
+   },
+   "approve": false
+  }
+ ]
+}

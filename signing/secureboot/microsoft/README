@@ -1,0 +1,67 @@
+Microsoft Secure Boot certificates enrolled next to AppMageOS's own
+=================================================================
+
+When a person enrolls AppMageOS's Secure Boot keys (boot menu entry
+"Enroll Secure Boot keys: AppMageOS"), the firmware gets:
+
+  PK   AppMageOS only
+  KEK  AppMageOS + both Microsoft KEK CAs (KEK/)
+  db   AppMageOS + every Microsoft db CA below (db/)
+
+so Windows on the same computer, Microsoft-signed boot loaders and the
+Microsoft-signed option ROMs of graphics cards, network and storage
+controllers keep working with Secure Boot on. The enrollment files are made
+by scripts/release-keys/secureboot-enroll.sh (build: dev key; ceremony: the
+Secure Boot root key). SHA256SUMS pins every file; the script refuses to run
+when one differs.
+
+These are public certificates (DER). Never edit them by hand.
+
+Files, source and check (fetched 2026-12-17)
+-------------------------------------------
+
+Each was downloaded from Microsoft's official link, the one Microsoft's
+"Windows Secure Boot Key Creation and Management Guidance" names
+(https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-secure-boot-key-creation-and-management-guidance,
+page updated 2026-08-05), and compared byte for byte with the copy in
+Microsoft's own repository https://github.com/microsoft/secureboot_objects
+(PreSignedObjects/{KEK,DB}/Certificates, main branch, 2026-12-17): all match.
+
+KEK/MicCorKEKCA2011_2011-06-24.der
+  CN=Microsoft Corporation KEK CA 2011, expires 2026-06-24
+  https://go.microsoft.com/fwlink/?LinkId=321185
+  -> https://www.microsoft.com/pkiops/certs/MicCorKEKCA2011_2011-06-24.crt
+KEK/microsoft-corporation-kek-2k-ca-2023.der
+  CN=Microsoft Corporation KEK 2K CA 2023, expires 2038-03-02
+  https://go.microsoft.com/fwlink/?linkid=2239775
+db/MicWinProPCA2011_2011-10-19.der
+  CN=Microsoft Windows Production PCA 2011, expires 2026-10-19
+  (signs the Windows boot manager on most installed Windows today)
+  https://go.microsoft.com/fwlink/?LinkId=321192
+db/windows-uefi-ca-2023.der
+  CN=Windows UEFI CA 2023, expires 2035-06-13 (newer Windows boot managers)
+  https://go.microsoft.com/fwlink/?linkid=2239776
+db/MicCorUEFCA2011_2011-06-27.der
+  CN=Microsoft Corporation UEFI CA 2011, expires 2026-06-27
+  (third-party loaders such as shim, and most option ROMs in the field)
+  https://go.microsoft.com/fwlink/?LinkId=321194
+db/microsoft-uefi-ca-2023.der
+  CN=Microsoft UEFI CA 2023, expires 2038-06-13 (third-party loaders)
+  https://go.microsoft.com/fwlink/?linkid=2239872
+db/microsoft-option-rom-uefi-ca-2023.der
+  CN=Microsoft Option ROM UEFI CA 2023, expires 2038-10-26 (option ROMs)
+  https://go.microsoft.com/fwlink/?linkid=2284009
+
+The 2011 certificates have expired or expire in 2026. They stay: UEFI
+firmware does not check certificate dates, and binaries and option ROMs
+already signed under them must keep loading. Microsoft lists the same set as
+its recommended KEK and db defaults.
+
+Each entry's EFI_SIGNATURE_DATA owner is Microsoft's GUID
+77fa9abd-0359-4d32-bd60-28f4e78f784b, as the guidance says.
+
+Check them again:
+
+  (cd signing/secureboot/microsoft && sha256sum -c SHA256SUMS)
+  for f in signing/secureboot/microsoft/*/*.der; do
+    openssl x509 -inform DER -in "$f" -noout -subject -enddate; done

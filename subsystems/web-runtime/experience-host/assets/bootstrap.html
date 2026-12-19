@@ -1,0 +1,142 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>AppMage Experience Host — Phase 0 spike</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  #renderCanvas { width: 100%; height: 100%; display: block; touch-action: none; background: transparent; }
+</style>
+</head>
+<body>
+<canvas id="renderCanvas"></canvas>
+<script src="babylon.bundle.js"></script>
+<script src="frame-scheduler.js"></script>
+<script>
+  // Phase 0 test content only (project/docs/architecture/specs/environment-host-asset-engine.md
+  // §12-14). Not the SDK, not production content -- exists to exercise the
+  // native surface modes and the frame scheduler, and give the RSS/startup/
+  // CPU measurements something real to measure against.
+  // NOT destructured to local `const ExperienceFrameScheduler`/`const
+  // FrameSchedulerMode` -- classic (non-module) scripts share ONE global
+  // lexical scope, and frame-scheduler.js already declares top-level
+  // `class ExperienceFrameScheduler` / `const FrameSchedulerMode` globally.
+  // A same-named local const in a later classic script is a redeclaration
+  // of that global binding, not a new local shadow -- confirmed live
+  // (2026-09-15) as a real "SyntaxError: Can't create duplicate variable"
+  // page-load failure on a test laptop, not a WebKit quirk.
+  const SchedulerNS = window.AppMageFrameScheduler;
+
+  console.log(`[experience-host bootstrap] script start unix_ts=${(Date.now() / 1000).toFixed(3)}`);
+
+  const { Engine, Scene, ArcRotateCamera, HemisphericLight, Vector3, Color3, Color4,
+          MeshBuilder, StandardMaterial, ActionManager, ExecuteCodeAction } = window.AppMageBabylon;
+
+  const params = new URLSearchParams(window.location.search);
+  const mode = params.get("mode") || "bounded";
+  const isOverlay = mode === "overlay";
+  // Explicit scheduler override for measurement purposes (?scheduler=static|
+  // interactive|animated|game|hidden). Default: STATIC for windowed modes
+  // (a scene sitting still after its first frame costs zero rAF -- this is
+  // exactly the "static scene CPU" case), ANIMATED for overlay (its whole
+  // purpose in this test content is a continuously drifting object).
+  const schedulerParam = params.get("scheduler");
+  const defaultScheduler = isOverlay ? SchedulerNS.FrameSchedulerMode.ANIMATED : SchedulerNS.FrameSchedulerMode.STATIC;
+  const schedulerMode = SchedulerNS.FrameSchedulerMode[(schedulerParam || defaultScheduler).toUpperCase()] || defaultScheduler;
+
+  const canvas = document.getElementById("renderCanvas");
+  const engine = new Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true, alpha: isOverlay });
+  const scene = new Scene(engine);
+  if (isOverlay) {
+    scene.clearColor = new Color4(0, 0, 0, 0);
+  }
+
+  const camera = new ArcRotateCamera("camera", Math.PI / 2, Math.PI / 2.5, 8, Vector3.Zero(), scene);
+  camera.attachControl(canvas, !isOverlay);
+  new HemisphericLight("light", new Vector3(0, 1, 0), scene);
+
+  const scheduler = new SchedulerNS.ExperienceFrameScheduler(engine, scene, { mode: schedulerMode });
+  window.__experienceScheduler = scheduler; // exposed for Phase 2's Runtime Bridge / manual test probing
+
+  // Every plausible "something changed" source invalidates automatically --
+  // environment code should never need to call scheduler.invalidate() by
+  // hand for these common cases.
+  camera.onViewMatrixChangedObservable.add(() => scheduler.invalidate());
+  window.addEventListener("resize", () => { engine.resize(); scheduler.invalidate(); });
+
+  if (!isOverlay) {
+    // Acceptance case 1/2: a single cube for bounded/window/presentation/
+    // fullscreen modes. Only actually rotates in ANIMATED/GAME scheduler
+    // mode -- in STATIC mode it renders once and sits still (this is the
+    // "static scene CPU" measurement case).
+    const box = MeshBuilder.CreateBox("box", { size: 2 }, scene);
+    if (schedulerMode === SchedulerNS.FrameSchedulerMode.ANIMATED || schedulerMode === SchedulerNS.FrameSchedulerMode.GAME) {
+      scene.onBeforeRenderObservable.add(() => {
+        box.rotation.y += 0.01;
+        box.rotation.x += 0.005;
+      });
+    }
+  } else {
+    // Acceptance cases 3/4/6/7: several independently-positioned objects on
+    // one transparent overlay surface, not one native window each.
+    const pointer = MeshBuilder.CreateCylinder("pointer", { diameterTop: 0, diameterBottom: 0.6, height: 1.2, tessellation: 3 }, scene);
+    pointer.rotation.z = Math.PI;
+    pointer.position = new Vector3(-3, 2, 0);
+    const pointerMat = new StandardMaterial("pointerMat", scene);
+    pointerMat.diffuseColor = new Color3(1, 0.65, 0);
+    pointer.material = pointerMat;
+
+    // Case 6: this box is the one meant to be interactive when the native
+    // host is told (via surface.setInputRegions) that this screen-space
+    // rectangle should accept input -- everything else on the overlay stays
+    // click-through regardless of what this page does; that's enforced
+    // natively, not by this page.
+    const draggable = MeshBuilder.CreateSphere("draggable", { diameter: 1.5 }, scene);
+    draggable.position = new Vector3(3, 0, 0);
+    const draggableMat = new StandardMaterial("draggableMat", scene);
+    draggableMat.diffuseColor = new Color3(0.2, 0.8, 1);
+    draggable.material = draggableMat;
+    draggable.actionManager = new ActionManager(scene);
+    draggable.actionManager.registerAction(new ExecuteCodeAction(ActionManager.OnPickTrigger, () => {
+      draggableMat.diffuseColor = draggableMat.diffuseColor.equals(new Color3(0.2, 0.8, 1))
+        ? new Color3(1, 0.2, 0.4)
+        : new Color3(0.2, 0.8, 1);
+      scheduler.invalidate();
+    }));
+
+    // Case 7: continuously animated object crossing the desktop -- only
+    // present when scheduler mode actually loops (ANIMATED/GAME); a
+    // STATIC-mode overlay (?scheduler=static override) renders these once
+    // and sits still, for the overlay-side static-CPU comparison.
+    if (schedulerMode === SchedulerNS.FrameSchedulerMode.ANIMATED || schedulerMode === SchedulerNS.FrameSchedulerMode.GAME) {
+      const drifter = MeshBuilder.CreateTorus("drifter", { diameter: 1, thickness: 0.25 }, scene);
+      let t = 0;
+      scene.onBeforeRenderObservable.add(() => {
+        t += 0.005;
+        drifter.position.x = -5 + (t % 2) * 5;
+        drifter.position.y = Math.sin(t * 3) * 0.5;
+        drifter.rotation.y += 0.03;
+        pointer.rotation.y += 0.01;
+      });
+    }
+  }
+
+  let firstFrameLogged = false;
+  const originalRenderFn = scheduler._renderFn;
+  scheduler._renderFn = () => {
+    originalRenderFn();
+    if (!firstFrameLogged) {
+      firstFrameLogged = true;
+      console.log(`[experience-host bootstrap] first frame rendered unix_ts=${(Date.now() / 1000).toFixed(3)}`);
+    }
+  };
+
+  // Initial paint: STATIC/INTERACTIVE modes need one explicit invalidate()
+  // to render their first frame at all (that's the point -- no standing
+  // loop means nothing draws until something asks for a frame).
+  scheduler.invalidate();
+
+  console.log(`[experience-host bootstrap] mode=${mode} scheduler=${schedulerMode} scene ready unix_ts=${(Date.now() / 1000).toFixed(3)}`);
+</script>
+</body>
+</html>

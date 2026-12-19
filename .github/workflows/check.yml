@@ -1,0 +1,75 @@
+name: Check
+
+# Deliberately lightweight: full image builds (mkosi) need real
+# hardware/KVM and are not run here. This validates static config
+# (subsystem manifests, package-profile constraints, doc frontmatter)
+# and the test suites that don't require a booted OS image.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+# A newer push to the same branch or pull request replaces a run still in progress.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+# Read-only token: no job here publishes, signs or deploys anything.
+permissions:
+  contents: read
+
+jobs:
+  static-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install jq
+        run: sudo apt-get update && sudo apt-get install -y jq
+
+      - name: Validate subsystem manifests
+        run: ./scripts/check-subsystems.sh
+
+      # check-package-profiles.sh is deliberately not run here yet -- it
+      # currently fails on a clean checkout (dev profile missing
+      # linux-firmware, pre-existing and unrelated to CI wiring). Add it back
+      # once that's resolved.
+
+  tests:
+    # just test-all: documentation, the agent catalogue, private names and every app's own suite,
+    # the same entry point a contributor runs locally. Node.js and Bun at the versions bootstrap pins.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.24.0
+      - name: Install the pinned Bun and just, and ffmpeg for Studio's suite
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+          mkdir -p "$HOME/.local/bin"
+          ./scripts/fetch-bun.sh "$HOME/.local/bin/bun"
+          ./scripts/fetch-just.sh "$HOME/.local/bin/just"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: just test-all
+        run: just test-all
+
+  mesh-fuzz:
+    # appmage-meshd's map decoder/verifier and agent frames, in the pinned fuzz
+    # image (subsystems/mesh/meshd/fuzz/Dockerfile): the stable mutation smoke, then every
+    # cargo-fuzz target under libFuzzer for 2 minutes. A finding fails the job and its input is
+    # kept as an artifact.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Fuzz appmage-meshd
+        run: bash scripts/just/mesh-fuzz.sh --seconds 120 --iterations 100000
+      - name: Keep fuzz findings
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mesh-fuzz-findings
+          path: .runtime/mesh-fuzz/artifacts

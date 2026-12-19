@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Background: Lush emerald to vibrant teal-cyan -->
+    <linearGradient id="chat-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#047857"/>
+      <stop offset="50%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+
+    <!-- Specular rim highlight -->
+    <linearGradient id="chat-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.05"/>
+    </linearGradient>
+
+    <!-- Front bubble pearl gradient -->
+    <linearGradient id="bubble-front" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f0fdf4"/>
+    </linearGradient>
+
+    <!-- Typing dots green gradient -->
+    <linearGradient id="dot-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#chat-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#chat-glow)" stroke-width="1.5"/>
+
+  <!-- 3D Conversational Speech Bubbles -->
+  <g>
+    <!-- Back Translucent Emerald Bubble -->
+    <path d="M 40 18 C 47.5 18 52 22.5 52 28 C 52 34 47 38 41 38 L 40 43 L 34 38 L 29 38 C 25 38 23 36 23 34 C 25 36 29 36 32 36 C 39 36 45 32 45 26 C 45 22.5 43 20 40 18 Z" fill="#065f46" opacity="0.6"/>
+
+    <!-- Front Pearl White Primary Bubble -->
+    <path d="M 13 28 C 13 19.5 19.5 13 28.5 13 C 37.5 13 44 19.5 44 28 C 44 36.5 37.5 43 28.5 43 C 25.5 43 23 42.2 20.8 40.8 L 13 44 L 15.5 37 C 14 34.4 13 31.3 13 28 Z" fill="url(#bubble-front)"/>
+
+    <!-- 3 Luminous Typing Ellipsis Dots -->
+    <circle cx="22" cy="28" r="2.8" fill="url(#dot-grad)"/>
+    <circle cx="28.5" cy="28" r="2.8" fill="url(#dot-grad)"/>
+    <circle cx="35" cy="28" r="2.8" fill="url(#dot-grad)"/>
+
+    <!-- Typing dot specular reflections -->
+    <circle cx="23" cy="27" r="0.8" fill="#ffffff" opacity="0.8"/>
+    <circle cx="29.5" cy="27" r="0.8" fill="#ffffff" opacity="0.8"/>
+    <circle cx="36" cy="27" r="0.8" fill="#ffffff" opacity="0.8"/>
+  </g>
+</svg>

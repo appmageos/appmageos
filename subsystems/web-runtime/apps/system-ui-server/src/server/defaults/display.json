@@ -1,0 +1,12 @@
+{
+  "resolution": "1280x720",
+  "orientation": "landscape",
+  "scale": "100%",
+  "refreshRate": "60Hz",
+  "worldClocks": [
+    "UTC",
+    "Europe/London",
+    "America/New_York",
+    "Asia/Tokyo"
+  ]
+}

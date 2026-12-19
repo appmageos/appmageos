@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.Phone",
+  "kind": "app",
+  "name": "Dialer",
+  "icon": "appmage-phone",
+  "category": "Network",
+  "aliases": ["dialer", "call", "voip", "telephone", "phone"],
+  "pinned": false,
+  "agentCommandCategories": ["voip"],
+  "mimeTypes": ["x-scheme-handler/tel", "x-scheme-handler/sip", "x-scheme-handler/sips"],
+  "launch": {
+    "mode": "component", "route": "/phone", "policy": "singleton", "contextKey": "url",
+    "layout": "src/client/phone-layout.js",
+    "component": { "module": "src/client/components/OsPhoneApp.js", "export": "OsPhoneApp" },
+    "width": 860, "height": 720
+  },
+  "docs": "docs/index.md",
+  "backend": { "mode": "none" },
+  "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsPhoneApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsPhoneApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/phone-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/dialer-ux.test.js"
+  ]
+}

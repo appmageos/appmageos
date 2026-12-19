@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Browser
+Comment=Browse the Web
+Exec=/usr/bin/os-app-launch org.appmage.Browser %U
+Icon=appmage-browser
+Terminal=false
+Type=Application
+Categories=Network;WebBrowser;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+X-AppMage-Aliases=chrome;firefox;safari;edge;internet;web;browser;

@@ -1,0 +1,17 @@
+# Accounts created before 0.3 have no persistent homed UUID, which
+# account removal, device content and record ownership require. Runs before
+# homed loads the records and before Root1 serves any record.
+[Unit]
+Description=Give accounts made before 0.3 their persistent identity
+Requires=appmage-homed-signing-key.service
+After=appmage-homed-signing-key.service appmage-persistent-storage.service
+Before=systemd-homed.service appmage-dbus-server.service
+ConditionPathExistsGlob=/var/lib/systemd/home/*.identity
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/appmage/appmage-account-identity-upgrade
+
+[Install]
+WantedBy=systemd-homed.service multi-user.target

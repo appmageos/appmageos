@@ -1,0 +1,46 @@
+[Plymouth Theme]
+Name=AppMage
+Description=AppMageOS boot splash
+ModuleName=two-step
+
+[two-step]
+Font=Adwaita Sans 12
+TitleFont=Adwaita Sans Light 30
+MonospaceFont=Adwaita Mono 12
+ImageDir=/usr/share/plymouth/themes/appmage
+HorizontalAlignment=.5
+VerticalAlignment=.7
+WatermarkHorizontalAlignment=.5
+WatermarkVerticalAlignment=.94
+Transition=none
+TransitionDuration=0.0
+# Pure black, matching every other stage of the boot/login/desktop chain
+# exactly (shell/src/desktop.rs and login.rs's dark_color RGBA, the native
+# loader overlays, index.html's #app-splash-loader)
+BackgroundStartColor=0x000000
+BackgroundEndColor=0x000000
+ProgressBarBackgroundColor=0x2e2e38
+ProgressBarForegroundColor=0x7c6ff7
+DialogHorizontalAlignment=.5
+# The password dialog (entry, the prompt under it, the keyboard indicator under
+# that) sits above the animation's place: two-step draws display-message text
+# 10 px under the animation (MessageBelowAnimation), so a dialog at the
+# animation's own .7 put the recovery prompt's help line on top of its title
+# (disk-encryption spec §8; tests/test_disk_protection.py PlymouthPromptLayout).
+# The middle of the screen is where firmware draws its logo, so the dialog
+# clears the firmware background to black.
+DialogVerticalAlignment=.5
+DialogClearsFirmwareBackground=true
+MessageBelowAnimation=true
+
+[boot-up]
+UseEndAnimation=false
+UseFirmwareBackground=true
+
+[shutdown]
+UseEndAnimation=false
+UseFirmwareBackground=true
+
+[reboot]
+UseEndAnimation=false
+UseFirmwareBackground=true

@@ -1,0 +1,23 @@
+#!/bin/sh
+# systemd user-environment generator (installed as
+# /usr/lib/systemd/user-environment-generators/60-appmage-user-dirs). Gives every unit of the
+# account's user manager -- Wayfire (uwsm), xdg-desktop-portal, PipeWire, terminals, anything uwsm
+# launches -- the same per-user locations as user-session-server@<uid> and the shell. It only
+# reads the file the one resolver wrote before user@<uid> started
+# (appmage-home-data@<uid>.service -> /run/appmage/user-dirs/<uid>.env; appmage_user_dirs.py,
+# user-home-persistence.md section 1b). Never add a path here.
+#
+# XDG_CONFIG/DATA/STATE_HOME are exported only for the "home" layout, where they equal the XDG
+# defaults inside the home. For the var layout (greeter, live, a person whose move has not
+# happened yet) only the session server and the shell units use the /var store, as before 0.3:
+# Wayfire and the rest keep ~/.config (wayfire.ini, uwsm) unchanged.
+f="/run/appmage/user-dirs/$(id -u).env"
+[ -r "$f" ] || exit 0
+layout=$(sed -n 's/^APPMAGE_HOME_DATA=//p' "$f")
+while IFS= read -r line; do
+  case "$line" in
+    XDG_CONFIG_HOME=*|XDG_DATA_HOME=*|XDG_STATE_HOME=*) [ "$layout" = home ] && printf '%s\n' "$line" ;;
+    [A-Z]*=*) printf '%s\n' "$line" ;;
+  esac
+done < "$f"
+exit 0

@@ -1,0 +1,35 @@
+[Unit]
+# Since 0.3: a person's app data and settings live in their home, so an
+# encrypted home encrypts them. Runs as root once per login, after pam_systemd_home activated the
+# home and before the account's user manager starts: moves 0.2/0.3-dev data from
+# /var/lib/appmage/users/<uid> into the home (once, idempotent, never partial) and writes the
+# session environment every per-user unit reads (/run/appmage/user-dirs/<uid>.env).
+# Resolver and rules: /usr/lib/appmage/appmage_user_dirs.py, user-home-persistence.md section 1b.
+Description=AppMageOS app data location for UID %i
+DefaultDependencies=no
+After=systemd-homed.service systemd-tmpfiles-setup.service
+Before=user@%i.service user-session-server@%i.service
+# Once per login, not once per boot: stops with the account's user manager, so the next login
+# runs it again (and deletes the old copy once the move is confirmed).
+PartOf=user@%i.service
+StopWhenUnneeded=yes
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# "-": a failed move never stops the environment file from being written (the old layout is used).
+ExecStart=-/usr/lib/appmage/appmage-user-dirs %i --migrate
+ExecStart=/usr/lib/appmage/appmage-user-dirs %i --env-file /run/appmage/user-dirs/%i.env
+# The person's standard folders and ~/.config/containers/storage.conf, made by the person (the
+# helper drops to the UID first): root never writes into a homed home, active or not. Only runs
+# once the line above found the home active. "-": a missing folder never blocks the login.
+ExecStart=-/usr/lib/appmage/appmage-home-layout %i
+# Gives the account back its Machines directory if a root process made it (2026-12-17: users/1000 was
+# root:root 0700 and every Box listing failed with EACCES). "-": never blocks the login.
+ExecStart=-/usr/lib/appmage/appmage_machines_owner.py %i
+# A one-time move to a slow USB home can take minutes. The copy is killed at 25 min and a move
+# estimated to take over 20 min is not started at login (appmage_user_dirs.py); one that never
+# finished is not retried at login (status "interrupted", shown as a warning).
+TimeoutStartSec=30min

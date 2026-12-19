@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Machines
+Comment=Virtual machines, containers, and compute environments
+Exec=/usr/bin/appmage-machines
+Icon=appmage-machines
+Terminal=false
+Categories=System;Development;
+Keywords=vm;virtual;machine;container;podman;incus;development;compute;
+StartupNotify=true

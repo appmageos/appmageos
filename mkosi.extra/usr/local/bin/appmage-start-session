@@ -1,0 +1,158 @@
+#!/bin/bash
+
+# Boot-timing instrumentation, common API: first point in the
+# real desktop session after greetd hands off (credentials accepted).
+# journald-backed (see appmage-boot-mark), persists across reboot.
+# `just boot-timing-report` reads these back.
+/usr/lib/appmage/appmage-boot-mark login-session-start || true
+
+# Fail closed (cloud-try-compute-pool.md section 14.4): a provisioned machine whose plan was not
+# applied (appmage-provisioning.service wrote this root-owned marker with the strictest machine
+# policy) starts no desktop session, so it never shows a desktop without its restrictions.
+if [ -e /var/lib/appmage/provisioning/plan-failed.json ]; then
+  logger -t appmage-start-session "provisioning plan not applied; no desktop session" || true
+  exit 1
+fi
+
+# Greeter and desktop are both Wayfire on the same VT (tty7). Retried
+# 2026-09-02: the reasoning that removed this the first time (both sides
+# commit a matching #0D0D12 background_color as their first DRM frame) no
+# longer holds -- neither wayfire.ini nor wayfire-login.ini sets
+# background_color at all any more (the "background" plugin was dropped
+# entirely; the desktop wallpaper is web-rendered), so there's no longer
+# any guarantee of what color the compositor's own first frame actually is
+# during the real gap where neither compositor holds DRM master yet.
+# Reported live 2026-09-02: the fbcon text console visibly appears for
+# several seconds during a real logout->login cycle (not just a color
+# flash -- actual scrolling kernel/systemd text), which a color-matched
+# fill alone wouldn't fix even if the premise above still held. Setting
+# BOTH foreground and background to black makes any text written to this
+# VT during the gap actually invisible, not just a differently-colored
+# flash. `-clear all` immediately repaints with that palette rather than
+# waiting for something else to trigger a redraw.
+setterm -term linux -background black -foreground black -clear all > /dev/tty7 2>/dev/null || true
+
+# Add temporary GStreamer paths if extracted in /tmp/ (interactive VM debug mode fallback)
+if [ -d /tmp/gstreamer-root ]; then
+  export GST_PLUGIN_PATH=/tmp/gstreamer-root/usr/lib/gstreamer-1.0
+  export LD_LIBRARY_PATH=/tmp/gstreamer-root/usr/lib:$LD_LIBRARY_PATH
+fi
+
+# Ensure the Trash folders exist in background. The standard folders (Desktop,
+# Documents, ...) and ~/.config/user-dirs.dirs are created and repaired by the
+# session server (OSDesktopInitService, user-home-persistence.md "User folders"),
+# which follows a folder the person renamed instead of recreating the English name.
+(
+  for dir in .local/share/Trash/files .local/share/Trash/info; do
+    mkdir -p "$HOME/$dir"
+  done
+) &
+
+# Session logs are written to memory; appmage-log-keeper copies them to
+# $HOME/<name>.log, so that no program waits for a slow disk to log.
+session_log="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/appmage-log"
+mkdir -p -m 0700 "$session_log"
+systemctl --user --no-block start appmage-log-keeper.service 2>/dev/null || true
+
+# Start background journal redirector for wayfire output to shell-desktop.log.
+# Start a new copy on the disk at every login and keep only the one before
+# it (.1), for a session that ended badly: this file used to grow forever across every
+# login in a boot with no rotation -- confirmed live 2026-09-02 at 63MB on a
+# dev VM from repeated test logins, which explained a real symptom (each
+# login noticeably slower than the last within the same boot, resetting
+# after reboot only because this dev image's overlay is ephemeral per boot).
+# Only the current session's own log is ever actually read for debugging;
+# nothing depends on history across logins persisting in this file.
+{ mv -f "$HOME/shell-desktop.log" "$HOME/shell-desktop.log.1" 2>/dev/null; exec journalctl --user --follow -o cat -u "wayland-wm@*" >> "$session_log/shell-desktop.log" 2>&1; } &
+LOG_PID=$!
+
+# UWSM intentionally binds desktop sessions to a foreground VT. Private remote
+# sessions have a real PAM/logind session but no VT, so supervise their
+# headless compositor through the enclosing system service instead.
+# GSK_RENDERER/VK_ICD_FILENAMES are pushed into the systemd --user
+# manager's own environment block (which every unit it starts, including
+# whatever uwsm generates for the compositor, inherits from unless a unit
+# explicitly overrides it) rather than relying on uwsm's own env-wayfire
+# sourcing file (~/.config/uwsm/env-wayfire, /etc/xdg/uwsm/env-wayfire):
+# confirmed live 2026-08-19 that file's sourcing is stale/cached across
+# reboots in practice (edited it live, verified the new content on disk,
+# but the actual running shell process still showed the old values from
+# before the edit) -- not reliable enough to depend on for something this
+# load-bearing. See appmage-live-session's matching comment for why these
+# are set: GTK4's own Vulkan probe fails hard against QEMU's virtio-gpu
+# (no real AMD GPU for the radv Vulkan ICD to attach to), and doesn't fall
+# back cleanly -- the broken window that results triggers an infinite
+# Xwayland ConfigureWindow/SendEvent error loop that saturates the
+# compositor's event loop and makes the whole desktop feel unresponsive.
+# VK_ICD_FILENAMES=/nonexistent alone fixes this (Vulkan loader reports
+# zero devices cleanly instead of trying and failing against a mismatched
+# ICD). WEBKIT_DISABLE_DMABUF_RENDERER=1 was also set here for a while,
+# on the theory that WebKitGTK's own DMA-BUF compositor needed the same
+# treatment -- confirmed live 2026-08-19 via isolated per-variable testing
+# that this specific variable, not the other two, is what broke overlay
+# windows (launcher/quick-settings staying open simultaneously instead of
+# mutually exclusive). Dropped; the other two vars alone are sufficient
+# (verified: zero Vulkan/radv errors in shell-desktop.log without it).
+# Current GTK names the unified OpenGL renderer "gl"; the temporary "ngl"
+# name now warns and falls through. VirGL is exposed through EGL/GBM, so use
+# accelerated GL while still suppressing the known-broken Vulkan/radv probe.
+# MESA_SHADER_CACHE_DIR: confirmed live 2026-08-21, without this Mesa's
+# default shader cache lands under ~/.cache/mesa_shader_cache -- same
+# missing-env-var shape as the WebKit cache fix (see
+# appmage-desktop-shell.service), just for the compositor/every GL app in
+# this session rather than one process. Persistent (avoids recompiling
+# shaders every boot, unlike disposable /var/cache) but high-frequency
+# small-file writes, so it points at its own NOCOW subvolume (see
+# appmage-storage-subvolumes.conf), not tmpfs and not the real home dir.
+# Cursor mode and user compositor config: hardware cursors on physical
+# GPUs so captures and remote streams can leave the pointer out; software cursors
+# only on virtual GPUs. Decided per machine at every login, never globally.
+prepare_out=$(/usr/lib/appmage/appmage-compositor-prepare 2>/dev/null)
+cursor_env=$(printf '%s\n' "$prepare_out" | grep '^WLR_NO_HARDWARE_CURSORS=' | tail -1)
+# Web video on virtual GPUs (see appmage-compositor-prepare): always an explicit value,
+# since a user manager that outlives a logout keeps whatever it had.
+video_env=$(printf '%s\n' "$prepare_out" | grep '^WEBKIT_GST_DMABUF_SINK_DISABLED=' | tail -1)
+[ "$video_env" = "WEBKIT_GST_DMABUF_SINK_DISABLED=1" ] || video_env="WEBKIT_GST_DMABUF_SINK_DISABLED=0"
+export "$video_env"
+systemctl --user set-environment "$video_env" || true
+# Image atlas on virtual GPUs (see appmage-compositor-prepare): explicit value for the same reason.
+atlas_env=$(printf '%s\n' "$prepare_out" | grep '^WEBKIT_DISABLE_DMABUF_ATLAS=' | tail -1)
+[ "$atlas_env" = "WEBKIT_DISABLE_DMABUF_ATLAS=1" ] || atlas_env="WEBKIT_DISABLE_DMABUF_ATLAS=0"
+export "$atlas_env"
+systemctl --user set-environment "$atlas_env" || true
+if [ "$cursor_env" = "WLR_NO_HARDWARE_CURSORS=1" ]; then
+  export WLR_NO_HARDWARE_CURSORS=1
+  systemctl --user set-environment WLR_NO_HARDWARE_CURSORS=1 || true
+else
+  # Explicit 0, not unset: a user manager that outlives a logout keeps the value it
+  # started with, and unset-environment cannot remove that. wlroots reads 0 as off.
+  export WLR_NO_HARDWARE_CURSORS=0
+  systemctl --user set-environment WLR_NO_HARDWARE_CURSORS=0 || true
+fi
+export GSK_RENDERER=gl VK_ICD_FILENAMES=/nonexistent MESA_SHADER_CACHE_DIR="/var/lib/appmage/cache/mesa/$UID"
+systemctl --user set-environment GSK_RENDERER=gl VK_ICD_FILENAMES=/nonexistent MESA_SHADER_CACHE_DIR="/var/lib/appmage/cache/mesa/$UID" &
+# A session that arrives without an OS session token (live autologin, or a
+# greeter that could not mint one) asks the gateway for its own. The gateway
+# issues it only for this same account, checked by the connection's kernel
+# UID; there is no tokenless access to the runtime any more.
+if [ -z "${APPMAGE_OS_SESSION_TOKEN:-}" ]; then
+  APPMAGE_OS_SESSION_TOKEN="$(/usr/lib/appmage/appmage-session-token 2>/dev/null || true)"
+  if [ -n "$APPMAGE_OS_SESSION_TOKEN" ]; then
+    export APPMAGE_OS_SESSION_TOKEN
+  else
+    unset APPMAGE_OS_SESSION_TOKEN
+    /usr/lib/appmage/appmage-boot-mark session-token-missing || true
+  fi
+fi
+if [ -n "${APPMAGE_REMOTE_SESSION_ID:-}" ]; then
+  wayfire >> "$session_log/uwsm-start.log" 2>&1
+  status=$?
+else
+  uwsm start wayfire >> "$session_log/uwsm-start.log" 2>&1
+  status=$?
+fi
+
+# Clean up logging daemon on exit
+kill "$LOG_PID" 2>/dev/null || true
+
+exit $status

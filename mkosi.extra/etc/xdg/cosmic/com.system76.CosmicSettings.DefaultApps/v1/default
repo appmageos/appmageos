@@ -1,0 +1,8 @@
+// COSMIC Native Default Application Routing Map
+(
+    browser: "firefox.desktop",
+    file_manager: "com.system76.CosmicFiles.desktop",
+    terminal: "org.appmage.Terminal.desktop",
+    text_editor: "com.system76.CosmicEdit.desktop",
+    video_player: "com.system76.CosmicPlayer.desktop",
+)

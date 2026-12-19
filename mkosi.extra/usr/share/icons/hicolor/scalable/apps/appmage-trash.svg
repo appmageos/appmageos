@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Background: Rich vibrant electric azure to cerulean sapphire -->
+    <linearGradient id="trash-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0369a1"/>
+      <stop offset="50%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+
+    <!-- Specular top-lit rim highlight -->
+    <linearGradient id="trash-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.08"/>
+    </linearGradient>
+
+    <!-- Recycle glyph gradient: Deep Azure to Electric Cyan -->
+    <linearGradient id="recycle-glyph" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0369a1"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#trash-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#trash-glow)" stroke-width="1.5"/>
+
+  <!-- Subtle concentric orbit rings in background (Media style) -->
+  <circle cx="32" cy="32" r="23" fill="none" stroke="#ffffff" stroke-width="1" opacity="0.15"/>
+  <circle cx="32" cy="32" r="17" fill="none" stroke="#ffffff" stroke-width="1" opacity="0.2"/>
+
+  <!-- Luminous Focal Emblem (Pearl disc with sharp recycle loop) -->
+  <g>
+    <!-- Prominent Pearl-White Floating Shield / Circle -->
+    <circle cx="32" cy="32" r="15" fill="#ffffff" opacity="0.96"/>
+
+    <!-- Sharp Modern Continuous Möbius Recycle Loop -->
+    <g transform="translate(32, 32) scale(0.95)">
+      <!-- Top Arrow -->
+      <path d="M -3 -10 L 3 -10 L 6 -4 L 2.5 -4 L 2.5 -1.5 L -2.5 -1.5 L -2.5 -4 L -6 -4 Z" fill="none"/>
+      <!-- Sharp triangular loop geometry -->
+      <!-- Top segment -->
+      <path d="M -2.5 -10 L 4 -10 L 7.5 -4 L 3 -4 L 2.5 -1 L -1 -1 L 1 -5 L -2.5 -5 Z" fill="url(#recycle-glyph)"/>
+      <polygon points="5,-12 10.5,-7.5 5,-3" fill="url(#recycle-glyph)"/>
+
+      <!-- Right/Bottom segment -->
+      <path d="M 8 2.5 L 5 8 L 0 5.5 L 1.5 1.5 L 3.5 0 L 5.5 2.5 Z" fill="url(#recycle-glyph)"/>
+      <polygon points="7,8 2.5,12 0.5,6" fill="url(#recycle-glyph)"/>
+
+      <!-- Left/Bottom segment -->
+      <path d="M -6.5 7 L -8.5 2.5 L -3 -1 L -1 2.5 L -3.5 4 L -5 6.5 Z" fill="url(#recycle-glyph)"/>
+      <polygon points="-11,-0.5 -7,-6.5 -4.5,-1.5" fill="url(#recycle-glyph)"/>
+    </g>
+  </g>
+
+  <!-- Side Energy Accent Bars -->
+  <path d="M 12 34 Q 14 28 16 34" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.6"/>
+  <path d="M 48 34 Q 50 28 52 34" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.6"/>
+</svg>

@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Background: Obsidian teal to vibrant cyan -->
+    <linearGradient id="tm-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="50%" stop-color="#0e7490"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+
+    <!-- Specular rim highlight -->
+    <linearGradient id="tm-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.05"/>
+    </linearGradient>
+
+    <!-- Activity pulse neon line -->
+    <linearGradient id="pulse-neon" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#tm-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#tm-glow)" stroke-width="1.5"/>
+
+  <!-- Modern Activity & Performance Monitor -->
+  <g>
+    <!-- Monitor Bezel / Screen Chassis -->
+    <rect x="10" y="14" width="44" height="36" rx="7" fill="#090d16" stroke="#1e293b" stroke-width="1"/>
+
+    <!-- Subtle Oscilloscope Grid Lines -->
+    <line x1="10" y1="26" x2="54" y2="26" stroke="#1e293b" stroke-width="0.8" stroke-dasharray="2 2"/>
+    <line x1="10" y1="38" x2="54" y2="38" stroke="#1e293b" stroke-width="0.8" stroke-dasharray="2 2"/>
+    <line x1="25" y1="14" x2="25" y2="50" stroke="#1e293b" stroke-width="0.8" stroke-dasharray="2 2"/>
+    <line x1="39" y1="14" x2="39" y2="50" stroke="#1e293b" stroke-width="0.8" stroke-dasharray="2 2"/>
+
+    <!-- Glowing Electric Activity Wave Line -->
+    <g>
+      <path d="M 10 32 L 20 32 L 24 21 L 29 43 L 34 25 L 38 36 L 42 32 L 54 32" fill="none" stroke="url(#pulse-neon)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- Pulse Peak Beacon -->
+      <circle cx="24" cy="21" r="2.2" fill="#ffffff"/>
+      <circle cx="34" cy="25" r="2" fill="#ffffff"/>
+    </g>
+
+    <!-- Telemetry Status LED -->
+    <circle cx="48" cy="18" r="1.5" fill="#34d399"/>
+  </g>
+</svg>

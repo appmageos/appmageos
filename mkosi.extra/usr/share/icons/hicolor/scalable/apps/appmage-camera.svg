@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="cam-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7c3aed"/>
+      <stop offset="50%" stop-color="#c026d3"/>
+      <stop offset="100%" stop-color="#e11d48"/>
+    </linearGradient>
+    <linearGradient id="cam-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.05"/>
+    </linearGradient>
+    <linearGradient id="body-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#cbd5e1"/>
+    </linearGradient>
+    <linearGradient id="lens-outer" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="lens-inner" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="50%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
+    </linearGradient>
+    <linearGradient id="glare-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#cam-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#cam-glow)" stroke-width="1.5"/>
+
+  <!-- Camera Body & Optics -->
+  <g>
+    <!-- Main Camera Chassis -->
+    <rect x="11" y="16" width="42" height="34" rx="8" fill="url(#body-grad)"/>
+    
+    <!-- Top Flash / Sensor Bar -->
+    <path d="M22 16 L25 12 L39 12 L42 16 Z" fill="url(#body-grad)"/>
+    <circle cx="28" cy="14" r="1.5" fill="#f59e0b"/>
+    <rect x="33" y="13" width="5" height="2" rx="1" fill="#38bdf8"/>
+
+    <!-- Large Multi-Element Lens Assembly -->
+    <!-- Outer Metal Bezel -->
+    <circle cx="32" cy="33" r="13" fill="url(#lens-outer)"/>
+    <circle cx="32" cy="33" r="11" fill="#0f172a"/>
+
+    <!-- Lens Glass with Coated Reflections -->
+    <circle cx="32" cy="33" r="9" fill="url(#lens-inner)"/>
+    <circle cx="32" cy="33" r="4.5" fill="#020617"/>
+
+    <!-- Crescent Optical Flare Reflection -->
+    <path d="M26 27 A 7 7 0 0 1 38 27 A 8.5 8.5 0 0 0 26 27 Z" fill="url(#glare-grad)"/>
+    <circle cx="35" cy="36" r="1.5" fill="#38bdf8" opacity="0.8"/>
+
+    <!-- Recording Indicator Dot -->
+    <circle cx="47" cy="22" r="2" fill="#ef4444"/>
+    <circle cx="47" cy="22" r="0.8" fill="#ffffff"/>
+  </g>
+</svg>

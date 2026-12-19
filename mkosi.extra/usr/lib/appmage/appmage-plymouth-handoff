@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Boot splash handoff: the one root-owned owner of Plymouth after
+# switch-root (live and installed sessions, greeter and desktop alike).
+#
+#   appmage-plymouth-handoff deactivate
+#       From greetd's PAM session stack (pam_exec, root, type=open_session),
+#       after greetd has set up the VT and right before the session's
+#       compositor opens the DRM device. Plymouth stops drawing and drops
+#       DRM master, so Wayfire can take the display, while its last frame
+#       stays on screen until Wayfire presents its own first frame (the
+#       same "plymouth deactivate" step GDM takes before its greeter).
+#
+#   appmage-plymouth-handoff watch
+#       appmage-plymouth-handoff.service. Waits for the first painted frame
+#       of the login page or the desktop -- the boot-timing markers
+#       greeter-first-paint* (shell/src/login.rs) and desktop-first-paint
+#       (OSDesktopInitService.js) -- then runs `plymouth quit
+#       --retain-splash`. If no frame is reported before the deadline it
+#       quits anyway, so Plymouth never hangs: with --retain-splash when a
+#       compositor already took the display, without it when nothing did
+#       (then the console is the better thing to show).
+#
+# Why root: plymouthd refuses every request from a non-root client ("request
+# came from non-root user"), so the `plymouth quit --retain-splash` calls the
+# live session (UID 947) and the greeter used to make were rejected, and the
+# splash was in fact ended early by the stock plymouth-quit.service at
+# multi-user.target, long before any compositor (2026-12-16 audit). The
+# session therefore only reports "painted" through the journal-backed
+# boot-timing markers it already writes; this helper acts on them.
+#
+# Every step is best-effort and bounded: a failure here must never block a
+# login or leave the splash on screen.
+set -u
+
+PLYMOUTH="${APPMAGE_PLYMOUTH_BIN:-plymouth}"
+BOOT_MARK="${APPMAGE_BOOT_MARK_BIN:-/usr/lib/appmage/appmage-boot-mark}"
+STATE_DIR="${APPMAGE_PLYMOUTH_HANDOFF_STATE:-/run/appmage-plymouth-handoff}"
+DEADLINE_SECONDS="${APPMAGE_PLYMOUTH_HANDOFF_DEADLINE:-30}"
+# A test may point this at an executable that prints marker lines.
+MARKER_SOURCE="${APPMAGE_PLYMOUTH_HANDOFF_MARKER_SOURCE:-}"
+FIRST_PAINT_RE='^(greeter-first-paint|desktop-first-paint)'
+
+mark() {
+  "$BOOT_MARK" "$1" >/dev/null 2>&1 || true
+}
+
+plymouth_running() {
+  timeout 2 "$PLYMOUTH" --ping >/dev/null 2>&1
+}
+
+# Prints boot-timing markers for at most DEADLINE_SECONDS. exec, so the
+# caller can stop it through $! (the process substitution PID).
+marker_stream() {
+  if [[ -n "$MARKER_SOURCE" ]]; then
+    exec timeout "$DEADLINE_SECONDS" "$MARKER_SOURCE"
+  else
+    # -n all with -f: replay this boot's markers first (a frame may already
+    # have been reported before this service started), then follow.
+    exec timeout "$DEADLINE_SECONDS" journalctl -b -f -n all -o cat -t appmage-boot-timing 2>/dev/null
+  fi
+}
+
+wait_for_first_paint() {
+  local line found=1 stream_fd stream_pid
+  exec {stream_fd}< <(marker_stream)
+  stream_pid=$!
+  while IFS= read -r line <&"$stream_fd"; do
+    if [[ "$line" =~ $FIRST_PAINT_RE ]]; then
+      found=0
+      break
+    fi
+  done
+  # Stop following the journal (timeout passes the signal on).
+  kill "$stream_pid" 2>/dev/null || true
+  exec {stream_fd}<&-
+  return "$found"
+}
+
+quit_splash() {
+  local reason="$1"
+  if ! plymouth_running; then
+    mark "plymouth-handoff-already-gone-${reason}"
+    return 0
+  fi
+  if [[ "$reason" == "first-paint" || -e "$STATE_DIR/deactivated" ]]; then
+    timeout 5 "$PLYMOUTH" quit --retain-splash >/dev/null 2>&1 || true
+  else
+    timeout 5 "$PLYMOUTH" quit >/dev/null 2>&1 || true
+  fi
+  mark "plymouth-quit-${reason}"
+}
+
+cmd_deactivate() {
+  # pam_exec also calls session modules on close_session.
+  [[ "${PAM_TYPE:-open_session}" == "open_session" ]] || return 0
+  plymouth_running || return 0
+  if timeout 3 "$PLYMOUTH" deactivate >/dev/null 2>&1; then
+    mkdir -p "$STATE_DIR" 2>/dev/null && : >"$STATE_DIR/deactivated" 2>/dev/null
+    mark "plymouth-deactivated"
+  fi
+  return 0
+}
+
+cmd_watch() {
+  if ! plymouth_running; then
+    mark "plymouth-handoff-not-running"
+    return 0
+  fi
+  if wait_for_first_paint; then
+    quit_splash first-paint
+  else
+    quit_splash deadline
+  fi
+}
+
+case "${1:-}" in
+  deactivate) cmd_deactivate ;;
+  watch) cmd_watch ;;
+  *)
+    echo "usage: appmage-plymouth-handoff deactivate|watch" >&2
+    exit 2
+    ;;
+esac
+exit 0

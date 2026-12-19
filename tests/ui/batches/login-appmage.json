@@ -1,0 +1,8 @@
+{
+  "steps": [
+    { "action": "wait", "selector": ".os-login-card", "state": "visible", "timeout": 30000 },
+    { "action": "type", "selector": "input[name='password']", "value": "appmage" },
+    { "action": "click", "selector": ".os-login-card button[type='submit']" },
+    { "action": "wait", "selector": ".os-login-message", "text": "Authenticating", "timeout": 5000 }
+  ]
+}

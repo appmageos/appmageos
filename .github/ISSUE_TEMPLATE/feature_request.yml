@@ -1,0 +1,36 @@
+name: Feature request
+description: Suggest a new feature or an improvement.
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For questions or open-ended ideas, please start a [discussion](https://github.com/appmageos/appmageos/discussions) instead.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: How should it work from your point of view?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: input
+    id: area
+    attributes:
+      label: Area
+      description: For example desktop, installer, Assistant, App Center, Boxes, Settings, Browser.
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: Mock-ups, examples from other systems, links.

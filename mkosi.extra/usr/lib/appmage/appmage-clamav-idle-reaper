@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Stops the socket-activated ClamAV daemon once it has sat idle for a while.
+
+clamav-daemon.socket already gives us lazy start (the daemon only spawns on
+the first real connection -- a manual folder scan or a backup-restore scan),
+which is the correct half of "don't pay for AV until it's actually used".
+The other half is missing on a stock systemd socket unit: nothing ever stops
+the daemon again once started, so a single scan (or even a passive status
+probe) leaves clamd's full in-memory signature database (~1GB, its
+MemoryMax) resident for the rest of the boot, even on a desktop that never
+scans anything again.
+
+This reaps it, but only when clamd has been active for at least IDLE_MINUTES
+*and* isn't in the middle of a scan. "In the middle of a scan" is checked via
+ss(8): a client (clamdscan) holds an established AF_UNIX connection to clamd
+for the whole scan, so any established socket beyond clamd's own known
+idle-baseline connections (its stdout/stderr redirection pair and its
+syslog datagram socket) means a scan is in flight and must not be
+interrupted.
+"""
+import re
+import subprocess
+import sys
+
+UNIT = "clamav-daemon.service"
+IDLE_MINUTES = 10
+# clamd's own idle baseline: one dgram socket (syslog) plus one stream pair
+# for its own redirected stdout/stderr -- observed live, not connections
+# from a scan client. Anything beyond this line count means a client is
+# actually connected and mid-scan.
+IDLE_BASELINE_LINES = 2
+
+
+def systemctl_value(prop):
+    result = subprocess.run(
+        ["systemctl", "show", UNIT, "-p", prop, "--value"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=10, check=False
+    )
+    return result.stdout.strip()
+
+
+def main():
+    if systemctl_value("ActiveState") != "active":
+        return 0
+
+    pid = systemctl_value("MainPID")
+    if not pid or pid == "0":
+        return 0
+
+    uptime_result = subprocess.run(
+        ["systemctl", "show", UNIT, "-p", "ActiveEnterTimestampMonotonic", "--value"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=10, check=False
+    )
+    try:
+        started_monotonic_us = int(uptime_result.stdout.strip())
+        with open("/proc/uptime") as f:
+            now_monotonic_us = int(float(f.read().split()[0]) * 1_000_000)
+        uptime_minutes = (now_monotonic_us - started_monotonic_us) / 1_000_000 / 60
+    except (ValueError, OSError):
+        return 0
+
+    if uptime_minutes < IDLE_MINUTES:
+        return 0
+
+    ss_result = subprocess.run(
+        ["ss", "-xp", "state", "established"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=10, check=False
+    )
+    matching_lines = [line for line in ss_result.stdout.splitlines() if re.search(rf'pid={pid}\b', line)]
+    if len(matching_lines) > IDLE_BASELINE_LINES:
+        return 0  # a client is connected -- a scan or restore is in flight
+
+    subprocess.run(["systemctl", "stop", UNIT], timeout=30, check=False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,7 @@
+[Sound Theme]
+Name=AppMage
+Comment=The default AppMage sound set (CC0, synthesised by scripts/gen-default-sounds.mjs)
+Directories=stereo
+
+[stereo]
+OutputProfile=stereo

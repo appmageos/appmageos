@@ -1,0 +1,8 @@
+{
+  "name": "@appmage/phone",
+  "version": "0.2.0",
+  "type": "module",
+  "private": true,
+  "dependencies": { "@appmage/app-sdk": "file:../../packages/app-sdk" },
+  "scripts": { "test": "bun test tests ../system-ui-server/tests/phone-identity.test.js ../system-ui-server/tests/phone-agent-rpc-ownership.test.js ../system-ui-server/tests/voip-service.test.js" }
+}

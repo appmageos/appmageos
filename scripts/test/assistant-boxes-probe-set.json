@@ -1,0 +1,13 @@
+{
+  "about": "Read-only text Assistant probes for the shared Machines and App Center commands. Check the returned provider and access fields against the live Box list and preview.",
+  "profile": "text",
+  "conversations": [
+    {
+      "name": "boxes",
+      "turns": [
+        { "say": "List my application Boxes in Machines with their access settings. Do not start or change anything.", "expect": "do", "uses": "machines box list" },
+        { "say": "Preview installing the curated CLI tool Prettier in the default Ubuntu Box. Tell me its download size and what access the Box would get. Do not install or change anything.", "expect": "do", "uses": "app plan" }
+      ]
+    }
+  ]
+}

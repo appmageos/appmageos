@@ -1,0 +1,48 @@
+# AppMage mesh daemon (spec appmage-mesh-network.md §7.1).
+# Off by default (20-appmage-mesh.preset); Root1 MeshSetEnabled enables it.
+[Unit]
+Description=AppMage mesh network
+Documentation=file:/usr/share/doc/appmage
+After=network-online.target dbus.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/appmage-meshd serve
+User=appmage-mesh
+Group=appmage-mesh
+SupplementaryGroups=appmage-mesh-ctl appmage-mesh-read
+# CAP_NET_ADMIN: the WireGuard interface, routes and nftables.
+# CAP_NET_RAW: same-port probing only (spec §6.2, §7.1): one raw IPv4 UDP socket whose
+# BPF filter passes only STUN to WireGuard's port 41641. Without it meshd is relay-only.
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+StateDirectory=appmage/mesh
+StateDirectoryMode=0700
+RuntimeDirectory=appmage/mesh
+RuntimeDirectoryMode=0755
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+SystemCallFilter=@system-service @network-io
+SystemCallArchitectures=native
+MemoryDenyWriteExecute=yes
+UMask=0077
+Restart=always
+RestartSec=2
+WatchdogSec=30
+
+[Install]
+WantedBy=multi-user.target

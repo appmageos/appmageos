@@ -1,0 +1,69 @@
+Subject: [PATCH 2/2] WebKitGTK 2.54.3: stop both per-peer Rice loops
+
+After UDP cleanup the 100-trial run still grew from 20 to 222 fds.
+Near trial 69 the NetworkProcess had 138 Rice threads and 145 eventfds.
+Follow AsyncAudioDecoder.cpp and MockRealtimeVideoSource.cpp: dispatch
+a captureless stop to each detached loop after source teardown. Do not
+join from main. Retain the backend through asynchronous DNS completion
+on either outcome so the resolver's context cannot stop underneath it.
+
+--- a/Source/WebKit/NetworkProcess/webrtc/rice/RiceBackend.cpp
++++ b/Source/WebKit/NetworkProcess/webrtc/rice/RiceBackend.cpp
+@@ -161,6 +161,11 @@
+ 
+         g_source_destroy(source.get());
+     }
++    locker.unlockEarly();
++
++    m_runLoop->dispatch([] {
++        RunLoop::currentSingleton().stop();
++    });
+ }
+ 
+ IPC::Connection* RiceBackend::messageSenderConnection() const
+@@ -202,6 +207,7 @@
+ }
+ 
+ struct ResolveAddressData {
++    RefPtr<RiceBackend> backend;
+     GRefPtr<GResolver> resolver;
+     String address;
+     RiceBackend::ResolveCallback callback;
+@@ -209,6 +215,7 @@
+ WEBKIT_DEFINE_ASYNC_DATA_STRUCT(ResolveAddressData);
+ 
+ struct ResolveAddressDataInner {
++    RefPtr<RiceBackend> backend;
+     RiceBackend::ResolveCallback callback;
+ };
+ WEBKIT_DEFINE_ASYNC_DATA_STRUCT(ResolveAddressDataInner);
+@@ -216,12 +223,14 @@
+ void RiceBackend::resolveAddress(const String& address, CompletionHandler<void(Expected<String, WebCore::ExceptionData>&&)>&& completionHandler)
+ {
+     auto data = createResolveAddressData();
++    data->backend = this;
+     data->resolver = adoptGRef(g_resolver_get_default());
+     data->address = address;
+     data->callback = WTF::move(completionHandler);
+     g_main_context_invoke_full(m_runLoop->mainContext(), G_PRIORITY_DEFAULT, reinterpret_cast<GSourceFunc>(+[](gpointer userData) -> gboolean {
+         auto data = reinterpret_cast<ResolveAddressData*>(userData);
+         auto innerData = createResolveAddressDataInner();
++        innerData->backend = WTF::move(data->backend);
+         innerData->callback = WTF::move(data->callback);
+         g_resolver_lookup_by_name_async(data->resolver.get(), data->address.utf8().data(), nullptr,
+             reinterpret_cast<GAsyncReadyCallback>(+[](GResolver* resolver, GAsyncResult* result, gpointer userData) {
+--- a/Source/WebCore/Modules/mediastream/gstreamer/GStreamerIceAgent.cpp
++++ b/Source/WebCore/Modules/mediastream/gstreamer/GStreamerIceAgent.cpp
+@@ -83,6 +83,12 @@
+ 
+         for (const auto& [sessionId, stream] : streams)
+             iceBackend->finalizeStream(stream->stream->stream_id);
++
++        if (runLoop) {
++            runLoop->dispatch([] {
++                RunLoop::currentSingleton().stop();
++            });
++        }
+     }
+ 
+     RefPtr<RiceBackendClient> backendClient;

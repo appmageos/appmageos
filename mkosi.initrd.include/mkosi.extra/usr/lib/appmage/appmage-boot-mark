@@ -1,0 +1,35 @@
+#!/bin/sh
+# Boot-timing instrumentation, common API. Every caller (initrd
+# etc-setup, live-session, login-shell, start-session, and
+# OSDesktopInitService.js) writes markers through this one entry point
+# instead of each reimplementing its own file-write logic -- was
+# previously 5 separate ad hoc `date +%s.%N > /tmp/appmage-boot-marker-*`
+# call sites, each with its own copy of the same permission/persistence
+# assumptions.
+#
+# Uses the journal, not a bespoke /tmp or /run file:
+#   - Storage=persistent is already configured system-wide
+#     (etc/systemd/journald.conf.d/20-appmage-persistent.conf) -- markers
+#     survive reboot for free, in /var/log/journal, unlike /tmp (wiped)
+#     or /run (tmpfs, wiped). This was the actual gap that prompted this
+#     change: real-hardware boot debugging needs markers to survive the
+#     reboot being measured.
+#   - journald's own socket is permission-safe from any privilege level
+#     that can reach it (root in the initrd before switch-root, root or
+#     the live/login user later, the per-user session for
+#     OSDesktopInitService.js) -- no directory to create, no ownership to
+#     get right, unlike a shared file/directory under /var that different
+#     callers at different privilege levels would otherwise need to
+#     agree on.
+#   - journald stamps every entry with a precise realtime timestamp and a
+#     boot ID automatically -- no need to embed our own `date` call or
+#     invent a per-boot correlation scheme.
+#
+# Never fatal: a missing/unreachable journald socket (e.g. very early in
+# an initrd before it's up) must never block or crash the boot-critical
+# scripts that call this. Callers should still suffix `|| true` at the
+# call site for defense in depth (matching every other boot-critical
+# call in this codebase), since a shell's handling of exec-not-found can
+# vary.
+logger -t appmage-boot-timing -- "$1" 2>/dev/null
+exit 0

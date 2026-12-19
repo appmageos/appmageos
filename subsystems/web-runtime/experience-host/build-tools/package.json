@@ -1,0 +1,12 @@
+{
+  "name": "experience-host-bundle-tools",
+  "private": true,
+  "version": "0.0.0",
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "dependencies": {
+    "@babylonjs/core": "^7.35.1",
+    "@babylonjs/loaders": "^7.54.3"
+  }
+}

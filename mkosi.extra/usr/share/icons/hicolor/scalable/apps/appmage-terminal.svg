@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Outer container gradient: Pure obsidian carbon stealth -->
+    <linearGradient id="term-outer" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="50%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#020617"/>
+    </linearGradient>
+
+    <!-- Outer rim: Titanium platinum specular rim -->
+    <linearGradient id="term-rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#94a3b8" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#334155" stop-opacity="0.5"/>
+    </linearGradient>
+
+    <!-- Inner console screen background -->
+    <linearGradient id="term-screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#090d16"/>
+      <stop offset="100%" stop-color="#030712"/>
+    </linearGradient>
+
+    <!-- Screen header bar -->
+    <linearGradient id="term-bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+
+    <!-- Glowing neon green prompt -->
+    <linearGradient id="neon-green" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6ee7b7"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+
+    <!-- Glowing cyan cursor -->
+    <linearGradient id="neon-cyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+
+  </defs>
+
+  <!-- Outer Container -->
+  <rect width="64" height="64" rx="14" fill="url(#term-outer)"/>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="13" fill="none" stroke="url(#term-rim)" stroke-width="1.5"/>
+
+  <!-- Inner Terminal Window -->
+  <g>
+    <rect x="7" y="8" width="50" height="48" rx="8" fill="url(#term-screen)" stroke="#334155" stroke-width="1"/>
+
+    <!-- Window Top Header Bar -->
+    <path d="M7 16 C7 11.58 10.58 8 15 8 L49 8 C53.42 8 57 11.58 57 16 L57 19 L7 19 Z" fill="url(#term-bar)"/>
+    <line x1="7" y1="19" x2="57" y2="19" stroke="#1e293b" stroke-width="1"/>
+
+    <!-- Frosted Traffic Lights -->
+    <circle cx="13" cy="13.5" r="2.2" fill="#ef4444"/>
+    <circle cx="19" cy="13.5" r="2.2" fill="#f59e0b"/>
+    <circle cx="25" cy="13.5" r="2.2" fill="#10b981"/>
+
+    <!-- Prompt Chevron ">" with vivid emerald neon glow -->
+    <g>
+      <path d="M14 27 L22 34 L14 41" fill="none" stroke="url(#neon-green)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+
+    <!-- Blinking Block Cursor with vivid cyan neon glow -->
+    <g>
+      <rect x="27" y="31.5" width="10" height="5" rx="1.5" fill="url(#neon-cyan)"/>
+    </g>
+
+    <!-- Ghost command suggestion line -->
+    <rect x="40" y="33" width="10" height="2" rx="1" fill="#475569" opacity="0.6"/>
+
+    <!-- Secondary command line output preview -->
+    <rect x="14" y="47" width="22" height="2" rx="1" fill="#38bdf8" opacity="0.4"/>
+    <rect x="39" y="47" width="12" height="2" rx="1" fill="#64748b" opacity="0.3"/>
+  </g>
+</svg>

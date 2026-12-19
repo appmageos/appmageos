@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Settings
+Comment=AppMageOS System and User Preferences
+Exec=appmage-desktop-launch org.appmage.Settings
+Icon=appmage-settings
+Terminal=false
+Type=Application
+Categories=System;Settings;
+StartupWMClass=org.appmage.Settings

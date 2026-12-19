@@ -1,0 +1,11 @@
+[terminal]
+vt = 7
+switch = true
+
+[initial_session]
+command = "/usr/local/bin/appmage-live-session"
+user = "appmage"
+
+[default_session]
+command = "/usr/lib/appmage/start-login-shell"
+user = "greeter"

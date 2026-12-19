@@ -1,0 +1,5 @@
+{
+  "name": "@appmage/app-center", "private": true, "type": "module",
+  "dependencies": {"@appmage/app-sdk": "file:../../packages/app-sdk"},
+  "scripts": {"test": "bun test tests ../system-ui-server/tests/app-center-catalogs.test.js"}
+}

@@ -1,0 +1,10 @@
+/* Matugen Theme Configurations - Initial fallback values */
+:root {
+  --md-sys-color-primary: #86b4ff;
+  --md-sys-color-on-primary: #002d6b;
+  --md-sys-color-primary-container: #004294;
+  --md-sys-color-on-primary-container: #d8e2ff;
+  --md-sys-color-surface: #121318;
+  --md-sys-color-on-surface: #e2e2e9;
+  --md-sys-color-outline: #8d9099;
+}

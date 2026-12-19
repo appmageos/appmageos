@@ -1,0 +1,56 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script type="application/json" id="studio-template">
+{
+  "id": "logo-reveal",
+  "title": "Logo reveal",
+  "description": "A wordmark reveal: letters rise in, a light sweep crosses them, a glow settles, then a tagline. Full frame over a dark gradient, or transparent to lay over video. Use the product's own name only (no third-party marks).",
+  "defaultDuration": 4,
+  "params": {
+    "name": { "type": "string", "required": true, "maxLength": 30, "description": "The wordmark text" },
+    "tagline": { "type": "string", "maxLength": 80 },
+    "accent": { "type": "color", "default": "#19c3ff" },
+    "secondary": { "type": "color", "default": "#8b3dff" },
+    "background": { "type": "enum", "values": ["gradient", "transparent"], "default": "gradient" }
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; }
+  :root { --u: calc(min(100vw, 100vh) / 1080); }
+  body.gradient { background: radial-gradient(70% 60% at 50% 50%, color-mix(in srgb, var(--secondary) 35%, #070b16), #04060c 75%); }
+  body.transparent { background: transparent; }
+  .stage { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: calc(26 * var(--u)); }
+  .word { position: relative; font: 800 calc(150 * var(--u))/1 "Inter", "Noto Sans", sans-serif; letter-spacing: -0.03em; color: #fff;
+          text-shadow: 0 0 calc(40 * var(--u)) color-mix(in srgb, var(--accent) 0%, transparent); animation: glow 1.2s ease-out forwards 1.3s; }
+  .word span { display: inline-block; opacity: 0; transform: translateY(calc(50 * var(--u))) scale(.96); animation: up .6s cubic-bezier(.2,.9,.2,1) forwards; }
+  .sweep { position: absolute; inset: -10% -20%; background: linear-gradient(100deg, transparent 35%, rgba(255,255,255,.85) 50%, transparent 65%);
+           mix-blend-mode: overlay; transform: translateX(-120%); animation: sweep 1s cubic-bezier(.6,0,.3,1) forwards .9s; pointer-events: none; }
+  .rule { width: 0; height: calc(5 * var(--u)); border-radius: 3px; background: linear-gradient(90deg, var(--secondary), var(--accent)); animation: grow .7s ease-out forwards 1.4s; }
+  .tag { font: 500 calc(38 * var(--u)) "Inter", "Noto Sans", sans-serif; color: rgba(255,255,255,.8); opacity: 0; animation: fade .6s ease-out forwards 1.7s; }
+  @keyframes up { to { opacity: 1; transform: none; } }
+  @keyframes sweep { to { transform: translateX(120%); } }
+  @keyframes glow { to { text-shadow: 0 0 calc(40 * var(--u)) color-mix(in srgb, var(--accent) 55%, transparent); } }
+  @keyframes grow { to { width: calc(220 * var(--u)); } }
+  @keyframes fade { to { opacity: 1; } }
+</style>
+</head>
+<body>
+<div class="stage"><div class="word" id="word"><div class="sweep"></div></div><div class="rule"></div><div class="tag" id="tag"></div></div>
+<script>
+  const studio = window.__studio, p = studio.params, root = document.documentElement.style;
+  root.setProperty("--accent", p.accent); root.setProperty("--secondary", p.secondary);
+  document.body.className = p.background;
+  const word = document.getElementById("word");
+  [...p.name].forEach((ch, i) => {
+    const s = document.createElement("span");
+    s.textContent = ch === " " ? " " : ch; s.style.animationDelay = `${0.15 + i * 0.05}s`;
+    word.insertBefore(s, word.lastElementChild);
+  });
+  const tag = document.getElementById("tag");
+  if (p.tagline) tag.textContent = p.tagline; else tag.remove();
+</script>
+</body>
+</html>

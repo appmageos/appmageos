@@ -1,0 +1,15 @@
+# Quits the boot splash once the login page or the desktop has painted its
+# first frame, with a deadline so Plymouth never hangs. Pulled in by greetd
+# (greetd.service.d/appmage-plymouth-handoff.conf); replaces the stock
+# plymouth-quit(-wait).service, which are conditioned off by drop-ins. See
+# /usr/lib/appmage/appmage-plymouth-handoff and
+# project/docs/architecture/design/ui/desktop-shell-integration-architecture.md
+# ("Boot splash handoff").
+[Unit]
+Description=AppMageOS boot splash handoff
+After=plymouth-start.service systemd-user-sessions.service
+ConditionPathExists=/run/plymouth/pid
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/appmage/appmage-plymouth-handoff watch

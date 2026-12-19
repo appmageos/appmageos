@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""ukify wrapper: adds the disk-unlock PCR signature to every UKI (TASK-910).
+
+disk-encryption-and-home-storage.md §5.3 and Q2. mkosi 27 has no option to
+restrict the phases of its expected-PCR signature, and the signature made with
+its SignExpectedPcrKey (our Secure Boot key) is valid in every boot phase.
+The TPM2 slot of a protected install's var must instead be bound to a policy
+that only validates in the enter-initrd phase, so that a booted system (for
+example our own live medium, which hands out admin rights) can never unseal it.
+
+scripts/build-os.sh copies this file and the build's unlock key pair
+(unlock.key, unlock.crt; RSA 2048, which every TPM2 can verify) into a
+private directory that mkosi gets as --extra-search-path, so mkosi finds this
+"ukify" first and runs it as `python3 <this> build ...` inside its sandbox.
+For `build` with mkosi's --pcr-private-key, this appends a second key pair
+signed for enter-initrd only:
+
+  mkosi's pair   --phases=<all four phases>   (unchanged; .pcrpkey stays this
+                                               key, so systemd-creds and other
+                                               users of the booted system's
+                                               signed policy keep working)
+  unlock pair    --phases=enter-initrd        (the installer binds the var to
+                                               this public key, shipped as
+                                               /usr/lib/appmage/tpm2-pcr-unlock-public-key.pem)
+
+Every other invocation (--version, inspect, a build without PCR signing) is
+passed through untouched. The real ukify is the tools tree's /usr/bin/ukify.
+"""
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+REAL_UKIFY = "/usr/bin/ukify"
+HERE = pathlib.Path(__file__).resolve().parent
+UNLOCK_KEY = HERE / "unlock.key"
+UNLOCK_CERT = HERE / "unlock.crt"
+# Release builds: the unlock key is on the hardware key; this file holds its pkcs11 URI (with a
+# pin-source=file: attribute, never the PIN) and ukify signs through mkosi's --signing-provider.
+UNLOCK_URI = HERE / "unlock.uri"
+ALL_PHASES = ("enter-initrd enter-initrd:leave-initrd enter-initrd:leave-initrd:sysinit "
+              "enter-initrd:leave-initrd:sysinit:ready")
+UNLOCK_PHASES = "enter-initrd"
+
+
+def with_unlock_signature(args):
+    """ARGS (after the program name) with the unlock pair added, or ARGS."""
+    if not args or args[0] != "build" or not any(a == "--pcr-private-key" or a.startswith("--pcr-private-key=")
+                                                 for a in args):
+        return list(args)
+    if any(a == "--phases" or a.startswith("--phases=") for a in args):
+        raise SystemExit("ukify wrapper: mkosi already passed --phases; update scripts/mkosi-tools/ukify")
+    unlock_private = unlock_private_key()
+    if not UNLOCK_CERT.is_file():
+        raise SystemExit(f"ukify wrapper: the disk-unlock PCR certificate is missing in {HERE}")
+    provider = any(a == "--signing-provider" or a.startswith("--signing-provider=") for a in args)
+    if provider != unlock_private.startswith("pkcs11:"):
+        raise SystemExit("ukify wrapper: mkosi's PCR key and the unlock key must both be on the hardware key, or both files")
+    keys = sum(1 for a in args if a == "--pcr-private-key" or a.startswith("--pcr-private-key="))
+    if keys != 1:
+        raise SystemExit(f"ukify wrapper: expected one --pcr-private-key from mkosi, got {keys}")
+    given = [o for o in ("--pcr-certificate", "--pcr-public-key")
+             if any(a == o or a.startswith(o + "=") for a in args)]
+    mkosi_public = []
+    if not given:
+        # mkosi 27 passes only --pcr-private-key and lets ukify derive the public half.
+        # With a second pair the public lists must line up, so give mkosi's pair its
+        # derived public key explicitly (first in the list, matching its private key).
+        derived = derive_public_key(option_value(args, "--pcr-private-key"))
+        mkosi_public = ["--pcr-public-key", derived]
+        args = [*args, *mkosi_public]
+        given = ["--pcr-public-key"]
+    cert_option = given[0]
+    if cert_option == "--pcr-public-key":
+        # Older ukify: the public half, not the certificate.
+        public = HERE / "unlock.pub"
+        if not public.is_file():
+            raise SystemExit(f"ukify wrapper: {public} is missing (needed by ukify < 258)")
+        unlock_public = public
+    else:
+        unlock_public = UNLOCK_CERT
+    extra = []
+    if not any(a == "--pcrpkey" or a.startswith("--pcrpkey=") for a in args):
+        # With two keys ukify embeds no .pcrpkey on its own; keep mkosi's key there, as before.
+        extra.append(f"--pcrpkey={mkosi_public_key(args, cert_option)}")
+    return [*args, f"--phases={ALL_PHASES}", *extra,
+            "--pcr-private-key", unlock_private, cert_option, str(unlock_public),
+            f"--phases={UNLOCK_PHASES}"]
+
+
+def unlock_private_key():
+    """The unlock key: its pkcs11 URI (release) or its file (dev)."""
+    if UNLOCK_URI.is_file():
+        return UNLOCK_URI.read_text().strip()
+    if UNLOCK_KEY.is_file():
+        return str(UNLOCK_KEY)
+    raise SystemExit(f"ukify wrapper: the disk-unlock PCR key is missing in {HERE}")
+
+
+def option_value(args, name):
+    for index, arg in enumerate(args):
+        if arg == name and index + 1 < len(args):
+            return args[index + 1]
+        if arg.startswith(name + "="):
+            return arg.split("=", 1)[1]
+    return None
+
+
+def derive_public_key(private_key_path):
+    """PEM path of the public half of PRIVATE_KEY_PATH (ukify's own `cryptography` dependency)."""
+    if not private_key_path:
+        raise SystemExit("ukify wrapper: mkosi passed no --pcr-private-key value")
+    from cryptography.hazmat.primitives import serialization
+    with open(private_key_path, "rb") as handle:
+        key = serialization.load_pem_private_key(handle.read(), password=None)
+    public = key.public_key().public_bytes(serialization.Encoding.PEM,
+                                           serialization.PublicFormat.SubjectPublicKeyInfo)
+    handle, path = tempfile.mkstemp(prefix="appmage-pcrpkey.", suffix=".pem")
+    with os.fdopen(handle, "wb") as out:
+        out.write(public)
+    return path
+
+
+def mkosi_public_key(args, cert_option):
+    """The public half of mkosi's PCR key, as a PEM file path."""
+    value = option_value(args, cert_option)
+    if not value:
+        raise SystemExit(f"ukify wrapper: mkosi passed no {cert_option}")
+    if cert_option == "--pcr-public-key":
+        return value
+    keyutil = shutil.which("systemd-keyutil") or "/usr/lib/systemd/systemd-keyutil"
+    public = subprocess.run([keyutil, "extract-public", "--certificate", value],
+                            check=True, capture_output=True).stdout
+    handle, path = tempfile.mkstemp(prefix="appmage-pcrpkey.", suffix=".pem")
+    with os.fdopen(handle, "wb") as out:
+        out.write(public)
+    return path
+
+
+def main():
+    args = with_unlock_signature(sys.argv[1:])
+    os.execv(sys.executable, [sys.executable, REAL_UKIFY, *args])
+
+
+if __name__ == "__main__":
+    main()

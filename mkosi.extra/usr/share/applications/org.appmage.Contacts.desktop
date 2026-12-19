@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Contacts
+Comment=AppMageOS Unified People and Contacts Manager
+Exec=appmage-desktop-launch org.appmage.Contacts
+Icon=appmage-contacts
+Terminal=false
+Type=Application
+Categories=Office;ContactManagement;
+MimeType=text/vcard;text/x-vcard;
+StartupWMClass=org.appmage.Contacts

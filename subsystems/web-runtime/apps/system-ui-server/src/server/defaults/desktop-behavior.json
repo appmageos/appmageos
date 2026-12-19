@@ -1,0 +1,20 @@
+{
+  "openInTabs": true,
+  "miniPosition": "bottom-right",
+  "keepAppsReady": true,
+  "notReadyApps": "",
+  "showAssistantActions": true,
+  "snapToEdges": true,
+  "snapToGrid": true,
+  "snapGrid": "medium",
+  "isolateWorkspaces": true,
+  "rememberSize": true,
+  "rememberPosition": false,
+  "rememberWorkspace": false,
+  "reopenAppsOnLogin": false,
+  "rememberAppState": true,
+  "frozenAppWaitSeconds": 5,
+  "frozenShellAutoReload": true,
+  "frozenAppCrashReport": false,
+  "browserProcess": "own"
+}

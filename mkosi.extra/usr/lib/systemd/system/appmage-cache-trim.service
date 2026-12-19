@@ -1,0 +1,14 @@
+[Unit]
+# No routine cache trim; apps size their own caches and the
+# person clears one in Settings. This is only the low-space safety valve: when the var file system
+# is below its free-space floor, the caches of accounts with no running user manager are emptied
+# (appmage_cache_policy.py low_space). A statvfs and nothing else while there is room.
+Description=Free space from idle accounts' caches when the disk is nearly full
+After=appmage-portable-write-policy.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/appmage/appmage-cache-policy low-space
+Nice=19
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

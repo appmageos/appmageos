@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Is this root/usr (or verity) partition on the disk this boot came from?
+# Called by 61-appmage-boot-disk.rules in the initrd only, for partitions of the
+# root, usr and their verity types. Prints "hide" or "keep" (exit 0 either way).
+#
+# Why (image-size-and-partition-layout.md §5.5, 2026-12-17): an installed
+# AppMageOS root carries the same PARTUUID as the USB stick's root (dev pins
+# root=PARTUUID=deadbeef-a000-…; release derives the root and verity PARTUUIDs
+# from the root hash, so the same version gives the same UUIDs). The initrd
+# opens root through /dev/disk/by-partuuid/<uuid> (root= for dev,
+# systemd-veritysetup-generator for release's roothash=), and udev gives that
+# link to whichever partition claimed it last. A stick booted next to its own
+# install could mount the install's root as the live system.
+#
+# "hide" removes this partition's by-partuuid link, so the link (and the
+# .device unit systemd waits for) only ever names the partition on the boot
+# disk. A/B slots live on the boot disk and are never hidden.
+#
+# The boot disk:
+# 1. StubDevicePartUUID (systemd-stub >= 257): the partition the UKI itself
+#    was loaded from: the ESP of an erase install or a stick, the XBOOTLDR of a
+#    coexist install. Every AppMageOS layout keeps root on that disk. The
+#    decision needs only this partition's own disk, so it doesn't depend on
+#    which disk the kernel finds first: a partition on any other disk is hidden.
+# 2. Otherwise LoaderDevicePartUUID (the boot loader's ESP): hide only when that
+#    disk is already here and holds a partition with the same PARTUUID.
+# 3. Otherwise, or when that disk has no copy: hide a copy on a removable disk
+#    when a non-removable disk holds the same PARTUUID.
+# Neither variable (not an EFI boot): keep, systemd's own behaviour.
+set -uo pipefail
+PATH=/usr/bin:/usr/sbin:/bin:/sbin
+
+SYS_BLOCK=${APPMAGE_SYS_BLOCK:-/sys/class/block}
+DEV_ROOT=${APPMAGE_DEV_ROOT:-/dev}
+EFIVARS=${APPMAGE_EFIVARS:-/sys/firmware/efi/efivars}
+LOADER_GUID=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+
+# A partition UUID from a systemd loader EFI variable: 4 bytes of attributes,
+# then a UTF-16LE string. Lower case.
+efi_partuuid() {
+  local file="$EFIVARS/$1-$LOADER_GUID" value
+  [[ -r "$file" ]] || return 1
+  value=$(tail -c +5 "$file" | tr -d '\0' | tr 'A-F' 'a-f')
+  [[ "$value" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 1
+  echo "$value"
+}
+
+# The PARTUUID of a partition (kernel name), lower case. The kernel puts it in
+# the partition's uevent; blkid reads the partition table otherwise.
+part_uuid() {
+  # Bash and coreutils only: the initrd carries no sed (InitrdPackages=).
+  local value="" line
+  if [[ -r "$SYS_BLOCK/$1/uevent" ]]; then
+    while IFS= read -r line; do
+      [[ "$line" == PARTUUID=* ]] && { value=${line#PARTUUID=}; break; }
+    done < "$SYS_BLOCK/$1/uevent"
+  fi
+  [[ -n "$value" ]] || value=$(blkid -p -s PART_ENTRY_UUID -o value "$DEV_ROOT/$1" 2>/dev/null)
+  echo "${value,,}"
+}
+
+disk_of() { basename "$(readlink -f "$SYS_BLOCK/$1/..")"; }
+
+disk_partitions() {
+  local entry
+  for entry in "$SYS_BLOCK/$1"/*/partition; do
+    [[ -e "$entry" ]] && basename "$(dirname "$entry")"
+  done
+}
+
+disk_has_uuid() {
+  local part
+  for part in $(disk_partitions "$1"); do
+    [[ "$(part_uuid "$part")" == "$2" ]] && return 0
+  done
+  return 1
+}
+
+# Every disk (kernel name) holding a partition with this PARTUUID.
+disks_with_uuid() {
+  local entry part
+  for entry in "$SYS_BLOCK"/*/partition; do
+    [[ -e "$entry" ]] || continue
+    part=$(basename "$(dirname "$entry")")
+    [[ "$(part_uuid "$part")" == "$1" ]] && disk_of "$part"
+  done
+}
+
+removable() { [[ "$(cat "$SYS_BLOCK/$1/removable" 2>/dev/null)" == 1 ]]; }
+
+decide() {
+  local part="$1" uuid disk boot other
+  uuid=$(part_uuid "$part")
+  [[ -n "$uuid" ]] || { echo keep; return; }
+  disk=$(disk_of "$part")
+
+  if boot=$(efi_partuuid StubDevicePartUUID); then
+    disk_has_uuid "$disk" "$boot" && echo keep || echo hide
+    return
+  fi
+
+  if boot=$(efi_partuuid LoaderDevicePartUUID); then
+    if disk_has_uuid "$disk" "$boot"; then echo keep; return; fi
+    for other in $(disks_with_uuid "$boot"); do
+      if [[ "$other" != "$disk" ]] && disk_has_uuid "$other" "$uuid"; then echo hide; return; fi
+    done
+  else
+    # Not booted through systemd-boot or systemd-stub: nothing to go by.
+    echo keep
+    return
+  fi
+
+  if removable "$disk"; then
+    for other in $(disks_with_uuid "$uuid"); do
+      if [[ "$other" != "$disk" ]] && ! removable "$other"; then echo hide; return; fi
+    done
+  fi
+  echo keep
+}
+
+# Sourced by tests (tests/test_boot_disk_filter.py) without running.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  [[ -n "${1:-}" ]] || { echo keep; exit 0; }
+  decide "$1"
+fi

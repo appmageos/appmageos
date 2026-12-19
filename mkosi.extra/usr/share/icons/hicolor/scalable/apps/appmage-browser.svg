@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <!-- Background: Deep royal indigo to electric azure -->
+    <linearGradient id="browser-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e1b4b"/>
+      <stop offset="50%" stop-color="#312e81"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+
+    <!-- Specular rim highlight -->
+    <linearGradient id="browser-glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.08"/>
+    </linearGradient>
+
+    <!-- Dynamic Flow Ribbon 1: Cyan to Emerald -->
+    <linearGradient id="ribbon-cyan" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+
+    <!-- Dynamic Flow Ribbon 2: Violet to Fuchsia -->
+    <linearGradient id="ribbon-violet" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#d946ef"/>
+    </linearGradient>
+
+    <!-- Core pulse gradient -->
+    <radialGradient id="portal-core" cx="45%" cy="45%" r="55%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="50%" stop-color="#e0e7ff"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </radialGradient>
+
+  </defs>
+
+  <!-- Container -->
+  <rect width="64" height="64" rx="14" fill="url(#browser-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#browser-glow)" stroke-width="1.5"/>
+
+  <!-- Subtle ambient portal wave rings (Media style) -->
+  <circle cx="32" cy="32" r="23" fill="none" stroke="#ffffff" stroke-width="1" opacity="0.15"/>
+  <circle cx="32" cy="32" r="17" fill="none" stroke="#ffffff" stroke-width="1" opacity="0.2"/>
+
+  <!-- Dynamic Web Portal Vortex (No dull globe) -->
+  <g>
+    <!-- Outer Swirling Ribbon: Violet to Fuchsia -->
+    <path d="M 32 12 C 43 12, 52 21, 52 32 C 52 39, 47 45, 41 49 C 39 46, 42 40, 42 34 C 42 27, 36 21, 29 21 C 25 21, 22 23, 20 25 C 22 18, 27 12, 32 12 Z" fill="url(#ribbon-violet)"/>
+
+    <!-- Inner Swirling Ribbon: Electric Cyan to Emerald -->
+    <path d="M 32 52 C 21 52, 12 43, 12 32 C 12 25, 17 19, 23 15 C 25 18, 22 24, 22 30 C 22 37, 28 43, 35 43 C 39 43, 42 41, 44 39 C 42 46, 37 52, 32 52 Z" fill="url(#ribbon-cyan)"/>
+
+    <!-- Luminous Central Quantum Portal Eye -->
+    <circle cx="32" cy="32" r="10" fill="url(#portal-core)"/>
+    <circle cx="32" cy="32" r="4" fill="#1e1b4b"/>
+    <circle cx="33.5" cy="30.5" r="1.5" fill="#ffffff"/>
+
+    <!-- Kinetic Energy Spark Nodes -->
+    <circle cx="48" cy="20" r="2" fill="#38bdf8"/>
+    <circle cx="16" cy="44" r="2" fill="#d946ef"/>
+  </g>
+
+  <!-- Side Wave Accents -->
+  <path d="M 12 36 Q 14 26 16 36 T 20 36" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.6"/>
+  <path d="M 44 36 Q 46 26 48 36 T 52 36" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.6"/>
+</svg>

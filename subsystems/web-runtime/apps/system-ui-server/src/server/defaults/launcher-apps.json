@@ -1,0 +1,26 @@
+{
+  "hidden": [
+    "org.appmage.PrintQueue",
+    "org.appmage.OpenWith",
+    "cups",
+    "com.github.baresip",
+    "com.android.settings",
+    "com.android.inputmethod.latin",
+    "android.intent.category.LAUNCHER",
+    "com.android.contacts",
+    "com.android.camera2",
+    "com.android.gallery3d",
+    "com.android.music",
+    "com.android.calculator2",
+    "com.android.deskclock",
+    "com.android.quicksearchbox",
+    "com.android.development",
+    "wine-winecfg",
+    "wine-notepad",
+    "wine-wordpad",
+    "wine-oleview",
+    "wine-regedit",
+    "wine-uninstaller",
+    "wine-winefile"
+  ]
+}

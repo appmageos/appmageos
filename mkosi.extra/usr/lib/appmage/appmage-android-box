@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Called only by the Android Box bootstrap unit, never on ordinary boot.
+set -euo pipefail
+root=/var/lib/waydroid
+system_type="${1:?Missing Android variant}"
+mirror="${2:?Missing device mirror}"
+camera="${3:-off}"
+[[ "$camera" == on || "$camera" == off ]]
+command -v waydroid >/dev/null
+python3 /usr/lib/appmage/android_box_images.py "$system_type" "$mirror"
+[[ "$(readlink /etc/waydroid-extra/images)" == "$root/images/current" ]]
+trap 'systemctl disable waydroid-container.service >/dev/null 2>&1 || true' EXIT
+if [[ ! -s "$root/waydroid.cfg" || ! -f "$root/runtime/initialized" ]]; then
+    shim_dir="$root/runtime/init-shims"
+    mkdir -p "$shim_dir"
+    cat > "$shim_dir/getprop" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  ro.product.device) printf 'MAINLINE\n' ;;
+  *) printf '\n' ;;
+esac
+EOF
+    chmod 0755 "$shim_dir/getprop"
+    PATH="$shim_dir:$PATH" waydroid --details-to-stdout init -f -s "$system_type" >&2
+    grep -Eq '^images_path[[:space:]]*=[[:space:]]*/etc/waydroid-extra/images$' "$root/waydroid.cfg"
+    python3 /usr/lib/appmage/configure_waydroid_cfg.py
+    waydroid upgrade -o >&2
+    touch "$root/runtime/initialized"
+fi
+# Waydroid lists every camera at init; the Box's Camera setting decides (android_camera_nodes.py).
+python3 -I /usr/lib/appmage/android_camera_nodes.py "$camera"
+systemctl start waydroid-container.service

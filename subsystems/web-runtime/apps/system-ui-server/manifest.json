@@ -1,0 +1,12 @@
+{
+  "id": "com.appmage.core",
+  "name": "Core OS App",
+  "version": "0.1.0",
+  "type": "static",
+  "entrypoint": "src/client/desktop-layout.js",
+  "permissions": [
+    "system_control",
+    "theme_control",
+    "app_control"
+  ]
+}

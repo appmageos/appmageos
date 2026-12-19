@@ -1,0 +1,12 @@
+// Lock every session and home when the account reported this computer lost
+// (machine-groups-and-sync.md §22.2). Only the machine agent, which receives
+// the portal's lost verdict, locks without a prompt. Everyone else falls
+// through to the action's defaults: an active local administrator is asked
+// for their password (auth_admin); inactive or remote subjects are refused.
+polkit.addRule(function(action, subject) {
+    if (action.id !== "org.appmage.machine-lost.lock")
+        return polkit.Result.NOT_HANDLED;
+    if (subject.user === "appmage-agent")
+        return polkit.Result.YES;
+    return polkit.Result.NOT_HANDLED;
+});

@@ -1,0 +1,32 @@
+[Unit]
+Description=AppMageOS file name index (TASK-641)
+After=graphical-session-pre.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+# Reads $XDG_RUNTIME_DIR/appmage-file-index.json (written by the session server's
+# FileIndexService) and listens on $XDG_RUNTIME_DIR/appmage-file-index.sock (0600). The socket
+# sits directly in the runtime dir, not in %t/appmage: appmage-session-agent.service owns that
+# folder as its RuntimeDirectory= and systemd deletes it whenever that agent restarts.
+ExecStart=/usr/bin/appmage-file-index
+Restart=on-failure
+RestartSec=2s
+# Background work: listing folders never competes with what the person is doing. Idle costs
+# nothing (no timers; only change events and searches wake it).
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+MemoryHigh=384M
+MemoryMax=768M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%t
+RestrictAddressFamilies=AF_UNIX
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=graphical-session.target

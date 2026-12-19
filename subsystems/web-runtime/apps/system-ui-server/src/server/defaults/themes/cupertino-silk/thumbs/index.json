@@ -1,0 +1,25 @@
+{
+  "width": 640,
+  "items": {
+    "wallpapers/ice-glass.webp": {
+      "thumb": "thumbs/ice-glass.webp",
+      "source": "00fb2727f88b1176d31258f71a9f9f26d2e3eb5fd84e58605eaba5a4d337f103"
+    },
+    "wallpapers/midnight-silk.webp": {
+      "thumb": "thumbs/midnight-silk.webp",
+      "source": "a51a22b963d656b41806c0b10f650e71cf8205ced8b99e28ed7c0c7ad12a65a3"
+    },
+    "wallpapers/night-glass.webp": {
+      "thumb": "thumbs/night-glass.webp",
+      "source": "c721d647827ddab2bab2d92b8ce3bcc2b2c160c99385215e0886bb18790c75d3"
+    },
+    "wallpapers/pearl-mist.webp": {
+      "thumb": "thumbs/pearl-mist.webp",
+      "source": "22e51605538f75e5e08293c327bec87f8253c7f508c6330904871a14ecb1cef4"
+    },
+    "wallpapers/silk-ribbon.webp": {
+      "thumb": "thumbs/silk-ribbon.webp",
+      "source": "da2d7818c939c213fd188c3058252112ed90ecaa3960fd9455bf9c1b7f59f64f"
+    }
+  }
+}

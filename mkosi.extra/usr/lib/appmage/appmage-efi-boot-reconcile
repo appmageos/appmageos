@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# appmage-efi-boot-reconcile -- idempotently ensures this install's own
+# UEFI NVRAM boot entry exists, re-creating it if firmware silently
+# dropped it across a reboot.
+#
+# Confirmed live 2026-09-06 on a real laptop (Insyde UEFI): a
+# coexist-install's NVRAM entry (created once, at install time, via
+# register_efi_boot_entry() in appmage-installerd.py) was present
+# immediately after install, then GONE after the next real power cycle
+# -- BootOrder reverted to omit it entirely, while Windows Boot
+# Manager's own entry survived untouched. This is a documented class of
+# firmware behavior (not unique to us -- Insyde firmware has
+# multiple independently reported bug threads describing NVRAM writes
+# for non-Windows entries being silently dropped or firmware-generation
+# -specific corruption), not something a one-time install-time write can
+# ever be relied on to survive.
+#
+# Established distros solved this the same way systemd-boot's own
+# `systemd-boot-update.service` does: stop treating NVRAM registration
+# as "install once," treat it as "reconcile every boot" instead. This
+# script is that reconciliation step -- run at every boot via
+# appmage-efi-boot-reconcile.service, safe to run unconditionally: it is
+# a no-op whenever the entry is already present and correct.
+set -euo pipefail
+
+LABEL="AppMageOS"
+LOADER_PATH='\EFI\systemd\systemd-bootx64.efi'
+
+log() { logger --tag appmage-efi-boot-reconcile -- "$*"; }
+
+esp_device_at() {
+  # Exclude systemd's autofs layer before selecting the mounted FAT ESP.
+  findmnt --first-only --noheadings --output SOURCE --types vfat --target "$1"
+}
+
+# Prints the Boot numbers (upper-case hex, listing order) of the AppMageOS
+# entries whose device path is this ESP partition and loader. efibootmgr
+# prints the file node as "/File(\EFI\...)" before version 18 and as
+# "/\EFI\..." from 18 on; matching only the first form made every boot on
+# efibootmgr 18 think the entry was missing, create another one and then
+# fail its own check (an Insyde laptop, 2026-12-16: Boot0001 and Boot0002 identical).
+# Same rule as matching_boot_entries() in appmage-installerd.py.
+matching_entries() {
+  local listing="$1" partuuid="${2,,}" part="$3" line lower path
+  local loader="${LOADER_PATH,,}"
+  while IFS= read -r line; do
+    [[ "$line" =~ ^Boot([[:xdigit:]]{4})\*?[[:space:]]+AppMageOS[[:space:]]+(.*)$ ]] || continue
+    lower="${line,,}"
+    path="${BASH_REMATCH[2],,}"
+    path="${path%"${path##*[![:space:]]}"}"
+    [[ "$lower" == *"hd($part,gpt,$partuuid,"* ]] || continue
+    if [[ "$lower" == *"/file($loader)"* || "$path" == *")/$loader" ]]; then
+      printf '%s\n' "${BASH_REMATCH[1]^^}"
+    fi
+  done <<< "$listing"
+}
+
+entry_exists() {
+  [[ -n "$(matching_entries "$@")" ]]
+}
+
+# The entry to keep among duplicates: the one the firmware booted
+# (BootCurrent), else the first in BootOrder, else the first listed.
+pick_keeper() {
+  local listing="$1" current order n x
+  shift
+  current="$(sed -n 's/^BootCurrent:[[:space:]]*//p' <<< "$listing")"
+  current="${current^^}"
+  for n in "$@"; do [[ "$n" == "$current" ]] && { echo "$n"; return 0; }; done
+  order="$(sed -n 's/^BootOrder:[[:space:]]*//p' <<< "$listing")"
+  local -a numbers=()
+  IFS=, read -ra numbers <<< "${order^^}"
+  for x in "${numbers[@]}"; do
+    for n in "$@"; do [[ "$n" == "$x" ]] && { echo "$n"; return 0; }; done
+  done
+  echo "$1"
+}
+
+# Returns 0 when this ESP already has an entry, removing exact duplicates
+# of the kept one; 1 when it has none.
+keep_one_entry() {
+  local listing="$1" partuuid="$2" part="$3" keep num
+  local -a ours=()
+  mapfile -t ours < <(matching_entries "$listing" "$partuuid" "$part")
+  (( ${#ours[@]} > 0 )) || return 1
+  keep="$(pick_keeper "$listing" "${ours[@]}")"
+  for num in "${ours[@]}"; do
+    [[ "$num" == "$keep" ]] && continue
+    # An exact duplicate of the kept entry (same ESP partition, same
+    # loader): removing it changes nothing about what boots. A firmware
+    # that refuses the write keeps it; that is not a boot problem.
+    log "Removing Boot$num, a duplicate of Boot$keep (same ESP and loader)."
+    efibootmgr --quiet --bootnum "$num" --delete-bootnum \
+      || log "Could not remove duplicate Boot$num; leaving it."
+  done
+  log "Entry for this ESP already exists (Boot$keep); preserving boot order."
+  return 0
+}
+
+main() {
+
+[[ -d /sys/firmware/efi ]] || { log "not booted via UEFI, nothing to reconcile."; exit 0; }
+[[ -f /var/lib/appmage/provisioning/installed.json ]] || return 0
+command -v efibootmgr >/dev/null 2>&1 || { log "efibootmgr not installed, skipping."; exit 0; }
+
+esp_dir="$(bootctl --print-esp-path 2>/dev/null || true)"
+if [[ -z "$esp_dir" ]]; then
+  log "could not determine this system's ESP path (bootctl --print-esp-path failed) -- skipping."
+  exit 0
+fi
+# Trigger an idle automount, then ignore its autofs pseudo-device.
+[[ -f "$esp_dir/EFI/systemd/systemd-bootx64.efi" ]] || {
+  log "systemd-boot loader missing from $esp_dir."
+  return 1
+}
+esp_device="$(esp_device_at "$esp_dir")" || return
+if [[ -z "$esp_device" ]]; then
+  log "could not resolve the ESP's backing device for '$esp_dir' -- skipping."
+  exit 0
+fi
+disk_name="$(lsblk -dn -o PKNAME "$esp_device")" || return
+esp_partition_number="$(lsblk -dn -o PARTN "$esp_device")" || return
+esp_partuuid="$(lsblk -dn -o PARTUUID "$esp_device")" || return
+if [[ -z "$disk_name" || -z "$esp_partition_number" ]]; then
+  log "could not resolve disk/partition number for ESP device '$esp_device' -- skipping."
+  exit 0
+fi
+
+listing="$(efibootmgr -v)" || return
+if keep_one_entry "$listing" "$esp_partuuid" "$esp_partition_number"; then
+  return 0
+fi
+
+# Startup maintenance restores reachability, not priority: the replacement
+# goes after every operating-system entry the user may have chosen as the
+# default, but before the firmware's own generic entries (setup app, EFI
+# shell, network boot, auto-created device entries). Appended after those,
+# a firmware that dropped our entry boots its shell or setup next time,
+# not AppMageOS (seen on the dev VM 2026-12-18). Install-time registration
+# still prepends.
+index="$(insert_index "$listing")"
+
+log "NVRAM entry for '$LABEL' missing -- recreating (disk=/dev/$disk_name part=$esp_partition_number)."
+efibootmgr --create --index "$index" --disk "/dev/$disk_name" --part "$esp_partition_number" --label "$LABEL" --loader "$LOADER_PATH"
+listing="$(efibootmgr -v)" || return
+entry_exists "$listing" "$esp_partuuid" "$esp_partition_number" || {
+  log "Firmware did not retain the replacement entry."
+  return 1
+}
+log "done."
+}
+
+# BootOrder position for a re-created entry: the index of the first generic
+# firmware entry in BootOrder, else the end.
+insert_index() {  # <efibootmgr -v listing>
+  local listing="$1" order i n desc
+  order="$(sed -n 's/^BootOrder:[[:space:]]*//p' <<< "$listing")"
+  [[ -n "$order" ]] || { echo 0; return; }
+  IFS=, read -ra n <<< "$order"
+  for i in "${!n[@]}"; do
+    desc="$(sed -n "s/^Boot${n[$i]}\*\{0,1\}[[:space:]]*//p" <<< "$listing" | head -n1)"
+    if grep -qiE '^(UiApp|EFI Internal Shell|UEFI: Built-in EFI Shell|UEFI (PXE|HTTP)|UEFI Misc Device|EFI (USB|Network|PXE))|auto_created_boot_option' <<< "$desc"; then
+      echo "$i"; return
+    fi
+  done
+  echo "${#n[@]}"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

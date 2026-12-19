@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Execute one allowlisted Root1 job under systemd supervision."""
+
+import signal
+import sys
+import threading
+import time
+
+from appmage_dbus_server.jobs import JobStore, TERMINAL_STATES, valid_job_id
+
+cancelled = threading.Event()
+
+
+def handle_signal(_signum, _frame):
+    cancelled.set()
+
+
+def diagnostic_wait(record, update, is_cancelled):
+    """Bounded no-I/O handler used to qualify lifecycle plumbing."""
+    duration = max(0.05, min(float(record["metadata"].get("seconds", 0.25)), 10.0))
+    for step in range(20):
+        if cancelled.wait(duration / 20) or is_cancelled():
+            return False
+        update(progress=round(((step + 1) / 20) * 100), phase="running")
+    return True
+
+
+from appmage_storage_server.worker_handlers import HANDLERS as STORAGE_HANDLERS
+from appmage_security_server.worker_handlers import HANDLERS as SECURITY_HANDLERS
+from appmage_disk_server.worker_handlers import HANDLERS as DISK_HANDLERS
+HANDLERS = {"diagnostic.wait": diagnostic_wait, **STORAGE_HANDLERS, **SECURITY_HANDLERS, **DISK_HANDLERS}
+
+
+def main():
+    if len(sys.argv) != 2 or not valid_job_id(sys.argv[1]):
+        raise SystemExit("a canonical job UUID is required")
+    store = JobStore()
+    job_id = sys.argv[1]
+    record = store.get(job_id)
+    if record["state"] in TERMINAL_STATES:
+        return 0
+    handler = HANDLERS.get(record["kind"])
+    if handler is None:
+        store.update(job_id, state="failed", phase="dispatch", cancellable=False,
+                     message="No worker is available for this job type.",
+                     reason=f"unsupported job kind: {record['kind']}")
+        return 1
+    signal.signal(signal.SIGINT, handle_signal)
+    signal.signal(signal.SIGTERM, handle_signal)
+    store.update(job_id, state="running", phase="starting",
+                 startedAt=int(time.time() * 1000), message="Operation started.")
+    try:
+        completed = handler(record, lambda **changes: store.update(job_id, **changes), cancelled.is_set)
+        if cancelled.is_set() or not completed:
+            store.update(job_id, state="cancelled", phase="cancelled", cancellable=False,
+                         message="Operation cancelled.")
+            return 0
+        if completed == "blocked":
+            store.update(job_id,state="blocked",phase="waiting-for-capability",progress=None,cancellable=True,message="Waiting for security signatures and scanner readiness.",reason="security-capability-not-ready")
+            return 0
+        if completed == "needs-attention":
+            store.update(job_id,state="needs-attention",phase="awaiting-decision",cancellable=False,message="Administrator decision required.")
+            return 0
+        store.update(job_id, state="succeeded", phase="complete", progress=100,
+                     cancellable=False, message="Operation completed.")
+        return 0
+    except Exception as error:
+        store.update(job_id, state="failed", phase="failed", cancellable=False,
+                     message="Operation failed.", reason=str(error))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

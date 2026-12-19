@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.Mail",
+  "kind": "app",
+  "name": "Mail",
+  "icon": "appmage-mail",
+  "category": "Network",
+  "pinned": false,
+  "aliases": [
+    "email",
+    "inbox",
+    "outlook",
+    "thunderbird",
+    "gmail"
+  ],
+  "mimeTypes": [
+    "message/rfc822",
+    "x-scheme-handler/mailto"
+  ],
+  "launch": {
+    "mode": "component",
+    "route": "/mail",
+    "layout": "src/client/mail-layout.js",
+    "component": {
+      "module": "src/client/components/OsMailApp.js",
+      "export": "OsMailApp"
+    },
+    "policy": "singleton",
+    "contextKey": "to",
+    "width": 1140,
+    "height": 760
+  },
+  "docs": "docs/index.md",
+  "backend": {
+    "mode": "none"
+  },
+  "permissions": [],
+  "replaces": [
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsMailApp.agent.json",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsMailApp.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/mail/MailComposerModal.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/mail/MailDetailPane.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/mail/MailMessageList.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/mail/MailSidebar.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/components/mail/MailStateStore.js",
+    "subsystems/web-runtime/apps/system-ui-server/src/client/mail-layout.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/mail-lifecycle.test.js",
+    "subsystems/web-runtime/apps/system-ui-server/tests/mail-rpc-ownership.test.js"
+  ]
+}

@@ -1,0 +1,17 @@
+[Unit]
+Description=AppMageOS Remote Streaming Engine (User Scope)
+Documentation=man:appmage-streamd(1)
+PartOf=graphical-session.target
+After=graphical-session.target pipewire.service wireplumber.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/appmage-streamd
+ExecStart=/usr/bin/appmage-streamd --user
+Restart=always
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=graphical-session.target

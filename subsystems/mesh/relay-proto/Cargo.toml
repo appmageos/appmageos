@@ -1,0 +1,10 @@
+[package]
+name = "appmage-mesh-relay-proto"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Mesh relay wire format (spec §6.3): the frames appmage-meshd's relay client and the hosted relay exchange. No dependencies, no I/O."
+
+[lib]
+name = "appmage_mesh_relay_proto"
+path = "src/lib.rs"

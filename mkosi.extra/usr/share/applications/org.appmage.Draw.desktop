@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Draw
+Comment=Sketch and create vector diagrams
+Exec=/usr/bin/appmage-draw %F
+Icon=appmage-draw
+Terminal=false
+Categories=Graphics;VectorGraphics;2DGraphics;
+MimeType=application/vnd.excalidraw+json;
+StartupNotify=true

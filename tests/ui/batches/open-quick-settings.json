@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "action": "wait", "selector": "[data-action='quick']", "state": "visible", "timeout": 30000 },
+    { "action": "click", "selector": "[data-action='quick']" }
+  ]
+}

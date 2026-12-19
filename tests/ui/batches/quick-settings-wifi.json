@@ -1,0 +1,9 @@
+{
+  "steps": [
+    { "action": "wait", "selector": "#toggle-wifi:not(.hidden)", "state": "visible", "timeout": 30000 },
+    { "action": "click", "selector": "#toggle-wifi .split-arrow" },
+    { "action": "wait", "selector": "#quick-detail[data-kind='wifi']:not(.hidden)", "state": "visible", "timeout": 15000 },
+    { "action": "count", "selector": "[data-wifi-ssid]" },
+    { "action": "inspect", "selector": "#quick-detail" }
+  ]
+}
