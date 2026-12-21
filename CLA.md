@@ -1,11 +1,8 @@
 # AppMage Individual Contributor License Agreement
 
-> **DRAFT FOR LEGAL REVIEW.** This text has not yet been reviewed by a
-> lawyer and is not in force. It is adapted from the Apache Software
-> Foundation Individual Contributor License Agreement (v2.2), with an added
-> right to relicense. Do not rely on it until this notice is removed.
-
-Version 0.1 (draft)
+Version 1.0, 19 December 2026. Adapted from the Apache Software Foundation
+Individual Contributor License Agreement (v2.2), with an added right to
+relicense.
 
 Thank you for your interest in projects managed by AppMage Private Limited
 ("AppMage"). This agreement sets out the terms under which You contribute to
@@ -118,8 +115,7 @@ respect.
 
 a. AppMage is not obliged to use or include any Contribution.
 
-b. This agreement is governed by the laws of India. *(To be confirmed in
-   legal review.)*
+b. This agreement is governed by the laws of India.
 
 c. If any provision of this agreement is held unenforceable, the remaining
    provisions stay in effect.

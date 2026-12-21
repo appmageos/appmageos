@@ -483,7 +483,7 @@ and never set by an incoming caller's request.
   announcement beyond the AI notice. The default retention is still "keep 30
   days", and therefore announced. See §13.6.
 
-### 7.3 Jurisdiction notes (design inputs, not legal advice; to be confirmed)
+### 7.3 Jurisdiction notes (design inputs, not legal advice)
 
 - **US, federal.** The FCC's Feb 2024 declaratory ruling (CG Docket 23-362)
   holds that AI-generated voices are "artificial" voices under the TCPA. Calls
