@@ -64,7 +64,7 @@ function declaredPaths(inputs, input, home) {
       const blocked = checkFilePath(resolved);
       if (blocked.excluded) refuse(blocked.reason, "EXCLUDED");
       if (touchesSecretStore("read_file", { path: resolved })) refuse("The keyring's files are never read or written by the Assistant.", "SECRET_STORE");
-      if (i.path === "write") { const self = checkAgentSelfPath(resolved); if (self.excluded) refuse(self.reason, "EXCLUDED"); }
+      if (i.path === "write") { const self = checkAgentSelfPath(resolved, home); if (self.excluded) refuse(self.reason, "EXCLUDED"); }
       // A folder written into is checked as writing inside it ("~/.ssh/**" covers "~/.ssh"), as a
       // folder grant is (request_sandbox_access).
       if (i.path === "write") paths.write.push(resolved, `${resolved.replace(/\/+$/u, "")}/…`);

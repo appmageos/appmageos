@@ -214,7 +214,10 @@ test("a file is held to the rules of the place it really is in", async (t) => {
   const { ops } = await createCommandRegistry().resolve({ cmd: "studio import", args: { project: "p", file: "~/Assistant/note.md", license: "own" } }, scope);
   assert.equal(await covers(studio, ops[0].tool, ops[0].args), true, "the os tool's own call, with the paths its spec declares");
   // Without an allowance the file rules see it too, whichever way it is named.
-  for (const file of [`${home}/.ssh/id_rsa`, `${home}/Assistant/link`, `file://${home}/.ssh/id_rsa`]) {
+  const linked = raw(`${home}/Assistant/link`);
+  const refusal = loop._decide(...linked, scope, await loop._operationRisk(...linked, scope));
+  assert.deepEqual([refusal.decision, refusal.reason.includes(`${home}/.ssh/id_rsa`)], ["deny", true], "a link to a protected file: refused, with the file it is");
+  for (const file of [`${home}/.ssh/id_rsa`, `file://${home}/.ssh/id_rsa`]) {
     const call = raw(file); loop._riskClass = async () => ({ risk: "read" });
     assert.equal(loop._decide(...call, scope, await loop._operationRisk(...call, scope)).everyTime, true, file);
   }

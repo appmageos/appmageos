@@ -260,6 +260,7 @@ export default class UnifiedContactsService extends BaseService {
           await this.userAccountService.storeCredentials(accountId, renewed);
         }, this.appServer, account);
         
+        if (source && this.storage.sources.get(sourceId) !== source) return { success: false, error: "The account was removed" };
         const count = (result.contacts || []).length;
         this.log?.info?.(`Fetched ${count} contact(s) from provider ${account.providerId} for account ${accountId}`);
         
@@ -838,40 +839,28 @@ export default class UnifiedContactsService extends BaseService {
   }
 
   async deleteContact(id) {
-    const contactId = this.getContactId(id);
-    const memberRaws = this.storage.members.get(contactId) || new Set();
-
-    for (const rId of memberRaws) {
-      const raw = this.storage.rawContacts.get(rId);
-      if (raw) {
-        this.storage.rawContacts.delete(rId);
-        for (const [dId, d] of this.storage.contactData) {
-          if (d.rawContactId === rId) this.storage.contactData.delete(dId);
-        }
-      }
-    }
-
-    // Remove from lists
-    for (const memberSet of this.storage.listMembers.values()) {
-      memberSet.delete(contactId);
-    }
-
-    this.storage.contacts.delete(contactId);
-    this.storage.members.delete(contactId);
-
-    ContactsAggregationEngine.reaggregate(this.storage);
-    this.storage.save();
-    this.appServer?.io?.emit("contacts-changed", { action: "delete", contactId });
+    await this.#deleteContacts([id]);
+    this.appServer?.io?.emit("contacts-changed", { action: "delete", contactId: this.getContactId(id) });
     return { success: true };
   }
 
   async batchDeleteContacts(contactIds = []) {
+    await this.#deleteContacts(contactIds);
+    this.appServer?.io?.emit("contacts-changed", { action: "batch_delete", count: contactIds.length });
+    return { success: true, count: contactIds.length };
+  }
+
+  /**
+   * Deletes contacts on this computer. A synced record stays in its account and comes with every sync, so
+   * it is kept here as deleted (its values are gone) and ingestProviderSnapshot leaves it that way; removing the
+   * account forgets it. A contact made here is gone completely.
+   */
+  async #deleteContacts(contactIds) {
     // O(1) lookup per raw contact instead of re-scanning the entire
     // contactData Map once per member-raw of every contact being deleted --
     // same class of bug as removeSource()/ingestProviderSnapshot() (see
-    // their comments), and this one is a genuine bulk operation (a "select
-    // all, delete" UI action), so it's exactly as exposed to the same
-    // multi-second freeze on a large contact set.
+    // their comments), and "select all, delete" is a genuine bulk operation,
+    // so it's exactly as exposed to a multi-second freeze on a large contact set.
     const dataIdsByRaw = new Map();
     for (const [dId, d] of this.storage.contactData) {
       let arr = dataIdsByRaw.get(d.rawContactId);
@@ -879,22 +868,20 @@ export default class UnifiedContactsService extends BaseService {
       arr.push(dId);
     }
 
+    const now = new Date().toISOString();
     let processed = 0;
     for (const id of contactIds) {
       // Cooperatively yield so RPCs / websocket heartbeats are serviced
       // during a large batch delete.
       if (++processed % 50 === 0) await new Promise(r => setTimeout(r, 0));
       const contactId = this.getContactId(id);
-      const memberRaws = this.storage.members.get(contactId) || new Set();
 
-      for (const rId of memberRaws) {
+      for (const rId of this.storage.members.get(contactId) || []) {
         const raw = this.storage.rawContacts.get(rId);
-        if (raw) {
-          this.storage.rawContacts.delete(rId);
-          for (const dId of dataIdsByRaw.get(rId) || []) {
-            this.storage.contactData.delete(dId);
-          }
-        }
+        if (!raw) continue;
+        if (raw.sourceId === "source_local") this.storage.rawContacts.delete(rId);
+        else this.storage.rawContacts.set(rId, { ...raw, deletedAt: now, updatedAt: now });
+        for (const dId of dataIdsByRaw.get(rId) || []) this.storage.contactData.delete(dId);
       }
 
       for (const memberSet of this.storage.listMembers.values()) {
@@ -905,9 +892,8 @@ export default class UnifiedContactsService extends BaseService {
     }
 
     ContactsAggregationEngine.reaggregate(this.storage);
-    this.storage.save();
-    this.appServer?.io?.emit("contacts-changed", { action: "batch_delete", count: contactIds.length });
-    return { success: true, count: contactIds.length };
+    // On the disk before anyone is told it is deleted.
+    await this.storage.flushNow();
   }
 
   async setFavorite(id, starred) {
@@ -1174,7 +1160,11 @@ export default class UnifiedContactsService extends BaseService {
       // Cooperatively yield so RPCs / websocket heartbeats are serviced
       // during a large snapshot ingest.
       if (++processed % 50 === 0) await new Promise(r => setTimeout(r, 0));
+      // The account was removed meanwhile, and what had come from it too: nothing more is added.
+      if (this.storage.sources.get(sourceId) !== source) return;
       const rawId = `raw_${sourceId}_${pContact.providerContactId || crypto.randomBytes(4).toString("hex")}`;
+      // Deleted on this computer: the account still sends it, and it stays deleted here.
+      if (this.storage.rawContacts.get(rawId)?.deletedAt) continue;
       this.storage.rawContacts.set(rawId, {
         id: rawId,
         sourceId,

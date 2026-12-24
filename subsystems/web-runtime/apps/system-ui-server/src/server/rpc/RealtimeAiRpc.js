@@ -21,13 +21,15 @@ export default class RealtimeAiRpc extends BaseRpc {
       action: z.enum(["open", "toggle", "close", "cancel"]).optional(),
       requestId: z.string().max(80).optional(),
       anchor: PILL_ANCHOR.optional(),
+      // The shell window that was pressed (ShellSurface.js): the pill opens on its monitor.
+      surface: z.string().regex(/^[A-Za-z0-9_.:@-]{1,96}$/u).optional(),
     }).optional(),
   })
-  async openVoiceCard({ source = "avatar", view = "panel", action = "open", requestId, anchor } = {}) {
-    return openAssistantVoice(this.appServer, { action, view, source, requestId, anchor });
+  async openVoiceCard({ source = "avatar", view = "panel", action = "open", requestId, anchor, surface } = {}) {
+    return openAssistantVoice(this.appServer, { action, view, source, requestId, anchor, surface });
   }
 
-  @rpcMethod({ permission: "system-only", agent: false, risk: "local-write",
+  @rpcMethod({ destinations: { value: "none" }, permission: "system-only", agent: false, risk: "local-write",
     description: "Relays the voice pill's state (from the Assistant overlay) or the panel orb's place (from the panel) to every page of the session, so the orb and the pill agree without depending on page storage.",
     schema: z.object({ kind: z.enum(["state", "anchor"]), value: z.record(z.string(), z.any()) }),
   })
@@ -35,7 +37,7 @@ export default class RealtimeAiRpc extends BaseRpc {
     return relayVoicePill(this.appServer, { kind, value });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { source: "none" }, permission: "system-only",
     description: "Starts a native WebSocket full-duplex voice session matching AppBuilder framework.",
     schema: z.object({
       agentName: z.string().nullable().optional(),
@@ -165,7 +167,7 @@ export default class RealtimeAiRpc extends BaseRpc {
     return holdAssistantEscape(this.appServer, on);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Reports the running native voice session (id, owner, thread), or active=false.",
     schema: z.object({}).optional(),
   })

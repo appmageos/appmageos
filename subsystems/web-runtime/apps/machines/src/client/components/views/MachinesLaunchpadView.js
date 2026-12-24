@@ -1,7 +1,5 @@
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
+import { escapeHtml } from "@appmage/app-sdk";
 /**
  * MachinesLaunchpadView — Office-style startup & new-tab launcher hub.
  * Uses full UI width and height with a responsive, modern glassmorphic card grid.

@@ -1,10 +1,11 @@
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { actorFrom, currentActor } from "../helpers/agent-actor.js";
+import { handedOn } from "../helpers/open-places.js";
 import { ASSISTANT_LAUNCH_WAIT_MS, launchWithin, waitOwnWindow, waitShown, waitsForOwnWindow, waitsForShown, withShown } from "../helpers/app-shown.js";
 
 export default class DesktopAppRegistryRpc extends BaseRpc {
   static agentScope = "global";
-  @rpcMethod({ permission: "apps.launch",
+  @rpcMethod({ risk: "read", permission: "apps.launch",
     // Corpus run 6: "is the media app installed?" was answered from the App Center list,
     // which leaves out built-in apps, so the answer was a false "no".
     intents: ["is the app installed", "which apps are installed", "do I have the app"],
@@ -18,7 +19,7 @@ export default class DesktopAppRegistryRpc extends BaseRpc {
   }
 
   // Alias used by the desktop shell client
-  @rpcMethod({ permission: "apps.launch",
+  @rpcMethod({ risk: "read", permission: "apps.launch",
     description: "Every app on this machine, built-in ones included (the same list as listApps).",
     agent: false,
     schema: z.object({}).optional()
@@ -80,8 +81,8 @@ export default class DesktopAppRegistryRpc extends BaseRpc {
     return service.refresh();
   }
 
-  @rpcMethod({ permission: "apps.launch", check: "DesktopWindowRpc.listWindows", intents: ["open the app", "launch", "start the app", "open files", "show me my folder", "open the file"],
-    description: "Open an app by its id or name (app: \"settings\", \"text editor\"), optionally at something: tab opens one page of it (Settings: {app: \"settings\", tab: \"display\"}; the pages are settings.panels); filePath opens a folder or file (Files, Photos, Office, Draw), url a web page (Browser: a site the user names needs its url, e.g. {app: \"browser\", url: \"https://en.wikipedia.org\"}; without it only the browser opens), tab a page (Settings, Calendar), contactId a contact, threadId a conversation (the Assistant). An already open app goes there. Several apps at once: apps: [\"files\", \"text editor\"].",
+  @rpcMethod({ returns: "own", paths: { filePath: "read", path: "read" }, destinations: { url: "fetch" }, permission: "apps.launch", check: "DesktopWindowRpc.listWindows", intents: ["open the app", "launch", "start the app", "open files", "show me my folder", "open the file"],
+    description: "Open an app by its id or name (app: \"settings\", \"text editor\"), optionally at something: tab opens one page of it (Settings: {app: \"settings\", tab: \"display\"}; the pages are settings.panels); filePath opens a folder or file (Files, Photos, Office, Draw), url a web page (Browser: a site the user names needs its url, e.g. {app: \"browser\", url: \"https://en.wikipedia.org\"}; without it only the browser opens; not sure of the address: web search first), tab a page (Settings, Calendar), contactId a contact, threadId a conversation (the Assistant). An already open app goes there. Several apps at once: apps: [\"files\", \"text editor\"].",
     ownerApps: ["org.appmage.OpenWith"],
     schema: z.object({
       app: z.string().max(256).optional(),
@@ -118,7 +119,7 @@ export default class DesktopAppRegistryRpc extends BaseRpc {
     if (!targetId && (filePath || path)) return this.openFile({ filePath: filePath || path }, context);
     if (!targetId) throw Object.assign(new Error("Say which app: app (a name like \"settings\"), its id, or apps for several."), { code: "INVALID_INPUT" });
     const service = await this.appServer.getService("DesktopAppRegistryService");
-    const targetFile = filePath || path;
+    const targetFile = await handedOn(filePath || path);
     // When the launch was asked for, so the speed budget can time it to the app's first frame.
     const launchedAt = Date.now();
     const assistant = Boolean(currentActor() || actorFrom(context?.actor));
@@ -144,6 +145,20 @@ export default class DesktopAppRegistryRpc extends BaseRpc {
     return withShown(result, seen, result.name || targetId);
   }
 
+  @rpcMethod({ permission: "system-only",
+    risk: "local-write",
+    description: "A window that just opened exchanges the one-time ticket in its address for what it was opened to do (a file, a Terminal command, a recipient).",
+    agent: false,
+    schema: z.object({
+      ticket: z.string().regex(/^[\w-]{43}$/u),
+      windowInstanceId: z.string().min(1).max(256)
+    })
+  })
+  async redeemLaunchTicket(params) {
+    const service = await this.appServer.getService("DesktopAppRegistryService");
+    return service.redeemLaunchTicket(params);
+  }
+
   /** Each app in turn; the result says which opened and which did not. */
   async _launchSeveral(names, { startupIntent }, context) {
     const service = await this.appServer.getService("DesktopAppRegistryService");
@@ -165,7 +180,7 @@ export default class DesktopAppRegistryRpc extends BaseRpc {
     return { success: failed.length === 0, launched, ...(starting.length ? { starting, note: "These are still starting and open by themselves when ready." } : {}), ...(failed.length ? { failed, error: `Did not open: ${failed.map((f) => f.app).join(", ")}` } : {}) };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Return lightweight running state for known native applications.",
     schema: z.object({}).optional()
   })
@@ -174,7 +189,7 @@ export default class DesktopAppRegistryRpc extends BaseRpc {
     return service.listRunningApps();
   }
 
-  @rpcMethod({ permission: "apps.launch",
+  @rpcMethod({ returns: "own", paths: { filePath: "read" }, permission: "apps.launch",
     // What "open the file" means after it was read out or previewed (2026-12-07 test laptop run
     // 160108, g.ql2.fu.open: "open it properly" after Quick Look read the file out again).
     description: "Open a file in its default app, as a double-click does (a text file in the Text Editor, a picture in Photos). Reading it out is files read; a preview over the desktop is Quick Look.",
@@ -185,10 +200,10 @@ export default class DesktopAppRegistryRpc extends BaseRpc {
   })
   async openFile({ filePath }, context) {
     const service = await this.appServer.getService("DesktopAppRegistryService");
-    return service.openFile(filePath, { context });
+    return service.openFile(await handedOn(filePath), { context });
   }
 
-  @rpcMethod({ permission: "apps.launch",
+  @rpcMethod({ returns: "own", destinations: { url: "fetch" }, permission: "apps.launch",
     description: "Open a URL in the default browser using system standards (D-Bus OpenURI / xdg-mime / DesktopAppRegistry).",
     schema: z.object({
       url: z.string()
@@ -199,7 +214,7 @@ export default class DesktopAppRegistryRpc extends BaseRpc {
     return service.openUrl(url, { context });
   }
 
-  @rpcMethod({ permission: "apps.launch",
+  @rpcMethod({ risk: "read", paths: { filePath: "read" }, permission: "apps.launch",
     description: "Get all registered applications supporting a file's MIME type.",
     ownerApps: ["org.appmage.OpenWith"],
     schema: z.object({
@@ -208,7 +223,7 @@ export default class DesktopAppRegistryRpc extends BaseRpc {
   })
   async getAssociationsForFile({ filePath }) {
     const service = await this.appServer.getService("DesktopAppRegistryService");
-    return service.getAssociationsForFile(filePath);
+    return service.getAssociationsForFile(await handedOn(filePath));
   }
 
   @rpcMethod({ permission: "system-only",

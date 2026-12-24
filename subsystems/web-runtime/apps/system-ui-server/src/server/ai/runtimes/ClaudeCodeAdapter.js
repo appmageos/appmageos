@@ -29,13 +29,15 @@ export class ClaudeCodeAdapter extends BaseCliAdapter {
 
   async executeTurn({ threadId, prompt, cwd, signal, runtimeSessionId = null, onTextDelta, onToolActivity }) {
     const validatedCwd = await this.validateProjectCwd(cwd);
+    await this.assertMayStart(threadId, validatedCwd);
     
     // Command flags for non-interactive streaming agent turn
     const args = [
       "--print",
       "--output-format", "stream-json",
       "--input-format", "stream-json",
-      "--verbose"
+      "--verbose",
+      "--permission-mode", "default" // never the mode of its own settings, which may skip every question
     ];
 
     if (runtimeSessionId) {
@@ -100,54 +102,10 @@ export class ClaudeCodeAdapter extends BaseCliAdapter {
           const toolArgs = event.input || event.args || {};
           const callId = event.id || `call_${Date.now()}`;
 
-          if (this.permissionService) {
-            const evalResult = await this.permissionService.evaluatePermissionRequest({
-              threadId,
-              toolName,
-              args: toolArgs,
-              scope: { homeDir: validatedCwd, threadId }
-            });
-
-            if (evalResult.decision === "approval") {
-              // Create pending human approval in AppMageOS
-              await new Promise((resolveApproval) => {
-                this.permissionService.createPendingApproval({
-                  threadId,
-                  toolName,
-                  args: toolArgs,
-                  description: `Claude Code requested to execute ${toolName}`,
-                  formattedInput: JSON.stringify(toolArgs, null, 2),
-                  callId,
-                  resumeCallback: (approved) => {
-                    // Send decision back to Claude stdin
-                    const responseMsg = JSON.stringify({
-                      type: "permission_response",
-                      id: callId,
-                      approved: Boolean(approved)
-                    }) + "\n";
-                    try { proc.stdin.write(responseMsg); } catch {}
-                    resolveApproval(approved);
-                  }
-                });
-              });
-            } else if (evalResult.decision === "deny") {
-              const responseMsg = JSON.stringify({
-                type: "permission_response",
-                id: callId,
-                approved: false,
-                reason: evalResult.reason || "Denied by AppMageOS policy"
-              }) + "\n";
-              try { proc.stdin.write(responseMsg); } catch {}
-            } else {
-              // Auto-approved
-              const responseMsg = JSON.stringify({
-                type: "permission_response",
-                id: callId,
-                approved: true
-              }) + "\n";
-              try { proc.stdin.write(responseMsg); } catch {}
-            }
-          }
+          await this.answerCall({ threadId, toolName, args: toolArgs, callId, cwd: validatedCwd, description: `Claude Code requested to execute ${toolName}` }, (approved, reason) => {
+            const answer = { type: "permission_response", id: callId, approved, ...(approved || !reason ? {} : { reason }) };
+            try { proc.stdin.write(`${JSON.stringify(answer)}\n`); } catch {}
+          });
         }
       } catch (err) {
         // Non-JSON logging line from CLI

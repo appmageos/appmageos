@@ -4,7 +4,7 @@
 permission policy, persistent approvals and the TTS cache sat side by side, writable by anyone.
 Now only device policy lives there, root-owned and readable by all; per-user approvals and caches
 live in each account's own state/cache. An administrator changes device policy through the
-session agent's administrator window and this method (authorize_admin), never by writing the file.
+session agent's administrator window and this method (Root1's authorization table), never by writing the file.
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ import dbus
 POLICY_DIR = pathlib.Path("/var/lib/appmage/ai-agent")
 FILES = {"settings": "settings.json", "permission-policy": "permission-policy.json"}
 MAX_BYTES = 64 * 1024
-ACTION = "org.appmage.system.configure"
 
 
 def _invalid(message):
@@ -46,7 +45,6 @@ class AiPolicyOperations:
         self.directory = pathlib.Path(directory)
 
     def set_policy(self, name, payload_json, sender):
-        self.service.authorize_admin(sender, ACTION)
         value = validate(str(name), payload_json)
         self.directory.mkdir(parents=True, exist_ok=True)
         os.chmod(self.directory, 0o755)

@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 /**
  * Settings → AI → Models panel (local-ai-engine-architecture.md §7.1).
  *
@@ -39,16 +40,16 @@ export default class LocalAiModelsPanel {
     try {
       data = await shell.rpc("LocalModelsRpc.list");
     } catch (err) {
-      container.innerHTML = `<div class="settings-section"><p class="text-danger">${this.t("Couldn't load the local model catalog")}: ${err?.message || err}</p></div>`;
+      container.innerHTML = `<div class="settings-section"><p class="text-danger">${this.t("Couldn't load the local model catalog")}: ${escapeHtml(err?.message || err)}</p></div>`;
       return;
     }
     const { hardware, models } = data;
 
     const hwStrip = `
       <div class="settings-section lam-hw-strip">
-        <div><strong>${this.t("Hardware tier")}:</strong> ${hardware?.tier || "?"}</div>
+        <div><strong>${this.t("Hardware tier")}:</strong> ${escapeHtml(hardware?.tier || "?")}</div>
         <div><strong>${this.t("RAM available")}:</strong> ${hardware?.ramAvailableMb ? Math.round(hardware.ramAvailableMb / 1024 * 10) / 10 + " GB" : "?"}</div>
-        <div><strong>${this.t("GPU")}:</strong> ${hardware?.gpu ? `${hardware.gpu.vendor} (${Math.round((hardware.gpu.vramMb || 0) / 1024 * 10) / 10} GB)` : this.t("None detected")}</div>
+        <div><strong>${this.t("GPU")}:</strong> ${escapeHtml(hardware?.gpu ? `${hardware.gpu.vendor} (${Math.round((hardware.gpu.vramMb || 0) / 1024 * 10) / 10} GB)` : this.t("None detected"))}</div>
       </div>`;
 
     const groups = KIND_ORDER.map((kind) => {
@@ -95,50 +96,48 @@ export default class LocalAiModelsPanel {
       statusHtml = `<span class="lam-badge lam-badge-installed">● ${this.t("Installed")}</span>`;
       const confirming = this._confirmingDeleteId === m.id;
       actionHtml = confirming
-        ? `<button class="btn btn-sm btn-danger lam-delete-btn" data-id="${m.id}" data-confirm="1">${this.t("Confirm delete?")}</button>`
-        : `<button class="btn btn-sm btn-outline-danger lam-delete-btn" data-id="${m.id}">${this.t("Delete")}</button>`;
+        ? `<button class="btn btn-sm btn-danger lam-delete-btn" data-id="${escapeHtml(m.id)}" data-confirm="1">${this.t("Confirm delete?")}</button>`
+        : `<button class="btn btn-sm btn-outline-danger lam-delete-btn" data-id="${escapeHtml(m.id)}">${this.t("Delete")}</button>`;
     } else if (m.state === "downloading" && m.phase === "waiting-for-network") {
       // The transfer is paused until the internet is back and then resumes by itself.
       statusHtml = `<span class="lam-badge lam-badge-downloading lam-badge-waiting">${this.t("Waiting for the internet connection")}</span>`;
-      actionHtml = `<button class="btn btn-sm btn-outline-secondary lam-cancel-btn" data-id="${m.id}">${this.t("Cancel")}</button>`;
+      actionHtml = `<button class="btn btn-sm btn-outline-secondary lam-cancel-btn" data-id="${escapeHtml(m.id)}">${this.t("Cancel")}</button>`;
     } else if (m.state === "downloading") {
-      statusHtml = `<span class="lam-badge lam-badge-downloading">${this.t("Downloading")}… <span class="lam-progress" data-progress-id="${m.id}"></span></span>`;
-      actionHtml = `<button class="btn btn-sm btn-outline-secondary lam-cancel-btn" data-id="${m.id}">${this.t("Cancel")}</button>`;
+      statusHtml = `<span class="lam-badge lam-badge-downloading">${this.t("Downloading")}… <span class="lam-progress" data-progress-id="${escapeHtml(m.id)}"></span></span>`;
+      actionHtml = `<button class="btn btn-sm btn-outline-secondary lam-cancel-btn" data-id="${escapeHtml(m.id)}">${this.t("Cancel")}</button>`;
     } else if (m.state === "error" && m.errorCode) {
       // A download failure: errorReason is then the server's plain sentence for the code (the
       // translation key), never a URL or tool output.
       statusHtml = `<span class="lam-badge lam-badge-error">⚠ ${this.t("Failed")}</span>
         <div class="lam-row-reason text-muted">${this._escape(this.t(m.errorReason || "The download could not be completed. Try again."))}</div>`;
       actionHtml = m.runnable
-        ? `<button class="btn btn-sm btn-outline-primary lam-download-btn" data-id="${m.id}">${this.t("Retry")}</button>`
+        ? `<button class="btn btn-sm btn-outline-primary lam-download-btn" data-id="${escapeHtml(m.id)}">${this.t("Retry")}</button>`
         : "";
     } else if (m.state === "error") {
-      statusHtml = `<span class="lam-badge lam-badge-error" title="${(m.errorReason || "").replace(/"/g, "&quot;")}">⚠ ${this.t("Failed")}</span>`;
+      statusHtml = `<span class="lam-badge lam-badge-error" title="${escapeHtml(m.errorReason)}">⚠ ${this.t("Failed")}</span>`;
       actionHtml = m.runnable
-        ? `<button class="btn btn-sm btn-outline-primary lam-download-btn" data-id="${m.id}">${this.t("Retry")}</button>`
+        ? `<button class="btn btn-sm btn-outline-primary lam-download-btn" data-id="${escapeHtml(m.id)}">${this.t("Retry")}</button>`
         : "";
     } else if (!m.runnable) {
-      statusHtml = `<span class="lam-badge lam-badge-blocked" title="${(m.eligibilityReason || "").replace(/"/g, "&quot;")}">⊘ ${this.t("Not eligible")}</span>`;
-      actionHtml = `<button class="btn btn-sm btn-outline-secondary" disabled title="${(m.eligibilityReason || "").replace(/"/g, "&quot;")}">${this.t("Download")}</button>`;
+      statusHtml = `<span class="lam-badge lam-badge-blocked" title="${escapeHtml(m.eligibilityReason)}">⊘ ${this.t("Not eligible")}</span>`;
+      actionHtml = `<button class="btn btn-sm btn-outline-secondary" disabled title="${escapeHtml(m.eligibilityReason)}">${this.t("Download")}</button>`;
     } else {
       statusHtml = `<span class="lam-badge lam-badge-available">○ ${this.t("Not downloaded")}</span>`;
-      actionHtml = `<button class="btn btn-sm btn-outline-primary lam-download-btn" data-id="${m.id}">${this.t("Download")}</button>`;
+      actionHtml = `<button class="btn btn-sm btn-outline-primary lam-download-btn" data-id="${escapeHtml(m.id)}">${this.t("Download")}</button>`;
     }
 
     return `
-      <div class="lam-row" data-model-row="${m.id}">
+      <div class="lam-row" data-model-row="${escapeHtml(m.id)}">
         <div class="lam-row-main">
-          <div class="lam-row-title">${m.id} <span class="lam-tier-badge">${this.t(m.qualityTier || "")}</span></div>
-          <div class="lam-row-sub text-muted">${ramLabel}</div>
+          <div class="lam-row-title">${escapeHtml(m.id)} <span class="lam-tier-badge">${escapeHtml(this.t(m.qualityTier || ""))}</span></div>
+          <div class="lam-row-sub text-muted">${escapeHtml(ramLabel)}</div>
         </div>
         <div class="lam-row-status">${statusHtml}</div>
         <div class="lam-row-action">${actionHtml}</div>
       </div>`;
   }
 
-  _escape(text) {
-    return String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-  }
+  _escape(text) { return escapeHtml(text); }
 
   async bindEvents(shell, container) {
     container.querySelectorAll(".lam-download-btn").forEach((btn) => {
@@ -186,7 +185,10 @@ export default class LocalAiModelsPanel {
         try {
           await shell.rpc("LocalModelsRpc.deleteModel", { id });
         } catch (err) {
-          this.log?.warn?.("LocalAiModelsPanel: delete failed", { id, error: err?.message });
+          this.log?.warn?.("LocalAiModelsPanel: delete failed", { id, code: err?.code, error: err?.message });
+          await shell.alertDialog(err?.code === "MODEL_OF_ANOTHER_ACCOUNT"
+            ? this.t("Another account on this computer downloaded this model, so only that account can delete it.")
+            : this.t("The model could not be deleted. Try again."), { title: this.t("Could not delete") });
         }
         await this.render(shell, container);
         await this.bindEvents(shell, container);

@@ -11,21 +11,42 @@
 //
 // Grants compile to a per-app Map at install/grant/revoke time, so each call is one Map lookup
 // (§11.2 performance 3); a revoke recompiles before it returns, so it takes effect immediately.
-// Grants persist per person in <data home>/appmage/app-permissions.json.
+// Grants persist per person in <data home>/appmage/app-permissions.json. Version 2: what an earlier
+// version granted without asking, and which is ask-first now, is dropped once and asked at next use.
 //
 // Helpers B (identity) and D (backend host) call `permissionGate.check(identity, method, params?)`.
 
 import os from "node:os";
 import path from "node:path";
-import { realpath } from "node:fs/promises";
 import { Logger, readJsonSafe, writeJsonAtomic, withFileLock } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { APPLICATION_PACKAGES } from "../../client/core/application-packages.generated.js";
-import { APP_PERMISSIONS, OWN_DATA, SYSTEM_ONLY, isPermissionTag, normalizeRequested, parseGrant, grantKey } from "./AppPermissions.js";
+import { protectedAt, protectedPlaces } from "../ai/permissions/ProtectedPlaces.js";
+import { realEntry, realPlace } from "./ApprovedPlaces.js";
+import { declaredPaths, mapDeclaredPaths } from "./DeclaredPaths.js";
+import { APP_PERMISSIONS, ASK_FIRST_SINCE_V2, OWN_DATA, SYSTEM_BASICS, SYSTEM_ONLY, isPermissionTag, normalizeRequested, parseGrant, grantKey } from "./AppPermissions.js";
 
 export const SYSTEM_TRUST = "system";
 export const INSTALLED_TRUST = Object.freeze(["local", "store", "side-loaded"]);
 const ALL = "*"; // an unscoped grant
+/** Marks a call of an app's backend (AppBackendService): "Allow once" then lasts until the backend stops. */
+export const BACKEND_CALL = Symbol("app backend call");
+const STORE_VERSION = 2;
 const log = Logger.getLogger("os-core", "permission-gate");
+
+/**
+ * A list written by an earlier version (the grants file, or the manifest of a version rolled back
+ * to): entries this vocabulary no longer accepts are left out, so the app works without them,
+ * instead of losing everything else it was allowed. New packages are checked strictly at install.
+ */
+function knownOf(list, appId) {
+  return normalizeRequested((Array.isArray(list) ? list : []).filter((item) => {
+    try { return normalizeRequested([item]).length > 0; } catch (error) {
+      if (error.code !== "PERMISSION_INVALID") throw error;
+      log.warn("An app's permission is no longer accepted; the app runs without it", { appId, permission: String(item).slice(0, 200) });
+      return false;
+    }
+  }));
+}
 
 // Who may be system: the OS's own callers and the built-in apps in the read-only image (the
 // package registry generated from the image's app.json files). Installed apps cannot take these
@@ -55,18 +76,18 @@ export function appDataFolder(appId, home = dataHome()) {
   return path.join(home, "appmage", "app-data", id);
 }
 
-// Parameters that name a file or folder (FileManagerRpc, FileIndexRpc, ...).
+// A method names its file inputs, nested ones too (rpcMethod metadata `paths`, DeclaredPaths.js). A
+// top-level input that reads like a path and is not declared either way counts as one as well.
 const PATH_KEY = /path|director|folder|^under$|archive/iu;
-
-function pathsIn(params) {
-  const out = [];
-  for (const [key, value] of Object.entries(params || {})) {
-    if (!PATH_KEY.test(key)) continue;
-    if (typeof value === "string") out.push(value);
-    else if (Array.isArray(value)) out.push(...value.filter((v) => typeof v === "string"));
-  }
-  return out;
-}
+const pathInputs = (descriptor, params) => {
+  const declared = descriptor?.metadata?.paths || {};
+  const named = (key) => Object.hasOwn(declared, key) || Object.hasOwn(declared, `${key}[]`);
+  return { ...Object.fromEntries(Object.keys(params || {}).filter((key) => PATH_KEY.test(key) && !named(key)).map((key) => [key, "read"])), ...declared };
+};
+/** The named files with what is done to them. An input that is not declared may reach a whole folder. */
+const filesIn = (descriptor, params) => declaredPaths(params, pathInputs(descriptor, params))
+  .map((item) => ({ path: item.path, containing: item.tree || item.mode !== "read" || !Object.hasOwn(descriptor?.metadata?.paths || {}, item.key) }));
+const pathsIn = (descriptor, params) => declaredPaths(params, pathInputs(descriptor, params)).map((item) => item.path);
 
 const resolveIn = (home, raw) => path.resolve(home, raw.startsWith("~/") ? raw.slice(2) : raw);
 const inside = (resolved, root) => resolved === root || resolved.startsWith(root + path.sep);
@@ -81,41 +102,34 @@ function insideFolders(paths, folders, home) {
 }
 
 const REAL_DATA_HOME = Symbol("real data home");
+const REAL_PROTECTED = Symbol("real protected places");
 
-/** The call seen through real paths (links resolved), or null for a path that is not absolute. */
-async function realView(identity, params, appsHome) {
-  const real = async (file) => {
-    let tail = "";
-    let current = file;
-    for (let depth = 0; depth < 64; depth += 1) {
-      try { return path.join(await realpath(current), tail); } catch (error) {
-        if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
-        const parent = path.dirname(current);
-        if (parent === current) return file;
-        tail = path.join(path.basename(current), tail);
-        current = parent;
-      }
-    }
-    return file;
-  };
+/**
+ * The call seen through real paths (links resolved), or null for a path that is not absolute. `places` says for each named
+ * file where it leads and where the entry itself is; `entries` are the parameters with the latter, when they differ.
+ */
+async function realView(identity, descriptor, params, appsHome) {
   const home = identity?.osUser?.home || os.homedir();
-  const out = { ...params };
+  const inputs = pathInputs(descriptor, params);
+  const places = new Map();
+  let out;
   try {
-    for (const [key, value] of Object.entries(params || {})) {
-      if (!PATH_KEY.test(key)) continue;
-      const one = async (raw) => {
-        if (!raw.startsWith("/") && !raw.startsWith("~/")) throw Object.assign(new Error("relative"), { code: "RELATIVE" });
-        return real(resolveIn(home, raw));
-      };
-      if (typeof value === "string") out[key] = await one(value);
-      else if (Array.isArray(value)) out[key] = await Promise.all(value.map((v) => (typeof v === "string" ? one(v) : v)));
-    }
+    out = await mapDeclaredPaths(params, inputs, async (raw) => {
+      if (!raw.startsWith("/") && !raw.startsWith("~/")) throw Object.assign(new Error("relative"), { code: "RELATIVE" });
+      const file = resolveIn(home, raw);
+      if (!places.has(file)) places.set(file, { target: await realPlace(file), entry: await realEntry(file), entryAllowed: true });
+      return places.get(file).target;
+    });
   } catch (error) {
     if (error?.code === "RELATIVE") return null;
     throw error;
   }
-  const realHome = await real(home);
-  return { params: out, identity: { ...identity, osUser: { ...(identity?.osUser || {}), home: realHome }, [REAL_DATA_HOME]: await real(appsHome) } };
+  const entries = [...places.values()].some((place) => place.entry !== place.target)
+    ? await mapDeclaredPaths(params, inputs, async (raw) => places.get(resolveIn(home, raw)).entry) : null;
+  const realHome = await realPlace(home);
+  // A protected place may itself be a link (~/.ssh kept in another folder): its target is protected too.
+  const protectedReal = await Promise.all(protectedPlaces(home).map((place) => realPlace(place.path).catch(() => place.path)));
+  return { params: out, entries, places, identity: { ...identity, osUser: { ...(identity?.osUser || {}), home: realHome }, [REAL_DATA_HOME]: await realPlace(appsHome), [REAL_PROTECTED]: protectedReal } };
 }
 
 export class PermissionGate {
@@ -124,6 +138,8 @@ export class PermissionGate {
   #compiled = new Map();   // appId -> { granted: Map(permission -> Set(scope) | ALL), requested: Map(...) }
   #declined = new Set();   // appId\0permission the person turned down this session (no re-prompt)
   #consents = new Map();   // appId\0permission -> pending prompt (one dialog per pair)
+  #once = new Map();       // appId -> Set(permission) allowed once, until its backend stops
+  #questionWatchers = new Set();
   #loaded = null;
   #warned = new Set();
   // What the person picked for an app in the system file picker
@@ -193,27 +209,45 @@ export class PermissionGate {
       if (params === undefined) return { ok: true, permission, reason: "own-data (parameters not yet known)" };
       return params?.appId === appId ? { ok: true, permission, reason: "own-data" } : deny("OWN_DATA_ONLY");
     }
+    // Secrets, other apps' files and what runs by itself are no part of any grant.
+    if (params !== undefined && this.#reachesProtected(appId, filesIn(descriptor, params), identity)) return deny("PROTECTED_PLACE");
     const app = this.#compiled.get(appId);
     const fileScoped = APP_PERMISSIONS[permission].scope === "folder";
     // Its own data folder, and what the person picked for it, the app may always use.
-    const reach = params === undefined ? null : this.#reach(appId, pathsIn(params), identity, permission === "files.readwrite");
+    const reach = params === undefined ? null : this.#reach(appId, pathsIn(descriptor, params), identity, permission === "files.readwrite");
     if (fileScoped && reach) return { ok: true, permission, reason: reach };
     // A file named in the call of a non-files permission (ClipboardRpc.write {imagePath}, OCR, open
     // with...) is a file read too: it needs a files grant covering it, or the call is refused.
-    if (params !== undefined && !fileScoped && !reach && pathsIn(params).length) {
-      const covered = ["files.read", "files.readwrite"].some((p) => { const s = app?.granted.get(p); return s && this.#inScope(p, s, params, identity); });
+    if (params !== undefined && !fileScoped && !reach && pathsIn(descriptor, params).length) {
+      const covered = ["files.read", "files.readwrite"].some((p) => { const s = app?.granted.get(p); return s && this.#inScope(p, s, descriptor, params, identity); });
       if (!covered) return deny("FILE_NOT_GRANTED");
     }
     const granted = app?.granted.get(permission);
-    if (granted && this.#inScope(permission, granted, params, identity)) return { ok: true, permission, reason: "granted" };
-    if (granted) return deny("OUT_OF_SCOPE");
+    if (granted && this.#inScope(permission, granted, descriptor, params, identity)) return { ok: true, permission, reason: "granted" };
     const requested = app?.requested.get(permission);
     if (!requested) return deny("NOT_GRANTED");
-    // Outside what the app declared (a folder it never asked for): no dialog can widen that.
-    if (!this.#inScope(permission, requested, params, identity)) return deny("OUT_OF_SCOPE");
+    // Outside what the app declared (a folder it never asked for): no dialog can widen that. A
+    // declared scope the person has not allowed yet is asked for, also when another one is allowed.
+    if (!this.#inScope(permission, requested, descriptor, params, identity)) return deny("OUT_OF_SCOPE");
     if (!APP_PERMISSIONS[permission].prompt) return deny("NOT_GRANTED"); // a low-risk grant you revoked
+    if (identity?.[BACKEND_CALL] && this.#once.get(appId)?.has(permission)) return { ok: true, permission, reason: "allowed once" };
     if (this.#declined.has(`${appId}\0${permission}`)) return deny("DECLINED");
     return { ok: false, permission, reason: "NEEDS_CONSENT", prompt: true };
+  }
+
+  /** Whether a call names a protected place (ProtectedPlaces.js), by name or, once resolved, by real path. */
+  #reachesProtected(appId, files, identity) {
+    if (!files.length) return false;
+    const home = identity?.osUser?.home || os.homedir();
+    const root = identity?.[REAL_DATA_HOME] || this.#dataHome || dataHome();
+    let own = null;
+    try { own = appDataFolder(appId, root); } catch { /* no folder of its own */ }
+    return files.some(({ path: raw, containing }) => {
+      const file = resolveIn(home, raw);
+      if (own && inside(file, own)) return false;
+      return Boolean(protectedAt(file, home, { containing }))
+        || (identity?.[REAL_PROTECTED] || []).some((place) => inside(file, place) || (containing && inside(place, file)));
+    });
   }
 
   /** "own-data" / "picked" when every named path is in the app's data folder or was picked. */
@@ -234,10 +268,10 @@ export class PermissionGate {
     return reason;
   }
 
-  #inScope(permission, scopes, params, identity) {
+  #inScope(permission, scopes, descriptor, params, identity) {
     if (scopes === ALL || params === undefined) return true;
     const kind = APP_PERMISSIONS[permission].scope;
-    if (kind === "folder") return insideFolders(pathsIn(params), scopes, identity?.osUser?.home || os.homedir());
+    if (kind === "folder") return insideFolders(pathsIn(descriptor, params), scopes, identity?.osUser?.home || os.homedir());
     if (kind === "setting") return [params?.name, params?.group].some((n) => typeof n === "string" && scopes.has(n));
     return true; // domains: enforced by the backend host's network sandbox, not per RPC
   }
@@ -257,8 +291,10 @@ export class PermissionGate {
     const decision = this.decide(identity, descriptor, params);
     // A link inside a granted or picked folder must not lead out of it: decide again on the
     // real paths (the folders' real paths too) and require the same answer.
-    if ((decision.ok || decision.prompt) && params !== undefined && pathsIn(params).length) {
-      const real = await realView(identity, params, this.#dataHome || dataHome()).catch((error) => {
+    // What was looked at goes with the answer (ApprovedPlaces.js): the method opens exactly that.
+    let places = new Map();
+    if ((decision.ok || decision.prompt) && params !== undefined && pathsIn(descriptor, params).length) {
+      const real = await realView(identity, descriptor, params, this.#dataHome || dataHome()).catch((error) => {
         log.warn("Could not resolve a named path; refusing the call", { appId: identity?.appId, error: error?.message });
         return undefined;
       });
@@ -266,11 +302,62 @@ export class PermissionGate {
       if (!real) return { ok: false, permission: decision.permission, reason: "PATH_NOT_ABSOLUTE" };
       const again = this.decide(real.identity, descriptor, real.params);
       if (!(decision.ok ? again.ok : again.ok || again.prompt)) return { ok: false, permission: decision.permission, reason: "LINK_LEAVES_GRANT" };
+      places = real.places;
+      if (real.entries) {
+        // Acting on a link itself (rename, delete) acts where the link is, which may not be where it leads.
+        const link = this.decide(real.identity, descriptor, real.entries);
+        for (const place of places.values()) place.entryAllowed = decision.ok ? link.ok : link.ok || Boolean(link.prompt);
+      }
     }
-    if (!decision.prompt) return decision;
+    if (!decision.prompt) return { ...decision, places };
+    const once = identity?.[BACKEND_CALL] ? this.#onceOf(String(identity.appId)) : null;
     const answer = await this.#consent(identity, decision.permission);
-    if (answer === "always" || answer === "once") return { ok: true, permission: decision.permission, reason: answer === "always" ? "granted" : "allowed once" };
-    return { ok: false, permission: decision.permission, reason: "DECLINED" };
+    if (answer === "once") once?.add(decision.permission);
+    if (answer === "always" || answer === "once") return { ok: true, permission: decision.permission, reason: answer === "always" ? "granted" : "allowed once", places };
+    return { ok: false, permission: decision.permission, reason: answer === "not-asked" ? "COULD_NOT_ASK" : "DECLINED" };
+  }
+
+  /**
+   * May this app's backend reach one site now? The host asks this for every request it makes for
+   * the app (AppBackendService net.fetch). A site the manifest does not name is refused without a
+   * question; a named one the person has not allowed yet is asked for once, all named sites
+   * together. Read live, so a revoke applies to the next request.
+   * @returns {Promise<{ ok: boolean, reason: string, sites: string[] }>} sites: usable for this request
+   */
+  async authorizeSite(appId, host) {
+    await this.load();
+    const id = String(appId || "");
+    const sites = (kind) => { const scopes = this.#compiled.get(id)?.[kind].get("network"); return scopes && scopes !== ALL ? [...scopes] : []; };
+    const requested = sites("requested");
+    if (sites("granted").includes(host)) return { ok: true, reason: "granted", sites: sites("granted") };
+    if (!requested.includes(host)) return { ok: false, reason: "NOT_DECLARED", sites: [] };
+    if (this.#once.get(id)?.has("network")) return { ok: true, reason: "allowed once", sites: requested };
+    if (this.#declined.has(`${id}\0network`)) return { ok: false, reason: "DECLINED", sites: [] };
+    const once = this.#onceOf(id);
+    const answer = await this.#consent({ appId: id }, "network");
+    if (answer === "once") once.add("network");
+    if (answer === "always" || answer === "once") return { ok: true, reason: answer === "always" ? "granted" : "allowed once", sites: requested };
+    return { ok: false, reason: answer === "not-asked" ? "COULD_NOT_ASK" : "DECLINED", sites: [] };
+  }
+
+  #onceOf(appId) {
+    if (!this.#once.has(appId)) this.#once.set(appId, new Set());
+    return this.#once.get(appId);
+  }
+
+  /** The app's backend stopped: what was allowed once is over (an answer still to come as well). */
+  backendStopped(appId) { this.#once.delete(String(appId)); }
+
+  /** Calls `fn(appId, open)` when a question about an app is shown and when it is answered. */
+  watchQuestions(fn) {
+    this.#questionWatchers.add(fn);
+    return () => this.#questionWatchers.delete(fn);
+  }
+
+  #question(appId, open) {
+    for (const fn of this.#questionWatchers) {
+      try { fn(appId, open); } catch (error) { log.warn("A permission question watcher failed", { appId, error: error?.message }); }
+    }
   }
 
   #consent(identity, permission) {
@@ -279,19 +366,26 @@ export class PermissionGate {
     if (this.#consents.has(key)) return this.#consents.get(key);
     const pending = (async () => {
       if (!this.#prompter) return "deny";
-      let answer = "deny";
+      let answer = "deny", asked = true;
+      this.#question(appId, true);
       try {
-        answer = await this.#prompter({ appId, appName: this.#apps.get(appId)?.name || appId, permission, label: APP_PERMISSIONS[permission].label });
+        const scopes = this.#compiled.get(appId)?.requested.get(permission);
+        answer = await this.#prompter({ appId, appName: this.#apps.get(appId)?.name || appId, permission, label: APP_PERMISSIONS[permission].label,
+          scopes: scopes && scopes !== ALL ? [...scopes] : [] });
       } catch (error) {
-        log.warn("Permission prompt failed; treating as not allowed", { appId, permission, error: error?.message });
+        asked = false; // nobody refused: ask again next time
+        log.warn("Permission prompt failed; not allowed this time", { appId, permission, error: error?.message });
+      } finally {
+        this.#question(appId, false);
       }
       if (answer === "always") {
         const scopes = this.#compiled.get(appId)?.requested.get(permission);
         const grants = scopes === ALL || !scopes ? [permission] : [...scopes].map((s) => `${permission}:${s}`);
         for (const grant of grants) await this.grant(appId, grant);
-      } else if (answer !== "once") {
+      } else if (answer !== "once" && asked) {
         this.#declined.add(key);
       }
+      if (!asked) return "not-asked";
       return answer === "always" || answer === "once" ? answer : "deny";
     })().finally(() => this.#consents.delete(key));
     this.#consents.set(key, pending);
@@ -302,12 +396,14 @@ export class PermissionGate {
 
   async load() {
     if (!this.#loaded) {
-      this.#loaded = readJsonSafe(this.file, { version: 1, apps: {} }).then((data) => {
+      this.#loaded = readJsonSafe(this.file, { version: STORE_VERSION, apps: {} }).then((data) => {
+        const earlier = !(Number(data?.version) >= STORE_VERSION);
         for (const [appId, record] of Object.entries(data?.apps || {})) {
           try {
             this.#apps.set(appId, {
               name: String(record.name || appId), trust: record.trust,
-              requested: normalizeRequested(record.requested), granted: normalizeRequested(record.granted),
+              requested: knownOf(record.requested, appId),
+              granted: knownOf(record.granted, appId).filter((g) => !(earlier && ASK_FIRST_SINCE_V2.includes(g.permission))),
             });
             for (const pick of Array.isArray(record.picked) ? record.picked : []) {
               if (typeof pick?.path === "string" && path.isAbsolute(pick.path)) this.#pick(appId, pick.path, { folder: pick.folder === true, writable: pick.writable === true, remember: true });
@@ -335,7 +431,7 @@ export class PermissionGate {
       }
       return map;
     };
-    this.#compiled.set(appId, { granted: toMap(record.granted), requested: toMap(record.requested) });
+    this.#compiled.set(appId, { granted: toMap(record.granted).set(SYSTEM_BASICS, ALL), requested: toMap(record.requested) });
   }
 
   async #save() {
@@ -343,7 +439,7 @@ export class PermissionGate {
       name: r.name, trust: r.trust, requested: r.requested.map(grantKey), granted: r.granted.map(grantKey),
       picked: [...(this.#picked.get(id) || [])].filter(([, p]) => p.remember).map(([file, p]) => ({ path: file, folder: p.folder, writable: p.writable })),
     }]));
-    await withFileLock(this.file, () => writeJsonAtomic(this.file, { version: 1, apps }));
+    await withFileLock(this.file, () => writeJsonAtomic(this.file, { version: STORE_VERSION, apps }));
   }
 
   /**
@@ -369,7 +465,7 @@ export class PermissionGate {
   async update({ appId, name, trust, permissions = [] }) {
     await this.load();
     const before = this.#apps.get(appId) || { requested: [], granted: [] };
-    const requested = normalizeRequested(permissions);
+    const requested = knownOf(permissions, appId); // also a rollback to a package from before
     const keys = new Set(requested.map(grantKey));
     const had = new Set(before.requested.map(grantKey));
     const added = requested.filter((g) => !had.has(grantKey(g)));
@@ -377,6 +473,7 @@ export class PermissionGate {
     const granted = [...before.granted.filter((g) => keys.has(grantKey(g))), ...added.filter((g) => !APP_PERMISSIONS[g.permission].prompt)];
     this.#apps.set(appId, { name: name || before.name || appId, trust: trust || before.trust, requested, granted });
     for (const g of added) this.#declined.delete(`${appId}\0${g.permission}`);
+    this.#once.delete(appId);
     this.#compile(appId);
     await this.#save();
     return { added: added.map(grantKey), removed: removed.map(grantKey) };
@@ -386,6 +483,7 @@ export class PermissionGate {
     await this.load();
     this.#apps.delete(appId);
     this.#picked.delete(appId);
+    this.#once.delete(appId);
     this.#compile(appId);
     await this.#save();
   }
@@ -410,8 +508,9 @@ export class PermissionGate {
     await this.load();
     const record = this.#apps.get(appId);
     if (!record) return null;
-    const { permission, scope } = parseGrant(value);
+    const [permission, scope = null] = String(value).split(/:(.*)/su); // without a scope: all of it
     record.granted = record.granted.filter((g) => !(g.permission === permission && (scope === null || g.scope === scope)));
+    this.#once.get(appId)?.delete(permission);
     this.#compile(appId);
     await this.#save();
     return this.describe(appId);

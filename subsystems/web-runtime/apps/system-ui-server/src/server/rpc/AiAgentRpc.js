@@ -45,7 +45,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.converse(threadId, message, { backendId, model, ...(steer ? { steer: true } : {}), ...(voice ? { voiceMode: true } : {}) });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Find the installed OS operations (Assistant commands, app commands, RPC methods, guide sections) that fit a request in plain words: the agent catalogue's search, the same one the Assistant's find runs. Returns { matches: [{id, kind, description, risk, input?}] }.",
     schema: z.object({ query: z.string().min(2).max(500), limit: z.number().int().min(1).max(50).optional() }),
   })
@@ -54,7 +54,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.searchOperations(query, { limit });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     intents: ["how full is this conversation", "how much room is left in this chat", "when will you summarize this conversation", "how much context is left"],
     description: "How full one of the current user's threads' context is (threadId \"this\" is the conversation you are in): usedTokens (the provider's own count from the last turn, else an estimate -- see estimated), the model's contextWindow, compactAtTokens (when it is summarized automatically), percentFull, compactsAtPercent and a summary sentence (say it), and whether/when earlier messages were already summarized.",
     schema: z.object({ threadId: z.string() }),
@@ -137,7 +137,7 @@ export default class AiAgentRpc extends BaseRpc {
     return null;
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List all available AI backends across Online Accounts and local runtimes with capability metadata and zero secrets.",
     schema: z.object({
       capability: z.string().optional(),
@@ -152,7 +152,7 @@ export default class AiAgentRpc extends BaseRpc {
     return backendManager ? backendManager.listBackends(filter || {}) : [];
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Resolve an AI backend descriptor for an activity or capability with zero credentials.",
     schema: z.object({
       activity: z.string().optional(),
@@ -179,7 +179,7 @@ export default class AiAgentRpc extends BaseRpc {
     };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     intents: ["can the assistant answer right now", "why is the assistant not working", "is the assistant offline", "do i need to sign in for the assistant"],
     description: "Whether the Assistant can answer right now (AssistantReadiness): { chat, voice, reason: ready | offline | captive-portal | portal-unreachable | needs-account | local-only, action: account-sign-in | network-settings | network-sign-in | retry | null, message (one plain sentence to show and say, null when ready), captivePortalUrl, connectivity }. Pushed on change as the 'assistant-readiness-changed' event. fresh: recompute now instead of the last state.",
     schema: z.object({ fresh: z.boolean().optional() }).optional(),
@@ -200,7 +200,7 @@ export default class AiAgentRpc extends BaseRpc {
     return { played };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get active system-wide AI capabilities and overall Assistant availability.",
     schema: z.object({}).optional(),
   })
@@ -229,7 +229,7 @@ export default class AiAgentRpc extends BaseRpc {
     return all ? service.stopAll(threadId) : service.stopTurn(threadId);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ permission: "system-only", agent: false, pageOnly: true,
     description: "Approve or deny a pending tool-call action the agent proposed (see the pendingApproval shape returned by chat/resumeToolApproval). Nothing executes until this is called with approved: true.",
     schema: z.object({
       threadId: z.string(),
@@ -249,16 +249,25 @@ export default class AiAgentRpc extends BaseRpc {
     return service.resumeToolApproval(threadId, approvalId, approved, { persist, pattern, alsoProfile, allowMinutes }, { elevationToken: context?.elevationToken || null });
   }
 
-  @rpcMethod({ permission: "system-only",
-    description: "Answer an Assistant approval request from a channel other than its thread card (the desktop notification's Approve/Deny). The first answer from any channel wins; a later one returns ALREADY_ANSWERED and changes nothing. The paused turn resumes in the background.",
-    schema: z.object({ approvalId: z.string().min(1).max(128), approved: z.boolean() }),
+  @rpcMethod({ permission: "system-only", agent: false, pageOnly: true,
+    description: "Answer an Assistant approval request from a channel other than its thread card (the desktop notification's Approve/Deny). The first answer from any channel wins; a later one returns ALREADY_ANSWERED and changes nothing. The paused turn resumes in the background. A request whose text was shortened, could not be checked, or whose files changed is approved only with shownWhole: the person's surface showed all of it (approvalDetails).",
+    schema: z.object({ approvalId: z.string().min(1).max(128), approved: z.boolean(), shownWhole: z.boolean().optional() }),
   })
-  async answerApproval({ approvalId, approved }, context) {
+  async answerApproval({ approvalId, approved, shownWhole }, context) {
     const service = await this.appServer.getService("AIAgentService");
-    return service.answerApproval(approvalId, approved, { channel: "notification", elevationToken: context?.elevationToken || null });
+    return service.answerApproval(approvalId, approved, { channel: shownWhole ? "panel" : "notification", elevationToken: context?.elevationToken || null });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ permission: "system-only", agent: false, pageOnly: true, risk: "read",
+    description: "Everything one waiting approval request does (its exact command, script or inputs, secrets hidden), for the panel where the person answers it.",
+    schema: z.object({ approvalId: z.string().min(1).max(128) }),
+  })
+  async approvalDetails({ approvalId }) {
+    const service = await this.appServer.getService("AIAgentService");
+    return service.approvalDetails(approvalId);
+  }
+
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List the Assistant's durable approval requests (pending, approved, denied, expired, interrupted), newest last, optionally for one thread or one status. Each carries thread, sub-agent path, action, risk, the rule that matched, which channel answered and when.",
     schema: z.object({ threadId: z.string().optional(), status: z.enum(["pending", "approved", "denied", "expired", "interrupted"]).optional() }),
   })
@@ -267,7 +276,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.listApprovalRequests({ threadId, status });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List the Assistant's wake-up triggers (schedule, file, process, event, monitor) with their configuration, target thread, last firing and, for an ended monitor, why it ended. Triggers run with the session, also when the Assistant isn't open.",
     schema: z.object({}).optional(),
   })
@@ -276,7 +285,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.listTriggers();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "The timers and reminders counting down now (one-time wake-ups due within a day), soonest first: id, label, dueAt and startedAt (ms), with the server's now. Shown in the panel clock; cancel one with cancelTrigger.",
     intents: ["how long is left on my timer", "is my timer running", "time left on the timer"],
     schema: z.object({}).optional(),
@@ -295,7 +304,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.cancelTrigger(triggerId);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List the Assistant's sub-agents (background agents a conversation started), optionally only those under one root conversation: status (running, waiting-approval, waiting-answer, idle, stopped, failed, closed), name, task, model, depth, latest progress, open question and how many events the parent has not seen yet.",
     schema: z.object({ threadId: z.string().max(200).optional(), includeClosed: z.boolean().optional() }).optional(),
   })
@@ -304,7 +313,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.listSubAgents({ threadId: threadId || null, includeClosed: includeClosed !== false });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "The Assistant's web search and page reading (web_search / web_fetch): whether it is on, which SearXNG instance it uses (the user's own, or the AppMage service through OSPortal) and whether that instance answers.",
     schema: z.object({ probe: z.boolean().optional() }).optional(),
   })
@@ -313,7 +322,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.webToolsStatus({ probe: probe !== false });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Search the web through the Assistant's SearXNG instance, as its web_search tool does. Returns titles, URLs and snippets (untrusted content).",
     schema: z.object({ query: z.string().min(1).max(400), count: z.number().int().min(1).max(20).optional(), categories: z.string().max(60).optional(), timeRange: z.enum(["day", "week", "month", "year"]).optional(), language: z.string().max(10).optional() }),
   })
@@ -322,7 +331,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.webTool("web_search", args, {});
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", destinations: { url: "fetch" }, permission: "system-only",
     description: "Read a public web page or PDF as clean text, as the Assistant's web_fetch tool does (private and local addresses are refused). The text is untrusted content.",
     schema: z.object({ url: z.string().url().max(2000), maxChars: z.number().int().min(1000).max(40000).optional() }),
   })
@@ -341,7 +350,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.controlSubAgent({ agentId, action, text: text || "" });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { filename: "none" }, permission: "system-only",
     description: "Transcribe a voice recording (base64-encoded audio) to text using the configured agent's provider, for the Agent app's mic/voice-input composer. Only OpenAI (Whisper) is wired today -- other providers throw a not-implemented error.",
     schema: z.object({
       audioBase64: z.string(),
@@ -364,27 +373,6 @@ export default class AiAgentRpc extends BaseRpc {
   async synthesizeAvatarSpeech({ text, voiceOverride }) {
     const service = await this.appServer.getService("AIAgentService");
     return service.synthesizeAvatarSpeech({ text, voiceOverride });
-  }
-
-  @rpcMethod({ permission: "system-only",
-    description: "Get real-time voice streaming credentials and configuration for client-side low-latency STT/TTS WebSocket pipeline.",
-    schema: z.object({}).optional(),
-  })
-  async getRealtimeVoiceConfig() {
-    const service = await this.appServer.getService("AIAgentService");
-    const config = await service.getAgentConfig();
-    const sttResolution = await service.resolveVoiceProvider("stt", config.sttProvider);
-    const ttsResolution = await service.resolveVoiceProvider("tts", config.ttsProvider);
-
-    return {
-      provider: sttResolution.provider,
-      apiKey: sttResolution.key || null,
-      realtime: Boolean(sttResolution.realtime),
-      sttModel: config.sttModel,
-      ttsProvider: ttsResolution.provider,
-      ttsModel: config.ttsModel,
-      ttsVoice: config.ttsVoice,
-    };
   }
 
   @rpcMethod({ permission: "system-only",
@@ -420,7 +408,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.generateSoundEffect(params);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get the message history for a conversation thread.",
     schema: z.object({ threadId: z.string() }),
   })
@@ -429,7 +417,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.getHistory(threadId);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get one page of a conversation's history, newest first by page: the latest messages, or those before `beforeSeq`. Returns { messages (oldest first), oldestSeq, hasMore }.",
     schema: z.object({ threadId: z.string(), beforeSeq: z.number().int().nonnegative().nullable().optional(), limit: z.number().int().min(1).max(200).optional() }),
   })
@@ -447,7 +435,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.clearHistory(threadId);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Rehydration: whether a thread has a turn genuinely still in flight or paused on an approval the client may have lost track of (switched away and back, reopened the window).",
     schema: z.object({ threadId: z.string() }),
   })
@@ -456,7 +444,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.getActiveTurnStatus(threadId);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get the current (admin-configured) agent settings. Readable by any user.",
     schema: z.object({}).optional(),
   })
@@ -620,7 +608,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.listJobs();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { settings: "fetch" }, permission: "system-only",
     description: "Save AI settings (supports user and device scope).",
     schema: z.object({
       settings: z.record(z.any()),
@@ -643,7 +631,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.dismissQualityWarning(activity);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List AI providers supported by the inference layer.",
     schema: z.object({}).optional(),
   })
@@ -652,7 +640,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.listSupportedProviders();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "The model catalogue (models.config.js): providers and their known models, for the Settings panel's Model picker.",
     schema: z.object({}).optional(),
   })
@@ -674,7 +662,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.saveProviderKey({ provider, apiKey, model });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Check whether an API key is already configured for a provider (never returns the secret).",
     schema: z.object({ provider: z.string() }),
   })
@@ -683,7 +671,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.getProviderKeyStatus(provider);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get which providers actually implement TTS (synthesizeSpeech)/STT (transcribeAudio) today vs. selectable-but-not-yet-wired, for the Settings voice picker.",
     schema: z.object({}).optional(),
   })
@@ -692,7 +680,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.getVoiceCapabilities();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Read-only status of the agent's tool-calling loop: whether it is active in the live chat flow, and the permanent hard-exclusion patterns it enforces (not editable here).",
     schema: z.object({}).optional(),
   })
@@ -701,7 +689,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.getToolStatus();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get the global default permission policy (shell/fileWrite/fileDelete/osCfg/avatarControl -> 'approval'|'auto'). Readable by any user; only an admin may change it.",
     schema: z.object({}).optional(),
   })
@@ -728,7 +716,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.saveGlobalPermissionPolicy(policy);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get the resolved permission policy for one of the current user's own conversation threads: { global, overrides, effective }.",
     schema: z.object({ threadId: z.string() }),
   })
@@ -737,7 +725,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.getThreadPermissionPolicy(threadId);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List the current user's Assistant permission profiles (built-ins first) and which one new threads use: { defaultId, profiles }.",
     schema: z.object({}).optional(),
   })
@@ -793,7 +781,7 @@ export default class AiAgentRpc extends BaseRpc {
     return (await this.appServer.getService("AIAgentService")).setDefaultPermissionProfile(id);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "A thread's permission state: its profile copy, run mode (assisted, auto, locked), the auto-mode reviewer, whether auto mode fell back to asking, and whether its source profile has changed since (updateAvailable).",
     schema: z.object({ threadId: z.string() }),
   })
@@ -835,7 +823,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.saveThreadPermissionOverride(threadId, category, value);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List available skills (general_task plus any file-based ones) for the chat UI's 'run a skill' picker.",
     schema: z.object({}).optional(),
   })
@@ -858,7 +846,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.runSkill(threadId, skillId, instruction, Boolean(background));
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List the current user's own conversation threads (newest-updated first), for a thread list/switcher UI.",
     schema: z.object({}).optional(),
   })
@@ -924,7 +912,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.markThreadRead(threadId);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Full-message-content search across the current user's own threads (not just titles), for the sidebar's search overlay.",
     schema: z.object({ query: z.string() }),
   })

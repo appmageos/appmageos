@@ -1,0 +1,21 @@
+name: Update channel
+
+# The signed update information is valid for 90 days and is signed again by hand. This fails, and
+# GitHub sends a mail, from 30 days before it expires (release-engineering.md, "Refreshing the pointer").
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  valid-for-30-days:
+    if: github.repository == 'appmageos/appmageos' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: scripts/check-update-channel.sh

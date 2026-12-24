@@ -69,6 +69,14 @@ impl SourceCapabilities {
         }
     }
 
+    /// Pointer and keyboard only (source/input_only.rs).
+    pub fn input_only() -> Self {
+        Self {
+            video: false, audio_out: false, audio_in: false, keyboard: true, pointer: true, clipboard: false,
+            cursor: false, dynamic_resize: false, multi_monitor: false, login: false,
+        }
+    }
+
     pub fn spice_default() -> Self {
         Self {
             video: true,

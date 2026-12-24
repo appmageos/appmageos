@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { RISK_CLASSES, classifyRisk, defaultDecision } from "../src/core/agent-risk.js";
+import { RISK_CLASSES, classifyRisk, defaultDecision, writesIn } from "../src/core/agent-risk.js";
 import { AgentToolLoop } from "../src/server/ai/tools/AgentToolLoop.js";
 import { agentSourceSync } from "../../../../../scripts/lib/agent-catalogue-sources.mjs";
 
@@ -24,11 +24,22 @@ test("every generated RPC method and os-cfg command has a valid risk class", () 
   assert.ok(rpc.size > 500 && cli.size > 200, "the whole set, not a stub");
 });
 
+test("a method marked as a read whose code writes is found; words in comments and addresses are not", () => {
+  assert.equal(writesIn("{ await writeJsonAtomic(file, x); }"), "writeJsonAtomic");
+  assert.equal(writesIn("{ await fs.unlink(file); }"), "unlink");
+  assert.equal(writesIn('{ db.prepare("UPDATE events SET a = 1").run(); }'), "UPDATE events SET");
+  assert.equal(writesIn('{ db.run("INSERT OR REPLACE INTO t VALUES (1)"); }'), "INSERT OR REPLACE INTO");
+  assert.equal(writesIn('{ // unlink(x) later\n return fetch("https://x.example/a"); }'), null);
+  assert.equal(writesIn("{ return this.renamed(); }"), null);
+});
+
 test("the contract set classifies known operations correctly", () => {
   const expect = {
     read: ["WallpaperRpc.getWallpapers", "MailRpc.getMessages", "ContactsRpc.searchContacts", "DiskRpc.inventory", "UiControllerRpc.surfaces"],
-    "local-write": ["ThemeRpc.setThemeMode", "SystemRpc.connectWifi", "DesktopWindowRpc.performAction", "TerminalRpc.saveRestoreOrder", "DesktopAppRegistryRpc.launchApp"],
-    outward: ["MailRpc.sendMail", "ChatRpc.sendMessage", "VoipRpc.dial", "VoipRpc.reject", "CalendarRpc.respondToEvent"],
+    "local-write": ["ThemeRpc.setThemeMode", "SystemRpc.connectWifi", "DesktopWindowRpc.performAction", "TerminalRpc.saveRestoreOrder", "DesktopAppRegistryRpc.launchApp",
+      "SystemRpc.scanDocument", "MediaRpc.scanLibrary", "OSConfigurationRpc.testSpeaker", "DesktopWindowRpc.peekDesktop",
+      "StorageRpc.checkBackup", "StorageRpc.validateAccount", "VoipRpc.testAccount"],
+    outward: ["VoiceSelectorRpc.getVoiceSample", "ChatRpc.verifyContact", "MailRpc.sendMail", "ChatRpc.sendMessage", "VoipRpc.dial", "VoipRpc.reject", "CalendarRpc.respondToEvent", "CalendarRpc.resolveConflict"],
     destructive: ["FileManagerRpc.deletePaths", "FileManagerRpc.emptyTrash", "DiskRpc.format", "AccountRpc.removeAccount", "StorageRpc.maintainBackup"],
     privileged: ["SystemRpc.createUser", "SystemRpc.powerOff", "SystemRpc.reboot", "AppCenterRpc.install", "DiskRpc.btrfs", "OSElevationRpc.requestElevation"],
   };
@@ -50,10 +61,12 @@ test("credentials and the agent's own access are marked sensitive", () => {
 });
 
 test("classification: declared class first, then elevation in the code, then the verb", () => {
-  assert.equal(classifyRisk({ name: "getWallpapers" }).risk, "read");
+  assert.equal(classifyRisk({ name: "getWallpapers", explicit: "read" }).risk, "read");
   assert.equal(classifyRisk({ name: "sendTestEmail" }).risk, "outward");
   assert.equal(classifyRisk({ name: "clearHistory" }).risk, "destructive");
-  assert.equal(classifyRisk({ name: "getSendQueue" }).risk, "read", "reading about a send is a read");
+  for (const name of ["getWallpapers", "getSendQueue", "resolveConflict", "checkNow"]) {
+    assert.equal(classifyRisk({ name }).risk, null, `${name}: a name never makes a read, its author writes it`);
+  }
   assert.equal(classifyRisk({ name: "setThing", code: "{ await this.verifyElevationToken(t); }" }).risk, "privileged");
   assert.equal(classifyRisk({ name: "launchApp", code: "{ return svc.launchApp(id, { elevationToken }); }" }).risk, "local-write", "passing a token through is not elevation");
   assert.equal(classifyRisk({ name: "deleteAll", explicit: "read" }).risk, "read", "a declaration wins");

@@ -3,23 +3,41 @@
 // warning when the battery is low, and whether the page was already confirmed this live session.
 // The page itself is OsInstallerApp.renderLanguageForm(); the time zone and formats rows are the
 // shared pickers (TimezonePicker.js, FormatsPicker.js).
+import { escapeHtml } from "@appmage/app-sdk";
 import { t } from "./i18n.js";
 
-const escapeHtml = value => String(value ?? "")
-  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-  .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 
 export const LOW_BATTERY_PERCENT = 30;
 
-/** The languages with translations (the five dictionaries) and the locale the system gets. */
-export const LANGUAGES = Object.freeze([
-  { code: "en", locale: "en_US.UTF-8", label: () => t("English") },
-  { code: "es", locale: "es_ES.UTF-8", label: () => t("Spanish") },
-  { code: "ar", locale: "ar_EG.UTF-8", label: () => t("Arabic") },
-  { code: "ta", locale: "ta_IN.UTF-8", label: () => t("Tamil") },
-  { code: "hi", locale: "hi_IN.UTF-8", label: () => t("Hindi") },
-]);
+// The languages: every language the OS is translated into (the page's TranslationManager list,
+// the one Settings › Language & Region shows), each with the locale the system gets. These five
+// are the default list and their usual locales; another language xx gets xx_XX, else its first
+// generated locale (SystemRpc.listFormatLocales), and is left out when the system has none.
+const LANGUAGE_LOCALES = Object.freeze({ en: "en_US.UTF-8", es: "es_ES.UTF-8", ar: "ar_EG.UTF-8", ta: "ta_IN.UTF-8", hi: "hi_IN.UTF-8" });
+const LANGUAGE_NAMES = Object.freeze({ en: () => t("English"), es: () => t("Spanish"), ar: () => t("Arabic"), ta: () => t("Tamil"), hi: () => t("Hindi") });
 
+export const LANGUAGES = Object.freeze(Object.keys(LANGUAGE_LOCALES).map(code => Object.freeze({ code, locale: LANGUAGE_LOCALES[code], label: LANGUAGE_NAMES[code] })));
+
+/** The installer's languages from the translated languages (`[{ code, name }]`) and the system's
+ *  generated locales (null when unknown); the default five when the first is unknown. */
+export function languageList(available = null, formatLocales = null) {
+  const codes = Array.isArray(available) && available.length ? available : LANGUAGES.map(entry => ({ code: entry.code }));
+  const generated = Array.isArray(formatLocales) && formatLocales.length ? formatLocales : null;
+  const list = [];
+  for (const language of codes) {
+    const code = String(language?.code || "").split(/[-_.]/)[0];
+    if (!/^[a-z]{2,3}$/u.test(code) || list.some(entry => entry.code === code)) continue;
+    const own = `${code}_${code.toUpperCase()}.UTF-8`;
+    const locale = LANGUAGE_LOCALES[code]
+      || (generated?.includes(own) ? own : generated?.find(name => name.startsWith(`${code}_`) && name.endsWith(".UTF-8")));
+    if (!locale) continue;
+    list.push({ code, locale, label: LANGUAGE_NAMES[code] || (() => String(language.name || code)) });
+  }
+  return list.length ? list : [...LANGUAGES];
+}
+
+// Offered only when the system's keyboard list (OSConfigurationRpc.getKeyboardState, the XKB
+// registry) cannot be read.
 export const KEYBOARDS = Object.freeze([
   { code: "us", label: () => t("English (US)") }, { code: "gb", label: () => t("English (UK)") },
   { code: "in", label: () => t("Indian (English)") }, { code: "es", label: () => t("Spanish") },
@@ -28,14 +46,32 @@ export const KEYBOARDS = Object.freeze([
   { code: "jp", label: () => t("Japanese") },
 ]);
 
-/** The locale for a language code ("en", "en_GB.UTF-8" ...); unknown codes fall back to English. */
-export function localeFor(language) {
-  const code = String(language || "").split(/[_.]/)[0];
-  return (LANGUAGES.find(entry => entry.code === code) || LANGUAGES[0]).locale;
+/** The keyboards to choose from, [{ code, name, variants: [{ code, name }] }]: the system's full
+ *  list (getKeyboardState's layoutsList), else the short list above. */
+export function keyboardList(layoutsList = null) {
+  const full = Array.isArray(layoutsList)
+    ? layoutsList.filter(entry => typeof entry?.code === "string" && entry.code).map(entry => ({
+      code: entry.code, name: String(entry.name || entry.code),
+      variants: Array.isArray(entry.variants) ? entry.variants.filter(v => typeof v?.code === "string" && v.code).map(v => ({ code: v.code, name: String(v.name || v.code) })) : [],
+    }))
+    : [];
+  return full.length ? full : KEYBOARDS.map(entry => ({ code: entry.code, name: entry.label(), variants: [] }));
 }
 
-export const languageLabel = locale => (LANGUAGES.find(entry => entry.locale === locale || entry.code === String(locale).split(/[_.]/)[0]) || LANGUAGES[0]).label();
-export const keyboardLabel = code => KEYBOARDS.find(entry => entry.code === code)?.label() || String(code || "");
+/** The locale for a language code ("en", "en_GB.UTF-8" ...); unknown codes fall back to the first. */
+export function localeFor(language, list = LANGUAGES) {
+  const code = String(language || "").split(/[_.]/)[0];
+  return (list.find(entry => entry.code === code) || list[0] || LANGUAGES[0]).locale;
+}
+
+export const languageLabel = (locale, list = LANGUAGES) => (list.find(entry => entry.locale === locale || entry.code === String(locale).split(/[_.]/)[0]) || list[0] || LANGUAGES[0]).label();
+
+/** "German", or "German (no dead keys)" with a variant, from the keyboards' own names. */
+export function keyboardLabel(code, variant = "", list = keyboardList()) {
+  const layout = list.find(entry => entry.code === code);
+  if (!layout) return [code, variant].filter(Boolean).join(" ") || "";
+  return (variant && layout.variants.find(entry => entry.code === variant)?.name) || layout.name;
+}
 
 /** Plug in when on battery below LOW_BATTERY_PERCENT and not charging (PowerRpc.getState battery). */
 export function batteryLow(battery) {
@@ -81,5 +117,5 @@ export function rememberRegionConfirmed() {
 }
 
 /** The settings the Review summary lists and a plan was made with; a change means a new plan. */
-export const regionOf = profile => ({ language: profile.language, keyboard: profile.keyboard, timezone: profile.timezone, formats: profile.formats });
-export const sameRegion = (a, b) => Boolean(a && b) && ["language", "keyboard", "timezone", "formats"].every(key => a[key] === b[key]);
+export const regionOf = profile => ({ language: profile.language, keyboard: profile.keyboard, keyboardVariant: profile.keyboardVariant || "", timezone: profile.timezone, formats: profile.formats });
+export const sameRegion = (a, b) => Boolean(a && b) && ["language", "keyboard", "keyboardVariant", "timezone", "formats"].every(key => (a[key] || "") === (b[key] || ""));

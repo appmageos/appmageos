@@ -2376,13 +2376,6 @@
   animation: microphone-privacy-pulse 1.8s ease-in-out infinite;
   cursor: pointer;
 }
-[data-system-indicators] .os-remote-streaming-indicator {
-  color: var(--os-indicator-remote, #a855f7);
-  filter: drop-shadow(0 0 4px rgba(168, 85, 247, 0.4));
-  opacity: 0.95;
-  margin-right: 2px;
-}
-
 @keyframes os-indicator-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
@@ -2514,12 +2507,6 @@
   color: var(--os-indicator-mic-wake, #38bdf8);
   filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.4));
   opacity: 0.9;
-}
-
-.os-remote-streaming-indicator {
-  color: var(--os-indicator-remote, #a855f7);
-  filter: drop-shadow(0 0 4px rgba(168, 85, 247, 0.4));
-  opacity: 0.95;
 }
 
 @keyframes microphone-privacy-pulse {

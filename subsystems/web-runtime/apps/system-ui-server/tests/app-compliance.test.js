@@ -312,3 +312,17 @@ test("App Center shows a listing's score from the listing's own categories", asy
   assert.deepEqual(storeRecord({ id: "local.me.Notes", kind: "app", compliance: summary }).compliance, summary);
   assert.equal(storeRecord({ id: "x", kind: "app" }).compliance, null);
 });
+
+test("App Center says what an app asks for first and what it can do from the start", async () => {
+  const { StoreDetailsSection } = await import("../../app-center/src/client/StoreViews.js");
+  const { describePermissions } = await import("../src/server/permissions/AppPermissions.js");
+  const section = new StoreDetailsSection({ t: (s) => `[${s}]`, escape: (v) => String(v).replace(/[<&>"]/gu, "") });
+  const markup = section.html({ id: "local.me.Notes", asksFor: describePermissions(["notifications", "network:api.example.org", "<b>new"]) });
+  const asks = markup.indexOf("[It asks you before it can:]"), open = markup.indexOf("[Without asking, it can:]");
+  assert.ok(asks > 0 && open > asks, "what stays off comes first");
+  const at = markup.indexOf("[reach the internet] <span>(api.example.org)</span>");
+  assert.ok(at > asks && at < open, "the site is named");
+  assert.ok(markup.indexOf("[show notifications]") > open);
+  assert.ok(!markup.includes("<b>new"), "an unknown entry is shown as text");
+  assert.match(section.html({ id: "x" }), /\[No special permissions\.\]/u);
+});

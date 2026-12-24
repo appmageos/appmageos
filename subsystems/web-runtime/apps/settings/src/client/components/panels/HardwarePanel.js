@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 export default class HardwarePanel {
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("HardwarePanel") : (window.Logger ? new window.Logger("HardwarePanel") : console));
@@ -55,11 +56,11 @@ export default class HardwarePanel {
 
         ${groups.map(([name, items]) => `
           <div class="settings-group glass" style="margin-top: 16px;">
-            <h3 class="group-title">${name}</h3>
+            <h3 class="group-title">${escapeHtml(name)}</h3>
             <div class="settings-device-list" style="margin-top: 8px;">
               ${items.map(item => `
                 <div class="settings-network-row">
-                  <i class="bi bi-${item.icon || "cpu"}" style="font-size: var(--os-text-lg);"></i>
+                  <i class="bi bi-${escapeHtml(item.icon || "cpu")}" style="font-size: var(--os-text-lg);"></i>
                   <span>
                     <strong>${shell.escapeHtml(item.title)}</strong>
                     <small>${shell.escapeHtml(item.detail)}</small>

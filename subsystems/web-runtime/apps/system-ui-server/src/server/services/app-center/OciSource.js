@@ -1,4 +1,5 @@
 import { AppProvider } from "./AppProvider.js";
+import { shellQuote } from "../../ai/sandbox/AgentSandbox.js";
 import path from "node:path";
 import fs from "node:fs";
 import { catalogSize, formatCatalogSize } from "./AppProvider.js";
@@ -350,9 +351,9 @@ export class OciSource extends AppProvider {
     if (!record.cliCommand?.length) throw new Error(`${record.name || appId} does not have an interactive CLI configured.`);
     const runtime = await this.inspectOciContainer(appId);
     if (!runtime?.running) throw new Error(`${record.name || appId} must be running to open its CLI.`);
-    const processService = await this.appServer.getService("OSProcessService");
     const registry = await this.appServer.getService("DesktopAppRegistryService");
-    const command = ["podman", "exec", "-it", this.ociContainerName(appId), ...record.cliCommand].map(part => processService.shellQuote(part)).join(" ");
+    // Typed into the person's own terminal, whose shell reads it.
+    const command = ["podman", "exec", "-it", this.ociContainerName(appId), ...record.cliCommand].map(shellQuote).join(" ");
     return registry.launchApp("org.appmage.Terminal", { startupIntent: "new", tab: JSON.stringify({ command }) });
   }
 

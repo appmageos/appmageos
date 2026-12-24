@@ -8,7 +8,8 @@ commit) runs in transient units that exit when done:
   appmage-download-worker@<jobid>       chunk transfer -> inactive root
   appmage-os-update-finalize@<txn>      verity + verify + two-phase commit
   appmage-os-update-check (timer)       daily discovery, seconds, exits
-  appmage-os-update-postboot            SUCCESS/REVERTED, once per boot
+  appmage-os-update-postboot            SUCCESS, at a start that counts its tries
+  appmage-os-update-went-back           REVERTED, at a start that does not (the version before)
 
 The active root+verity+UKI are never touched until a fully reconstructed,
 independently verified replacement exists; only the final commit makes it
@@ -17,6 +18,7 @@ bootable (§70).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -24,11 +26,12 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 
 import dbus
 
-from appmage_dbus_server import system_config
+from appmage_dbus_server import signed_artifacts, system_config
 
 STATE_DIR = pathlib.Path("/var/lib/appmage/system-update")
 TXN_FILE = STATE_DIR / "transaction.json"
@@ -37,12 +40,6 @@ HISTORY_FILE = STATE_DIR / "history.jsonl"
 ANTIREPLAY_FILE = STATE_DIR / "anti-replay.json"
 STAGING = pathlib.Path("/var/cache/appmage/system-update")
 
-# Release signing public keys (PEM), baked into the verity-protected /usr.
-# A channel pointer or manifest is trusted when its <file>.sig (ECDSA P-384
-# over SHA-384, DER) verifies with ANY key here, so a key rotation ships the
-# new key beside the old one (release-engineering.md §7). No PGP, no other
-# trust source.
-TRUSTED_KEYS_DIR = pathlib.Path("/usr/lib/appmage/update/trusted-keys")
 INSTALLED_MARKER = pathlib.Path("/var/lib/appmage/provisioning/installed.json")
 DEV_MODE_MARKER = pathlib.Path("/usr/lib/appmage/development-mode")
 # Development-image update PREVIEW: the real check, download and verification of
@@ -89,6 +86,9 @@ DEFAULT_PREFS = {
     "devImagePreview": False,
 }
 
+# The states in which a finalize worker may still commit; appmage-os-update-finalize reads the same set.
+FINALIZING = frozenset({"TRANSFERRING_VERITY", "VERIFYING"})
+
 STATES = {
     "IDLE", "CHECKING", "AVAILABLE", "WAITING_FOR_POLICY", "PREPARING",
     "TRANSFERRING_ROOT", "TRANSFERRING_VERITY", "VERIFYING", "COMMITTING",
@@ -105,7 +105,7 @@ def _atomic_write(path: pathlib.Path, text: str):
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
@@ -193,36 +193,8 @@ def _portal_base():
     return system_config.resolve_portal_url().rstrip("/")
 
 
-def _trusted_keys():
-    try:
-        return sorted(p for p in TRUSTED_KEYS_DIR.glob("*.pem") if p.is_file())
-    except OSError:
-        return []
-
-
-def _verify_signature(payload: pathlib.Path, sig: pathlib.Path):
-    """Fail closed unless <sig> is a valid signature of <payload> by a trusted key.
-    Returns the name of the key that verified it."""
-    keys = _trusted_keys()
-    if not keys:
-        raise RuntimeError("no update trust anchor on this system")
-    try:
-        if sig.stat().st_size == 0:
-            raise RuntimeError("update signature is not valid")
-    except OSError:
-        raise RuntimeError("update signature is not valid") from None
-    for key in keys:
-        # openssl prints exactly "Verified OK" and exits 0 only for a good
-        # signature by this key; require both.
-        r = subprocess.run(["openssl", "dgst", "-sha384", "-verify", str(key),
-                            "-signature", str(sig), str(payload)],
-                           capture_output=True, text=True, timeout=30)
-        if r.returncode == 0 and r.stdout.strip() == "Verified OK":
-            return key.name
-    raise RuntimeError("update signature is not valid")
-
-
 def _download(url, dest, timeout=120):
+    # verified-by: _discover passes what it fetches to signed_artifacts.verify; the estimate is only a number
     # --connect-timeout: no route or no answer fails in seconds instead of the whole -m budget,
     # four times over with --retry (First-Run spec §2 rule 3: every request has a deadline).
     subprocess.run(["curl", "-fL", "--retry", "3", "--connect-timeout", "10", "-m", str(timeout), "-o", str(dest), url],
@@ -240,13 +212,15 @@ _UNREACHABLE_CURL = {5, 6, 7, 18, 22, 28, 35, 47, 52, 55, 56, 60}
 def check_error_code(error):
     """The code a failed check is reported with; the person reads a translated sentence for it.
     unreachable: the update server did not answer (or answered an error); verify: what came back is
-    not a signed AppMageOS release (a network sign-in page answers like this); failed: anything else."""
+    not a signed AppMageOS release for this computer (a network sign-in page answers like this);
+    stale: it is signed but past its expiry (or this computer's clock is wrong); failed: anything else."""
     if isinstance(error, subprocess.CalledProcessError) and error.cmd and str(error.cmd[0]).endswith("curl"):
         return "unreachable" if error.returncode in _UNREACHABLE_CURL else "failed"
     if isinstance(error, subprocess.TimeoutExpired):
         return "unreachable"
-    text = str(error)
-    if "signature" in text or isinstance(error, (ValueError, KeyError)):
+    if isinstance(error, signed_artifacts.SignedArtifactError):
+        return "stale" if error.code == "stale" else "verify"
+    if isinstance(error, (ValueError, KeyError)):
         return "verify"
     return "failed"
 
@@ -259,6 +233,8 @@ FAILURE_CODES = frozenset({"no-space", "slot-too-small", "download", "verify", "
 class SystemUpdateOperations:
     def __init__(self, service):
         self.service = service
+        # The state is read on the main loop while the lane works on it.
+        self._state_lock = threading.RLock()
         for d in (STATE_DIR, STAGING):
             try:
                 d.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -273,12 +249,13 @@ class SystemUpdateOperations:
             return {"state": "IDLE"}
 
     def _set_txn(self, **changes):
-        txn = self._txn()
-        txn.update(changes)
-        txn["updatedAt"] = _now()
-        if changes.get("state") in STATES:
-            txn["state"] = changes["state"]
-        _atomic_write(TXN_FILE, json.dumps(txn, indent=2) + "\n")
+        with self._state_lock:
+            txn = self._txn()
+            txn.update(changes)
+            txn["updatedAt"] = _now()
+            if changes.get("state") in STATES:
+                txn["state"] = changes["state"]
+            _atomic_write(TXN_FILE, json.dumps(txn, indent=2) + "\n")
         self.service.SystemUpdateStatusChanged(json.dumps(self._public(txn)))
         return txn
 
@@ -289,10 +266,14 @@ class SystemUpdateOperations:
             return dict(DEFAULT_PREFS)
 
     def _antireplay(self):
+        """The release floor: the higher of the image's own sequence and the highest one this
+        computer has staged. A missing or unreadable file never lowers it below the image's."""
         try:
-            return json.loads(ANTIREPLAY_FILE.read_text())
-        except (OSError, ValueError):
-            return {"highestTrustedRelease": 0}
+            record = json.loads(ANTIREPLAY_FILE.read_text())
+            stored = int(record.get("highestTrustedRelease", 0))
+        except (OSError, ValueError, TypeError, AttributeError):
+            record, stored = {}, 0
+        return {**record, "highestTrustedRelease": max(stored, signed_artifacts.image_sequence())}
 
     def _history_append(self, entry):
         entry["at"] = _now()
@@ -409,7 +390,6 @@ class SystemUpdateOperations:
 
     # ---- discovery (§12-§14) ------------------------------------
     def check_for_update(self, sender):
-        self.service.authorize(sender, "org.appmage.system.update")
         preview = self._preview_enabled()
         if not self._is_release_installed() and not preview:
             if self._is_dev_image():
@@ -444,32 +424,39 @@ class SystemUpdateOperations:
         return json.dumps({"ok": True, **self._public(self._txn())})
 
     def _discover(self):
+        with tempfile.TemporaryDirectory(prefix="appmage-upd-check.") as work:
+            return self._discover_in(pathlib.Path(work))
+
+    def _discover_in(self, work):
         base = f"{_portal_base()}/artifacts/public/updates"
-        work = pathlib.Path(tempfile.mkdtemp(prefix="appmage-upd-check."))
         ch, chsig = work / "stable.json", work / "stable.json.sig"
         _download(f"{base}/channels/stable.json", ch, timeout=30)
         _download(f"{base}/channels/stable.json.sig", chsig, timeout=30)
-        _verify_signature(ch, chsig)
-        channel = json.loads(ch.read_text())
-
         running = self._running_version()
-        highest = self._antireplay().get("highestTrustedRelease", 0)
-        seq = int(channel.get("releaseSequence", 0))
-        if seq < highest:
+        highest = self._antireplay()["highestTrustedRelease"]
+        try:
+            channel = signed_artifacts.verify(ch, chsig, "os-channel", floor=highest)
+        except signed_artifacts.SignedArtifactError as error:
+            if error.code != "older":
+                raise
             return {"state": "IDLE", "lastCheckedAt": _now(),
                     "message": "No update (a newer release was already seen)."}
+        seq = channel["releaseSequence"]
+        if seq == signed_artifacts.image_sequence() and channel["version"] != running:
+            # The channel is where this image already is (a pre-release image without a sequence of
+            # its own): offering that release would be a step back.
+            return {"state": "IDLE", "lastCheckedAt": _now(), "message": "AppMageOS is up to date."}
 
         man_rel = channel["manifest"]
         man, mansig = work / "manifest.json", work / "manifest.json.sig"
         _download(f"{base}/{man_rel}", man, timeout=30)
         _download(f"{base}/{man_rel}.sig", mansig, timeout=30)
-        _verify_signature(man, mansig)
-        import hashlib
-        if hashlib.sha256(man.read_bytes()).hexdigest() != channel.get("manifestSha256"):
-            raise RuntimeError("manifest hash does not match the channel pointer")
-        manifest = json.loads(man.read_text())
+        manifest = signed_artifacts.verify(man, mansig, "os-manifest", floor=seq,
+                                           version=channel["version"], releaseSequence=seq)
+        if hashlib.sha256(man.read_bytes()).hexdigest() != channel["manifestSha256"]:
+            raise signed_artifacts.SignedArtifactError("manifest hash does not match the channel pointer")
 
-        if manifest.get("version") == running and seq <= highest:
+        if manifest["version"] == running and seq <= highest:
             return {"state": "IDLE", "lastCheckedAt": _now(), "message": "AppMageOS is up to date."}
         if int(manifest.get("requirements", {}).get("minimumUpdaterVersion", 1)) > UPDATER_VERSION:
             return {"state": "IDLE", "lastCheckedAt": _now(),
@@ -480,7 +467,8 @@ class SystemUpdateOperations:
                     "message": "This update is not compatible with your data. Reinstall required."}
 
         est = self._estimate_download(base, manifest)
-        _atomic_write(STAGING / "manifest.json", man.read_text())
+        # Byte for byte: finalize compares this file with manifestSha256 before it commits anything.
+        _atomic_write(STAGING / "manifest.json", man.read_bytes().decode("utf-8"))
         return {
             "state": "AVAILABLE", "lastCheckedAt": _now(),
             "sourceVersion": running, "targetVersion": manifest["version"],
@@ -524,8 +512,12 @@ class SystemUpdateOperations:
                 self.service.log.warning("update: chunk store prune skipped %s: %s", entry, error)
 
     def _estimate_download(self, base, manifest):
+        with tempfile.TemporaryDirectory(prefix="appmage-upd-est.") as work:
+            return self._estimate_download_in(pathlib.Path(work), base, manifest)
+
+    def _estimate_download_in(self, work, base, manifest):
+        # unsigned-download: an index read once to estimate the download size, then dropped
         try:
-            work = pathlib.Path(tempfile.mkdtemp(prefix="appmage-upd-est."))
             tgt = work / "root.caibx"
             _download(f"{base}/releases/{manifest['version']}/root.caibx", tgt, timeout=60)
             seed_url = f"{base}/releases/{self._running_version()}/root.caibx"
@@ -551,7 +543,6 @@ class SystemUpdateOperations:
 
     # ---- staging + commit (§21-§27) --------------------------------
     def start_update(self, sender):
-        self.service.authorize(sender, "org.appmage.system.update")
         txn = self._txn()
         if txn.get("state") not in {"AVAILABLE", "FAILED", "WAITING_FOR_POLICY"}:
             raise dbus.exceptions.DBusException(
@@ -768,6 +759,10 @@ class SystemUpdateOperations:
             raise dbus.exceptions.DBusException("not permitted", name="org.appmage.Root1.Error.NotAuthorized")
         p = json.loads(payload_json)
         txn = self._txn()
+        if txn.get("state") not in FINALIZING:
+            # Cancelled (or already ended) while the worker ran: its answer arms nothing.
+            self.service.log.warning("update: a finalize result in state %s was ignored", txn.get("state"))
+            return json.dumps({"ok": True, "ignored": True})
         if txn.get("preview"):
             # Verified, and that is where a preview stops: no anti-replay
             # bump, nothing armed, nothing bootable.
@@ -799,7 +794,6 @@ class SystemUpdateOperations:
 
     # ---- status / apply / cancel / prefs / history (§59) ---------
     def update_status(self, sender):
-        self.service.authorize(sender, "org.appmage.system.update")
         txn = self._txn()
         if txn.get("state") == "CHECKING" and _now() - int(txn.get("startedAt") or 0) > CHECK_DEADLINE_MS:
             # A check that never ended (the engine stopped mid-check): ended, as unreachable.
@@ -811,7 +805,6 @@ class SystemUpdateOperations:
                            "previewEnabled": self._preview_enabled()})
 
     def apply_pending_update(self, sender):
-        self.service.authorize(sender, "org.appmage.system.update")
         if self._is_dev_image() or self._txn().get("preview"):
             raise dbus.exceptions.DBusException(
                 f"Nothing is applied on a development image. {PREVIEW_NOTE}",
@@ -824,7 +817,6 @@ class SystemUpdateOperations:
         return json.dumps({"ok": True})
 
     def cancel_update(self, sender):
-        self.service.authorize(sender, "org.appmage.system.update")
         txn = self._txn()
         if txn.get("state") in {"IDLE", "SUCCESS"} or (
                 txn.get("state") == "READY_TO_RESTART" and not txn.get("preview")):
@@ -837,23 +829,37 @@ class SystemUpdateOperations:
                          f"appmage-download-worker@{txn[key]}.service"], timeout=15)
                 except Exception:  # noqa: BLE001
                     pass
+        if txn.get("state") in FINALIZING and txn.get("transactionId"):
+            self._stop_finalize(txn)
         self._history_append({"event": "cancelled", "targetVersion": txn.get("targetVersion")})
         if txn.get("preview"):
             self._clear_preview_files()
         self._set_txn(state="CANCELLED")
         return json.dumps({"ok": True})
 
+    def _stop_finalize(self, txn):
+        """End the verification of a cancelled update and take back what it may just have put on the
+        boot partition. `systemctl stop` returns when the worker is gone, so nothing is written later."""
+        unit = (f"appmage-os-update-preview-{txn['transactionId']}.service" if txn.get("preview")
+                else f"appmage-os-update-finalize@{txn['transactionId']}.service")
+        self.service.run_command(["systemctl", "stop", unit], timeout=100)
+        target = txn.get("targetVersion")
+        if txn.get("preview") or not target or target == self._running_version():
+            return
+        for entry in self._boot_dir()[0].glob(f"appmageos_{target}+*.efi*"):
+            entry.unlink(missing_ok=True)
+
     def _arm_next_boot(self, target_version):
-        """Point the NEXT boot at the staged release. loader.conf ships
-        "default @saved", which overrides LoaderEntryDefault -- only
-        LoaderEntryOneShot outranks it, and it is consumed after one boot,
-        which is precisely the trial-boot contract: reach
-        boot-complete.target and systemd-bless-boot + "@saved" make it
-        sticky; fail to boot and systemd-boot falls straight back to the
-        previous release. The entry id is "appmageos_<version>.efi" -- the
-        on-disk UKI's boot-counter suffix stripped, and lowercase because
-        systemd-boot only case-folds non-counted entry ids (see
-        _prune_stale_ukis_for / the finalize script)."""
+        """Point the NEXT boot at the staged release: LoaderEntryOneShot, which
+        outranks loader.conf's "default @saved" and is used up by one boot.
+        That is the trial: a release that fails to boot leaves the previous
+        one as the normal start. systemd-boot does not remember an entry
+        started this way, so the new release makes itself the normal start
+        once it is up (_keep_new_release, from mark_boot_result). The entry
+        id is "appmageos_<version>.efi" -- the on-disk UKI's boot-counter
+        suffix stripped, and lowercase because systemd-boot only case-folds
+        non-counted entry ids (see _prune_stale_ukis_for / the finalize
+        script)."""
         if not target_version:
             return
         entry_id = f"appmageos_{target_version}.efi"
@@ -863,12 +869,9 @@ class SystemUpdateOperations:
             raise RuntimeError(f"could not arm the staged release for next boot: {error}")
 
     def get_preferences(self, sender):
-        self.service.authorize(sender, "org.appmage.system.update")
         return json.dumps({"ok": True, "preferences": self._prefs()})
 
     def set_preferences(self, payload_json, sender):
-        # Admin-gated through the session agent's elevation window (see authorize_admin).
-        self.service.authorize_admin(sender, "org.appmage.system.update.policy")
         incoming = json.loads(payload_json)
         prefs = self._prefs()
         for key in DEFAULT_PREFS:
@@ -882,7 +885,6 @@ class SystemUpdateOperations:
         return json.dumps({"ok": True, "preferences": prefs})
 
     def get_history(self, sender):
-        self.service.authorize(sender, "org.appmage.system.update")
         rows = []
         try:
             for line in HISTORY_FILE.read_text().splitlines()[-50:]:
@@ -891,14 +893,16 @@ class SystemUpdateOperations:
             pass
         return json.dumps({"ok": True, "history": rows})
 
-    # ---- post-boot (§31-§32) -- called by appmage-os-update-postboot -
+    # ---- post-boot (§31-§32) -- called by appmage-os-update-postboot and -went-back -
     def mark_boot_result(self, sender):
         if self.service.sender_uid(sender) != 0:
             raise dbus.exceptions.DBusException("not permitted", name="org.appmage.Root1.Error.NotAuthorized")
         txn = self._txn()
         running = self._running_version()
-        if txn.get("state") in {"TRIAL_BOOT", "READY_TO_RESTART"}:
+        # A preview (development images) is never started, so no start is its result.
+        if txn.get("state") in {"TRIAL_BOOT", "READY_TO_RESTART"} and not txn.get("preview"):
             if running == txn.get("targetVersion"):
+                self._keep_new_release(running)
                 self._history_append({"event": "installed", "version": running})
                 self._set_txn(state="SUCCESS", lastSuccessfulRelease=int(txn.get("releaseSequence", 0)))
                 self._refresh_secure_boot_keys()
@@ -912,6 +916,18 @@ class SystemUpdateOperations:
                 self.service.SystemUpdateReverted(json.dumps({
                     "targetVersion": txn.get("targetVersion"), "bootedVersion": running}))
         return json.dumps({"ok": True, "state": self._txn().get("state")})
+
+    def _keep_new_release(self, version):
+        """First good boot of a new release: from now on the computer starts it.
+        Runs in the new release, so it also completes an update that an earlier
+        release staged (0.3.0 left out this step)."""
+        try:
+            import appmage_disk_protection
+            appmage_disk_protection.remember_started_entry(f"appmageos_{version}.efi")
+        except Exception as error:  # noqa: BLE001 - this start is good either way
+            self.service.log.event("error", "system_update.keep_new_release",
+                                   "The new release is not the normal start yet; the next start may be the previous one.",
+                                   version=version, error=str(error)[:300])
 
     def _refresh_secure_boot_keys(self):
         """First good boot of a new release: the ESP's Secure Boot enrollment files to the

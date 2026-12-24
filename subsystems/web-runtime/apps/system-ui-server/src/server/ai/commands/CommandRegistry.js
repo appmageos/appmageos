@@ -400,6 +400,16 @@ export class CommandRegistry {
     return lines.join("\n");
   }
 
+  /**
+   * What the catalogue tells, and whether it is all our own words (`own`): not the person's things a search
+   * found, nor the lines of an installed app.
+   */
+  _told(result) {
+    const text = JSON.stringify(result);
+    const theirs = /"(?:Your things|Available):/u.test(text) || (this.catalogue?.apps || []).some((app) => app.external && text.includes(app.id));
+    return { result, ...(theirs ? {} : { own: true }) };
+  }
+
   /** Commands for one message: top matches with usage and an example, minus ones already
    * shown in the conversation. Returns [{ id, text }]; id is "cmd:<path>". */
   suggest(message, grants, { limit = 4, min = 3, exclude = new Set() } = {}) {
@@ -501,9 +511,9 @@ export class CommandRegistry {
     let input = { ...(args && typeof args === "object" ? args : {}), ...(ref?.inputs || {}) };
     if (!entry) {
       const near = this.catalogue.find(text.replace(/^(rpc|cmd|app|ui|guide):/u, ""), { limit: 4, guides: 0 }).entries.map((e) => e.id);
-      return { result: { ok: false, code: "UNKNOWN_ENTRY", error: `No catalogue entry "${text}".`, ...(near.length ? { didYouMean: near } : {}), hint: "Use find <words> or caps <app>." } };
+      return { own: true, result: { ok: false, code: "UNKNOWN_ENTRY", error: `No catalogue entry "${text}".`, ...(near.length ? { didYouMean: near } : {}), hint: "Use find <words> or caps <app>." } };
     }
-    if (entry.agent === false) return { result: { ok: false, code: "NOT_FOR_AGENTS", error: `${entry.id} is not available to agents.` } };
+    if (entry.agent === false) return { own: true, result: { ok: false, code: "NOT_FOR_AGENTS", error: `${entry.id} is not available to agents.` } };
     // The read that shows the change (its check), called with the inputs it shares with the
     // change (checkInput), e.g. getEvent with the eventId that was just edited.
     const readBackFor = (params = {}) => {
@@ -511,7 +521,7 @@ export class CommandRegistry {
       const keys = entry.checkInput || [];
       return { readBack: { method: entry.check, params: Object.fromEntries(keys.filter((k) => params[k] !== undefined).map((k) => [k, params[k]])) } };
     };
-    if (entry.kind === "guide") return { result: this.catalogue.detail(entry) };
+    if (entry.kind === "guide") return this._told(this.catalogue.detail(entry));
     if (entry.source === "command") {
       const out = await this.resolve({ cmd: entry.id.slice(4), args: input }, ctx);
       const sent = out.ops?.length === 1 && out.ops[0].tool === "os_rpc_call" ? out.ops[0].args?.params || {} : input;
@@ -541,7 +551,7 @@ export class CommandRegistry {
       return { ops: [{ tool: "os_rpc_call", args: { method: "AppBackendRpc.runCommand", params } }], command: `do ${entry.id}`, args: input };
     }
     if (entry.source === "app-command") {
-      if (!ctx.appTarget) return { result: { ok: false, code: "NO_LIVE_UI", error: "App commands need the desktop session." } };
+      if (!ctx.appTarget) return { own: true, result: { ok: false, code: "NO_LIVE_UI", error: "App commands need the desktop session." } };
       const [, appId, commandId] = entry.id.match(/^app:([^:]+):(.+)$/u) || [];
       let prepared;
       try {
@@ -585,13 +595,13 @@ export class CommandRegistry {
       // it reached the app as {} and failed there, and the model retried the same call.
       if (!objectInput && value === undefined) {
         const kind = entry.input.type === "boolean" ? "true or false" : entry.input.enum ? entry.input.enum.join(", ") : `a ${entry.input.type || "value"}`;
-        return { result: { ok: false, code: "VALUE_REQUIRED", error: `${entry.id} needs a value (${kind}) in args.value, e.g. {"value": ${entry.input.type === "boolean" ? "true" : JSON.stringify(entry.input.enum?.[0] ?? "...")}}. Nothing was changed.` } };
+        return { own: true, result: { ok: false, code: "VALUE_REQUIRED", error: `${entry.id} needs a value (${kind}) in args.value, e.g. {"value": ${entry.input.type === "boolean" ? "true" : JSON.stringify(entry.input.enum?.[0] ?? "...")}}. Nothing was changed.` } };
       }
       const op = { tool: "os_semantic_ui", args: { target: prepared.target, kind: "command", id: commandId, ...(objectInput && !Object.keys(input).length ? {} : { value }) } };
       return { ops: [op], command: `do ${entry.id}`, args: input, ...(typeof prepared.shown === "boolean" ? { shown: prepared.shown, app: appId } : {}),
         ...(prepared.launched ? { note: prepared.background ? `Started ${appId} in the background; its window stays closed.` : `Opened ${appId} first.` } : {}) };
     }
-    return { result: { ok: false, code: "NOT_RUNNABLE", error: `${entry.id} is a UI control: use it only when the user wants to watch, through ui act.` } };
+    return { own: true, result: { ok: false, code: "NOT_RUNNABLE", error: `${entry.id} is a UI control: use it only when the user wants to watch, through ui act.` } };
   }
 
   async _grantedAlternatives(command, grants) {
@@ -693,14 +703,14 @@ export class CommandRegistry {
     }
     const grants = ctx.grants || ["*"];
     const text = String(cmd || "").trim();
-    if (!text || text === "help" || text === "--help") return { result: this.help(grants) };
+    if (!text || text === "help" || text === "--help") return { own: true, result: this.help(grants) };
     const parsed = this.parse(text);
     if (!parsed.path) {
       const [first, second, ...more] = tokenize(text);
       // The catalogue: find, caps, do (search is find).
       if (this.catalogue && ["find", "search", "caps", "do"].includes(first)) {
         if (!this.granted(first === "search" ? "find" : first, grants)) {
-          return { result: { ok: false, code: "NOT_GRANTED", error: `"${first}" is not available to this agent.`, ...(ctx.notGrantedHint ? { hint: ctx.notGrantedHint } : {}) } };
+          return { own: true, result: { ok: false, code: "NOT_GRANTED", error: `"${first}" is not available to this agent.`, ...(ctx.notGrantedHint ? { hint: ctx.notGrantedHint } : {}) } };
         }
         const rest = [second, ...more].filter((w) => w !== undefined).join(" ").trim();
         if (first === "do") {
@@ -715,14 +725,14 @@ export class CommandRegistry {
           return this.doEntry(named, inputs, ctx);
         }
         await this.catalogue.load();
-        if (first === "caps") return { result: this.catalogue.caps(rest || args.group || args.id) };
+        if (first === "caps") return this._told(this.catalogue.caps(rest || args.group || args.id));
         // The words under whatever name the model gave them ("find" with {words} or {text} came back
         // "Nothing matches """ eleven times in one turn, 2026-12-06). None at all: say what to give.
         const words = rest || [args.query, args.words, args.text, args.q, args.name, args.what].find((v) => typeof v === "string" && v.trim()) || "";
-        if (!words.trim()) return { result: { ok: false, code: "INVALID_ARGS", error: "find needs words: os({\"cmd\":\"find pin text editor launcher\"})." } };
-        return { result: await this.findText(words, { kind: args.kind || null }) };
+        if (!words.trim()) return { own: true, result: { ok: false, code: "INVALID_ARGS", error: "find needs words: os({\"cmd\":\"find pin text editor launcher\"})." } };
+        return this._told(await this.findText(words, { kind: args.kind || null }));
       }
-      if (first === "search") return { result: this.search([second, ...more].join(" ") || args.query, grants) };
+      if (first === "search") return { own: true, result: this.search([second, ...more].join(" ") || args.query, grants) };
       // A catalogue id written without "do" (rpc:X.y, setting:a.b, browser.page.read):
       // the same request, so it runs as "do <id>" -- under the same grant.
       if (this.catalogue && this.granted("do", grants)) {
@@ -732,33 +742,33 @@ export class CommandRegistry {
         // entries close to it, as "do" does, not "Use help".
         if (/^(rpc|app|setting|cmd):\S/u.test(text)) return this.doEntry(text.split(/\s/u)[0], args, ctx);
       }
-      if (first === "read" && second) return { result: this.readRef(second, view, ctx) };
+      if (first === "read" && second) return { own: true, result: this.readRef(second, view, ctx) }; // counted when it was read first
       if (this.namespaces.has(first)) {
         const sub = second && second !== "help" && !second.startsWith("-") ? `${first} ${second}` : null;
         if (sub && [...this.namespaces.get(first).commands].some((p) => p.startsWith(`${sub} `) && this.granted(p, grants))) {
           const group = [...this.namespaces.get(first).commands].filter((p) => p.startsWith(`${sub} `) && this.granted(p, grants)).map((p) => `  ${p}  -- ${this.commands.get(p).description}`);
-          return { result: { ok: true, text: group.join("\n") } };
+          return { own: true, result: { ok: true, text: group.join("\n") } };
         }
-        if (!sub || parsed.help) return { result: this.namespaceHelp(first, grants) };
+        if (!sub || parsed.help) return { own: true, result: this.namespaceHelp(first, grants) };
       }
       // A guessed command ("files rename a b") is often a catalogue entry by another
       // name; offer those, as for a command this agent may not run.
       const unknown = this._unknown(text, grants);
       const instead = await this._grantedAlternatives({ path: text.split(/\s+/u).filter((w) => !/[/~.]/u.test(w)).slice(0, 4).join(" "), description: "" }, grants);
-      return { result: instead.length ? { ...unknown, instead: instead.map((id) => `do ${id}`) } : unknown };
+      return { own: true, result: instead.length ? { ...unknown, instead: instead.map((id) => `do ${id}`) } : unknown };
     }
     const command = this.commands.get(parsed.path);
     if (!this.granted(command.path, grants)) {
       // Often a catalogue entry this agent may run does the same job (voice can't
       // "files edit" but can do rpc:FileManagerRpc.renameOrMove, which asks when it should).
       const instead = await this._grantedAlternatives(command, grants);
-      return { result: { ok: false, code: "NOT_GRANTED", error: `"${command.path}" is not available to this agent.`,
+      return { own: true, result: { ok: false, code: "NOT_GRANTED", error: `"${command.path}" is not available to this agent.`,
         ...(instead.length ? { instead: instead.map((id) => `do ${id}`), insteadHint: "One of these runs here now (it asks the person when it must); use it rather than handing the task over." } : {}),
         ...(ctx.notGrantedHint ? { hint: ctx.notGrantedHint } : {}),
         // How the command's own hand-off is said, in its words (g.acct.type-it).
         ...(ctx.notGrantedHint && !instead.length && typeof command.handOff === "string" ? { sayWhenHandedOver: `Say what happens in these words: ${command.handOff}.` } : {}) } };
     }
-    if (parsed.help) return { result: this.describe(command.path) };
+    if (parsed.help) return { own: true, result: this.describe(command.path) };
 
     const fromWords = {};
     (command.positional || []).forEach((key, index) => {
@@ -774,7 +784,7 @@ export class CommandRegistry {
         // under another name, dropped, and "start: Required" alone did not say where it went).
         const shape = command.args?.shape || command.args?._def?.schema?.shape || null;
         const unknown = shape ? Object.keys(merged).filter((k) => !(k in shape)) : [];
-        return { result: {
+        return { own: true, result: {
           ok: false, code: "INVALID_ARGS", error: `Invalid arguments for "${command.path}".`,
           problems: [...checked.error.issues.map((i) => `${i.path.join(".") || "(args)"}: ${i.message}`),
             ...(unknown.length ? [`${unknown.join(", ")}: not taken by this command (use the names in Args)`] : [])],
@@ -787,7 +797,7 @@ export class CommandRegistry {
       const shape = command.args?.shape || command.args?._def?.schema?.shape || null;
       const dropped = shape ? Object.keys(merged).filter((k) => !(k in shape) && merged[k] !== undefined) : [];
       if (dropped.length) {
-        return { result: {
+        return { own: true, result: {
           ok: false, code: "INVALID_ARGS", error: `Invalid arguments for "${command.path}".`,
           problems: [`${dropped.join(", ")}: not taken by this command (use the names in Args)`],
           help: this.describe(command.path).text,

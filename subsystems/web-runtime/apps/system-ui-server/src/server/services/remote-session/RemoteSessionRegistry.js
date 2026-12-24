@@ -1,5 +1,6 @@
 import { mkdir, readFile, readdir, rm, writeFile } from "fs/promises";
 import path from "path";
+import { idPath } from "../../../../../user-session-server/src/runtime-kit/index.js";
 
 export default class RemoteSessionRegistry {
   constructor({ rootDir = "/run/appmage/remote-sessions" } = {}) {
@@ -44,8 +45,8 @@ export default class RemoteSessionRegistry {
       ...session,
       updatedAt: new Date().toISOString()
     };
+    const dir = idPath(this.rootDir, normalized.sessionId);
     this.sessions.set(normalized.sessionId, normalized);
-    const dir = path.join(this.rootDir, normalized.sessionId);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     await writeFile(path.join(dir, "state.json"), JSON.stringify(normalized, null, 2), "utf8");
     return normalized;
@@ -59,6 +60,6 @@ export default class RemoteSessionRegistry {
 
   async remove(sessionId) {
     this.sessions.delete(sessionId);
-    await rm(path.join(this.rootDir, sessionId, "state.json"), { force: true });
+    await rm(path.join(idPath(this.rootDir, sessionId), "state.json"), { force: true });
   }
 }

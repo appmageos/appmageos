@@ -1,6 +1,6 @@
 import { withStderrLimit } from "../helpers/app-stderr-limit.js";
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
-import { exec } from "child_process";
+import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { execFile } from "child_process";
 import fs from "fs";
 import path from "path";
 
@@ -17,8 +17,7 @@ export default class OSProcessService extends BaseService {
 
   buildUserEnvironment(user = this.identity.requireCurrentUser()) {
     const runtimeDir = user.runtimeDir || `/run/user/${user.uid}`;
-    return {
-      ...process.env,
+    return childEnvironment({
       ...this.nativePreferences(user),
       HOME: user.home,
       USER: user.username,
@@ -30,79 +29,62 @@ export default class OSProcessService extends BaseService {
       // pamixer (libpulse) needs explicit PULSE_RUNTIME_PATH to find PipeWire's pulse socket.
       // Without it, libpulse tries to mkdir the path and fails with EACCES.
       PULSE_RUNTIME_PATH: `${runtimeDir}/pulse`,
-    };
+    });
   }
 
-  shellQuote(value) {
-    return `'${String(value).replace(/'/g, "'\\''")}'`;
-  }
-
-  buildUserCommand(rawCommand, { transientUnit = false, user = this.identity.getCurrentUser() } = {}) {
-    if (!rawCommand || typeof rawCommand !== "string") {
-      throw new Error("Command is required.");
+  /**
+   * {file, args, env} for a program of the person. ARGV is the program and its arguments as a list: nothing here is
+   * read by a shell, so a value stays one argument. The command carries no value of the environment (others can
+   * read a command line, and it reaches logs and error messages): run it with `env`, or call runUserCommand.
+   */
+  buildUserCommand(argv, { transientUnit = false, secretEnv = {}, user = this.identity.getCurrentUser() } = {}) {
+    if (!Array.isArray(argv) || !argv[0] || argv.some((part) => typeof part !== "string")) {
+      throw new Error("A program and its arguments are required, as a list.");
     }
 
-    const cmd = rawCommand;
-    const env = this.buildUserEnvironment(user);
-    const exported = Object.entries(env)
-      .filter(([, value]) => value !== undefined && value !== null)
-      .map(([key, value]) => `${key}=${JSON.stringify(String(value))}`)
-      .join(" ");
-
-    const commandBody = transientUnit
-      ? (() => {
-          const setenvs = Object.entries(env)
-            .filter(([key, value]) => value !== undefined && value !== null)
-            .map(([key, value]) => `--setenv=${key}=${this.shellQuote(value)}`)
-            .join(" ");
-          // Blocking calls wait for the transient service and capture its
-          // output and exit status. Interactive launches return after dispatch;
-          // their stdout is chatter and is dropped; stderr (warnings, crashes)
-          // reaches the journal at warning level, so it is kept under
-          // MaxLevelStore=notice, through a per-app limit (app-stderr-limit.js;
-          // logging standard, "Log and write budget": Audacity wrote 1467
-          // journal lines in 10 minutes on VM manual, 2026-12-17).
-          return transientUnit === "blocking"
-            ? `systemd-run --user --pipe --wait --quiet --collect --property=KillMode=process ${setenvs} -- bash -c ${this.shellQuote(cmd)}`
-            : `systemd-run --user --no-block --collect --property=KillMode=process --property="SuccessExitStatus=0 143" --property=StandardOutput=null --property=StandardError=journal --property=SyslogLevel=warning ${setenvs} -- bash -c ${this.shellQuote(withStderrLimit(cmd, (value) => this.shellQuote(value)))}`;
-        })()
-      : `${exported} ${cmd}`;
-
+    const env = { ...this.buildUserEnvironment(user), ...secretEnv };
+    let command = argv;
+    if (transientUnit) {
+      // Names only: systemd-run takes each value from its own environment. systemd would replace $NAME in the
+      // arguments too: --expand-environment=no.
+      const unit = ["--collect", "--property=KillMode=process", "--expand-environment=no", ...Object.keys(env).map((name) => `--setenv=${name}`)];
+      // Blocking calls wait for the transient service and capture its
+      // output and exit status. Interactive launches return after dispatch;
+      // their stdout is chatter and is dropped; stderr (warnings, crashes)
+      // reaches the journal at warning level, so it is kept under
+      // MaxLevelStore=notice, through a per-app limit (app-stderr-limit.js;
+      // logging standard, "Log and write budget": Audacity wrote 1467
+      // journal lines in 10 minutes on VM manual, 2026-12-17).
+      command = transientUnit === "blocking"
+        ? ["systemd-run", "--user", "--pipe", "--wait", "--quiet", ...unit, "--", ...argv]
+        : ["systemd-run", "--user", "--no-block", ...unit, "--property=SuccessExitStatus=0 143", "--property=StandardOutput=null",
+          "--property=StandardError=journal", "--property=SyslogLevel=warning", "--", ...withStderrLimit(argv)];
+    }
 
     if (process.getuid?.() === 0) {
-      if (user.username !== "root") {
-        return {
-          env,
-          command: `runuser -u ${user.username} -- sh -c ${JSON.stringify(commandBody)}`
-        };
-      }
-    } else {
-      if (user.username === "root" || user.uid === 0) {
-        throw new Error("Root commands must use a typed Root1 operation.");
-      }
+      if (user.username !== "root") command = ["runuser", "-u", user.username, "--", ...command];
+    } else if (user.username === "root" || user.uid === 0) {
+      throw new Error("Root commands must use a typed Root1 operation.");
     }
 
-    return {
-      env,
-      command: commandBody
-    };
+    return { env, file: command[0], args: command.slice(1) };
   }
 
-  launchUserCommand(rawCommand, options = {}) {
-    const resolved = this.buildUserCommand(rawCommand, { ...options, transientUnit: true });
-    this.log.info(`OSProcessService: launching user command for ${resolved.env.USER}: ${rawCommand}`);
+  launchUserCommand(argv, options = {}) {
+    const resolved = this.buildUserCommand(argv, { ...options, transientUnit: true });
+    this.log.info(`OSProcessService: launching ${argv[0]} for ${resolved.env.USER}`);
     return new Promise((resolve) => {
-      exec(resolved.command, { env: resolved.env, timeout: options.timeout || 10_000 }, (err) => {
+      execFile(resolved.file, resolved.args, { env: resolved.env, timeout: options.timeout || 10_000 }, (err) => {
         resolve({ success: !err, error: err?.message || null });
       });
     });
   }
 
-  runUserCommand(rawCommand, options = {}) {
-    const resolved = this.buildUserCommand(rawCommand, options);
+  runUserCommand(argv, options = {}) {
+    const resolved = this.buildUserCommand(argv, options);
     let timeoutId = null;
     return new Promise((resolve) => {
-      const child = exec(resolved.command, { env: resolved.env }, (err, stdout, stderr) => {
+      const child = execFile(resolved.file, resolved.args, { env: resolved.env }, (err, stdout, stderr) => {
         if (timeoutId) clearTimeout(timeoutId);
         resolve({ success: !err, error: err?.message || null, code: err?.code ?? 0, signal: err?.signal || null, stdout: stdout || "", stderr: stderr || "" });
       });

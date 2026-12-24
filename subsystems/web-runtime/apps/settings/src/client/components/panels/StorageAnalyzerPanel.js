@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 export default class StorageAnalyzerPanel {
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("StorageAnalyzerPanel") : (window.Logger ? new window.Logger("StorageAnalyzerPanel") : console));
@@ -143,8 +144,8 @@ export default class StorageAnalyzerPanel {
                 ${shell.t("Storage Pool Capacity")}
               </h3>
               ${poolDeviceCount > 1 ? `
-                <span class="badge bg-primary" style="font-size:var(--os-text-2xs);" data-i18n="${poolDeviceCount} Drives Pooled">
-                  <i class="bi bi-hdd-stack-fill"></i> ${poolDeviceCount} ${shell.t("Drives Pooled")}
+                <span class="badge bg-primary" style="font-size:var(--os-text-2xs);" data-i18n="${escapeHtml(poolDeviceCount)} Drives Pooled">
+                  <i class="bi bi-hdd-stack-fill"></i> ${escapeHtml(poolDeviceCount)} ${shell.t("Drives Pooled")}
                 </span>
               ` : `
                 <span class="badge bg-secondary" style="font-size:var(--os-text-2xs);" data-i18n="Single Drive Pool">
@@ -528,6 +529,10 @@ export default class StorageAnalyzerPanel {
 
     // One-Click Clean Storage Actions
     const runClean = async (targets, btn) => {
+      // Caches and old logs come back by themselves. The Trash holds the person's own files.
+      if (targets.includes("trash") && !await shell.destructiveDialog(
+        shell.t("Are you sure you want to permanently delete all items in the Trash? This cannot be undone."),
+        { title: shell.t("Empty Trash"), labels: { primary: shell.t("Delete all"), secondary: shell.t("Cancel") } })) return;
       await shell.runPanelOperation({ button: btn, loadingText: shell.t("Cleaning..."), successText: shell.t("Storage cleaned successfully!") }, async () => {
         // Asks for the administrator when the panel is not unlocked yet (a null token always failed).
         const elevationToken = await shell.ensureElevated();

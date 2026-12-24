@@ -2,8 +2,8 @@
 title: Release Notes
 description: What changed in each published AppMageOS release, newest first.
 guide: user
-version: 0.3.0
-last_updated: 2026-12-18
+version: 0.3.1
+last_updated: 2026-12-24
 maturity: implemented
 ---
 
@@ -12,14 +12,91 @@ maturity: implemented
 This page lists every published AppMageOS release, newest first. See
 [Downloads](/downloads) for the current release image.
 
+## v0.3.1 — 2026-12-24 {#v0-3-1}
+
+This is a security release. Please install it on every computer that runs 0.3.0. It also repairs faults in remote desktop, Boxes, Mail, Chat and Calendar. We'll describe the security repairs in detail once people have had time to update.
+
+[Download AppMageOS-0.3.1-x86_64.img.xz](/artifacts/public/AppMageOS-0.3.1-x86_64.img.xz)
+([SHA-256](/artifacts/public/AppMageOS-0.3.1-x86_64.img.xz.sha256),
+[signature](/artifacts/public/AppMageOS-0.3.1-x86_64.img.xz.sig),
+[download signing key](/artifacts/public/AppMageOS-download-signing-key.pem)).
+This is the current release; [Downloads](/downloads) always points here too. How to
+check the signature is in [Download and Verify](./getting-started/download-and-verify.md).
+If you already have 0.3.0, open Settings > Updates instead. A 0.2 computer can't
+update: back up your files and install from the download.
+
+### Before you update
+
+- **Virtual machines.** In 0.3.0, a virtual machine made with the recommended setting is erased with its disk when it stops, also when the computer restarts. Restarting into this update does that one last time: copy the files you need out of it while it still runs. From 0.3.1 on, a virtual machine keeps its disk when it stops.
+- **A computer you use from far away.** After the update, its desktop needs one yes on its own screen for each new phone or browser. A phone you allowed there before keeps working with a current phone app. Do the rest while you're at the computer, or ask somebody there. If nobody is there, open a new private desktop with the computer's password and set Settings > Paired devices > Devices this computer can't recognise to Allow. Then anyone signed in to your account can open that desktop.
+- **Programs that other computers reach.** The firewall now closes every port that AppMageOS doesn't need itself. If other computers use a server on this one, also in a container or virtual machine, allow its port in Settings > Firewall. Remote login (SSH) stays open if you turned it on.
+
+### Pair a phone or browser once
+
+- A new phone or browser is asked about once: "Pair this device?", with switches for Screen and control and for the Assistant. If you allow and remember it, it connects without a question after that.
+- The camera of a phone allowed for Screen and control starts without a question too, also if you allowed the phone in 0.3.0. The panel shows a sign while it is on.
+- Settings > Paired devices shows every device. Set each part to Allow, Ask or Off, or choose Forget this device.
+- Private browser windows and older versions of the phone app are asked about each time.
+
+### What asks now
+
+- Downloading a system update, starting or stopping a subsystem, and adding, removing or pausing a printer ask for an administrator. Automatic updates and printing go on without a question.
+- Clearing a conversation with the Assistant, clearing a drawing, removing an app and emptying the Trash in Settings ask first.
+- The Assistant asks before it sends anything in your name, and before it opens a web address it put together after reading your mail, files or a page. Reminders and jobs from 0.3.0 may ask once more.
+- An installed app names each site it uses and asks before its first request. An app that asked only for network access has no internet until its maker publishes an update.
+- Only you can install an unsigned app, in App Center > My creations, with a warning each time.
+- Another program that wants to record the screen has to ask you. For websites you may see two questions.
+- Mail connects only to servers with a valid certificate. With a self-signed one it stops with a message. Calendar and cloud servers outside your local network need https.
+
+### Repaired
+
+- Remote desktop: it connects again, also when the screens are asleep, the picture appears at once, and with several monitors it shows the main one. Scrolling and gestures from a phone feel like on a laptop touchpad.
+- Unsaved work: Cancel and Escape in the question about it keep the window open. Save closes only once the file is stored.
+- Office: saving writes the whole document, and spreadsheets can be saved. A file Office can't read shows why instead of sample content. If an earlier version emptied a document, Office offers its content back when it still has a copy. Often it doesn't; then use a backup.
+- Draw and Text Editor: a file they can't store without damage is no longer written over. Draw refuses it, and Text Editor opens text that isn't UTF-8 for reading only.
+- Office: text documents no longer mix. Neither the offer to restore unsaved text nor the version history shows another document's text, and saving keeps a file's permissions.
+- Boxes: Arch Boxes install packages again, and Boxes with shared folders start after a restart.
+- Calendar and Mail: changing one event of a series leaves the others alone, guests stay invited, and mail goes out only from the account you chose, to the people and with the files the draft shows.
+- Chat: chats are no longer deleted when the list of accounts can't be read, and an attached file stays with its own chat.
+- Browser: deleting the last hour of history keeps the older history.
+- Apps that vanished from the launcher after you allowed a new publisher are back. Apps you set to start at login now really start; turn them off in Settings > Startup Applications.
+- Other programs can open web links, HTML files, folders, pictures and text files again.
+- Two monitors: panel and menus appear however the monitors are arranged, and the arrangement stays after the monitors slept.
+- Encrypted computers with a slow security chip no longer ask for the recovery key at every start, or stop at the start picture. Going back to 0.3.0 brings that fault back, so keep your recovery key.
+
+### Known limits
+
+- If 0.3.1 doesn't start on your computer, 0.3.0 starts again by itself with everything in place. Settings may go on saying that 0.3.1 is being tried.
+- Not every fault we know in the built-in apps is repaired yet. Keep a copy of important files, and save before you close anything.
+- Alt+F4, Close in the dock and logging out don't ask about unsaved work. Text you never saved can be lost in a crash. Closing a terminal ends the program in it.
+- Files: a copy or move that takes longer than 25 seconds is shown as failed although it goes on. With more than 50 items, the rest isn't started. Check the result before you delete the originals.
+- Mail: attachments you receive aren't shown, and only the newest 50 mails are. Drafts, and mails that couldn't be sent, can be lost.
+- Calendar: a new event can be missing from your online calendar or be there twice. Beyond 250 events some aren't shown, and a reminder can be missed.
+- Chat: a message that couldn't be sent loses its text. Starting a chat that already exists resets it.
+- Photos: edits are lost when you switch tabs or choose Save while closing. Save first.
+- Camera: closing the app or changing the camera loses a running recording.
+- Screenshots: Escape drops what you drew on one.
+- Browser: closing a tab doesn't ask about text you typed in a page.
+- Contacts: correcting a synced contact can add it a second time.
+- A mail, phone or chat link in another program opens the app, but without the address.
+- Office keeps no recovery copy: unsaved changes are lost if it or the computer stops unexpectedly. The version history of a text document covers only the time it is open.
+- Office can't open presentations, and comments in a text document aren't saved. Draw can't open files made with Excalidraw.
+- Claude Code and Codex don't work in the Assistant yet. Open them from App Center to use them in the Terminal.
+- Right after signing in, the question about a new device may need a mouse click before the keyboard works.
+- Disk encryption protects your files when the drive is taken out of the computer. It doesn't promise the same against someone who has the whole computer.
+- USB sticks and drives don't open by themselves in Files yet, and Safe Eject there doesn't work. An administrator can open them in Settings > Disks & Partitions.
+- "Start at login" doesn't work yet for programs that aren't AppMageOS's own: it opens an AppMageOS window instead of the program.
+- A shared desktop nobody looks at closes after 10 minutes. A private desktop stays open.
+- Sharing your screen with a website often fails or shows a black picture. Try again, or restart the Browser. AppMageOS's own recordings, screenshots and remote desktop aren't affected.
+- If the screen turns off during a recording, the rest of the video can flicker or stay black. Keep the screen on while you record.
+- When one screen share or recording ends, others running at the same time can end too. Start them again if that happens.
+
 ## v0.3.0 — 2026-12-19 {#v0-3-0}
 
 [Download AppMageOS-0.3.0-x86_64.img.xz](/artifacts/public/AppMageOS-0.3.0-x86_64.img.xz)
 ([SHA-256](/artifacts/public/AppMageOS-0.3.0-x86_64.img.xz.sha256),
 [signature](/artifacts/public/AppMageOS-0.3.0-x86_64.img.xz.sig),
-[download signing key](/artifacts/public/AppMageOS-download-signing-key.pem)) —
-this is also the current release; [Downloads](/downloads) always points here
-too. How to check the signature is in
+[download signing key](/artifacts/public/AppMageOS-download-signing-key.pem)). How to check the signature is in
 [Download and Verify](./getting-started/download-and-verify.md). The download
 signing key's SHA-256 fingerprint is
 `886df6bb2dd1c7d9cb220929ccff72ff3e0524d2542fe51cbc20ed638088ba90`.

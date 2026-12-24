@@ -1,6 +1,6 @@
 """CRYPT-03 gap 5: a password never travels in argv (any local user can read
 another process's argv through /proc). installerctl reads the installer
-profile from stdin; appmage-authenticate accepts the password only on stdin."""
+profile from stdin."""
 import io
 import json
 import pathlib
@@ -13,7 +13,6 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 INSTALLERCTL = ROOT / "mkosi.extra/usr/lib/appmage/appmage-installerctl"
-AUTHENTICATE = ROOT / "mkosi.extra/usr/local/bin/appmage-authenticate.py"
 PROFILE = {"username": "meera", "password": "correct horse battery"}
 
 
@@ -75,20 +74,6 @@ class InstallerctlProfileOnStdin(unittest.TestCase):
         code, calls = run_installerctl(["plan-erase", "disk-1"], "")
         self.assertEqual(code, 1)
         self.assertEqual(calls, [])
-
-
-class AuthenticateOnlyFromStdin(unittest.TestCase):
-    def test_a_password_in_argv_is_refused_before_any_check(self):
-        result = subprocess.run([sys.executable, str(AUTHENTICATE), "nobody-crypt03", "hunter22"],
-                                capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 2)
-        self.assertNotIn("hunter22", result.stdout + result.stderr)
-
-    def test_stdin_form_is_accepted(self):
-        source = AUTHENTICATE.read_text()
-        self.assertIn('sys.argv[2] != "--stdin"', source)
-        self.assertNotIn("_password = sys.argv[2]", source)
-
 
 
 class DiskKeyNeverInArgv(unittest.TestCase):

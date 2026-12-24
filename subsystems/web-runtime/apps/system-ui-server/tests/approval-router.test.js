@@ -81,7 +81,7 @@ test("a timed request expires to a refusal through the router", async () => {
   const expired = [];
   const router = new ApprovalRouter({ file: tmpFile(), channels: [recordingChannel("thread", calls)], onExpire: (r) => expired.push(r) });
   await router.request({ ...REQUEST, expiresAt: Date.now() + 30 });
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  for (let i = 0; i < 200 && !expired.length; i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
   assert.equal((await router.get("a1")).status, "expired");
   assert.equal(expired.length, 1);
   assert.equal(expired[0].status, "expired");
@@ -116,7 +116,7 @@ test("the notification channel's Approve action answers through the allowlisted 
   const card = notifications.notifications.find((n) => n.id === "agent-approval-a1");
   assert.ok(card.persistent);
   assert.deepEqual(card.actions.map((a) => a.id), ["approve", "deny"]);
-  await notifications.invokeAction("agent-approval-a1", "approve");
+  await notifications.invokeAction("agent-approval-a1", "approve", { byPerson: true });
   assert.deepEqual(answers, [["a1", true, { channel: "notification" }]]);
   await channel.resolved({ ...REQUEST, status: "approved", channel: "notification" });
   assert.ok(!notifications.notifications.some((n) => n.id === "agent-approval-a1"));
@@ -185,4 +185,43 @@ test("regression: clearing a conversation closes an approval it was still waitin
   await svc.clearHistory("avatar-live");
   assert.deepEqual(cancelled, ["a1"]);
   assert.deepEqual(cleared, ["avatar-live"]);
+});
+
+const CUT = { id: "c1", threadId: "t1", toolName: "run_shell_command", description: `Run shell command: ${"echo a; ".repeat(200)}` };
+
+test("a request is approved only where everything it does is shown; anywhere else it can only be denied", async () => {
+  const requests = {
+    "a long command": CUT,
+    "a shortened value": { ...CUT, description: "Send a message (message: \"Dear all, …\")" },
+    "several actions at once": { ...CUT, toolName: "request_permissions", description: "Approve 5 actions for this task up front" },
+    "a new file, by name and size": { ...CUT, toolName: "write_file", description: "Write file: /home/a/notes.txt (12 chars)" },
+    "a change in a file": { ...CUT, toolName: "edit_file", description: "Edit file: /home/a/notes.txt (replace one matching block)" },
+    "files that changed": { ...CUT, description: "Run shell command: sh ./a.sh", filesChanged: true },
+  };
+  for (const [what, request] of Object.entries(requests)) {
+    for (const channel of ["notification", "device", "a channel of tomorrow"]) {
+      const router = new ApprovalRouter({ file: tmpFile() });
+      await router.request(request);
+      const resumed = [];
+      const service = serviceWith(router, resumed);
+      await assert.rejects(service.answerApproval("c1", true, { channel }), { code: "NEEDS_ASSISTANT_WINDOW" }, `${what}: ${channel}`);
+      await assert.rejects(service.resumeToolApproval("t1", "c1", true, {}, { channel }), { code: "NEEDS_ASSISTANT_WINDOW" }, `${what}: ${channel}`);
+      assert.deepEqual(resumed, [], what);
+      assert.equal((await router.get("c1")).status, "pending", "it still waits for the person");
+      assert.equal((await service.answerApproval("c1", false, { channel })).status, "denied", what);
+    }
+    for (const channel of ["thread", "panel"]) {
+      const router = new ApprovalRouter({ file: tmpFile() });
+      await router.request(request);
+      assert.equal((await router.answer("c1", true, { channel })).ok, true, `${what}: ${channel}`);
+    }
+    let shown;
+    const router = new ApprovalRouter({ file: tmpFile(), channels: [new NotificationChannel(async () => ({ addNotification: async (n) => { shown = n; } }))] });
+    await router.request(request);
+    assert.deepEqual(shown.actions.map((a) => a.id), ["deny"], what);
+    assert.match(shown.text, /Open the Assistant/u, what);
+  }
+  const router = new ApprovalRouter({ file: tmpFile() });
+  await router.request({ ...CUT, description: "Run shell command: ls ~/Downloads" });
+  assert.equal((await router.answer("c1", true, { channel: "notification" })).ok, true, "a short one is still approved from a notification");
 });

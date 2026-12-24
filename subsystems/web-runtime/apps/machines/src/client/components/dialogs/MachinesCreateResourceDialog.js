@@ -1,8 +1,5 @@
-import { DesktopComponentBase } from "@appmage/app-sdk";
+import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk";
 
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
 /**
  * MachinesCreateResourceDialog — Add Shared Volume, Directory Mount, or Network

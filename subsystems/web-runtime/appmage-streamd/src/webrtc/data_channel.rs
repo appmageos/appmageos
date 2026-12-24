@@ -4,12 +4,15 @@ use tokio::sync::{mpsc, watch, Mutex};
 use tracing::{info, trace, warn};
 
 use crate::input::protocol::InputAck;
+use crate::input::touchpad::{FingerInput, RelativeTotals};
 use crate::source::traits::{AuthResult, StreamSource};
 
 pub struct DataChannelDispatcher {
     session_id: String,
     source: Arc<Mutex<Box<dyn StreamSource>>>,
     pointer_sequence: Mutex<u64>,
+    relative_totals: std::sync::Mutex<RelativeTotals>,
+    fingers: std::sync::Mutex<FingerInput>,
     pressed: Mutex<HashMap<String, serde_json::Value>>,
 }
 
@@ -19,8 +22,15 @@ impl DataChannelDispatcher {
             session_id,
             source,
             pointer_sequence: Mutex::new(0),
+            relative_totals: Default::default(),
+            fingers: Default::default(),
             pressed: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// A new `appmage-pointer` channel counts its totals from zero.
+    pub fn pointer_channel_opened(&self) {
+        *self.relative_totals.lock().unwrap_or_else(|e| e.into_inner()) = RelativeTotals::default();
     }
 
     /// Handles an incoming message on the `appmage-pointer` DataChannel
@@ -28,7 +38,17 @@ impl DataChannelDispatcher {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return; };
         // Unreliable motion is replaceable, and may arrive after a newer click.
         // Never allow this channel to inject reliable key/button events.
-        if value.get("type").and_then(|v| v.as_str()) != Some("pointer-motion-absolute") { return; }
+        let kind = value.get("type").and_then(|v| v.as_str());
+        if kind == Some("pointer-motion-relative") {
+            // Its own sequence: a click that overtook this motion must not discard it.
+            let motion = self.relative_totals.lock().unwrap_or_else(|e| e.into_inner()).apply(&value);
+            let Some(motion) = motion else { return; };
+            if let Err(e) = self.source.lock().await.handle_raw_input(&motion.to_string()).await {
+                trace!(sessionId = %self.session_id, "Pointer input error: {}", e);
+            }
+            return;
+        }
+        if kind != Some("pointer-motion-absolute") { return; }
         let mut latest = self.pointer_sequence.lock().await;
         if let Some(sequence) = value.get("inputSequence").and_then(|v| v.as_u64()) {
             if sequence <= *latest { return; }
@@ -85,7 +105,16 @@ impl DataChannelDispatcher {
         };
 
         // Forward to source
-        {
+        if let Some(message) = serde_json::from_str::<serde_json::Value>(text).ok().filter(FingerInput::owns) {
+            let checked = self.fingers.lock().unwrap_or_else(|e| e.into_inner()).accept(&message);
+            let mut src = self.source.lock().await;
+            for event in checked {
+                if let Err(e) = src.handle_raw_input(&event.to_string()).await {
+                    warn!(sessionId = %self.session_id, "Source input handler error: {}", e);
+                    return None;
+                }
+            }
+        } else {
             let mut pressed = self.pressed.lock().await;
             let mut released_key = None;
             if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) {
@@ -128,8 +157,9 @@ impl DataChannelDispatcher {
     /// new viewer connection. Called after its input worker is stopped.
     pub async fn release_inputs(&self) {
         let mut pressed = self.pressed.lock().await;
+        let begun = self.fingers.lock().unwrap_or_else(|e| e.into_inner()).release();
         let mut src = self.source.lock().await;
-        for (_, value) in pressed.drain() {
+        for value in begun.into_iter().chain(pressed.drain().map(|(_, value)| value)) {
             if let Err(error) = src.handle_raw_input(&value.to_string()).await {
                 warn!(sessionId = %self.session_id, %error, "Failed to release disconnected viewer input");
             }
@@ -195,10 +225,14 @@ pub fn input_mailbox() -> (mpsc::Sender<String>, watch::Sender<Option<String>>, 
 pub fn queue_motion(sender: &watch::Sender<Option<String>>, text: String) {
     if text.len() > 8192 { return; }
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return; };
-    if value.get("type").and_then(|v| v.as_str()) != Some("pointer-motion-absolute") { return; }
+    let kind = value.get("type").and_then(|v| v.as_str());
+    // Both kinds are complete in themselves (a position, or totals), so the latest is enough.
+    if !matches!(kind, Some("pointer-motion-absolute" | "pointer-motion-relative")) { return; }
     let sequence = value.get("inputSequence").and_then(|v| v.as_u64());
+    if kind == Some("pointer-motion-relative") && sequence.is_none() { return; }
     sender.send_if_modified(|slot| {
         let previous = slot.as_ref().and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .filter(|value| value.get("type").and_then(|v| v.as_str()) == kind)
             .and_then(|value| value.get("inputSequence").and_then(|v| v.as_u64()));
         if let (Some(new), Some(old)) = (sequence, previous) {
             if new <= old { return false; }
@@ -232,6 +266,65 @@ impl InputReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::protocol::DisplayTarget;
+    use crate::session::capabilities::SourceCapabilities;
+    use crate::source::traits::SourceError;
+
+    /// Records what would reach appmage-remote-inputd.
+    struct Recorder(Arc<std::sync::Mutex<Vec<serde_json::Value>>>);
+
+    #[async_trait::async_trait]
+    impl StreamSource for Recorder {
+        fn id(&self) -> &str { "test" }
+        fn source_type(&self) -> &str { "shadow" }
+        fn capabilities(&self) -> SourceCapabilities { SourceCapabilities::shadow_default() }
+        async fn start(&mut self, _: &crate::runtime::GlibBridge) -> Result<(), SourceError> { Ok(()) }
+        async fn stop(&mut self) -> Result<(), SourceError> { Ok(()) }
+        async fn apply_display_target(&mut self, _: &DisplayTarget) -> Result<(), SourceError> { Ok(()) }
+        async fn handle_input(&mut self, _: &crate::input::protocol::InputMessage) -> Result<(), SourceError> { Ok(()) }
+        fn build_pipeline_desc(&mut self, _: &str, _: &DisplayTarget) -> Result<String, SourceError> { Ok(String::new()) }
+        async fn handle_raw_input(&mut self, text: &str) -> Result<(), SourceError> {
+            self.0.lock().unwrap().push(serde_json::from_str(text).unwrap());
+            Ok(())
+        }
+    }
+
+    fn dispatcher() -> (DataChannelDispatcher, Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let source: Box<dyn StreamSource> = Box::new(Recorder(sent.clone()));
+        (DataChannelDispatcher::new("test".into(), Arc::new(Mutex::new(source))), sent)
+    }
+
+    #[tokio::test]
+    async fn touchpad_totals_survive_a_full_slot_and_an_overtaking_click() {
+        let (dispatcher, sent) = dispatcher();
+        let (_keys, motion, mut receiver) = input_mailbox();
+        for sequence in 1..=50 {
+            queue_motion(&motion, format!(r#"{{"type":"pointer-motion-relative","totalX":{},"totalY":0.25,"inputSequence":{sequence}}}"#, sequence as f64 * 0.5));
+        }
+        let (_, newest) = tokio::time::timeout(std::time::Duration::from_secs(5), receiver.next()).await.expect("motion is queued").unwrap();
+        // The click was made after this motion and arrived before it.
+        dispatcher.handle_input_message(r#"{"type":"pointer-button","button":0,"state":"down","inputSequence":51}"#).await;
+        dispatcher.handle_pointer_message(&newest).await;
+        let last = sent.lock().unwrap().last().cloned();
+        assert_eq!(last, Some(serde_json::json!({"type":"pointer-motion-relative","dx":25.0,"dy":0.25})));
+
+        dispatcher.pointer_channel_opened();
+        dispatcher.handle_pointer_message(r#"{"type":"pointer-motion-relative","totalX":3,"totalY":0,"inputSequence":1}"#).await;
+        assert_eq!(sent.lock().unwrap().last().unwrap()["dx"], 3.0, "a new channel counts from zero");
+    }
+
+    #[tokio::test]
+    async fn a_lost_viewer_ends_its_finger_scroll() {
+        let (dispatcher, sent) = dispatcher();
+        let ack = dispatcher.handle_input_message(r#"{"type":"scroll","source":"finger","phase":"update","dx":0,"dy":7.5,"inputSequence":4,"clientSentAt":1.0}"#).await;
+        assert!(ack.is_some());
+        dispatcher.handle_input_message(r#"{"type":"scroll","source":"finger","phase":"update","dx":0,"dy":"7"}"#).await;
+        dispatcher.release_inputs().await;
+        dispatcher.release_inputs().await;
+        let phases: Vec<_> = sent.lock().unwrap().iter().map(|m| (m["phase"].clone(), m["dy"].clone())).collect();
+        assert_eq!(phases, vec![("update".into(), 7.5.into()), ("end".into(), serde_json::Value::Null)]);
+    }
 
     #[tokio::test]
     async fn motion_flood_keeps_only_latest_without_losing_releases() {

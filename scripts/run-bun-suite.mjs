@@ -17,7 +17,34 @@ import { fileURLToPath } from "node:url";
 
 // bun test's own file patterns: *.test.*, *_test.*, *.spec.*, *_spec.* with a JS/TS extension.
 const TEST_FILE = /(\.|_)(test|spec)\.(js|jsx|ts|tsx|mjs|cjs|mts|cts)$/;
+// bun stops a test after 5 s unless told otherwise. Tests that start many programs or copy files take longer than that
+// on a busy machine; one that hangs still fails.
+const TIME_LIMIT = "--timeout=60000";
 const SUMMARY = /^Ran (\d+) tests? across (\d+) files?\./m;
+
+const DECORATORS = "node can't read decorators, and the test loads the source of an RPC class";
+const STAYS_OPEN = "every test passes, but node's process does not end: workers, timers or servers of the services stay open";
+/**
+ * Test files that pass with bun, which runs the product, and not with `node --test`, each with its reason (checked
+ * one by one, 2026-12-23). Files that import "bun:" modules themselves are not listed: their first lines say it.
+ */
+export const BUN_ONLY = Object.freeze({
+  "subsystems/web-runtime/apps/browser/tests/browser-controller.test.js": DECORATORS,
+  "subsystems/web-runtime/apps/browser/tests/browser-login-store.test.js": DECORATORS,
+  "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js": DECORATORS,
+  "subsystems/web-runtime/apps/files/tests/files-pass-safety.test.js": DECORATORS,
+  "subsystems/web-runtime/apps/phone/tests/dialer-ux.test.js": STAYS_OPEN,
+  "subsystems/web-runtime/apps/system-ui-server/tests/agent-remember-approval.test.js": STAYS_OPEN,
+  "subsystems/web-runtime/apps/system-ui-server/tests/app-package-assets.test.js": "the session server hands out files with Bun.file",
+  "subsystems/web-runtime/apps/system-ui-server/tests/login-screen.test.js": STAYS_OPEN,
+  "subsystems/web-runtime/apps/system-ui-server/tests/online-accounts.test.js": STAYS_OPEN,
+  "subsystems/web-runtime/apps/system-ui-server/tests/os-cfg-cannot-be-replaced.test.js": STAYS_OPEN,
+  "subsystems/web-runtime/apps/system-ui-server/tests/os-session-services.test.js": STAYS_OPEN,
+  "subsystems/web-runtime/apps/system-ui-server/tests/posix-locale.test.js": "the locale repair waits on a timer that does not keep node running; a session server runs on",
+  "subsystems/web-runtime/apps/system-ui-server/tests/thread-store-concurrent-append.test.js": STAYS_OPEN,
+  "subsystems/web-runtime/apps/system-ui-server/tests/unified-contacts.test.js": STAYS_OPEN,
+  "subsystems/web-runtime/apps/system-ui-server/tests/unified-mail.test.js": STAYS_OPEN,
+});
 
 /** The test files bun collects under dir (node_modules and dot directories skipped), sorted. */
 export async function collectTestFiles(dir) {
@@ -58,7 +85,7 @@ async function main(argv) {
   }
   let tail = "";
   const keep = chunk => { tail = (tail + chunk).slice(-16384); };
-  const child = spawn("bun", ["test", ...flags], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn("bun", ["test", ...(flags.some(f => f.startsWith("--timeout")) ? [] : [TIME_LIMIT]), ...flags], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", c => { process.stdout.write(c); keep(c.toString()); });
   child.stderr.on("data", c => { process.stderr.write(c); keep(c.toString()); });
   const code = await new Promise((resolve, reject) => {

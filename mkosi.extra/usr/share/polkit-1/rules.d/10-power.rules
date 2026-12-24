@@ -1,13 +1,23 @@
-// Allow all local users to reboot, suspend, and power off without password prompts
+// Restart, shut down and suspend without a password: for whoever is at the computer, also while
+// other people are signed in, and for the session server, which belongs to no login session. It is a
+// system service per account: the login screen has one, and a person has one only while signed in. Its
+// power menu and its own checks come before the call, and it serves the desktop here and over remote
+// desktop. polkit reads the service from the process that called; only root can start one of that name.
+//
+// Everyone else gets logind's own defaults: a program in a remote or inactive session (SSH), any
+// other service or background program, and anybody who wants to go on although something blocks it
+// (the -ignore-inhibit actions; the installer holds such a block while it writes the disk).
 polkit.addRule(function(action, subject) {
-    if (action.id == "org.freedesktop.login1.reboot" ||
-        action.id == "org.freedesktop.login1.reboot-multiple-sessions" ||
-        action.id == "org.freedesktop.login1.reboot-ignore-inhibit" ||
-        action.id == "org.freedesktop.login1.power-off" ||
-        action.id == "org.freedesktop.login1.power-off-multiple-sessions" ||
-        action.id == "org.freedesktop.login1.power-off-ignore-inhibit" ||
-        action.id == "org.freedesktop.login1.suspend" ||
-        action.id == "org.freedesktop.login1.suspend-multiple-sessions") {
+    if (action.id != "org.freedesktop.login1.reboot" &&
+        action.id != "org.freedesktop.login1.reboot-multiple-sessions" &&
+        action.id != "org.freedesktop.login1.power-off" &&
+        action.id != "org.freedesktop.login1.power-off-multiple-sessions" &&
+        action.id != "org.freedesktop.login1.suspend" &&
+        action.id != "org.freedesktop.login1.suspend-multiple-sessions") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    if ((subject.local && subject.active) || /^user-session-server@[0-9]+\.service$/.test(subject.system_unit || "")) {
         return polkit.Result.YES;
     }
+    return polkit.Result.NOT_HANDLED;
 });

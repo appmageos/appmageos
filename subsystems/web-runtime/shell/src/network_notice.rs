@@ -38,6 +38,8 @@ pub enum Cause {
     Unreachable,
     /// The secure connection could not be set up (not a certificate the person can judge).
     Secure,
+    /// An address of the system's own pages, which never open in a tab (tab_policy.rs).
+    Reserved,
     /// Anything else.
     Other,
 }
@@ -52,11 +54,12 @@ impl Cause {
             Cause::TimedOut => "timed-out",
             Cause::Unreachable => "unreachable",
             Cause::Secure => "secure",
+            Cause::Reserved => "reserved",
             Cause::Other => "other",
         }
     }
 
-    const ALL: [Cause; 8] = [
+    const ALL: [Cause; 9] = [
         Cause::Offline,
         Cause::NotFound,
         Cause::Refused,
@@ -64,6 +67,7 @@ impl Cause {
         Cause::TimedOut,
         Cause::Unreachable,
         Cause::Secure,
+        Cause::Reserved,
         Cause::Other,
     ];
 
@@ -77,6 +81,7 @@ impl Cause {
             Cause::TimedOut => "timedOut",
             Cause::Unreachable => "unreachable",
             Cause::Secure => "secure",
+            Cause::Reserved => "reserved",
             Cause::Other => "other",
         }
     }
@@ -90,6 +95,7 @@ impl Cause {
             Cause::TimedOut => ("This site is taking too long to answer", "The site may be busy, or your connection may be slow. Try again in a moment."),
             Cause::Unreachable => ("Can't reach this site", "There is no route from this network to the site. Check your network connection, then try again."),
             Cause::Secure => ("Can't make a secure connection", "A secure connection to this site couldn't be set up. The site may be set up wrongly, or something on this network may be interfering."),
+            Cause::Reserved => ("This page doesn't open in a tab", "This address belongs to the system itself. Open the app from Start instead."),
             Cause::Other => ("Can't open this page", "Something went wrong while loading this page. Try again in a moment."),
         }
     }
@@ -329,21 +335,6 @@ impl NetworkNotice {
     }
 }
 
-pub fn escape_html(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for c in value.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
 /// A page button: a link, Try again (reloads the failed address in place, no new history entry),
 /// or the certificate page's Proceed (its nonce is checked by the `tls_bypass` handler).
 enum Action<'a> {
@@ -361,21 +352,21 @@ fn page(notice: &NetworkNotice, title: &str, body: &str, failed_uri: &str, actio
         .iter()
         .map(|action| match action {
             Action::Link { href, label, primary } => {
-                format!(r#"<a class="{}" href="{}">{}</a>"#, class(*primary), escape_html(href), escape_html(label))
+                format!(r#"<a class="{}" href="{}">{}</a>"#, class(*primary), crate::page_text::html(href), crate::page_text::html(label))
             }
             Action::Reload { label, primary } => {
-                format!(r#"<button type="button" class="{}" id="appmage-error-retry" onclick="location.reload()">{}</button>"#, class(*primary), escape_html(label))
+                format!(r#"<button type="button" class="{}" id="appmage-error-retry" onclick="location.reload()">{}</button>"#, class(*primary), crate::page_text::html(label))
             }
             Action::Proceed { nonce, label } => {
-                format!(r#"<button type="button" class="danger" id="appmage-tls-proceed" data-nonce="{}">{}</button>"#, escape_html(nonce), escape_html(label))
+                format!(r#"<button type="button" class="danger" id="appmage-tls-proceed" data-nonce="{}">{}</button>"#, crate::page_text::html(nonce), crate::page_text::html(label))
             }
             Action::WifiSettings { label } => {
-                format!(r#"<button type="button" class="secondary" id="appmage-error-wifi">{}</button>"#, escape_html(label))
+                format!(r#"<button type="button" class="secondary" id="appmage-error-wifi">{}</button>"#, crate::page_text::html(label))
             }
         })
         .collect();
     let details = details
-        .map(|(summary, text)| format!("<details><summary>{}</summary><p>{}</p></details>", escape_html(summary), escape_html(text)))
+        .map(|(summary, text)| format!("<details><summary>{}</summary><p>{}</p></details>", crate::page_text::html(summary), crate::page_text::html(text)))
         .unwrap_or_default();
     format!(
         r#"<!DOCTYPE html><html lang="{lang}" dir="{dir}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>{title}</title>
@@ -417,11 +408,11 @@ fn page(notice: &NetworkNotice, title: &str, body: &str, failed_uri: &str, actio
   {details}
   <div class="actions">{buttons}</div>
 </div></body></html>"#,
-        lang = escape_html(&notice.lang),
+        lang = crate::page_text::html(&notice.lang),
         dir = if notice.rtl { "rtl" } else { "ltr" },
-        title = escape_html(title),
-        body = escape_html(body),
-        uri = escape_html(failed_uri),
+        title = crate::page_text::html(title),
+        body = crate::page_text::html(body),
+        uri = crate::page_text::html(failed_uri),
         details = details,
         buttons = buttons,
     )
@@ -459,6 +450,12 @@ pub fn load_failed_page(notice: &NetworkNotice, cause: Cause, failed_uri: &str) 
     } else {
         page(notice, &words.title, &words.body, failed_uri, &[retry], None)
     }
+}
+
+/// The page for an address of the system's own pages: nothing to try again, only a way back.
+pub fn reserved_page(notice: &NetworkNotice, address: &str, new_tab_url: &str) -> String {
+    let words = notice.text.cause(Cause::Reserved);
+    page(notice, &words.title, &words.body, address, &[Action::Link { href: new_tab_url, label: &notice.text.back, primary: true }], None)
 }
 
 /// Why an open tab's page process ended.

@@ -7,15 +7,15 @@
 // A page that repaints a row (live status, progress) keeps which rows are open in `openRows`, a Set
 // of section names it owns, and passes it to both functions.
 
-const escapeHtml = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
+import { escapeHtml } from "@appmage/app-sdk";
 /** The tones a badge can have: the dot and text colour of .pa-badge-<tone>. */
 const TONES = new Set(["connected", "warning", "offline", "disabled"]);
 
 /** A status badge for a row header (`text` is escaped). */
 export function accordionBadgeHtml(tone, text, attrs = "") {
   const kind = TONES.has(tone) ? tone : "disabled";
-  return `<span class="pa-badge pa-badge-${kind}" ${attrs}><span></span>${escapeHtml(text)}</span>`;
+  return `<span class="pa-badge pa-badge-${escapeHtml(kind)}" ${/* html-ok: markup by contract */ attrs}><span></span>${escapeHtml(text)}</span>`;
 }
 
 /**
@@ -30,7 +30,7 @@ export function accordionRowHtml({ section, icon, title, subtitle = "", badges =
     ? `role="link" tabindex="0" data-opens="${escapeHtml(opens)}"`
     : `role="button" tabindex="0" aria-expanded="${open ? "true" : "false"}" aria-controls="${id}"`;
   return `
-    <div class="settings-accordion-group${open && !opens ? " expanded" : ""}" data-section="${escapeHtml(section)}" ${attrs}>
+    <div class="settings-accordion-group${open && !opens ? " expanded" : ""}" data-section="${escapeHtml(section)}" ${/* html-ok: markup by contract, checked at the callers */ attrs}>
       <div class="settings-accordion-header" ${header}>
         <div class="settings-accordion-title-wrap">
           <div class="settings-accordion-icon"><i class="bi ${escapeHtml(icon)}" aria-hidden="true"></i></div>
@@ -40,12 +40,12 @@ export function accordionRowHtml({ section, icon, title, subtitle = "", badges =
           </div>
         </div>
         <div class="settings-accordion-actions">
-          ${badges}
-          ${control}
+          ${/* html-ok: as attrs */ badges}
+          ${/* html-ok: as attrs */ control}
           <i class="bi ${opens ? "bi-chevron-right" : "bi-chevron-down"} settings-accordion-chevron" aria-hidden="true"></i>
         </div>
       </div>
-      ${opens ? "" : `<div class="settings-accordion-body" id="${id}">${body}</div>`}
+      ${opens ? "" : `<div class="settings-accordion-body" id="${id}">${/* html-ok: as attrs */ body}</div>`}
     </div>`;
 }
 
@@ -83,6 +83,7 @@ export function bindAccordion(root, openRows = null, { onOpen = null } = {}) {
       if (event.target?.closest?.(CONTROL)) return;
       toggle();
     });
+    // not-a-text-field: acts on the header itself only, never on a control in it
     header.addEventListener("keydown", (event) => {
       if (event.target !== header || (event.key !== "Enter" && event.key !== " ")) return;
       event.preventDefault();

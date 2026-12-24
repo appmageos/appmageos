@@ -2,9 +2,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
 import DesktopShortcutService from "../src/server/services/DesktopShortcutService.js";
 import DesktopWindowService from "../src/server/services/DesktopWindowService.js";
-import { SessionLock, allowedWhileLocked } from "../src/server/desktop/SessionLock.js";
+import { CompositorKeys } from "../src/server/desktop/CompositorKeys.js";
+import { SessionLock, allowedWhileLocked, lockedKeys } from "../src/server/desktop/SessionLock.js";
 
 function desktop({ locked = false } = {}) {
   const sent = [];
@@ -17,6 +21,10 @@ function desktop({ locked = false } = {}) {
   });
   service.sessionLock = new SessionLock({ createSource: ({ presence }) => ({ start: async () => presence.setLocked(locked), presence }), onChange: (now) => service._onSessionLock(now) });
   return { service, sent, setLocked: (now) => service.sessionLock.source.presence.setLocked(now) };
+}
+async function waitFor(test) {
+  for (let i = 0; i < 200 && !test(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(test());
 }
 const open = (component, lane = "interactive") => ({ component, lane, placement: "center", source: {}, anchor: {} });
 
@@ -75,9 +83,100 @@ test("on a locked screen only sound, media, power, lock and the screen reader ke
   assert.deepEqual(asked, ["lock"]);
 });
 
-test("a lock screen that crashes locks again; unlocking doesn't", () => {
-  const unit = fs.readFileSync(new URL("../../../../../mkosi.extra/usr/lib/systemd/user/os-shell-lock.service", import.meta.url), "utf8");
-  assert.match(unit, /^Restart=on-failure$/mu);
-  assert.match(unit, /^PartOf=graphical-session\.target$/mu);
-  assert.match(unit, /^StartLimitIntervalSec=0$/mu);
+const repo = (file) => fs.readFileSync(new URL(`../../../../../${file}`, import.meta.url), "utf8");
+
+test("the compositor holds the lock, and the lock screen starts again after every end but unlocking", async () => {
+  const { screenLockProblems } = await import("../../../../../scripts/check-screen-lock.mjs");
+  const shell = ["lock.rs", "session_lock.rs", "main.rs", "desktop.rs", "outputs.rs"].map((name) => `subsystems/web-runtime/shell/src/${name}`);
+  const compositor = ["under-lock.hpp", "sign-layer.hpp"].map((name) => `subsystems/wayfire-remote/src/outputs/${name}`);
+  const programs = ["machine_agent.py", "people_sessions.py", "remote_sessions.py"].map((name) => `mkosi.extra/usr/lib/appmage/appmage_dbus_server/${name}`);
+  assert.deepEqual(await screenLockProblems(async (file) => repo(file), shell, compositor, programs), []);
+  const changed = (name, from, to) => screenLockProblems(async (file) => (file.endsWith(name) ? repo(file).replace(from, to) : repo(file)), shell, compositor, programs);
+  assert.equal((await changed("os-shell-lock.service", "Restart=always", "Restart=on-failure")).length, 1);
+  // Without it the signed-in account is unknown after a failure, for example on waking from a long sleep.
+  for (const line of ["Restart=on-failure", "RestartMode=direct"]) assert.equal((await changed("10-appmage-restart.conf", line, "")).length, 1);
+  assert.equal((await changed("skel/.config/wayfire.ini", "  session-lock \\\n", "")).length, 2);
+  assert.equal((await changed("main.rs", "lock::exit_status()", "session_lock::exit_status()")).length, 1);
+  assert.equal((await changed("shell/src/lock.rs", "lock_mark::clear()", "Ok::<(), String>(())")).length, 1);
+  assert.equal((await changed("shell/src/lock.rs", "if !done {", "if false {")).length, 1);
+  // Without another picture the compositor reports a full-monitor window late, and every suspend waits 2 s.
+  assert.equal((await changed("shell/src/lock.rs", "body.add_css_class(SHADE);", "")).length, 1);
+  // Without the keyboard the page shows its caret and no key reaches it.
+  assert.equal((await changed("shell/src/responsiveness.rs", /if had_keyboard && [^{]*\{\s*view\.grab_focus\(\);\s*\}/u, "")).length, 1);
+  // A surface above the desktop takes no click while the session is locked and the lock program is away.
+  assert.equal((await changed("sign-layer.hpp", "wf::under_lock::add(view->get_output(), ", "wf::scene::add_back(view->get_output()->node_for_layer(wf::scene::layer::LOCK), ")).length, 1);
+  assert.equal((await changed("under-lock.hpp", "return open() ? floating_inner_node_t::find_node_at(at) : std::nullopt;", "return floating_inner_node_t::find_node_at(at);")).length, 1);
+  // Whoever locks starts the lock's service.
+  assert.equal((await changed("machine_agent.py", "lock_screens(people_sessions())", 'self.service.run_command(["loginctl", "lock-sessions"])')).length, 1);
+  // Tab that leaves the page takes the keyboard with it.
+  for (const page of ["lock/OsLockScreen.js", "login/OsLoginShell.js"]) assert.equal((await changed(page, "keepTabInside(document, root)", "null")).length, 1);
+  assert.match(repo("mkosi.extra/usr/lib/systemd/user/os-shell-lock.service"), /^PartOf=graphical-session\.target$/mu);
+});
+
+test("the keys of a locked screen come from the person's wayfire.ini and are held only while it is locked", async () => {
+  const keys = lockedKeys(repo("mkosi.extra/etc/skel/.config/wayfire.ini"));
+  const actions = keys.map(({ action }) => action);
+  for (const action of ["volume_up", "volume_down", "volume_mute", "media_play_pause", "screen_reader"]) assert.ok(actions.includes(action), action);
+  assert.ok(actions.every(allowedWhileLocked));
+  assert.deepEqual(keys.filter(({ repeat }) => repeat).map(({ action }) => action).sort(), ["volume_down", "volume_up"]);
+  assert.deepEqual(lockedKeys(`[command]\nbinding_a = KEY_A\ncommand_a = os-cfg shortcut run action=launcher\n[other]\nbinding_b = KEY_B\ncommand_b = x action=volume_up\n`), []);
+
+  // A stand-in for Wayfire's IPC socket.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "locked-keys-"));
+  const file = path.join(dir, "wayfire.socket");
+  const asked = [];
+  const open = new Set();
+  const frame = (message) => { const body = Buffer.from(JSON.stringify(message)); const head = Buffer.alloc(4); head.writeUInt32LE(body.length); return Buffer.concat([head, body]); };
+  const compositor = net.createServer((socket) => {
+    open.add(socket);
+    socket.on("close", () => open.delete(socket));
+    let buffer = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (buffer.length >= 4 && buffer.length >= 4 + buffer.readUInt32LE(0)) {
+        const end = 4 + buffer.readUInt32LE(0);
+        asked.push(JSON.parse(buffer.subarray(4, end)).data);
+        buffer = buffer.subarray(end);
+        socket.write(frame({ result: "ok", "binding-id": asked.length }));
+      }
+    });
+  });
+  await new Promise((resolve) => compositor.listen(file, resolve));
+  const held = new CompositorKeys({ socketPath: async () => file });
+  const pressed = [];
+  try {
+    await held.hold(keys.map(({ action, ...key }) => ({ ...key, press: () => pressed.push(action) })));
+    assert.equal(asked.length, keys.length);
+    assert.ok(asked.every((data) => data["exec-always"] === true && !("command" in data)), "reported to this connection, also while the compositor holds input back");
+    assert.equal(asked[actions.indexOf("volume_up")].mode, "repeat");
+    [...open][0].write(frame({ event: "command-binding", "binding-id": actions.indexOf("volume_mute") + 1 }));
+    await waitFor(() => pressed.length === 1);
+    assert.deepEqual(pressed, ["volume_mute"]);
+    await held.hold([]);
+    await waitFor(() => open.size === 0);
+  } finally {
+    held.drop();
+    compositor.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a locked session finds the keys in the person's home, not in the service's own config folder", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "locked-home-"));
+  const before = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+  try {
+    fs.mkdirSync(path.join(home, ".config"));
+    fs.writeFileSync(path.join(home, ".config", "wayfire.ini"), repo("mkosi.extra/etc/skel/.config/wayfire.ini"));
+    Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: path.join(home, "service", "config") });
+    const { service } = desktop({ locked: true });
+    let held = [];
+    Object.assign(service, { log: { warn() {} }, lockedKeys: { hold: async (keys) => { held = keys; } } });
+    service.appServer.getService = async () => null;
+    await service.sessionLock.start();
+    await waitFor(() => held.length);
+    assert.ok(held.some(({ binding }) => /VOLUMEUP/u.test(binding)));
+  } finally {
+    for (const [name, value] of Object.entries(before)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });

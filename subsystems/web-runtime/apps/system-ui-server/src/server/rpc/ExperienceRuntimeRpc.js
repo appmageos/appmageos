@@ -35,7 +35,7 @@ export default class ExperienceRuntimeRpc extends BaseRpc {
     return this.envelope("experience.ensureDefaultProject", async () => (await this.service()).ensureDefaultProject());
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Static, pre-session discovery: SDK/module-ABI version, the reusable library's systems/controllers/prefabs, supported surface/input modes, quality profiles, and Asset Engine providers. Lets a caller plan what to build before creating a session (which allocates a real WebProcess/native window).",
     schema: z.object({}).optional(),
   })
@@ -43,7 +43,7 @@ export default class ExperienceRuntimeRpc extends BaseRpc {
     return this.envelope("experience.getCapabilities", async () => (await this.service()).getCapabilities());
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     everyday: true, intents: ["what experiences can I open", "list the experiences", "which 3D experiences are there"],
     description: "List the experiences a person can open (the Experience Center's showcases: solar system, human anatomy, space flight, racing, detective comic, water cycle, atom...). Without project it lists the person's own default project. Each entrypoint has discovery metadata (title/description/tags/category) and each one's resolved presentation (the surfaceMode createSession would pick by default if not overridden). Read-only, no session required -- item 6/8's 'pick the right entrypoint from metadata' primitive.",
     schema: z.object({ project: z.string().min(1).max(1000).optional() }).optional(),
@@ -52,7 +52,7 @@ export default class ExperienceRuntimeRpc extends BaseRpc {
     return this.envelope("experience.listEntryPoints", async () => (await this.service()).listEntryPoints({ project }));
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Read what the running Experience has pushed, in order: lifecycle events plus whatever the project emits (`interaction.select`/`interaction.hover` from the selection helper, `comic.*`, game events...). This is how an agent learns what the USER did. Poll cheaply with `sinceSeq` (pass the previous `lastSeq`); filter with `prefix` (e.g. \"interaction.\"). Bounded to the last 500 events per session.",
     schema: z.object({
       sessionId: z.string().min(1).max(200),
@@ -82,7 +82,7 @@ export default class ExperienceRuntimeRpc extends BaseRpc {
 
   // local-write: it reads or changes the experience on this screen (invoke, set, reloadModule); nothing leaves the
   // machine. Undeclared, the Auto reviewer classed a live reload as outward and stopped for the person (2026-12-09).
-  @rpcMethod({ permission: "system-only", risk: "local-write",
+  @rpcMethod({ destinations: { params: "fetch" }, permission: "system-only", risk: "local-write",
     description: "Send a structured Runtime Bridge request (runtime.getStatus/listEntities/invoke/set/reloadModule/etc.) to an active Experience session and await its response.",
     schema: z.object({
       sessionId: z.string().min(1).max(200).optional().describe("Leave out for the running experience (one runs at a time)"),
@@ -101,12 +101,12 @@ export default class ExperienceRuntimeRpc extends BaseRpc {
     return this.envelope("experience.destroySession", async () => (await this.service()).destroySession(sessionId));
   }
 
-  @rpcMethod({ permission: "system-only", description: "Get one Experience session's descriptor and lifecycle status.", schema: z.object({ sessionId: z.string().min(1).max(200) }) })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get one Experience session's descriptor and lifecycle status.", schema: z.object({ sessionId: z.string().min(1).max(200) }) })
   getSession({ sessionId }) {
     return this.envelope("experience.getSession", async () => (await this.service()).getSession(sessionId));
   }
 
-  @rpcMethod({ permission: "system-only", description: "List all known Experience sessions.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List all known Experience sessions.", schema: z.object({}).optional() })
   listSessions() {
     return this.envelope("experience.listSessions", async () => (await this.service()).listSessions());
   }

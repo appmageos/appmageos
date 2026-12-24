@@ -9,7 +9,7 @@ class Campaign(unittest.TestCase):
         soup = 'libsoup3-3.8.1-1.1-x86_64.pkg.tar.zst'
         self.assertEqual(self.api["SOUP"], soup)
         self.assertEqual(self.api["RICE"], "appmage-librice-0.4.3-3-x86_64.pkg.tar.zst")
-        self.assertEqual(self.api["PKG"], 'webkitgtk-6.0-2.54.5-1.1-x86_64.pkg.tar.zst')
+        self.assertEqual(self.api["PKG"], 'webkitgtk-6.0-2.54.5-1.4-x86_64.pkg.tar.zst')
         for path in ["scripts/just/webkit-guest.sh",
                      "mkosi.custom-packages/webkitgtk-6.0/Dockerfile",
                      "mkosi.custom-packages/webkitgtk-6.0/webkit-container.sh"]:

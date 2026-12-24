@@ -34,8 +34,8 @@ const bridgeClientSrc = fs.readFileSync(
 const desktopRsSrc = fs.readFileSync(
   path.resolve(__dirname, "../../../shell/src/desktop.rs"), "utf8",
 );
-const bridgeRsSrc = fs.readFileSync(
-  path.resolve(__dirname, "../../../shell/src/bridge.rs"), "utf8",
+const viewProfileSrc = fs.readFileSync(
+  path.resolve(__dirname, "../../../shell/src/view_profile.rs"), "utf8",
 );
 const checkpointSrc = fs.readFileSync(
   path.join(experienceHostRoot, "library/systems/checkpoint.js"), "utf8",
@@ -66,8 +66,8 @@ test("native: Experience windows are excluded from the generic \"Opening applica
 });
 
 test("native: WebGPU is force-disabled for Experience windows specifically", () => {
-  assert.match(desktopRsSrc, /if is_experience \{[\s\S]{0,400}disable_webgpu_for_reliable_webgl/);
-  assert.match(bridgeRsSrc, /pub fn disable_webgpu_for_reliable_webgl/);
+  assert.match(desktopRsSrc, /if is_experience \{ crate::view_profile::Profile::Experience \}/);
+  assert.match(viewProfileSrc, /features\(settings, &\["WebGPU"\], profile != Profile::Experience\);/);
 });
 
 test("checkpoint system: invalid-sequence check only looks AHEAD of the current checkpoint, not every other one", () => {

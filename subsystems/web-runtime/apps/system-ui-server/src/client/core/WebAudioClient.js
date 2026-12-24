@@ -24,22 +24,7 @@ function base64ToArrayBuffer(base64) {
   return bytes.buffer;
 }
 
-const PCM_WORKLET_CODE = `
-  function PCMProcessor() {
-    AudioWorkletProcessor.call(this);
-    this.buffer = [];
-  }
-  PCMProcessor.prototype = Object.create(AudioWorkletProcessor.prototype);
-  PCMProcessor.prototype.process = function(inputs, outputs, parameters) {
-    const input = inputs[0];
-    if (input && input.length > 0) {
-      const channelData = input[0];
-      this.port.postMessage(channelData);
-    }
-    return true;
-  };
-  registerProcessor('pcm-processor', PCMProcessor);
-`;
+const PCM_WORKLET = "/core/pcm-worklet.js";
 
 export class WebAudioClient {
   constructor({ socket, log, targetSampleRate = 16000 } = {}) {
@@ -105,14 +90,7 @@ export class WebAudioClient {
       throw e;
     }
 
-    const blob = new Blob([PCM_WORKLET_CODE], { type: "application/javascript" });
-    const url = URL.createObjectURL(blob);
-
-    try {
-      await this.audioContext.audioWorklet.addModule(url);
-    } finally {
-      URL.revokeObjectURL(url);
-    }
+    await this.audioContext.audioWorklet.addModule(PCM_WORKLET);
 
     const source = this.audioContext.createMediaStreamSource(this.mediaStream);
     this.workletNode = new AudioWorkletNode(this.audioContext, "pcm-processor");

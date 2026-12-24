@@ -66,7 +66,7 @@ test("longer than it can be shown: the person is asked and the model is not", as
 
 test("what is cut from earlier messages and calls says so", () => {
   const text = AutoModeReviewer.transcript([
-    { role: "user", content: "u".repeat(5000) },
+    { role: "user", content: "u".repeat(5000), personWords: "u".repeat(5000) },
     { role: "user", content: "s".repeat(2000), untrustedSource: "sub-agent" },
     { role: "assistant", tool_calls: [{ id: "a", function: { name: "write_file", arguments: "w".repeat(900) } }] },
     { role: "tool", tool_call_id: "a", content: "ok" },

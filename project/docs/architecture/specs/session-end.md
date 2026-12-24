@@ -41,7 +41,7 @@ Nothing busy is cut off without the person knowing.
   Cancel. The Assistant can set and cancel it (`SessionEndRpc.schedule/cancelSchedule`).
 - **Shutdowns from elsewhere** (power button, `systemctl`): while activities exist, a logind
   **delay** inhibitor is held (`systemd-inhibit --mode=delay`, never block; logind waits at
-  most `InhibitDelayMaxSec`, 5 s by default). Taken once work has been busy for 1 s and kept 30 s after the last
+  most `InhibitDelayMaxSec`, 15 s here). Taken once work has been busy for 1 s and kept 30 s after the last
   activity ends, so a short Assistant turn spawns nothing (spawning `systemd-inhibit` measured
   ~1 ms p50 / 2-4 ms p95 on the dev VM). On `PrepareForShutdown(true)` owners get
   `session-end:preparing` (and `onPrepare` hooks, 2.5 s budget), then the lock is released.

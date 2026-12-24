@@ -1,9 +1,9 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 
 // Keyring spec §7.5: prompt details come from any D-Bus client (labels, collection names, process
 // names), so they are text, never markup, in this privileged overlay.
-const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" };
-export const escapePromptText = value => String(value ?? "").replace(/[&<>"']/g, ch => HTML_ESCAPES[ch]);
+// Each is escaped where it is shown.
 
 export class OsKeyringPrompt extends DesktopComponentBase {
   constructor(appClient, config = {}) {
@@ -21,8 +21,7 @@ export class OsKeyringPrompt extends DesktopComponentBase {
     if (!this.root || !this.promptData) return;
     
     const { promptId, promptType } = this.promptData;
-    const raw = this.promptData.details || {};
-    const details = Object.fromEntries(Object.entries(raw).map(([key, value]) => [key, escapePromptText(value)]));
+    const details = this.promptData.details || {};
     
     let title = "Keyring Authorization";
     let body = "";
@@ -33,9 +32,9 @@ export class OsKeyringPrompt extends DesktopComponentBase {
       body = `
         <div class="prompt-icon">🛡️</div>
         <p class="prompt-text">
-          Application <strong class="app-highlight">${details.callerName || "Unknown"}</strong> 
+          Application <strong class="app-highlight">${escapeHtml(details.callerName || "Unknown")}</strong> 
           requests permission to <strong>${typeStr}</strong> credential 
-          <em class="secret-highlight">"${details.itemLabel || "Secret"}"</em> in database <strong>${details.collection}</strong>.
+          <em class="secret-highlight">"${escapeHtml(details.itemLabel || "Secret")}"</em> in database <strong>${escapeHtml(details.collection)}</strong>.
         </p>
         <div class="prompt-actions">
           <button class="os-btn os-btn-secondary btn-deny">${this.t("Deny")}</button>
@@ -48,7 +47,7 @@ export class OsKeyringPrompt extends DesktopComponentBase {
       body = `
         <div class="prompt-icon">🔑</div>
         <p class="prompt-text">
-          Enter the master passphrase to unlock <strong>${details.name}</strong>.
+          Enter the master passphrase to unlock <strong>${escapeHtml(details.name)}</strong>.
         </p>
         <div class="prompt-input-group">
           <input type="password" class="os-input prompt-passphrase" placeholder="${this.t("Passphrase")}" autofocus>
@@ -64,7 +63,7 @@ export class OsKeyringPrompt extends DesktopComponentBase {
       body = `
         <div class="prompt-icon">🆕</div>
         <p class="prompt-text">
-          Create a secure master passphrase for the new database <strong>${details.label}</strong>.
+          Create a secure master passphrase for the new database <strong>${escapeHtml(details.label)}</strong>.
         </p>
         <div class="prompt-input-group">
           <input type="password" class="os-input prompt-passphrase" placeholder="${this.t("New Passphrase")}" autofocus>
@@ -155,7 +154,7 @@ export class OsKeyringPrompt extends DesktopComponentBase {
     try {
       const res = await this.rpc("KeyringRpc.respondToPrompt", {
         promptId,
-        action: action === "deny" ? "deny" : "allow",
+        action: ["allow", "unlock", "create"].includes(action) ? "allow" : "deny",
         duration,
         passphrase
       });

@@ -546,10 +546,7 @@ export class OsCalculatorApp extends OsAppShellBase {
     const initialExpr =
       this.config?.tab ||
       this.config?.expression ||
-      (typeof window !== "undefined"
-        ? new URLSearchParams(window.location.search).get("tab") ||
-          new URLSearchParams(window.location.search).get("expression")
-        : null);
+      this.launchParameter("tab");
     if (initialExpr) {
       setTimeout(() => this.setExpression(initialExpr), 100);
     }
@@ -584,13 +581,13 @@ export class OsCalculatorApp extends OsAppShellBase {
     this.windowSizer?.fit(this.windowMode);
   }
 
-  applyInput = command({ id: "calculator.input", risk: "local-write",
+  applyInput = command({ id: "calculator.input", risk: "local-write", returns: "own",
     description: "Perform bounded editing on the calculator display (digit, operator, function, decimal, negate, backspace).",
     inputSchema: EDIT_INPUT,
     verify(_input, result) { return { passed: this.model.currentInput === result?.value, value: this.model.currentInput, formula: this.model.currentFormula }; }
   }, function (input) { return this.model.input(input); });
 
-  evaluateExpression = command({ id: "calculator.evaluate", risk: "read",
+  evaluateExpression = command({ id: "calculator.evaluate", risk: "read", returns: "own",
     description: "Work out a sum in the Calculator app, shown on its display (opens the app if needed): enter a bounded arithmetic/scientific expression and read its result and history record. Use it whenever the person names the calculator.",
     // "work out 12 times 7 in the calculator" only opened the app.
     // 2026-12-06: "use the calculator to do the square root of 144" and "put 18.5 times 4 into
@@ -603,17 +600,17 @@ export class OsCalculatorApp extends OsAppShellBase {
       formula: this.model.currentFormula, value: this.model.currentInput }; }
   }, function (expression) { return this.model.evaluate(expression); });
 
-  clearDisplay = command({ id: "calculator.clear", risk: "destructive",
+  clearDisplay = command({ id: "calculator.clear", risk: "local-write", returns: "own", everyday: true,
     description: "Reset the current formula and display to zero without deleting history.", inputSchema: EMPTY_INPUT,
     verify() { return { passed: this.model.currentInput === "0" && this.model.currentFormula === "", formula: this.model.currentFormula, value: this.model.currentInput }; }
   }, function () { return this.model.clear(); });
 
-  setScientificMode = command({ id: "calculator.scientific.set", risk: "local-write",
+  setScientificMode = command({ id: "calculator.scientific.set", risk: "local-write", returns: "own",
     description: "Set scientific keypad visibility to an exact boolean state.", inputSchema: { type: "boolean" },
     verify(enabled) { return { passed: this.model.isScientific === enabled, enabled: this.model.isScientific }; }
   }, function (enabled) { return this.model.setScientific(enabled); });
 
-  setHistoryVisible = command({ id: "calculator.history.set-visible", risk: "local-write",
+  setHistoryVisible = command({ id: "calculator.history.set-visible", risk: "local-write", returns: "own",
     description: "Set history tape visibility to an exact boolean state.", inputSchema: { type: "boolean" },
     verify(enabled) { return { passed: this.model.isHistoryOpen === enabled, enabled: this.model.isHistoryOpen }; }
   }, function (enabled) { return this.model.setHistoryVisible(enabled); });
@@ -716,7 +713,7 @@ export class OsCalculatorApp extends OsAppShellBase {
 
     for (const k of keys) {
       const className = k.class ? `osa-calc-btn ${k.class}` : "osa-calc-btn";
-      const btn = this.button(className, k.label, k.buttonConfig);
+      const btn = this.button(className, this.escapeHtml(k.label), k.buttonConfig);
       this.standardGrid.appendChild(btn);
     }
   }
@@ -745,7 +742,7 @@ export class OsCalculatorApp extends OsAppShellBase {
 
     for (const k of keys) {
       const className = k.class ? `osa-calc-btn ${k.class}` : "osa-calc-btn";
-      const btn = this.button(className, k.label, k.buttonConfig);
+      const btn = this.button(className, this.escapeHtml(k.label), k.buttonConfig);
       this.sciGrid.appendChild(btn);
     }
   }

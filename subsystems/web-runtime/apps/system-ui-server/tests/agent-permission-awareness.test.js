@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { permissionNote, lastPermissionNote, PERMISSIONS_GUIDE, refusalFix } from "../src/server/ai/permissions/PermissionNote.js";
 import { BUILT_IN_PROFILES, normalizeProfile } from "../src/server/ai/permissions/PermissionProfiles.js";
-import { AgentToolLoop } from "../src/server/ai/tools/AgentToolLoop.js";
+import { AgentToolLoop, historyMessage } from "../src/server/ai/tools/AgentToolLoop.js";
 import { AutoModeReviewer } from "../src/server/ai/permissions/AutoModeReviewer.js";
 
 const log = { info() {}, warn() {}, error() {}, debug() {} };
@@ -84,7 +84,7 @@ test("a mid-turn change reaches the model before its next step, stored hidden, n
 
 test("the reviewer ignores permission notes: they are not the user's request", () => {
   const lines = AutoModeReviewer.transcript([
-    { role: "user", content: "[Permissions now, replacing earlier notes: profile \"Default\"; mode Auto.]\n\ndelete the build folder" },
+    historyMessage({ role: "user", content: "delete the build folder", permissionNote: "[Permissions now, replacing earlier notes: profile \"Default\"; mode Auto.]" }),
     Object.defineProperty({ role: "user", content: "[Permissions now X]" }, "untrustedSource", { value: "harness" }),
   ], {});
   const text = JSON.stringify(lines);

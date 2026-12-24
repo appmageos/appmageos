@@ -16,8 +16,8 @@ export async function startGateway({ authenticate } = {}) {
     ? await AppRegistry.fromFile(process.env.APPMAGE_APP_REGISTRY)
     : new AppRegistry();
   let verifier = null;
-  if (!authenticate && process.env.APPMAGE_SESSION_KEY) {
-    verifier = new CapabilityVerifier(await readFile(process.env.APPMAGE_SESSION_KEY));
+  if (!authenticate && process.env.APPMAGE_SESSION_KEY) { // env-ok: the path of the key file
+    verifier = new CapabilityVerifier(await readFile(process.env.APPMAGE_SESSION_KEY)); // env-ok: the path of the key file
   }
   const sessions = new SessionRouter({
     authenticate: authenticate || (token => verifier?.verify(token)),

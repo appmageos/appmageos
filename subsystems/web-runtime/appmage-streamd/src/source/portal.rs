@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::os::unix::io::RawFd;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -8,7 +8,9 @@ use gio::prelude::*;
 use gio::UnixFDList;
 use glib::variant::ObjectPath;
 use glib::ControlFlow;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
+
+use crate::capture_portal;
 
 const PORTAL_BUS: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -32,33 +34,152 @@ pub const CURSOR_HIDDEN: u32 = 1;
 pub const CURSOR_EMBEDDED: u32 = 2;
 pub const CURSOR_METADATA: u32 = 4;
 
-/// Queues what the next portal session should share, for the AppMageOS chooser
-/// (`/usr/lib/appmage/appmage-capture-chooser`): `{"type":"window","identifier":…}` or
-/// `{"type":"output","name":…}`. The chooser answers the oldest request within 30 s.
+/// What the next captures of this process should show, oldest first.
+static TARGETS: Mutex<VecDeque<serde_json::Value>> = Mutex::new(VecDeque::new());
+
+/// Says what the next portal session of this process should share: `{"type":"window","identifier":…}` or
+/// `{"type":"output","name":…}`. Without it: the main monitor.
 pub fn queue_capture_target(target: &serde_json::Value) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let runtime = std::env::var("XDG_RUNTIME_DIR")
-        .map_err(|_| "XDG_RUNTIME_DIR is not set".to_string())?;
-    let dir = std::path::Path::new(&runtime).join("appmage").join("capture-requests");
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)
-        .map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let path = dir.join(format!("{:020}-{}.json", nanos, std::process::id()));
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)
-        .map_err(|e| format!("cannot write {}: {}", path.display(), e))?;
-    use std::io::Write;
-    file.write_all(target.to_string().as_bytes()).map_err(|e| e.to_string())
+    TARGETS.lock().map_err(|e| e.to_string())?.push_back(target.clone());
+    Ok(())
 }
+
+/// Tells the source chooser (`/usr/lib/appmage/appmage-capture-chooser`) what to share, for as long as this lives. The
+/// chooser takes the word of a process that runs our program file and of nobody else, so this is a socket, whose
+/// owner the kernel names, and not a file, which any program could write.
+///
+/// One capture of the account at a time makes an offer: the chooser doesn't know for which capture it runs, so with two
+/// of them each could get the other's monitor.
+struct Offer {
+    path: std::path::PathBuf,
+    over: Arc<AtomicBool>,
+    _turn: Option<std::fs::File>,
+}
+
+/// Waits for the captures that are being opened now, but not for ever: one that hangs must not hold up the others.
+fn my_turn(folder: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("turn")).ok()?;
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if std::time::Instant::now() > limit {
+            warn!("Another capture has been opening for a long time; not waiting for it");
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Some(file)
+}
+
+impl Offer {
+    fn new(target: &serde_json::Value) -> Result<Self, String> {
+        use std::io::Write;
+        use std::os::unix::fs::DirBuilderExt;
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
+        let dir = std::path::Path::new(&runtime).join("appmage").join("capture-offers");
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)
+            .map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
+        let turn = my_turn(&dir);
+        let path = dir.join(format!("{}-{}.sock", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).map_err(|e| format!("cannot open {}: {}", path.display(), e))?;
+        let over = Arc::new(AtomicBool::new(false));
+        let (line, done) = (format!("{target}\n"), over.clone());
+        std::thread::spawn(move || {
+            for chooser in listener.incoming() {
+                if done.load(Ordering::Relaxed) { break; }
+                if let Ok(mut chooser) = chooser { let _ = chooser.write_all(line.as_bytes()); }
+            }
+        });
+        Ok(Self { path, over, _turn: turn })
+    }
+}
+
+impl Drop for Offer {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+        let _ = std::os::unix::net::UnixStream::connect(&self.path); // wakes the thread
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Sessions opened with the wlr backend itself; only it can close them.
+const DIRECT_SESSION: &str = "/org/appmage/capture/session/";
 
 impl PortalScreenCast {
     /// Acquires a new ScreenCast stream session from org.freedesktop.portal.ScreenCast,
     /// choosing the source types (`SOURCE_MONITOR`, `SOURCE_WINDOW` or both) and the
     /// cursor mode. Every caller states its cursor mode: a hidden-cursor default left
     /// remote desktops on hardware-cursor machines with no pointer (2026-12-15). Which monitor or window is shared is decided by the
-    /// AppMageOS chooser from the request queued with `queue_capture_target`.
+    /// AppMageOS chooser from what was queued with `queue_capture_target`.
+    ///
+    /// The portal asks the person before any other program gets the screen (`capture_portal.rs`). Our own captures must
+    /// not depend on that: when it doesn't answer, or the portal fails, the wlr backend is asked directly.
     pub fn create_stream_with(source_types: u32, cursor_mode: u32) -> Result<PortalStream, String> {
         let conn = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
             .map_err(|e| format!("Failed to connect to session D-Bus: {}", e))?;
+        let target = TARGETS.lock().map_err(|e| e.to_string())?.pop_front().unwrap_or_else(|| serde_json::json!({ "type": "output" }));
+        let _offer = Offer::new(&target)?;
+        let refused = if Self::question_runs(&conn) {
+            match Self::portal_stream(&conn, source_types, cursor_mode) {
+                Ok(stream) => return Ok(stream),
+                Err(error) => error,
+            }
+        } else {
+            "the screen-share question does not run".to_string()
+        };
+        warn!(error = %refused, "Capturing without the portal");
+        Self::direct_stream(&conn, source_types, cursor_mode).map_err(|error| format!("{refused}; without the portal: {error}"))
+    }
+
+    /// Starts the portal's question when it isn't running, and waits for it a moment.
+    fn question_runs(conn: &gio::DBusConnection) -> bool {
+        conn.call_sync(Some(capture_portal::BUS), PORTAL_PATH, "org.freedesktop.DBus.Properties", "Get",
+            Some(&(capture_portal::SCREENCAST, "version").to_variant()), None, gio::DBusCallFlags::NONE, 3000, gio::Cancellable::NONE).is_ok()
+    }
+
+    fn direct_stream(conn: &gio::DBusConnection, source_types: u32, cursor_mode: u32) -> Result<PortalStream, String> {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let id = format!("p{}_{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+        let object = |text: String| ObjectPath::try_from(text).map_err(|e| e.to_string());
+        let (session, handle) = (object(format!("{DIRECT_SESSION}{id}"))?, object(format!("/org/appmage/capture/request/{id}"))?);
+        let call = |method: &str, parameters: glib::Variant| -> Result<glib::Variant, String> {
+            let reply = conn.call_sync(Some(capture_portal::WLR_BUS), PORTAL_PATH, capture_portal::SCREENCAST, method, Some(&parameters),
+                None, gio::DBusCallFlags::NONE, 10000, gio::Cancellable::NONE).map_err(|e| format!("{method}: {e}"))?;
+            match reply.child_value(0).get::<u32>() {
+                Some(0) => Ok(reply.child_value(1)),
+                code => Err(format!("{method} answered {code:?}")),
+            }
+        };
+        let none = HashMap::<String, glib::Variant>::new;
+        call("CreateSession", (handle.clone(), session.clone(), "", none()).to_variant())?;
+        let stream = (|| {
+            let options: HashMap<String, glib::Variant> = [
+                ("types".to_string(), source_types.to_variant()),
+                ("multiple".to_string(), false.to_variant()),
+                ("cursor_mode".to_string(), cursor_mode.to_variant()),
+            ].into();
+            call("SelectSources", (handle.clone(), session.clone(), "", options).to_variant())?;
+            let results = call("Start", (handle.clone(), session.clone(), "", "", none()).to_variant())?;
+            let results: HashMap<String, glib::Variant> = results.get().unwrap_or_default();
+            let (node, serial) = Self::parse_streams(results.get("streams").ok_or("no streams")?)?;
+            // What the portal's OpenPipeWireRemote gives: a connection to PipeWire.
+            let runtime = std::env::var_os("PIPEWIRE_RUNTIME_DIR").or_else(|| std::env::var_os("XDG_RUNTIME_DIR")).unwrap_or_default();
+            let remote = std::path::Path::new(&runtime).join(std::env::var_os("PIPEWIRE_REMOTE").unwrap_or_else(|| "pipewire-0".into()));
+            let socket = std::os::unix::net::UnixStream::connect(&remote).map_err(|e| format!("{}: {e}", remote.display()))?;
+            Ok(PortalStream {
+                session_handle: session.to_string(),
+                pipewire_fd: std::os::fd::IntoRawFd::into_raw_fd(socket),
+                pipewire_node: serial.unwrap_or(node),
+                dbus_conn: conn.clone(),
+            })
+        })();
+        if stream.is_err() { let _ = Self::close_session(session.as_str()); }
+        stream
+    }
+
+    fn portal_stream(conn: &gio::DBusConnection, source_types: u32, cursor_mode: u32) -> Result<PortalStream, String> {
 
         let token = format!(
             "appmage_{:x}",
@@ -68,7 +189,7 @@ impl PortalScreenCast {
                 .as_millis()
         );
 
-        info!("Requesting ScreenCast portal session token={}", token);
+        info!("Requesting ScreenCast portal session");
 
         // 1. CreateSession
         let mut create_opts = HashMap::<String, glib::Variant>::new();
@@ -76,7 +197,7 @@ impl PortalScreenCast {
         create_opts.insert("session_handle_token".to_string(), format!("{}_session", token).to_variant());
 
         let create_params = (create_opts,).to_variant();
-        let create_results = Self::dbus_request(&conn, "CreateSession", &create_params)?;
+        let create_results = Self::dbus_request(conn, "CreateSession", &create_params)?;
 
         let session_handle = create_results
             .get("session_handle")
@@ -91,6 +212,11 @@ impl PortalScreenCast {
 
         info!("Portal session created handle={}", session_handle);
 
+        Self::portal_started(conn, session_handle.clone(), source_types, cursor_mode, &token)
+            .inspect_err(|_| { let _ = Self::close_session(&session_handle); })
+    }
+
+    fn portal_started(conn: &gio::DBusConnection, session_handle: String, source_types: u32, cursor_mode: u32, token: &str) -> Result<PortalStream, String> {
         // 2. SelectSources
         let session_obj = ObjectPath::try_from(session_handle.as_str())
             .map_err(|e| format!("Invalid session_handle ObjectPath: {}", e))?;
@@ -103,14 +229,14 @@ impl PortalScreenCast {
         select_opts.insert("cursor_mode".to_string(), cursor_mode.to_variant());
 
         let select_params = (session_obj.clone(), select_opts).to_variant();
-        let _ = Self::dbus_request(&conn, "SelectSources", &select_params)?;
+        let _ = Self::dbus_request(conn, "SelectSources", &select_params)?;
 
         // 3. Start
         let mut start_opts = HashMap::<String, glib::Variant>::new();
         start_opts.insert("handle_token".to_string(), format!("{}_start", token).to_variant());
 
         let start_params = (session_obj.clone(), "".to_string(), start_opts).to_variant();
-        let start_results = Self::dbus_request(&conn, "Start", &start_params)?;
+        let start_results = Self::dbus_request(conn, "Start", &start_params)?;
 
         let streams_variant = start_results
             .get("streams")
@@ -120,7 +246,7 @@ impl PortalScreenCast {
         let target_node = pipewire_serial.unwrap_or(node_id);
 
         // 4. OpenPipeWireRemote
-        let remote_fd = Self::open_pipewire_remote(&conn, &session_handle)?;
+        let remote_fd = Self::open_pipewire_remote(conn, &session_handle)?;
 
         info!(
             sessionHandle = %session_handle,
@@ -134,7 +260,7 @@ impl PortalScreenCast {
             session_handle,
             pipewire_fd: remote_fd,
             pipewire_node: target_node,
-            dbus_conn: conn,
+            dbus_conn: conn.clone(),
         })
     }
 
@@ -174,7 +300,8 @@ impl PortalScreenCast {
             .map_err(|e| format!("Failed to extract FD from UnixFDList at index {}: {}", handle, e))?;
 
         // Duplicate the FD so it remains valid after out_fd_list is dropped and freed
-        let owned_fd = nix::unistd::dup(raw_fd)
+        // and keep it from the programs this worker starts: whoever holds it holds the screen capture.
+        let owned_fd = nix::fcntl::fcntl(raw_fd, nix::fcntl::FcntlArg::F_DUPFD_CLOEXEC(3))
             .map_err(|e| format!("Failed to dup pipewire FD {}: {}", raw_fd, e))?;
 
         info!(
@@ -197,10 +324,15 @@ impl PortalScreenCast {
             .map_err(|e| format!("Failed to get D-Bus connection: {}", e))?;
 
         debug!("Closing portal session: {}", session_handle);
+        let (bus, interface) = if session_handle.starts_with(DIRECT_SESSION) {
+            (capture_portal::WLR_BUS, "org.freedesktop.impl.portal.Session")
+        } else {
+            (PORTAL_BUS, SESSION_IFACE)
+        };
         let _ = conn.call_sync(
-            Some(PORTAL_BUS),
+            Some(bus),
             session_handle,
-            SESSION_IFACE,
+            interface,
             "Close",
             None,
             None,

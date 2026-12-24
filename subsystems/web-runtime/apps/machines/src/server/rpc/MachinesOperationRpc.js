@@ -11,13 +11,13 @@ export default class MachinesOperationRpc extends BaseRpc {
     return await this.appServer.getService("MachinesService");
   }
 
-  @rpcMethod({ permission: "system-only", description: "List background operations", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List background operations", schema: z.object({}).optional() })
   async list() {
     const s = await this.service();
     return s.operationManager.listOperations();
   }
 
-  @rpcMethod({ permission: "system-only", description: "Get single operation status", schema: z.object({ id: machineId }) })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get single operation status", schema: z.object({ id: machineId }) })
   async get(params) {
     const s = await this.service();
     return s.operationManager.getOperation(params.id);

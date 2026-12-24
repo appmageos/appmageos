@@ -26,6 +26,8 @@
 //   POST /v1/audio/speech            -> body: {"text":str,"voice":str|null,"speed":f32|null}
 //                                        response: 200 audio/wav body (or 4xx/5xx JSON {"error":...})
 
+mod own_host;
+
 use serde::{Deserialize, Serialize};
 use sherpa_onnx::{
     GenerationConfig, OfflineModelConfig, OfflineMoonshineModelConfig, OfflineRecognizer,
@@ -461,12 +463,11 @@ where
         };
         let handler = handler.clone();
         tokio::spawn(async move {
-            let mut peek_buf = [0u8; 512];
-            let n = match stream.peek(&mut peek_buf).await {
-                Ok(n) => n,
-                Err(_) => return,
-            };
-            let head = String::from_utf8_lossy(&peek_buf[..n]);
+            let Some(head) = peek_head(&stream).await else { return };
+            if !own_host::is_for_this_listener(&head, port) {
+                respond_http(stream, 404, "text/plain", b"not found").await;
+                return;
+            }
             let path = head
                 .lines()
                 .next()
@@ -476,6 +477,22 @@ where
             handler(stream, path).await;
         });
     }
+}
+
+/// The request's header block, left unread in the socket; None when it does not arrive in time or is too long.
+async fn peek_head(stream: &TcpStream) -> Option<String> {
+    let mut buf = vec![0u8; 16 * 1024];
+    for _ in 0..500 {
+        let n = stream.peek(&mut buf).await.ok()?;
+        if let Some(end) = find_subslice(&buf[..n], b"\r\n\r\n") {
+            return Some(String::from_utf8_lossy(&buf[..end]).into_owned());
+        }
+        if n == 0 || n == buf.len() {
+            return None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    None
 }
 
 async fn read_http_request_body(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {

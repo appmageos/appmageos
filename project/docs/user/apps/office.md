@@ -3,7 +3,7 @@ title: Office
 description: Existing Writer, Sheets, Slides and PDF workspace with exact live document targeting.
 guide: user
 version: 0.2.0
-last_updated: 2026-10-20
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -21,5 +21,6 @@ controller/generation and exact document/tab must remain valid through verificat
 [Workflows and safety](office/usage.md) · [Implementation and testing](office/development.md)
 
 This package migration is not the planned Office product rebuild. Declared MIME
-types and available template buttons do not prove complete fidelity or support.
+types and available template buttons do not prove complete fidelity or support:
+[what opens and what saves](office/usage.md#what-office-can-open-and-save) is the list to trust.
 Window readiness does not imply that its selected editor finished loading.

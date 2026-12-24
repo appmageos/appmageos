@@ -152,3 +152,20 @@ test("everything added to one message stays within 700 tokens", async () => {
   assert.ok(harnessTokens(note) <= 150, "the permission note's budget");
   assert.equal(MESSAGE_HARNESS_TOKENS, 700);
 });
+
+test("a remembered conversation says whether it holds only the person's words and the Assistant's own", async () => {
+  const { default: AIAgentService } = await import("../src/server/services/AIAgentService.js");
+  const ask = "the wireless keeps disconnecting again";
+  for (const [question, reply, own] of [[{}, { readNothing: true }, true], [{}, { outsideFrom: [] }, true], [{}, { outsideFrom: ["example.com"] }, false], [{}, {}, false], [{ source: "sub-agent" }, { readNothing: true }, false]]) {
+    const store = newStore();
+    await store.append("wifi", [{ role: "user", content: "My wifi keeps dropping", ...question }, { role: "assistant", content: "We set the regulatory domain.", ...reply }]);
+    const svc = new AIAgentService({ getService: async () => null, io: { emit: () => {} } }, {});
+    Object.assign(svc, { log: quiet, _storeForCurrentUser: () => store, _threadTurnConfig: async () => ({}), resolvePermissionPolicy: async () => null,
+      conversationMemory: new ConversationMemory({ store: async () => store, embedder: async () => embedder(), log: quiet }) });
+    await svc.conversationMemory.indexPending();
+    const what = JSON.stringify([question, reply]);
+    assert.equal((await svc._storedRecall(store, "new", [], ask, {})).own, own, what);
+    assert.equal((await svc.memoryTool("search_memory", { query: "regulatory domain" }, { threadId: "new" })).own, own, what);
+    assert.equal((await svc.memoryTool("read_conversation", { conversation: "wifi", message: 0 }, { threadId: "new" })).own, own, what);
+  }
+});

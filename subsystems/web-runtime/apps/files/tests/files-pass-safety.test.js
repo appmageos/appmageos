@@ -53,7 +53,7 @@ test("usage S2: Markdown preview output goes through the sanitizer, or is escape
   const saved = globalThis.window;
   const calls = [];
   try {
-    globalThis.window = { marked: { parse: text => text }, DOMPurify: { sanitize: (html, config) => { calls.push({ html, config }); return "<p>clean</p>"; } } };
+    globalThis.window = { marked: { Marked: class { parse(text) { return text; } } }, DOMPurify: { addHook() {}, removeHook() {}, sanitize: (html, config) => { calls.push({ html, config }); return "<p>clean</p>"; } } };
     const host = fakeNode("div");
     previewPanel().renderMarkdown(host, "# T\n<img src=x onerror=\"window.__md=1\">");
     const body = walk(host).find(node => node.className === "ofm-md-body");
@@ -61,7 +61,7 @@ test("usage S2: Markdown preview output goes through the sanitizer, or is escape
     assert.match(calls[0].html, /onerror/u);
     assert.equal(body.innerHTML, "<p>clean</p>", "only the sanitized markup reached the page");
 
-    globalThis.window = { marked: { parse: text => text } };
+    globalThis.window = { marked: { Marked: class { parse(text) { return text; } } } };
     const bare = fakeNode("div");
     previewPanel().renderMarkdown(bare, "<img src=x onerror=1>");
     const bareBody = walk(bare).find(node => node.className === "ofm-md-body");

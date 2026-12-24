@@ -5,10 +5,9 @@
 // The page never probes hardware itself. With a TPM2 the choice is a switch, on by default; without
 // one nothing is asked and the page says so plainly; a USB drive and a kept drive show their state.
 // None of these words mention LUKS, TPM, PCR or slots (First-Run §4).
+import { escapeHtml } from "@appmage/app-sdk";
 import { t } from "./i18n.js";
 
-const escapeHtml = value => String(value ?? "")
-  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
 /** The plan's encryption state, or null for a plan made before encryption was offered (no row then). */
 export function planEncryption(plan) {

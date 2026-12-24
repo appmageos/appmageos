@@ -83,7 +83,7 @@ impl RemoteStreamSession {
         let initial_display_target = self.initial_display_target.clone();
 
         tokio::spawn(async move {
-            info!(sessionId = %session_id, "Connecting to OSPortal signaling at {}", signaling_url);
+            info!(sessionId = %session_id, "Connecting to OSPortal signaling");
             *state.write().await = SessionState::Negotiating;
 
             let transport = WebRtcTransport::new(
@@ -117,11 +117,15 @@ impl RemoteStreamSession {
             }
 
             // Immediately tear down transport pipeline and stop stream source to release GPU/CPU encoders
+            let closing = crate::runtime::closing(&session_id);
             if let Some(transport) = transport_slot.lock().await.take() {
                 transport.teardown().await;
             }
             let mut src = source.lock().await;
             let _ = src.stop().await;
+            if let Some(deadline) = closing {
+                deadline.done();
+            }
 
             notify_closed.notify_waiters();
         });
@@ -156,7 +160,7 @@ impl RemoteStreamSession {
         let mut src = self.source.lock().await;
         let _ = src.apply_display_target(target).await;
         if let Some(transport) = self.transport.lock().await.as_ref() {
-            let _ = transport.apply_display_target(target).await;
+            let _ = transport.apply_display_target(target, src.picture_size()).await;
         }
     }
 

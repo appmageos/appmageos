@@ -121,7 +121,7 @@ export class OsContactsApp extends OsAppShellBase {
   }, input => this.model.setFavorite(input));
 
   createContact = command({
-    id: "contacts.contact.create", risk: "local-write",
+    id: "contacts.contact.create", destinations: { notes: "none" }, risk: "local-write",
     description: "Create a local contact (displayName required; up to 10 phones and 10 emails; optional organization and notes). Confirmed by reading the new record back.",
     inputSchema: { type: "object", properties: fields, required: ["displayName"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -130,7 +130,7 @@ export class OsContactsApp extends OsAppShellBase {
   }, input => this.model.createContact(input));
 
   updateContact = command({
-    id: "contacts.contact.update", risk: "local-write",
+    id: "contacts.contact.update", destinations: { notes: "none" }, risk: "local-write",
     description: "Change fields of one contact by exact id; only the fields given change. Writes the local record only. Confirmed by readback.",
     inputSchema: { type: "object", properties: { contactId: id, ...fields }, required: ["contactId"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -140,7 +140,7 @@ export class OsContactsApp extends OsAppShellBase {
 
   deleteContacts = command({
     id: "contacts.contact.delete", risk: "destructive",
-    description: "DESTRUCTIVE. Delete up to 50 contacts by exact id. Confirmed by the service no longer returning them.",
+    description: "DESTRUCTIVE. Delete up to 50 contacts by exact id, on this computer only: a synced contact stays in its account (say so), and sync does not bring it back here. Confirmed by the service no longer returning them.",
     inputSchema: { type: "object", properties: { contactIds: { ...contactIds50 } }, required: ["contactIds"], additionalProperties: false },
     enabled: () => this.model.ready && this.model.state.contacts.length > 0,
     timeoutMs: 20_000,
@@ -497,8 +497,7 @@ export class OsContactsApp extends OsAppShellBase {
       socket.on("app:open-tab", this._openTabHandler);
     }
 
-    const urlParams = new URLSearchParams(window.location.search);
-    const initialContactId = urlParams.get("contactId");
+    const initialContactId = this.launchParameter("contactId");
 
     // Async Background Data Loading (Zero Startup Lag!)
     this.store.loadInitialData().then(() => {

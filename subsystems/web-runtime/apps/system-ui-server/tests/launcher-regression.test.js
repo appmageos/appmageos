@@ -19,7 +19,7 @@ function createMockAppServer() {
       if (name === "OSProcessService") {
         return {
           launchUserCommand: async (cmd) => ({ success: true, pid: 1234, command: cmd }),
-          buildUserCommand: (cmd) => ({ command: cmd })
+          buildUserCommand: ([file, ...args]) => ({ file, args, env: {} })
         };
       }
       if (name === "OSElevationService") {
@@ -239,7 +239,7 @@ describe("Launcher & App Registry Baseline Regressions", () => {
     const elevated = await appRegistry.launchApp("org.appmage.Settings", { elevated: true, elevationToken: "valid-token" });
     expect(elevated).toMatchObject({ success: true, mode: "native" });
     expect(commands).toHaveLength(2);
-    for (const command of commands) expect(command).toContain("/usr/bin/shell --app-mode --client-decorated --app-id ");
-    expect(commands[0]).toContain("--app-id 'org.appmage.Installer'");
+    for (const command of commands) expect(command.slice(0, 4)).toEqual(["/usr/bin/shell", "--app-mode", "--client-decorated", "--app-id"]);
+    expect(commands[0][4]).toBe("org.appmage.Installer");
   });
 });

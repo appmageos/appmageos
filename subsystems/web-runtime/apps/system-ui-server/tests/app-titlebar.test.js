@@ -86,7 +86,8 @@ async function fixture({ width, height = 760, spec, optIn = true, script = "", a
   const shellCss = shell.slice(shell.indexOf("static styles = `") + 17, shell.indexOf("`;", shell.indexOf("static styles = `")));
   const adaptive = (await readFile(join(ROOT, "components/app-shell/AdaptiveLayout.js"), "utf8")).replace(/^export /gmu, "");
   let slots = "";
-  try { slots = (await readFile(join(ROOT, "components/app-shell/TitlebarSlots.js"), "utf8")).replace(/^export /gmu, ""); } catch { /* old code: no title bar standard */ }
+  try { slots = (await readFile(join(ROOT, "components/app-shell/TitlebarSlots.js"), "utf8")).replace(/^import .*$/gmu, "").replace(/^export /gmu, "");
+    slots = `${(await readFile(join(ROOT, "core/Security.js"), "utf8")).replace(/^export default .*$/gmu, "").replace(/^export /gmu, "")}\n${slots}`; } catch { /* old code: no title bar standard */ }
   let handle = "";
   try { handle = (await readFile(join(ROOT, "components/app-shell/WindowHandle.js"), "utf8")).replace(/^export /gmu, ""); } catch { /* older code: no WindowHandle */ }
   const bar = barWiring(shell);

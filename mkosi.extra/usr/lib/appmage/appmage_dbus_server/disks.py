@@ -191,14 +191,13 @@ class DiskOperations:
         return json.dumps(self.service.jobs.public(self.service.jobs.start(kind=kind,owner_uid=owner,title=title,message=message,metadata=metadata)),separators=(",",":"))
 
     def removable(self,action,identity,generation,sender):
-        self.service.authorize(sender,"org.appmage.disk.manage",session_agent=True);state=self._acknowledged(generation);device=self._device(state,identity)
+        state=self._acknowledged(generation);device=self._device(state,identity)
         if not (device["removable"] or device["hotplug"]) or self._protected(state,device):raise dbus.exceptions.DBusException("Device is not safe removable media.",name="org.appmage.Root1.Error.OperationFailed")
         if action not in {"mount","unmount","eject"}:raise dbus.exceptions.DBusException("Invalid removable-media action.",name="org.appmage.Root1.Error.InvalidArgument")
         metadata={"deviceId":device["deviceId"],"deviceMajorMinor":device["majorMinor"]};owner=self.service.sender_uid(sender)
         return self._start(f"disk.removable.{action}",owner,f"{action.title()} removable media",f"Removable-media {action} queued.",metadata)
 
     def format(self,payload_json,sender):
-        self.service.authorize(sender,"org.appmage.disk.manage",session_agent=True)
         try:
             payload=json.loads(str(payload_json));allowed={"deviceId","inventoryGeneration","filesystem","label","erase"}
             if not isinstance(payload,dict) or set(payload)-allowed or payload.get("erase") is not True:raise ValueError
@@ -211,7 +210,6 @@ class DiskOperations:
         return self._start("disk.format",self.service.sender_uid(sender),"Format disk",f"Creating {filesystem} filesystem.",metadata)
 
     def btrfs(self,payload_json,sender):
-        self.service.authorize(sender,"org.appmage.disk.manage",session_agent=True)
         try:
             payload=json.loads(str(payload_json));allowed={"action","deviceId","sourceDeviceId","targetDeviceId","deviceNumber","inventoryGeneration","usagePercent","confirm"}
             if not isinstance(payload,dict) or set(payload)-allowed or payload.get("confirm") is not True:raise ValueError

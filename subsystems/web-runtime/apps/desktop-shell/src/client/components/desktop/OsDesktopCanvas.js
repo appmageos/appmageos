@@ -3,7 +3,7 @@ import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { centredWidgetX, migrateWidgetAlignment, parseFileUriList, removeWorkspaceItem, snapDesktopPoint, validatedDesktopGroupName, WIDGET_ALIGN_CENTER, WIDGET_ALIGN_MANUAL } from "../../DesktopCanvasModel.js";
 import { getEffectivePanelSettings } from "@appmage/app-sdk/presets";
 import { destroyTelemetryCharts, updateTelemetryChart } from "@appmage/app-sdk/charts";
-import { contractError } from "@appmage/app-sdk/component";
+import { contractError, fieldOwnsKey } from "@appmage/app-sdk/component";
 import { advanceWidgetTimer, clockWeatherContext, calendarWidgetState, validWidgetCalendarDate, validatedClockZones, validatedClockConfiguration, validatedSystemWidgetMetrics } from "../../DesktopWidgetModel.js";
 import { command, state } from "@appmage/app-sdk/component";
 import { noteSource } from "../../DesktopNoteModel.js";
@@ -12,6 +12,7 @@ import { ISLAND_ANCHOR_KEY, islandIconTopInset, onIsland, readIsland } from "@ap
 import { launchTrackedApplication, verifyNativeApplication } from "../../DesktopApplicationLaunch.js";
 import { createExtensionFrame, extensionId, EXTENSION_PREFIX } from "../extensions/ExtensionFrame.js";
 import { ExtensionDataFeeds } from "../extensions/ExtensionDataFeeds.js";
+import { shellSurfaceId } from "../../ShellSurface.js";
 
 const workspaceSchema = { type: "string", maxLength: 64 };
 const targetProperties = { widgetId: { type: "string", maxLength: 256 }, workspace: workspaceSchema };
@@ -861,6 +862,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     const button = this.button("desktop-icon", "");
     button.addEventListener("dblclick", open);
     // Space: Quick Look over the desktop's files, at this one
+    // not-a-text-field: an icon button
     button.addEventListener("keydown", event => {
       if (event.key !== " " || event.ctrlKey || event.metaKey || event.altKey) return;
       event.preventDefault();
@@ -894,6 +896,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     const index = Math.max(0, items.findIndex(item => item.path === path));
     return this.rpc("DesktopWindowRpc.openTransientSurface", {
       component: "quick_look", lane: "modal", placement: "center",
+      source: { coordinateSpace: "screen", surface: shellSurfaceId() },
       behavior: { keyboard: "exclusive", dismissOnEscape: true, dismissOnOutsideClick: true, dismissOnFocusLoss: true },
       props: { items: items.slice(0, 2000), index }
     }).catch(error => this.log.warn("Quick Look unavailable", { error: error?.message }));
@@ -1309,7 +1312,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     card.innerHTML = `
       <button type="button" class="widget-chrome-toggle" data-widget-chrome title="${this.t("Widget controls")}"><i class="bi bi-three-dots"></i></button>
       <header class="widget-header">
-        <span><i class="bi bi-${descriptor.icon || "grid-1x2"}"></i>${this.escape(this.widgetTitle(widget.type))}</span>
+        <span><i class="bi bi-${escapeHtml(descriptor.icon || "grid-1x2")}"></i>${this.escape(this.widgetTitle(widget.type))}</span>
         <div class="widget-header-actions">
           <button type="button" data-widget-configure title="${this.t("Configure")}"><i class="bi bi-sliders"></i></button>
           <button type="button" data-widget-remove title="${widget.type === "notes" ? "Close note" : "Remove"}"><i class="bi bi-x-lg"></i></button>
@@ -1442,11 +1445,11 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     if (body.dataset.systemRenderKey === renderKey) return;
     body.dataset.systemRenderKey = renderKey;
     this.releaseCommandBindings(body);
-    body.innerHTML = `<div class="system-widget-health" data-level="${summary.health?.level || "healthy"}"><span></span>${this.escape(summary.health?.label || "System status")}</div><div class="system-widget-grid">${cards.map(([label, value, icon, key]) => `<div data-system-metric="${key}"><i class="bi bi-${icon}"></i><span>${label}</span><strong>${Math.round(value)}%</strong><progress max="100" value="${Math.min(100, value)}"></progress></div>`).join("")}${metrics.has("load") ? `<div data-system-metric="load"><i class="bi bi-bar-chart-line"></i><span>${this.t("Load")}</span><strong>${(summary.loadAverage?.[0] || 0).toFixed(2)}</strong><small>${Math.round(summary.uptimeSeconds / 3600)}h uptime</small></div>` : ""}</div>`;
+    body.innerHTML = `<div class="system-widget-health" data-level="${escapeHtml(summary.health?.level || "healthy")}"><span></span>${this.escape(summary.health?.label || "System status")}</div><div class="system-widget-grid">${cards.map(([label, value, icon, key]) => `<div data-system-metric="${escapeHtml(key)}"><i class="bi bi-${escapeHtml(icon)}"></i><span>${escapeHtml(label)}</span><strong>${Math.round(value)}%</strong><progress max="100" value="${Math.min(100, value)}"></progress></div>`).join("")}${metrics.has("load") ? `<div data-system-metric="load"><i class="bi bi-bar-chart-line"></i><span>${this.t("Load")}</span><strong>${(summary.loadAverage?.[0] || 0).toFixed(2)}</strong><small>${Math.round(summary.uptimeSeconds / 3600)}h uptime</small></div>` : ""}</div>`;
     if (controls) {
       const row = this.el("div", "system-tiles system-widget-controls");
       row.innerHTML = [["wifi", "wifi", controls.wifi], ["audio", "volume-up", controls.volume], ["bluetooth", "bluetooth", controls.bluetooth], ["display", "battery-full", controls.battery]]
-        .map(([tab, icon, value]) => `<button type="button" data-settings-tab="${tab}" title="${this.escape(value)}"><i class="bi bi-${icon}"></i><span>${this.escape(value)}</span></button>`).join("");
+        .map(([tab, icon, value]) => `<button type="button" data-settings-tab="${escapeHtml(tab)}" title="${this.escape(value)}"><i class="bi bi-${escapeHtml(icon)}"></i><span>${this.escape(value)}</span></button>`).join("");
       row.querySelectorAll('[data-settings-tab]').forEach(button => this.bindCommand(button, {
         commandId: "desktop.widget.system.settings.open", input: () => ({ widgetId: widget.id, workspace: this.currentWorkspaceKey, view: button.dataset.settingsTab })
       }));
@@ -1458,7 +1461,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     const summary = snapshot?.summary;
     const history = snapshot?.history || [];
     if (!summary) {
-      body.innerHTML = `<div class="system-graphs-skeleton" aria-label="${this.t("Connecting to system monitor")}">${Array(4).fill("<span></span>").join("")}</div>`;
+      body.innerHTML = `<div class="system-graphs-skeleton" aria-label="${this.t("Connecting to system monitor")}">${"<span></span>".repeat(4)}</div>`;
       return;
     }
     if (body.dataset.graphWidgetReady !== "true") {
@@ -1887,7 +1890,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     const renderList = () => {
       const list = body.querySelector(".widget-task-list");
       list.innerHTML = widget.tasks.length
-        ? widget.tasks.map(task => `<label class="widget-task-row"><input type="checkbox" data-task-id="${task.id}" ${task.done ? "checked" : ""}><span>${this.escape(task.text)}</span><button type="button" data-remove-task="${task.id}" title="${this.t("Remove")}"><i class="bi bi-x"></i></button></label>`).join("")
+        ? widget.tasks.map(task => `<label class="widget-task-row"><input type="checkbox" data-task-id="${escapeHtml(task.id)}" ${task.done ? "checked" : ""}><span>${this.escape(task.text)}</span><button type="button" data-remove-task="${escapeHtml(task.id)}" title="${this.t("Remove")}"><i class="bi bi-x"></i></button></label>`).join("")
         : `<p class="widget-empty">${this.t("No tasks yet.")}</p>`;
       list.querySelectorAll("[data-task-id]").forEach(input => input.addEventListener("change", () => {
         const task = widget.tasks.find(item => item.id === input.dataset.taskId);
@@ -2196,6 +2199,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     element.querySelectorAll?.("img,i,span").forEach(child => child.draggable = false);
     element.addEventListener("dragstart", event => event.preventDefault());
     element.addEventListener("keydown", event => {
+      if (fieldOwnsKey(event)) return; // the search and notes widgets hold a field
       const delta = { ArrowLeft: [-8, 0], ArrowRight: [8, 0], ArrowUp: [0, -8], ArrowDown: [0, 8] }[event.key];
       if (!delta) return;
       event.preventDefault();
@@ -2862,7 +2866,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     const dialog = this.el("section", "desktop-composer widget-config-composer");
     dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true");
     const specific = widget.type === "clock"
-      ? `<label><span><input name="showWeather" type="checkbox" ${widget.showWeather ? "checked" : ""}> Show weather</span></label><label>Weather location<input name="location" value="${this.escape(widget.location || "")}"></label><div class="config-row"><label>Latitude<input name="latitude" type="number" step="0.0001" value="${widget.latitude || 0}"></label><label>Longitude<input name="longitude" type="number" step="0.0001" value="${widget.longitude || 0}"></label></div><label>Time zones (one per line)<textarea name="zones">${this.escape((widget.zones || []).join("\n"))}</textarea></label>`
+      ? `<label><span><input name="showWeather" type="checkbox" ${widget.showWeather ? "checked" : ""}> Show weather</span></label><label>Weather location<input name="location" value="${this.escape(widget.location || "")}"></label><div class="config-row"><label>Latitude<input name="latitude" type="number" step="0.0001" value="${escapeHtml(widget.latitude || 0)}"></label><label>Longitude<input name="longitude" type="number" step="0.0001" value="${escapeHtml(widget.longitude || 0)}"></label></div><label>Time zones (one per line)<textarea name="zones">${this.escape((widget.zones || []).join("\n"))}</textarea></label>`
       : widget.type === "world"
         ? `<label>Time zones (one per line)<textarea name="zones">${this.escape((widget.zones || []).join("\n"))}</textarea></label>`
         : widget.type === "notes"
@@ -2870,7 +2874,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
           : widget.type === "system"
             ? `<fieldset><legend>${this.t("Visible metrics")}</legend>${[["cpu","CPU"],["memory","Memory"],["pressure","Pressure"],["load","Load & uptime"]].map(([value,label]) => `<label><span><input type="checkbox" name="metric" value="${value}" ${(widget.metrics || ["cpu","memory","pressure","load"]).includes(value) ? "checked" : ""}> ${label}</span></label>`).join("")}</fieldset>`
             : "";
-    dialog.innerHTML = `<header><b>Configure ${this.widgetTitle(widget.type)}</b><button type="button" data-close aria-label="${this.t("Close")}"><i class="bi bi-x-lg"></i></button></header><form><label>Size<select name="size">${Object.keys(presets).map(name => `<option value="${name}" ${name === currentSize ? "selected" : ""}>${name[0].toUpperCase() + name.slice(1)}</option>`).join("")}</select></label><label>Transparency <output>${Math.round((widget.opacity ?? .9) * 100)}%</output><input name="opacity" type="range" min="0.45" max="1" step="0.05" value="${widget.opacity ?? .9}"></label>${specific}<footer><button type="button" data-close>${this.t("Cancel")}</button><button type="submit" class="primary">${this.t("Apply")}</button></footer></form>`;
+    dialog.innerHTML = `<header><b>Configure ${escapeHtml(this.widgetTitle(widget.type))}</b><button type="button" data-close aria-label="${this.t("Close")}"><i class="bi bi-x-lg"></i></button></header><form><label>Size<select name="size">${Object.keys(presets).map(name => `<option value="${escapeHtml(name)}" ${name === currentSize ? "selected" : ""}>${escapeHtml(name[0].toUpperCase() + name.slice(1))}</option>`).join("")}</select></label><label>Transparency <output>${Math.round((widget.opacity ?? .9) * 100)}%</output><input name="opacity" type="range" min="0.45" max="1" step="0.05" value="${escapeHtml(widget.opacity ?? .9)}"></label>${specific}<footer><button type="button" data-close>${this.t("Cancel")}</button><button type="submit" class="primary">${this.t("Apply")}</button></footer></form>`;
     dialog.querySelector("[name=opacity]").addEventListener("input", event => { dialog.querySelector("output").textContent = `${Math.round(event.target.value * 100)}%`; });
     dialog.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => dialog.remove()));
     dialog.querySelector("form").addEventListener("submit", event => {
@@ -3250,6 +3254,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       const items = actions.map(action => ({ type: "action", ...action }));
       this.rpc("DesktopWindowRpc.requestContextMenu", {
         type: "desktop_item",
+        surface: shellSurfaceId(),
         x: event.clientX,
         y: event.clientY,
         items

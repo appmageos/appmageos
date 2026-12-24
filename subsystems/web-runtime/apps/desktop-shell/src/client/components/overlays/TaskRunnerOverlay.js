@@ -532,7 +532,7 @@ export class TaskRunnerOverlay extends DesktopComponentBase {
   }
 
   commandButton(className, label, commandId, input, { disabled = false } = {}) {
-    const button = this.button(className, label);
+    const button = this.button(className, this.escapeHtml(label));
     if (this.applicationContract) this.bindCommand(button, { commandId, input: () => ({ target: this.config.readTransientTarget?.(), ...input() }) });
     else button.disabled = true;
     if (disabled) button.disabled = true;

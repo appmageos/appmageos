@@ -1,7 +1,5 @@
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
+import { escapeHtml } from "@appmage/app-sdk";
 /**
  * MachinesWorkloadCard — Clean card displaying components, state, CPU/RAM, and lifecycle actions (UX Correction #12)
  * Follows the agent-app modular pattern: (host, callbacks) + mount(parentEl) + render(state).
@@ -77,7 +75,7 @@ export class MachinesWorkloadCard {
     const cpuStr = this.workload.live?.cpuPercent != null ? `${this.workload.live.cpuPercent}%` : "—";
     const ramStr = this.workload.live?.memoryUsedMb != null ? `${Math.round(this.workload.live.memoryUsedMb)} MB` : "—";
     metricsRow.innerHTML = `
-      <span><i class="bi bi-cpu"></i> ${cpuStr}</span>
+      <span><i class="bi bi-cpu"></i> ${escapeHtml(cpuStr)}</span>
       <span><i class="bi bi-memory"></i> ${ramStr}</span>
     `;
     this.container.appendChild(metricsRow);

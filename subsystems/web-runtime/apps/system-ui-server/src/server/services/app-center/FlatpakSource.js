@@ -162,8 +162,8 @@ export class FlatpakSource extends AppProvider {
     const service = await this.appServer.getService("OSProcessService");
     if (filePath && !path.isAbsolute(filePath)) throw new Error("Expected absolute file path");
     const command = filePath
-      ? "flatpak run --user --file-forwarding " + service.shellQuote(appId) + " @@ " + service.shellQuote(filePath) + " @@"
-      : "flatpak run --user " + service.shellQuote(appId);
+      ? ["flatpak", "run", "--user", "--file-forwarding", appId, "@@", filePath, "@@"]
+      : ["flatpak", "run", "--user", appId];
     const result = await service.launchUserCommand(command);
     if (!result.success) throw new Error(result.error || "Flatpak launch failed");
     return { success: true, provider: "flatpak", appId };

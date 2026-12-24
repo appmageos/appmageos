@@ -5,6 +5,7 @@
 // Shown only while the store account is signed in.
 
 // A collapsible row like Settings › AI Agent; the field and Save are its detail.
+import { escapeHtml } from "@appmage/app-sdk";
 import { accordionRowHtml, bindAccordion, OpenRows } from "./helpers/settingsAccordion.js";
 
 const MIN = 2;
@@ -22,7 +23,7 @@ export default class StorePublisherNameCard {
 
   get log() { return this.panel.log; }
   t(key, replacements) { return this.panel.t(key, replacements); }
-  esc(value) { const n = document.createElement("span"); n.textContent = String(value ?? ""); return n.innerHTML; }
+  esc(value) { return escapeHtml(value); }
   rpc(method, params) { return this.panel.shell.rpc(`AppStoreRpc.${method}`, params); }
 
   async mount(host) {

@@ -281,3 +281,21 @@ test("elapsed reads ms, ms strings from a data attribute, and ISO times", () => 
   assert.equal(elapsed(new Date(now - 3_900_000).toISOString(), now), "1h 5m");
   assert.equal(elapsed("", now), "");
 });
+
+test("a request whose sentence leaves something out shows everything before it can be approved", async () => {
+  const { panel, topbar, appHost } = setup();
+  const calls = [];
+  panel.host.rpc = async (method, params) => { calls.push([method, params]); return method === "AiAgentRpc.approvalDetails" ? { details: "echo one\nrm -r ~/old" } : {}; };
+  panel._apply(agent("a", "waiting-approval"));
+  panel.approvals.push({ id: "r1", rootThreadId: "t1", subAgentId: "a", description: "Run shell command: echo…", cut: true });
+  topbar.querySelector(".aga-subagents-btn").click();
+  const approve = () => appHost.querySelector('.aga-subagents-panel .aga-subagent-approval[data-approval-id="r1"]').querySelector('button[data-answer="approve"]');
+  assert.equal(approve().textContent, "Show everything");
+  assert.equal(await panel.answer("r1", true), false, "nothing is approved yet");
+  assert.deepEqual(calls, [["AiAgentRpc.approvalDetails", { approvalId: "r1" }]]);
+  assert.match(appHost.querySelector('.aga-subagents-panel .aga-subagent-approval[data-approval-id="r1"]').textContent, /rm -r ~\/old/u);
+  assert.notEqual(approve().textContent, "Show everything");
+  assert.equal(await panel.answer("r1", true), true);
+  assert.deepEqual(calls.at(-1), ["AiAgentRpc.answerApproval", { approvalId: "r1", approved: true, shownWhole: true }]);
+  panel.destroy();
+});

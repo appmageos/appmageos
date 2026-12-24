@@ -1,8 +1,8 @@
 AppMageOS OS-update trust anchors.
 
 Every *.pem here is the public half of an update signing key (ECDSA P-384).
-The UpdateEngine (appmage_dbus_server/system_update.py) accepts a channel
-pointer or release manifest only when its <file>.sig verifies with one of
+Root1 (appmage_dbus_server/signed_artifacts.py) accepts a channel pointer,
+release manifest or extension description only when its <file>.sig verifies with one of
 these keys:
 
   openssl dgst -sha384 -verify <key>.pem -signature <file>.sig <file>

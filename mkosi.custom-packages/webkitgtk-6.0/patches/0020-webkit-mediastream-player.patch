@@ -1,0 +1,16 @@
+A muted video with a live stream (camera, screen, canvas) gets its picture. While its pipeline was created it was
+not known as a stream, so WebKit suspended it as an invisible muted video and never resumed it; its video sink also
+dropped frames. Upstream WebKit 149aa30da8b4 (327013@main, https://bugs.webkit.org/show_bug.cgi?id=331962), newer
+than 2.54.5.
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -1684,6 +1684,9 @@ GstElement* MediaPlayerPrivateGStreamer::createAudioSink()
+ bool MediaPlayerPrivateGStreamer::isMediaStreamPlayer() const
+ {
+ #if ENABLE(MEDIA_STREAM)
++    // Set by load(MediaStreamPrivate&) before the pipeline is created, unlike m_url and m_source.
++    if (m_streamPrivate)
++        return true;
+     if (m_source)
+         return WEBKIT_IS_MEDIA_STREAM_SRC(m_source.get());
+ #endif

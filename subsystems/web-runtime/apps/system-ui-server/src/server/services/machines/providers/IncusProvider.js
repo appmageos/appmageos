@@ -55,6 +55,16 @@ export function parseIncusRemoteCsv(text) {
   return remotes;
 }
 
+/**
+ * On every AppMage-made throwaway instance. Incus deletes an ephemeral instance, disk included, whenever it stops: Stop,
+ * a shutdown from inside, or a restart of the computer. Only an instance somebody asked to be thrown away carries this key;
+ * an ephemeral one without it was made by an old default, and its disk is kept (keepDisk).
+ */
+export const THROWAWAY_KEY = "user.appmage.throwaway";
+
+/** True when stopping this Incus instance would erase it although nobody asked for that. */
+export const wouldLoseDisk = (instance) => instance?.ephemeral === true && instance?.config?.[THROWAWAY_KEY] !== "true";
+
 const finiteCounter = value => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
 
 /** Normalize an Incus instance state document: CPU time, memory and the non-loopback interface byte counters. */
@@ -436,6 +446,8 @@ export class IncusProvider extends BaseProvider {
       sourcePayload = { type: "image", alias: "appmageos-dev" };
     }
 
+    if (spec.ephemeral) config[THROWAWAY_KEY] = "true";
+
     const payload = {
       name: spec.name,
       type: isVm ? "virtual-machine" : "container",
@@ -483,7 +495,30 @@ export class IncusProvider extends BaseProvider {
     return true;
   }
 
+  /**
+   * Make an instance that an old default marked ephemeral keep its disk when it stops. Works on a running instance; read
+   * back, so true means Incus now keeps it. False: nothing to do (it already keeps its disk, or is a chosen throwaway).
+   */
+  async keepDisk(name, socket = this.defaultSocket) {
+    const failed = (reason) => Object.assign(new Error(`'${name}' could not be set to keep its disk: ${reason}`), { code: "KEEP_DISK_FAILED" });
+    if (!wouldLoseDisk(await this.getInstance(name, socket))) return false;
+    try {
+      const op = await this._request("PATCH", `/1.0/instances/${encodeURIComponent(name)}`, { ephemeral: false }, socket);
+      if (op?.id) await this.waitOperation(op.id, 30, socket);
+    } catch (error) { throw failed(error.message); }
+    if (wouldLoseDisk(await this.getInstance(name, socket))) throw failed("Incus still reports it as ephemeral");
+    this.log.info(`Incus instance '${name}' was set to be erased at its next stop; it now keeps its disk`);
+    return true;
+  }
+
+  /** Stop an instance. One that would be erased without anybody having asked for it is made to keep its disk first, or not stopped. */
   async stopInstance(name, force = false, socket = this.defaultSocket) {
+    await this.keepDisk(name, socket);
+    await this._stop(name, force, socket);
+    return true;
+  }
+
+  async _stop(name, force, socket) {
     this.log.info(`Stopping Incus instance '${name}' (force=${force})`);
     const op = await this._request("PUT", `/1.0/instances/${encodeURIComponent(name)}/state`, {
       action: "stop",
@@ -493,7 +528,6 @@ export class IncusProvider extends BaseProvider {
     if (op?.id) {
       await this.waitOperation(op.id, 60, socket);
     }
-    return true;
   }
 
   async restartInstance(name, socket = this.defaultSocket) {
@@ -533,11 +567,16 @@ export class IncusProvider extends BaseProvider {
     return true;
   }
 
+  /** Delete an instance and its disk. Incus refuses to delete a running one, so it is stopped by force first. */
   async deleteInstance(name, socket = this.defaultSocket) {
     this.log.info(`Deleting Incus instance '${name}'`);
-    const op = await this._request("DELETE", `/1.0/instances/${encodeURIComponent(name)}`, null, socket);
-    if (op?.id) {
-      await this.waitOperation(op.id, 60, socket);
+    const instance = await this.getInstance(name, socket);
+    if (["Running", "Frozen"].includes(instance?.status)) await this._stop(name, true, socket);
+    try {
+      const op = await this._request("DELETE", `/1.0/instances/${encodeURIComponent(name)}`, null, socket);
+      if (op?.id) await this.waitOperation(op.id, 60, socket);
+    } catch (error) {
+      if (!(instance?.ephemeral && error?.notFound)) throw error;   // an ephemeral one is already gone once it stopped
     }
     return true;
   }

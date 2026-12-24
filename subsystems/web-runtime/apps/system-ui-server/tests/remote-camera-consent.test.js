@@ -58,12 +58,24 @@ describe("phone camera consent", () => {
 
   test("Don't allow: refused, then 60 s of quiet without asking again", async () => {
     const r = await rig(["deny", "allow"]);
-    expect((await request(r.socketPath)).answer.t).toBe("deny");
-    expect((await request(r.socketPath)).answer.t).toBe("deny");
+    expect((await request(r.socketPath)).answer.code).toBe("CAMERA_NOT_ALLOWED");
+    expect((await request(r.socketPath)).answer.code).toBe("CAMERA_NOT_ALLOWED");
     expect(r.asked.length).toBe(1);
     r.tick(61_000);
     expect((await request(r.socketPath)).answer.t).toBe("allow");
     expect(r.asked.length).toBe(2);
+    await r.consent.stop();
+    await rm(r.dir, { recursive: true, force: true });
+  });
+
+  test("a question that could not be shown is told apart from a refusal and starts no quiet minute", async () => {
+    const r = await rig(["allow"]);
+    const ask = r.consent.ask;
+    r.consent.ask = async () => { throw new Error("locked"); };
+    const unseen = (await request(r.socketPath)).answer;
+    expect([unseen.t, unseen.code]).toEqual(["deny", "CAMERA_QUESTION_NOT_SHOWN"]);
+    r.consent.ask = ask;
+    expect((await request(r.socketPath)).answer.t).toBe("allow");
     await r.consent.stop();
     await rm(r.dir, { recursive: true, force: true });
   });

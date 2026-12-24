@@ -1,7 +1,11 @@
-import { DesktopComponentBase, joinWifi } from "@appmage/app-sdk/component";
+import { loginSignLine } from "../applets/remoteSignLine.js";
+import { DesktopComponentBase, fieldOwnsKey, joinWifi } from "@appmage/app-sdk/component";
 import { installUiController, savePageCopy } from "@appmage/app-sdk/hosting";
 import { openRecoveryKeyEntry, looksLikeRecoveryKey } from "@appmage/app-sdk/recovery-key";
 import { loadLoginUsers } from "./login-users.js";
+import { wallpaperBackground } from "../../DesktopWallpaperBackground.js";
+import { OutputBackdrops } from "../../OutputBackdrops.js";
+import { focusIsAbove, keepTabInside } from "../../TabRing.js";
 import { LoginAttempt, loginFailureText, signingInText, slowSignInText, firstBootFailure, firstBootFailureText } from "../../LoginOutcome.js";
 
 export class OsLoginShell extends DesktopComponentBase {
@@ -58,7 +62,7 @@ export class OsLoginShell extends DesktopComponentBase {
     const cachedUser = localStorage.getItem("appmage.lastLoggedInUser") || "";
     const initialUsername = cachedUser;
     const initialDisplayName = cachedUser || this.t("Sign In");
-    const initialAvatar = cachedUser ? cachedUser.charAt(0).toUpperCase() : `<svg viewBox="0 0 24 24" width="28" height="28"><path fill="currentColor" d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>`;
+    const initialAvatar = cachedUser ? this.escapeHtml(cachedUser.charAt(0).toUpperCase()) : `<svg viewBox="0 0 24 24" width="28" height="28"><path fill="currentColor" d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>`;
     const initialSelectedName = cachedUser || this.t("Select User");
 
     root.innerHTML = `
@@ -73,7 +77,7 @@ export class OsLoginShell extends DesktopComponentBase {
           <div class="lang-menu-container">
             <button class="lang-toggle-btn action-btn" id="lang-btn" type="button" aria-label="${this.t("Select Language")}" data-i18n-title="Select Language" title="${this.t("Select Language")}" aria-haspopup="menu" aria-expanded="false" tabindex="2">
               <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M12.87 15.07l-2.54-2.51.03-.08c1.74-1.94 2.98-4.17 3.71-6.49H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/></svg>
-              <span class="lang-code-badge" id="lang-code-badge">${currentLang.substring(0, 2).toUpperCase()}</span>
+              <span class="lang-code-badge" id="lang-code-badge">${this.escapeHtml(currentLang.substring(0, 2).toUpperCase())}</span>
             </button>
             <div class="lang-dropdown glass hidden" id="lang-dropdown" role="menu"></div>
           </div>
@@ -135,8 +139,7 @@ export class OsLoginShell extends DesktopComponentBase {
             <p id="login-firstboot-text"></p>
             <button type="button" class="os-secondary-btn" id="login-firstboot-retry" data-i18n="Restart and try again">${this.t("Restart and try again")}</button>
           </div>
-          <button class="os-login-forgot hidden" id="login-forgot-btn" type="button" tabindex="8" data-human-only
-            style="align-self: center; background: none; border: 0; color: inherit; opacity: .85; text-decoration: underline; cursor: pointer; font: inherit; font-size: var(--os-text-sm, 14px); padding: 4px 8px;">
+          <button class="os-login-forgot hidden" id="login-forgot-btn" type="button" tabindex="8" data-human-only>
             <span data-i18n="Forgot password? Use this computer's recovery key">${this.t("Forgot password? Use this computer's recovery key")}</span>
           </button>
         </form>
@@ -398,11 +401,11 @@ export class OsLoginShell extends DesktopComponentBase {
         const initial = (user.displayName || user.username).charAt(0).toUpperCase();
         const isActive = user.username === usernameInput.value;
         return `
-          <div class="os-user-item ${isActive ? "active highlighted" : ""}" data-username="${user.username}" role="option" aria-selected="${isActive}" tabindex="0">
-            <div class="user-item-avatar">${initial}</div>
+          <div class="os-user-item ${isActive ? "active highlighted" : ""}" data-username="${this.escapeHtml(user.username)}" role="option" aria-selected="${isActive}" tabindex="0">
+            <div class="user-item-avatar">${this.escapeHtml(initial)}</div>
             <div class="user-item-info">
-              <span class="user-item-name">${user.displayName || user.username}</span>
-              <span class="user-item-uname">${user.username}</span>
+              <span class="user-item-name">${this.escapeHtml(user.displayName || user.username)}</span>
+              <span class="user-item-uname">${this.escapeHtml(user.username)}</span>
             </div>
             <svg class="user-item-check" viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>
           </div>
@@ -444,6 +447,7 @@ export class OsLoginShell extends DesktopComponentBase {
 
     // Keyboard navigation inside user dropdown container
     userDropdownMenu.addEventListener("keydown", (e) => {
+      if (fieldOwnsKey(e)) return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         e.stopPropagation();
@@ -527,9 +531,9 @@ export class OsLoginShell extends DesktopComponentBase {
       langDropdown.innerHTML = availableLangs.map(l => {
         const isActive = l.code.toLowerCase() === activeLangCode || activeLangCode.startsWith(l.code.toLowerCase());
         return `
-          <button type="button" class="lang-item ${isActive ? "active" : ""}" data-lang="${l.code}" role="menuitem" tabindex="0">
-            <span class="lang-item-name">${l.name || l.code}</span>
-            <span class="lang-item-code">${l.code.toUpperCase()}</span>
+          <button type="button" class="lang-item ${isActive ? "active" : ""}" data-lang="${this.escapeHtml(l.code)}" role="menuitem" tabindex="0">
+            <span class="lang-item-name">${this.escapeHtml(l.name || l.code)}</span>
+            <span class="lang-item-code">${this.escapeHtml(l.code.toUpperCase())}</span>
           </button>
         `;
       }).join("");
@@ -577,6 +581,7 @@ export class OsLoginShell extends DesktopComponentBase {
     });
 
     langDropdown.addEventListener("keydown", (e) => {
+      if (fieldOwnsKey(e)) return;
       const items = Array.from(langDropdown.querySelectorAll(".lang-item"));
       const currentIndex = items.indexOf(document.activeElement);
       if (e.key === "ArrowDown") {
@@ -724,8 +729,12 @@ export class OsLoginShell extends DesktopComponentBase {
       closeAllDropdowns();
     });
 
+    this._stopTab?.();
+    this._stopTab = keepTabInside(document, root);
+
     // Global Keybindings & Focus Management
     document.addEventListener("keydown", (e) => {
+      if (fieldOwnsKey(e)) return;
       if (e.key === "Escape") {
         if (!modalBackdrop.classList.contains("hidden")) {
           hideModalDialog();
@@ -743,12 +752,13 @@ export class OsLoginShell extends DesktopComponentBase {
       }
 
       // If user types alphanumeric characters and no modal/dropdown is active, focus password input
-      if (!modalBackdrop.classList.contains("hidden")) return;
+      if (!modalBackdrop.classList.contains("hidden") || focusIsAbove(document, root)) return;
       const isDropdownOpen = !powerDropdown.classList.contains("hidden") ||
                              !networkDropdown.classList.contains("hidden") ||
                              !langDropdown.classList.contains("hidden") ||
                              !userDropdownMenu.classList.contains("hidden");
-      if (!isDropdownOpen && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      // Space presses the focused button.
+      if (!isDropdownOpen && e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.altKey && !e.metaKey) {
         if (document.activeElement !== passwordInput) {
           passwordInput.focus();
         }
@@ -871,6 +881,8 @@ export class OsLoginShell extends DesktopComponentBase {
     const socket = this.appClient.socket || (typeof window !== "undefined" ? (window.appClient?.socket || window.appClient?.rpcClient?.socket) : null);
 
     let currentAppliedWallpaper = null;
+    // The same picture on every other monitor.
+    const backdrops = new OutputBackdrops({ shade: 0.15 });
 
     const setWallpaper = (bg, forceBust = false) => {
       if (!bg) return;
@@ -881,6 +893,7 @@ export class OsLoginShell extends DesktopComponentBase {
         rawUrl = bg;
       } else if (bg.type === "color" || bg.type === "gradient") {
         root.style.setProperty("background", `${bg.value}`, "important");
+        backdrops.show(bg.value);
         currentAppliedWallpaper = bg.value;
         return;
       } else {
@@ -889,6 +902,7 @@ export class OsLoginShell extends DesktopComponentBase {
 
       if (rawUrl.startsWith("#") || rawUrl.startsWith("rgb") || rawUrl.startsWith("linear-gradient")) {
         root.style.setProperty("background", `${rawUrl}`, "important");
+        backdrops.show(rawUrl);
         currentAppliedWallpaper = rawUrl;
         return;
       }
@@ -900,6 +914,7 @@ export class OsLoginShell extends DesktopComponentBase {
 
       const finalUrl = (forceBust && rawUrl.includes("current-")) ? `${rawUrl}?t=${Date.now()}` : rawUrl;
       root.style.setProperty("background", `linear-gradient(${gradient}, ${gradient}), url('${finalUrl}') center/cover no-repeat`, "important");
+      backdrops.show(wallpaperBackground(finalUrl));
     };
 
     const fetchAndApplyWallpaper = async () => {
@@ -1040,6 +1055,7 @@ export class OsLoginShell extends DesktopComponentBase {
       });
     });
 
+    root.append(loginSignLine(this));
     return root;
   }
 
@@ -1048,17 +1064,20 @@ export class OsLoginShell extends DesktopComponentBase {
       clearInterval(this._timerId);
     }
     this._loginAttempt?.cancel();
+    this._stopTab?.();
     super.destroy();
   }
 }
 
 OsLoginShell.styles = `
+  /* The screen never scrolls: the top and bottom bars stay on it, and only the middle scrolls when the card
+     is taller than the room left (sign-in-screen-scale.md, "The page's height"). */
   .os-login-shell {
     position: relative;
-    min-height: 100vh;
+    height: 100vh;
     width: 100vw;
     display: grid;
-    grid-template-rows: 80px 1fr 80px;
+    grid-template-rows: 80px minmax(0, 1fr) 80px;
     color: var(--os-text-primary, #ffffff);
     font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
     overflow: hidden;
@@ -1192,8 +1211,15 @@ OsLoginShell.styles = `
   }
   .os-login-center-container {
     z-index: 10;
-    display: grid;
-    place-items: center;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  /* auto margins centre the card and, unlike place-items, keep its top reachable when it overflows */
+  .os-login-center-container > .os-login-card {
+    margin: auto;
   }
   .glass {
     background: var(--os-surface-overlay, rgba(20, 20, 30, 0.75));
@@ -1563,6 +1589,25 @@ OsLoginShell.styles = `
     font-size: var(--os-text-sm);
   }
   .os-login-firstboot p { margin: 0; }
+  .os-login-forgot {
+    align-self: center;
+    background: none;
+    border: 0;
+    color: inherit;
+    opacity: .85;
+    text-decoration: underline;
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--os-text-sm, 14px);
+    padding: 4px 8px;
+    border-radius: var(--os-radius-sm, 6px);
+    transition: opacity var(--os-motion-duration-fast) var(--os-motion-easing-standard);
+  }
+  .os-login-forgot:hover, .os-login-forgot:focus-visible {
+    opacity: 1;
+    outline: none;
+    box-shadow: var(--ab-focus-ring, 0 0 0 2px var(--os-accent, #6366f1));
+  }
   .os-login-message.error {
     color: var(--os-danger);
     font-weight: 600;
@@ -1792,6 +1837,62 @@ OsLoginShell.styles = `
     background: color-mix(in srgb, var(--os-scrim-color) 6%, transparent);
     border-color: color-mix(in srgb, var(--os-scrim-color) 12%, transparent);
     color: var(--os-text-primary);
+  }
+
+  /* Short screens (sign-in-screen-scale.md, "The page's height"): below 720 logical pixels the bars and the
+     card get tighter, so 1920 x 1080 at 200 % (960 x 540) shows everything at once. 720 and taller keep the
+     normal layout. Buttons and the password field stay at least 44 px high. */
+  @media (max-height: 719.98px) {
+    .os-login-shell {
+      grid-template-rows: 60px minmax(0, 1fr) 60px;
+    }
+    .os-top-clock {
+      padding: 4px 14px;
+    }
+    .os-top-time {
+      font-size: calc(var(--os-text-base) * 1.5);
+    }
+    .os-login-card {
+      padding: 20px 32px;
+      gap: 12px;
+    }
+    .os-user-profile {
+      gap: 8px;
+    }
+    .os-user-avatar {
+      width: 60px;
+      height: 60px;
+    }
+    .os-avatar-initial {
+      font-size: calc(var(--os-text-base) * 1.857);
+    }
+    .os-username-display {
+      font-size: calc(var(--os-text-base) * 1.286);
+    }
+    .os-custom-user-select-trigger {
+      padding: 6px 16px;
+    }
+    .os-user-dropdown-menu {
+      max-height: 200px;
+    }
+    .os-user-items-list {
+      max-height: 140px;
+    }
+    .os-login-inputs {
+      gap: 10px;
+    }
+    .os-input, .os-primary-btn {
+      height: 44px;
+    }
+    .os-login-forgot {
+      padding: 2px 8px;
+    }
+    .lang-dropdown {
+      max-height: calc(100vh - 80px);
+    }
+    .network-dropdown {
+      max-height: calc(100vh - 80px);
+    }
   }
 
   /* Responsive Adjustments */

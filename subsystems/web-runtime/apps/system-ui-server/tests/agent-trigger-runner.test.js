@@ -42,7 +42,7 @@ test("a due schedule trigger fires exactly once and disables itself (no repeatEv
   const store = tmpStore();
   const trigger = await store.create({ createdByThreadId: "t1", targetThreadId: "t1", type: "schedule", config: { atISO: new Date(Date.now() - 1000).toISOString() }, instruction: "do the thing" });
   const converseCalls = [];
-  const agentService = { converse: async (threadId, text) => { converseCalls.push({ threadId, text }); return { type: "message" }; } };
+  const agentService = { converse: async (threadId, text, options) => { converseCalls.push({ threadId, text, options }); return { type: "message" }; } };
   const runner = new AgentTriggerRunner({ appServer: fakeAppServer(fakeIo()), agentService, store, log: fakeLog() });
 
   await runner._sweep();
@@ -50,6 +50,7 @@ test("a due schedule trigger fires exactly once and disables itself (no repeatEv
   assert.equal(converseCalls.length, 1);
   assert.equal(converseCalls[0].threadId, "t1");
   assert.match(converseCalls[0].text, /do the thing/);
+  assert.equal(converseCalls[0].options.wakeInstruction, "do the thing", "the stored instruction travels beside the text");
   assert.equal((await store.get(trigger.id)).enabled, false);
   assert.ok((await store.get(trigger.id)).lastFiredAt);
 });

@@ -3,7 +3,7 @@ title: General Path Sync
 description: Administrator-defined synchronization of explicitly enrolled paths, including homed-aware user folders.
 guide: architecture
 version: 0.3.0
-last_updated: 2026-08-24
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -56,6 +56,22 @@ Policies accept up to 128 relative exclusion globs in `ignoreRules`. Rules are
 validated as data (no absolute paths, traversal, control characters or raw
 directives), compiled into a mode-0600 rclone filter file, and never passed
 through a shell. The access sentinel is forcibly included before exclusions.
+
+## Whose rights a sync has
+
+A person's own folder is synced as that person: `rclone` runs in a transient unit with their UID, so what it
+can read, write and delete is decided by the kernel, not by a check made beforehand
+(`appmage_storage_server/tool_unit.py`). The storage account's keys reach the unit as a systemd credential.
+
+Two kinds need root, with the reason in the log: a shared folder, and an administrator's sync of another
+person's folder (that person must not get the administrator's keys). That unit sees an otherwise empty
+system with the programs, the network settings and the one folder. Files it brings into a home are handed
+to the person afterwards.
+
+A step that touches only the account's remote side, such as the check of the marker file, runs in the job itself.
+
+A sync made before 0.3.1 keeps its state. On its next run the state, and the files root had downloaded into
+the folder, are handed to the person once.
 
 ## Implemented scheduling contract
 

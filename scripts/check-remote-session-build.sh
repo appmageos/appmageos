@@ -67,6 +67,9 @@ grep -q '^StartLimitIntervalSec=0$' \
   "$ROOT_DIR/mkosi.extra/usr/lib/systemd/system/appmage-remote-media@.service"
 grep -q '^RestartMaxDelaySec=30s$' \
   "$ROOT_DIR/mkosi.extra/usr/lib/systemd/system/appmage-remote-media@.service"
+# A worker that hangs while closing is killed well before the portal gives up on the close (20 s).
+grep -q '^TimeoutStopSec=5$' \
+  "$ROOT_DIR/mkosi.extra/usr/lib/systemd/system/appmage-remote-media@.service"
 ! sed -n '/def create/,/def close/p' \
   "$ROOT_DIR/mkosi.extra/usr/lib/appmage/appmage_dbus_server/remote_sessions.py" \
   | grep -q 'restart_user_portals'

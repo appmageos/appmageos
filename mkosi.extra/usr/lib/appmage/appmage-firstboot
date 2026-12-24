@@ -146,6 +146,13 @@ def locale_assignments(profile):
     return assignments
 
 
+def keymap_command(profile):
+    """The system keyboard: the XKB layout and variant (an older provisioning file has no variant).
+    localed also sets the closest console keymap; the login screen and new users read the layout
+    (appmage_keyboard.py). Must match appmage-installerd keymap_command."""
+    return ["localectl", "set-x11-keymap", profile["keyboard"], "", profile.get("keyboardVariant") or ""]
+
+
 def post_create(profile):
     steps = [
         # The live account's lingering user manager would keep its own
@@ -153,7 +160,7 @@ def post_create(profile):
         ("linger", ["loginctl", "disable-linger", "appmage"]),
         ("hostname", ["hostnamectl", "set-hostname", profile["computerName"]]),
         ("locale", ["localectl", "set-locale", *locale_assignments(profile)]),
-        ("keymap", ["localectl", "set-keymap", profile["keyboard"]]),
+        ("keymap", keymap_command(profile)),
         ("timezone", ["timedatectl", "set-timezone", profile["timezone"]]),
     ]
     for step, args in steps:

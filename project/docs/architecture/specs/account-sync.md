@@ -3,7 +3,7 @@ title: Account Sync Across the Person's Computers
 description: How bookmarks, open tabs, history, portable settings, Store apps, online accounts, Wi-Fi and copied text follow the person across the computers signed in to one AppMage Account, encrypted on the computer with a key the portal never sees.
 guide: architecture
 version: 0.4.1
-last_updated: 2026-12-13
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -309,7 +309,8 @@ a delete when it's missing here (`state.held`).
   network name is inside the encrypted record. Another computer **offers** each network (Join, the
   person's own consent per network, human-only). With *Join my saved Wi-Fi networks here
   automatically* (the category consent) it joins a **visible, non-hidden** network while Wi-Fi is
-  disconnected. **Hidden networks are never auto-joined**: probing for them leaks their names, so
+  disconnected. A synced network is joined only when a visible one has both its name and its kind of
+  security; the same name with another kind is left alone. **Hidden networks are never auto-joined**: probing for them leaks their names, so
   they wait for Join. Joining uses the existing iwd D-Bus path (`connectWifi` /
   `connectHiddenWifi`): no Root1 write of iwd files. Provisional: capture at connect time, apply by
   joining with consent.

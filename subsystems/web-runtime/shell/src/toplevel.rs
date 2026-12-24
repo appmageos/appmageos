@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::UnixListener;
 use tokio::sync::broadcast;
 use wayland_client::protocol::{wl_registry, wl_seat};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
@@ -13,7 +13,9 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
 };
 
-const BRIDGE_ADDR: &str = "127.0.0.1:7081";
+/// In the session's runtime folder, where only this account gets in. Its one client is the session server
+/// (WindowBridge.js). Window titles and actions are never on a network port: any account can open one.
+const BRIDGE_SOCKET: &str = "appmage-windows.sock";
 
 static STARTED: OnceLock<()> = OnceLock::new();
 
@@ -59,8 +61,6 @@ mod action_validation_tests {
     use super::*;
 
     async fn bridge_response(reply_code: Option<&'static str>, disconnected: bool) -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test listener");
-        let address = listener.local_addr().expect("test address");
         let (command_tx, command_rx) = mpsc::channel();
         let worker = if disconnected {
             drop(command_rx);
@@ -72,12 +72,11 @@ mod action_validation_tests {
                 else { std::thread::sleep(Duration::from_millis(550)); }
             }))
         };
+        let (mut client, stream) = tokio::io::duplex(16 * 1024);
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("test accept");
             let (push_tx, _) = broadcast::channel(1);
             handle_http_request(stream, Arc::new(Mutex::new(HashMap::new())), push_tx, command_tx).await.expect("test response");
         });
-        let mut client = TcpStream::connect(address).await.expect("test connect");
         let body = r#"{"id":"window","action":"close","expectedIncarnation":"old"}"#;
         client.write_all(format!("POST /action HTTP/1.1\r\nContent-Length: {}\r\n\r\n{}", body.len(), body).as_bytes()).await.expect("test write");
         let mut response = Vec::new();
@@ -96,6 +95,21 @@ mod action_validation_tests {
         let disconnected = bridge_response(None, true).await;
         assert!(disconnected.starts_with("HTTP/1.1 503"));
         assert!(disconnected.contains("BRIDGE_UNAVAILABLE"));
+    }
+
+    #[tokio::test]
+    async fn only_this_account_reaches_the_bridge_and_a_restarted_shell_takes_it_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("windows-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).expect("folder");
+        let path = folder.join(BRIDGE_SOCKET);
+        let _before = listen(&path).expect("first shell");
+        let now = listen(&path).expect("a shell started while the one before still runs");
+        assert_eq!(std::fs::metadata(&path).expect("socket").permissions().mode() & 0o777, 0o600);
+        let (client, server) = tokio::join!(tokio::net::UnixStream::connect(&path), now.accept());
+        assert!(client.is_ok());
+        assert!(own_account(&server.expect("accepted").0));
+        std::fs::remove_dir_all(&folder).expect("clean up");
     }
 
     #[tokio::test]
@@ -488,17 +502,43 @@ fn decode_state_values(raw_state: &[u8]) -> Vec<zwlr_foreign_toplevel_handle_v1:
         .collect()
 }
 
+/// A shell that starts while the one before still runs takes the name over: the session server connects again.
+fn listen(path: &std::path::Path) -> std::io::Result<UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+fn own_account(stream: &tokio::net::UnixStream) -> bool {
+    stream.peer_cred().is_ok_and(|peer| peer.uid() == nix::unistd::Uid::current().as_raw())
+}
+
 async fn start_http_bridge(
     windows: Arc<Mutex<HashMap<String, ToplevelInfo>>>,
     push_tx: broadcast::Sender<Vec<ToplevelInfo>>,
     command_tx: mpsc::Sender<ToplevelCommand>,
 ) {
-    // A restarted shell can start while the previous one still holds the port; a
-    // one-shot bind left the new shell without a window bridge for its whole life.
-    let listener = crate::listener_bind::bind_tcp("ToplevelManager http bridge", BRIDGE_ADDR).await;
+    let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR") else {
+        eprintln!("ToplevelManager: no runtime folder, so no window bridge");
+        return;
+    };
+    let path = std::path::Path::new(&runtime).join(BRIDGE_SOCKET);
+    let listener = match listen(&path) {
+        Ok(listener) => listener,
+        Err(err) => {
+            eprintln!("ToplevelManager: no window bridge at {}: {err}", path.display());
+            return;
+        }
+    };
 
     loop {
         match listener.accept().await {
+            Ok((stream, _)) if !own_account(&stream) => eprintln!("ToplevelManager: another account is refused"),
             Ok((stream, _)) => {
                 let windows = windows.clone();
                 let push_tx = push_tx.clone();
@@ -515,7 +555,7 @@ async fn start_http_bridge(
 }
 
 async fn handle_http_request(
-    mut stream: TcpStream,
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
     windows: Arc<Mutex<HashMap<String, ToplevelInfo>>>,
     push_tx: broadcast::Sender<Vec<ToplevelInfo>>,
     command_tx: mpsc::Sender<ToplevelCommand>,
@@ -611,7 +651,6 @@ async fn handle_http_request(
                 }
             }
         }
-        ("OPTIONS", _) => write_empty(&mut stream, 204).await,
         _ => {
             write_json(
                 &mut stream,
@@ -624,7 +663,7 @@ async fn handle_http_request(
 }
 
 async fn write_json<T: Serialize>(
-    stream: &mut TcpStream,
+    stream: &mut (impl AsyncWrite + Unpin),
     status: u16,
     value: &T,
 ) -> std::io::Result<()> {
@@ -639,22 +678,15 @@ async fn write_json<T: Serialize>(
         _ => "OK",
     };
     let response = format!(
-        "HTTP/1.1 {status} {status_text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: content-type\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {status_text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(response.as_bytes()).await
 }
 
-async fn write_framed<T: Serialize>(stream: &mut TcpStream, value: &T) -> std::io::Result<()> {
+async fn write_framed<T: Serialize>(stream: &mut (impl AsyncWrite + Unpin), value: &T) -> std::io::Result<()> {
     let body = serde_json::to_vec(value).unwrap_or_else(|_| b"[]".to_vec());
     let len = (body.len() as u32).to_le_bytes();
     stream.write_all(&len).await?;
     stream.write_all(&body).await
-}
-
-async fn write_empty(stream: &mut TcpStream, status: u16) -> std::io::Result<()> {
-    let response = format!(
-        "HTTP/1.1 {status} No Content\r\nContent-Length: 0\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: content-type\r\nConnection: close\r\n\r\n"
-    );
-    stream.write_all(response.as_bytes()).await
 }

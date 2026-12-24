@@ -10,7 +10,7 @@ enum GreetdRequest {
     #[serde(rename = "post_auth_message_response")]
     PostAuthMessageResponse { response: Option<String> },
     #[serde(rename = "start_session")]
-    StartSession { cmd: Vec<String> },
+    StartSession { cmd: Vec<String>, env: Vec<String> },
     #[serde(rename = "cancel_session")]
     CancelSession,
 }
@@ -181,6 +181,24 @@ async fn sign_in(
     }
 }
 
+fn start_session(token: Option<String>) -> GreetdRequest {
+    GreetdRequest::StartSession {
+        cmd: vec!["/usr/local/bin/appmage-start-session".to_string()],
+        env: token.map(|token| format!("APPMAGE_OS_SESSION_TOKEN={token}")).into_iter().collect(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_session_token_is_in_no_command_line() {
+    let GreetdRequest::StartSession { cmd, env } = start_session(Some("ada.token".into())) else { panic!("a start request") };
+    assert!(!cmd.iter().any(|part| part.contains("ada.token")));
+    assert_eq!(env, ["APPMAGE_OS_SESSION_TOKEN=ada.token"]);
+    // As greetd reads it (greetd_ipc, Request::StartSession).
+    let sent = serde_json::to_value(start_session(None)).unwrap();
+    assert_eq!(sent, serde_json::json!({ "type": "start_session", "cmd": ["/usr/local/bin/appmage-start-session"], "env": [] }));
+}
+
 pub async fn authenticate_with_greetd(username: &str, password: &str) -> Result<(), String> {
     let socket_path = match env::var("GREETD_SOCK") {
         Ok(path) => path,
@@ -204,19 +222,10 @@ pub async fn authenticate_with_greetd(username: &str, password: &str) -> Result<
     // 3. Ask the AppMageOS backend for a desktop OS session token after PAM/greetd success.
     let os_session_token = issue_os_session_token(username).await.ok();
 
-    // 4. Start user desktop session via appmage-start-session wrapper, carrying the OS token into the user shell.
-    let cmd = if let Some(token) = os_session_token {
-        vec![
-            "env".to_string(),
-            format!("APPMAGE_OS_SESSION_TOKEN={}", token),
-            "/usr/local/bin/appmage-start-session".to_string(),
-        ]
-    } else {
-        vec!["/usr/local/bin/appmage-start-session".to_string()]
-    };
-
-    println!("[Greetd Client] Requesting start session: {:?}", cmd);
-    write_message(&mut stream, &GreetdRequest::StartSession { cmd }).await?;
+    // 4. Start the person's desktop session. The token goes in greetd's own environment field: a command line is
+    // readable by every account of the computer, and a log line by whoever reads the log.
+    println!("[Greetd Client] Requesting start session, with a session token: {}", os_session_token.is_some());
+    write_message(&mut stream, &start_session(os_session_token)).await?;
 
     match read_response(&mut stream).await? {
         GreetdResponse::Success => {

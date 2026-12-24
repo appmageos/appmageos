@@ -1,0 +1,10 @@
+[Unit]
+Description=Question before a program gets the screen
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.impl.portal.desktop.appmage
+ExecStart=/usr/bin/appmage-streamd --capture-portal
+Restart=on-failure
+RestartSec=1

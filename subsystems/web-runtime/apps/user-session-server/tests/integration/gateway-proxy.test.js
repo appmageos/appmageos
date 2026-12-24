@@ -8,6 +8,7 @@ import { SessionRouter } from "../../src/gateway/SessionRouter.js";
 
 let root;
 let gateway;
+let caller = null;
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "appmage-gateway-"));
@@ -21,6 +22,7 @@ beforeEach(async () => {
     coreAssets: assets,
     loginAssets: assets,
     registry: new AppRegistry(),
+    peerUid: async () => caller,
     sessions: new SessionRouter({
       socketRoot: join(root, "sessions"),
       passwdPath: join(root, "passwd"),
@@ -41,13 +43,16 @@ afterEach(async () => {
 });
 
 describe("gateway proxy", () => {
+  beforeEach(() => { caller = null; });
+
   test("serves public login and health without a session", async () => {
-    expect(await (await gateway.fetch(new Request("http://local/login"))).text()).toBe("login");
-    expect((await gateway.fetch(new Request("http://local/healthz"))).status).toBe(200);
+    expect(await (await gateway.fetch(new Request("http://localhost:7070/login"))).text()).toBe("login");
+    expect((await gateway.fetch(new Request("http://localhost:7070/healthz"))).status).toBe(200);
   });
 
   test("routes login-screen runtime traffic to the greeter socket", async () => {
-    const response = await gateway.fetch(new Request("http://local/rpc?originPath=/login"));
+    caller = 961; // the kernel's word, not the address
+    const response = await gateway.fetch(new Request("http://localhost:7070/rpc?originPath=/login"));
     expect(response.status).toBe(200);
     const result = await response.json();
     expect(result.path).toBe("/rpc");
@@ -56,12 +61,12 @@ describe("gateway proxy", () => {
   });
 
   test("refuses unauthenticated runtime traffic that is not the login screen", async () => {
-    const response = await gateway.fetch(new Request("http://local/rpc"));
+    const response = await gateway.fetch(new Request("http://localhost:7070/rpc"));
     expect(response.status).toBe(401);
   });
 
   test("streams requests to the UID socket and replaces spoofed identity", async () => {
-    const request = new Request("http://local/rpc", {
+    const request = new Request("http://localhost:7070/rpc", {
       method: "POST",
       headers: { authorization: "Bearer valid", "x-appmage-uid": "0", "x-appmage-user": "root" },
       body: "payload",
@@ -77,7 +82,7 @@ describe("gateway proxy", () => {
   });
 
   test("does not expose a client-controlled proxy destination", async () => {
-    const response = await gateway.fetch(new Request("http://local/apps/not-registered/http://evil", {
+    const response = await gateway.fetch(new Request("http://localhost:7070/apps/not-registered/http://evil", {
       headers: { authorization: "Bearer valid" },
     }));
     expect(response.status).toBe(404);
@@ -90,7 +95,7 @@ describe("gateway proxy", () => {
       sessions: gateway.sessions,
       proxy: async () => { throw new Error("must not proxy"); },
     });
-    const response = await isolated.fetch(new Request("http://local/apps/editor/rpc", {
+    const response = await isolated.fetch(new Request("http://localhost:7070/apps/editor/rpc", {
       headers: { authorization: "Bearer valid" },
     }));
     expect(response.status).toBe(403);

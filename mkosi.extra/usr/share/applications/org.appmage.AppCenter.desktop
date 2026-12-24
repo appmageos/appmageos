@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=App Center
 Comment=Discover and install applications
-Exec=/usr/bin/os-app-launch org.appmage.AppCenter %U
+Exec=/usr/bin/os-app-launch org.appmage.AppCenter
 Icon=appmage-appcenter
 Terminal=false
 Type=Application

@@ -15,6 +15,7 @@
 // `problems` lists every entry that breaks a rule; `enforce` turns the listed ids into a hard
 // failure (the core slice first, then everything).
 
+import { declaredInputs, undeclaredInputs } from "./input-shapes.mjs";
 import { classifyRisk } from "../../subsystems/web-runtime/apps/system-ui-server/src/core/agent-risk.js";
 import { isPermissionTag, SYSTEM_ONLY } from "../../subsystems/web-runtime/apps/system-ui-server/src/server/permissions/AppPermissions.js";
 import { settingParent, settingConditions } from "../../subsystems/web-runtime/apps/system-ui-server/src/server/helpers/os-config/SettingsSchema.js";
@@ -151,7 +152,19 @@ export function catalogueFields(rawMetadata, code = "") {
   const check = text("check");
   const evidence = text("evidence");
   if (evidence && evidence !== "event" && evidence !== "result") throw new Error(`evidence must be "event" or "result", not "${evidence}"`);
+  const returns = text("returns");
+  if (returns && returns !== "own") throw new Error(`returns may only be "own", not "${returns}"`);
+  // What of the person's a read shows (PrivateReads.js): said here, or by its app permission.
+  const said = text("private");
+  if (said && said !== "none" && !PRIVATE_KINDS.includes(said)) throw new Error(`private may be ${PRIVATE_KINDS.join(", ")} or none, not "${said}"`);
+  const shows = said || (text("risk") === "read" ? PRIVATE_PERMISSIONS[text("permission")] : null);
+  const paths = declaredInputs(metadata, "paths");
+  const destinations = declaredInputs(metadata, "destinations");
   return {
+    ...(paths ? { paths } : {}),
+    ...(destinations ? { destinations } : {}),
+    ...(returns ? { returns } : {}),
+    ...(shows && shows !== "none" ? { private: shows } : {}),
     ...(intents.length ? { intents } : {}),
     ...(check ? { check } : {}),
     ...(flag("verifies", "true") || /\bverified\s*:/u.test(code) ? { verifies: true } : {}),
@@ -159,6 +172,25 @@ export function catalogueFields(rawMetadata, code = "") {
     ...(evidence ? { evidence } : {}),
     ...(flag("agent", "false") ? { agent: false } : {}),
   };
+}
+
+const PRIVATE_KINDS = ["mail", "chats", "clipboard", "terminal"];
+const PRIVATE_PERMISSIONS = { "mail.read": "mail", "messages.read": "chats", "clipboard.read": "clipboard" };
+const PATH_MODES = ["read", "read-tree", "write", "write-tree", "none"];
+const DESTINATION_MODES = ["fetch", "none"];
+// Operations that hand files or messages on: what their open inputs may hold is always declared.
+const HANDS_ON = /^(?:files|mail|messages|file-picker)/u;
+
+/**
+ * Every input that names a file or an address says so (app-spec §11.3.1): the permission gates read the
+ * declaration, so an undeclared one is a generator error. `inputs` are input-shapes.mjs' lists.
+ */
+export function inputDeclarationProblems(operations = []) {
+  return operations.flatMap(({ id, inputs, paths, destinations, permission }) => [
+    ...Object.entries(paths || {}).filter(([, mode]) => !PATH_MODES.includes(mode)).map(([key, mode]) => `${id}: paths.${key} is "${mode}"; use ${PATH_MODES.join(", ")}`),
+    ...Object.entries(destinations || {}).filter(([, mode]) => !DESTINATION_MODES.includes(mode)).map(([key, mode]) => `${id}: destinations.${key} is "${mode}"; use ${DESTINATION_MODES.join(", ")}`),
+    ...undeclaredInputs({ id, inputs, paths, destinations, open: HANDS_ON.test(permission || "") }),
+  ]);
 }
 
 /** A change: not a read by class, and not named as a read (a privileged listGroups changes nothing). */
@@ -317,7 +349,8 @@ export function buildCatalogue({ rpcMethods = [], apps = [], commands = [], guid
       // The author's everyday mark says it stays on screen; the name is only a guess ("forward"
       // reads like sending mail, but browser.forward is navigation).
       // A declared risk only raises the name's class (a click can send: risk "outward").
-      const named = command.everyday ? "local-write" : classifyRisk({ name: lastSegment(command.id) }).risk || "local-write";
+      const guess = classifyRisk({ name: lastSegment(command.id) });
+      const named = command.everyday ? "local-write" : guess.risk || (guess.looksRead && command.risk ? "read" : "local-write");
       const risk = command.risk ? maxRisk([named, command.risk]) : named;
       entries.push({
         id: `app:${app.id}:${command.id}`, kind: "app", source: "app-command", app: app.id,

@@ -33,9 +33,12 @@
 // gating for the mutating calls reuses OSElevationService.canAttemptElevation(user), the
 // same role/group check OSElevationService itself uses to decide who may request
 // elevation (os:admin role, root, or the OS admin group) — see its own definition.
+import { requestSentence } from "../ai/tools/ActionDescription.js";
 import { isVoiceActivity, isVoiceProvider, isLocalBackend, pickVoiceBackend, ON_DEVICE_VOICE_NOTE } from "../ai/voicePolicy.js";
 import { captureTyped } from "../ai/secrets/TypedSecrets.js";
-import { screenLine, frontWindow, experienceLine, savedLoginLine } from "../ai/catalogue/ScreenContext.js";
+import { readNothing, textsIn } from "../ai/permissions/Destinations.js";
+import { everyLanguage } from "../desktop/serverText.js";
+import { FIXED_TITLES, screenIsOwn, screenLine, frontWindow, experienceLine, savedLoginLine } from "../ai/catalogue/ScreenContext.js";
 import { compactionBudget, normalizeAddressAs } from "../ai/UserAiSettingsStore.js";
 import { elevationKey } from "../helpers/elevation-needs.js";
 import { assistantActionFrom, viewForApp, overlayRectOf } from "../helpers/assistant-actions.js";
@@ -54,11 +57,11 @@ import { permissionNote, lastPermissionNote } from "../ai/permissions/Permission
 import { ConversationMemory, memoryEnabled } from "../ai/memory/ConversationMemory.js";
 import path from "node:path";
 import fsp from "node:fs/promises";
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, idPath } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { SqliteThreadStore } from "../ai/memory/SqliteThreadStore.js";
 import { TtsDiskCache } from "../ai/TtsDiskCache.js";
 import { AIAgentSettingsStore } from "../ai/AIAgentSettingsStore.js";
-import { AgentToolLoop, verifyApprovalDuration } from "../ai/tools/AgentToolLoop.js";
+import { AgentToolLoop, steerSource, verifyApprovalDuration } from "../ai/tools/AgentToolLoop.js";
 import { SHELL_EXCLUSION_PATTERNS, BLOCK_DEVICE_PATTERNS } from "../ai/tools/AgentToolExclusions.js";
 import { PermissionPolicyStore } from "../ai/permissions/PermissionPolicyStore.js";
 import { ThreadPermissionStore } from "../ai/permissions/ThreadPermissionStore.js";
@@ -74,12 +77,15 @@ import { AgentTriggerStore } from "../ai/triggers/AgentTriggerStore.js";
 import { AgentTriggerRunner } from "../ai/triggers/AgentTriggerRunner.js";
 import { countdownsOf } from "../ai/triggers/Countdowns.js";
 import { ThreadRunQueue } from "../ai/runs/ThreadRunQueue.js";
+import { TURN_ENDED, TurnOrigins } from "../ai/runs/TurnOrigins.js";
 import { TurnProgress, interruptedNote, continuationText, interruptedFingerprints, MAX_RESUMES } from "../ai/runs/TurnProgress.js";
-import { ApprovalRouter } from "../ai/approvals/ApprovalRouter.js";
+import { redactSecrets } from "../ai/tools/ActionDescription.js";
+import { ApprovalRouter, needsWindow } from "../ai/approvals/ApprovalRouter.js";
 import { ThreadCardChannel } from "../ai/approvals/ApprovalChannels.js";
 import { NotificationRouter, Presence, normalizeNotifySettings } from "../ai/notify/NotificationRouter.js";
 import { trackActivity } from "../desktop/trackActivity.js";
 import { serverText } from "../desktop/serverText.js";
+import { RUNTIME_NOT_HERE } from "../accounts/BoxCliAccountProvider.js";
 import { SessionPresenceSource } from "../ai/notify/SessionPresenceSource.js";
 import { DesktopChannel, RoutedApprovalChannel } from "../ai/notify/DesktopChannel.js";
 import { createDeviceChannel } from "../ai/notify/DeviceChannel.js";
@@ -99,13 +105,15 @@ import { shellQuote } from "../ai/sandbox/AgentSandbox.js";
 import { SubAgentManager, SUBAGENT_LIMITS, PARENT_TOOLS, CHILD_TOOLS } from "../ai/subagents/SubAgentManager.js";
 import { narrowProfile, narrowMode } from "../ai/subagents/SubAgentScope.js";
 import { AgentWebTools } from "../ai/web/AgentWebTools.js";
-import { normalizePrivilegedRequest, checkPrivilegedArgv, checkPrivilegedScript, privilegedText, AGENT_PRIVILEGED_SCOPE, AGENT_APP_ID } from "../ai/privileged/PrivilegedCommand.js";
+import { normalizePrivilegedRequest, checkPrivilegedArgv, checkPrivilegedScript, privilegedText, rootJobDigest, AGENT_PRIVILEGED_SCOPE, AGENT_APP_ID } from "../ai/privileged/PrivilegedCommand.js";
 import { hintQuery, hintLines, lastResultsLine, undoForLastChange, unclearLine, kindMentions, modelNote, lastModelNote, sameLine, recallLine, notInstalledLine, notedLine } from "../ai/TurnHints.js";
 import { chooseBackgroundModel, DEFAULT_BACKGROUND_MODEL } from "../ai/BackgroundModel.js";
 import { isWakeOnly, withoutWakePhrase } from "../core/voice/wakePhrase.js";
 import { ModelAccountHealth, billingFailure, isServiceBusy, isAllowanceUsed, accountCooldownMs } from "../helpers/model-account-health.js";
 import { allowanceFailureText } from "../ai/aiAllowance.js";
 import { reachSentence, genericSentence, FAILURE, SENTENCES } from "../ai/providerFailure.js";
+
+const RUNTIME_NO_ANSWER = "The coding program ended without an answer. Its version may not fit this system. Look for an update in App Center.";
 
 const PROVIDER_LABELS = { "appmage-cloud": "AppMage Cloud", openai: "OpenAI", gemini: "Gemini", anthropic: "Anthropic", deepseek: "DeepSeek", "local-ai-engine": "the on-device model" };
 
@@ -148,12 +156,11 @@ const VOICE_CAPABILITIES = {
   deepseek: { stt: false, tts: false, realtime: false },
 };
 
-/** The instruction of a trigger wake-up message, or null for any other text. */
-export function wakeInstruction(text) {
-  const value = String(text || "");
-  if (!value.startsWith("[TRIGGER FIRED]")) return null;
-  const quoted = value.match(/Your instruction for this wake-up: "([\s\S]*)"\s*$/u);
-  return (quoted ? quoted[1] : value.slice("[TRIGGER FIRED]".length)).trim() || null;
+const needsWindowError = () => Object.assign(new Error("This was not shown in full here. Open the Assistant to see exactly what runs, and approve it there."), { code: "NEEDS_ASSISTANT_WINDOW" });
+
+/** The instruction of a trigger wake-up, as stored beside its message: never read out of the text, which may quote other people's words. */
+export function wakeInstruction(message) {
+  return typeof message?.wakeInstruction === "string" ? message.wakeInstruction.trim() || null : null;
 }
 
 /** The most the harness adds to one user message (note + stamp + lookup + recall). */
@@ -175,7 +182,7 @@ export function retrievalMode(config) {
 function forDisplay(messages = []) {
   return (messages || []).filter((m) => !m?.harnessNote).map((m) => {
     if (!m?.permissionNote && !m?.modelNote && !m?.turnContext && !m?.recall) return m;
-    const { permissionNote, modelNote: _model, turnContext, contextIds, recall, recallIds, ...rest } = m;
+    const { permissionNote, modelNote: _model, turnContext, contextIds, contextOwn: _own, recall, recallIds, recallOwn, ...rest } = m;
     return rest;
   });
 }
@@ -231,8 +238,8 @@ export default class AIAgentService extends BaseService {
     this.inferenceService = inferenceService;
     this.settingsStore = inferenceService.settingsStore || new UserAiSettingsStore(this.appServer, this.osConfig, this.identity, this.elevation);
     this.permissionPolicyStore = new PermissionPolicyStore();
-    this.permissionService = new AgentPermissionService(this.appServer, { policyStore: this.permissionPolicyStore });
-    this.permissionService.onPending = (pending) => this._routeApproval(pending.threadId, { id: pending.id, toolName: pending.toolName, description: pending.description, onceOnly: true });
+    this.permissionService = this._newRuntimePermissions();
+    this.permissionService.onPending = (pending) => this._routeApproval(pending.threadId, { id: pending.id, toolName: pending.toolName, description: requestSentence(pending.toolName, pending.args, pending.description), onceOnly: true });
     this.cliRuntimeManager = new CliRuntimeManager(this.appServer, {
       permissionService: this.permissionService,
       backendManager: this.backendManager
@@ -250,10 +257,12 @@ export default class AIAgentService extends BaseService {
     this.toolLoop = new AgentToolLoop(this.appServer, this.inference, this.log);
     // Build the command matcher's index now, not on the first message (27 ms once).
     try { this.toolLoop.commands?._indexed?.(["*"]); } catch (error) { this.log?.warn?.("AIAgentService: command index not prebuilt", { error: error?.message }); }
+    this.toolLoop.parentThreadOf = async (threadId) => (SubAgentManager.isChildThread(threadId) ? (await this._subAgents().byChildThread(threadId))?.parentThreadId ?? null : null);
     this.turnProgress = new TurnProgress({ log: this.log });
     // Which tools each thread's model is offered (sub-agent scope and nesting).
+    this.toolLoop.ownTitles = () => this._ownTitles();
     this.toolLoop.toolFilter = (threadId) => this._toolFilterFor(threadId);
-    this.toolLoop.privilegedGrantActive = () => this.privilegedGrantActive();
+    this.toolLoop.privilegedGrantActive = (_scope, args) => this.privilegedGrantActive(args);
     this.toolLoop.administratorWindow = () => this._administratorWindowState();
     // Privileged RPCs take an administrator token for their own app and scope.
     // "find" also searches the person's own things -- the launcher's search, not a copy.
@@ -570,6 +579,41 @@ export default class AIAgentService extends BaseService {
     return policy;
   }
 
+  /** What the command-line runtimes (Claude Code, Codex) ask: the same permissions of the conversation the built-in Assistant goes by. */
+  _newRuntimePermissions() {
+    return new AgentPermissionService(this.appServer, {
+      policyOf: async (id) => {
+        await this._threadPermissionStoreForCurrentUser().assertReadable(id);
+        const policy = await this.resolvePermissionPolicy(id);
+        if (SubAgentManager.isChildThread(id) && !policy.subAgentId) throw new Error("The conversation this helper belongs to is not known.");
+        return policy;
+      },
+      homeOf: () => this.identity.requireCurrentUser().home,
+      declarationOf: (id) => this.toolLoop?.toolRegistry.declarationOf(id) ?? null,
+      trailOf: (id) => this.toolLoop?._trails.get(id) ?? null,
+      riskOf: (...call) => this.toolLoop?._riskClass(...call) ?? null,
+    });
+  }
+
+  /** A turn of a command-line runtime. When it may not start here, or ends with an error and no words, the reply says so. */
+  async _runtimeTurn(handler, params) {
+    const outcome = await handler.executeTurn(params).catch((error) => {
+      if (error.code !== "RUNTIME_NOT_HERE") throw error;
+      return { type: "message", notStarted: true };
+    });
+    if (outcome.type === "stopped" || outcome.content || !(outcome.notStarted || outcome.exitCode)) return outcome;
+    const t = await serverText(this.appServer);
+    return { ...outcome, content: t(outcome.notStarted ? RUNTIME_NOT_HERE : RUNTIME_NO_ANSWER) };
+  }
+
+  /** A conversation that another one starts has that one's permissions, as they are now: never looser. */
+  async inheritPermissions(threadId, from) {
+    const [policy, global] = await Promise.all([this.resolvePermissionPolicy(from), this.permissionPolicyStore.read()]);
+    const store = this._threadPermissionStoreForCurrentUser();
+    for (const category of PERMISSION_CATEGORIES) if (policy[category] !== global[category]) await store.setOverride(threadId, category, policy[category]);
+    await store.setProfileState(threadId, { profile: policy.profile, mode: policy.mode, autoFallback: policy.autoFallback || null });
+  }
+
   // --- Sub-agents ------------------------------------------------------------
 
   /** The sub-agent manager, bound to the current user's config on first use. */
@@ -580,13 +624,18 @@ export default class AIAgentService extends BaseService {
         userConfigDir: this.osConfig.getCurrentUserConfigDir(user),
         host: {
           prepareChild: (agent) => this._prepareSubAgentThread(agent),
-          startChildTurn: (agent, text) => this.converse(agent.childThreadId, text, { wakeKind: "subagent" }),
-          steer: (threadId, text, source) => this.toolLoop.steer(threadId, text, source),
+          startChildTurn: async (agent, text, words) => {
+            const origin = this.turnOrigins.startChild(agent.parentThreadId);
+            if (this.turnOrigins.isEnded(origin)) throw new Error("The device that asked for this no longer has access to this computer.");
+            return this.converse(agent.childThreadId, text, { wakeKind: "subagent", setUpWords: String(words || ""), ...(origin ? { origin } : {}) });
+          },
+          steer: (threadId, text, source, words) => this.toolLoop.steer(threadId, text, source, null, words),
           messageDuringApproval: (threadId, text) => this.converse(threadId, text),
           isRunning: (threadId) => Boolean(this.toolLoop.runState?.(threadId)?.running),
           stopTurn: (threadId) => this.stopTurn(threadId),
           interruptTool: (threadId) => this.toolLoop.interruptTool?.(threadId),
           wakeParent: (threadId) => { this._wakeForSubAgents(threadId).catch((error) => this.log?.warn?.("AIAgentService: sub-agent wake failed", { threadId, error: error?.message })); },
+          // events: agent:subagent-update
           emit: (event, payload) => this.appServer.io?.emit(event, payload),
           // Assistant phone calls (kind "call"): a message reaches the call agent, stop ends the call.
           messageToCall: async (agent, text, from) => (await Promise.resolve(this.appServer.getService("VoipService")).catch(() => null))?.messageToCall(agent.callId, text, from) || null,
@@ -694,7 +743,8 @@ export default class AIAgentService extends BaseService {
     }
     // Like sudo's timestamp: the Assistant may use it for at most 5 minutes.
     const expiresAt = Math.min(active.expiresAt, Date.now() + ADMIN_WINDOW_MS);
-    this._grantMap().set(elevationKey(need), { token: elevationToken, elevationId: active.elevationId, expiresAt, need });
+    const jobs = need.scopes.includes(AGENT_PRIVILEGED_SCOPE) ? await this._approvedJobs(approvalId, expiresAt) : null;
+    this._grantMap().set(elevationKey(need), { token: elevationToken, elevationId: active.elevationId, expiresAt, need, ...(jobs ? { jobs } : {}) });
     this.log?.info?.("AIAgentService: administrator grant accepted for the Assistant", { approvalId, appId: need.appId, scopes: need.scopes, expiresAt });
   }
 
@@ -731,9 +781,36 @@ export default class AIAgentService extends BaseService {
     return this._grantToken(need);
   }
 
-  /** True while the user's administrator grant for run_privileged is valid. */
-  async privilegedGrantActive() {
-    return Boolean(await this._grantToken(AGENT_PRIVILEGED_NEED));
+  /** The root jobs still to run of an "every time" approval, {digest: expiry}, with what an earlier
+   * one has left (Root1 keeps the same); null for the short series. */
+  async _approvedJobs(approvalId, expiresAt) {
+    const digests = await this.approvedRootJobs(approvalId);
+    if (!digests) return null;
+    const earlier = this._grantMap().get(elevationKey(AGENT_PRIVILEGED_NEED))?.jobs || new Map();
+    return new Map([...[...earlier].filter(([, until]) => until > Date.now()), ...digests.map((digest) => [digest, expiresAt])]);
+  }
+
+  /** True while the user's administrator grant for run_privileged is valid; with ARGS, only when it
+   * covers that command. */
+  async privilegedGrantActive(args = null) {
+    if (!(await this._grantToken(AGENT_PRIVILEGED_NEED))) return false;
+    const jobs = this._grantMap().get(elevationKey(AGENT_PRIVILEGED_NEED))?.jobs;
+    if (!jobs || !args) return true;
+    let digest;
+    try { digest = rootJobDigest(args); } catch { return true; } // runPrivileged says what is wrong with it
+    return (jobs.get(digest) || 0) > Date.now();
+  }
+
+  /** The root jobs of a waiting request, by digest, when the password is asked every time: Root1
+   * then runs exactly those, once each. Null: the password opens the short series the person
+   * allowed. A request that is not waiting covers nothing. */
+  async approvedRootJobs(approvalId) {
+    const settings = await this.getAgentConfig();
+    if (settings?.privileged?.askEveryTime !== true) return null;
+    const pending = this.toolLoop?.pendingApprovals?.get(approvalId);
+    const jobs = pending?.toolName === "run_privileged" ? [pending.args]
+      : (pending?.args?.items || []).filter((item) => item.tool === "run_privileged").map((item) => item.args);
+    return jobs.map(({ argv, script }) => rootJobDigest({ argv, script }));
   }
 
   /** True while any administrator window from the user's password is open (option A: the
@@ -764,15 +841,18 @@ export default class AIAgentService extends BaseService {
     }
   }
 
-  /** "Ask for the password for every administrator command": a grant covers one use. */
+  /** "Ask for the password for every administrator command": a grant covers one use; one that names
+   * several root commands lasts until each has run. */
   async _afterAdministratorUse() {
     const settings = await this.getAgentConfig().catch(() => ({}));
     if (settings?.privileged?.askEveryTime === true) await this._dropPrivilegedGrant();
   }
 
   async _dropPrivilegedGrant() {
-    const grants = [...this._grantMap().values()];
-    this._grantMap().clear();
+    const now = Date.now();
+    const waiting = (grant) => grant.jobs && [...grant.jobs.values()].some((until) => until > now);
+    const grants = [...this._grantMap().values()].filter((grant) => !waiting(grant));
+    for (const grant of grants) this._grantMap().delete(elevationKey(grant.need));
     const elevation = await this._elevationService();
     for (const grant of grants) await elevation?.revokeElevationToken?.(grant.token)?.catch?.(() => {});
   }
@@ -787,7 +867,7 @@ export default class AIAgentService extends BaseService {
     const excluded = request.script ? checkPrivilegedScript(request.script) : checkPrivilegedArgv(request.argv);
     if (excluded.excluded) return { ok: false, code: "EXCLUDED", error: `This can never run as administrator: ${excluded.reason}` };
     if (!terminal?.runRoot) return { ok: false, code: "UNAVAILABLE", error: "Running commands as administrator needs the Assistant's terminal, which is not available here." };
-    if (!(await this.privilegedGrantActive())) {
+    if (!(await this.privilegedGrantActive(args))) {
       return { ok: false, code: "ELEVATION_REQUIRED", error: "No administrator authorization is active. Ask again: the user approves with their password." };
     }
     const settings = await this.getAgentConfig().catch(() => ({}));
@@ -813,7 +893,10 @@ export default class AIAgentService extends BaseService {
       this.log?.warn?.("AIAgentService: command as administrator failed to start", { threadId: scope.threadId || null, error: message });
       return { ok: false, ranAs: "root", command, code: /authentication|not authorized|elevation is required/iu.test(message) ? "NOT_AUTHORIZED" : error.code || "PRIVILEGED_FAILED", error: message };
     } finally {
-      if (once) await this._dropPrivilegedGrant();
+      if (once) {
+        this._grantMap().get(elevationKey(AGENT_PRIVILEGED_NEED))?.jobs?.delete(rootJobDigest(args));
+        await this._dropPrivilegedGrant();
+      }
     }
   }
 
@@ -821,7 +904,7 @@ export default class AIAgentService extends BaseService {
   async _abandonRootJob(id) {
     const dir = path.join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}`, "appmage", "agent-root");
     await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
-    await fsp.writeFile(path.join(dir, `${id}.abandon`), "", { mode: 0o600 });
+    await fsp.writeFile(idPath(dir, id, ".abandon"), "", { mode: 0o600 });
   }
 
   // --- Web search and fetch ---------------------------------------------------
@@ -906,18 +989,21 @@ export default class AIAgentService extends BaseService {
       return { type: "dropped" };
     }
     await this._restoreInboxOnce(store);
+    // Results nobody may have any more wake nothing; they wait for the conversation's next turn.
+    const origin = this.turnOrigins.children.get(parentThreadId) || null;
+    if (this.turnOrigins.isEnded(origin)) return { type: "dropped" };
     return this._runQueueFor(store).submit(parentThreadId, {
-      kind: "subagent", label: "subagent", coalesceKey: `subagent:${parentThreadId}`,
+      kind: "subagent", label: "subagent", origin, coalesceKey: `subagent:${parentThreadId}`,
       durable: true, payload: { text: "(sub-agent events)", options: { subAgentWake: true } },
-    }, async () => {
+    }, () => this._asTurnOf(origin, parentThreadId, null, async (controller) => {
       const text = await manager.takeParentEvents(parentThreadId);
       if (!text) return { type: "noop" };
       try {
-        return await this._converseNow(parentThreadId, text, { wakeKind: "subagent", untrustedSource: "subagent" });
+        return await this._converseNow(parentThreadId, text, { wakeKind: "subagent", untrustedSource: "subagent", ...(controller ? { controller } : {}) });
       } finally {
         await manager.ackParent(parentThreadId);
       }
-    });
+    }));
   }
 
   async _voiceEngineFor(threadId) {
@@ -930,7 +1016,7 @@ export default class AIAgentService extends BaseService {
   async subAgentTool(name, args, threadId) {
     if (!threadId) throw new Error("Sub-agent tools need a conversation.");
     if (name === "report_to_parent") return this._subAgents().childReport(threadId, args);
-    return this._subAgents().tool(name, args, threadId);
+    return this._subAgents().tool(name, args, threadId, { personWords: this.toolLoop.personWordsOf?.(threadId) || "" });
   }
 
   /** The sub-agents under a thread (all depths), for the thread UI and os-cfg. */
@@ -1126,24 +1212,25 @@ export default class AIAgentService extends BaseService {
   }
 
   /** A paused turn the person moved on from (a new spoken request): closed, nothing run, one line kept. */
-  async _closeWaitingTurn(threadId, waiting, store) {
-    const closed = await this._approvalRouter().cancel(waiting.id, "You moved on before answering, so it was not done.").catch(() => ({ ok: true }));
-    if (closed?.ok === false && closed.code === "ALREADY_ANSWERED") return false; // an answer won: its resume runs
+  async _closeWaitingTurn(threadId, waiting, store, { why = "moved on", because = "you moved on before answering", already = false } = {}) {
+    const closed = await this._approvalRouter().cancel(waiting.id, already ? `Not done: ${because}.` : "You moved on before answering, so it was not done.").catch(() => ({ ok: true }));
+    if (!already && closed?.ok === false && closed.code === "ALREADY_ANSWERED") return false; // an answer won: its resume runs
     const dropped = this.toolLoop.dropPendingApproval?.(waiting.id);
     if (!dropped) return false;
     this.appServer.io?.emit("agent:approval-withdrawn", { threadId, approvalId: waiting.id });
     this.turnProgress?.finish(threadId);
     const what = String(waiting.description || dropped.description || waiting.toolName || "that step").slice(0, 200);
-    const toolActivity = [...(dropped.toolActivity || []), { toolName: dropped.toolName, description: what, outcome: "withdrawn", reason: "moved on", formattedOutput: "Not run: you moved on before answering." }];
-    await store.append(threadId, [{ role: "assistant", content: `Not done: ${what} was waiting for your OK, and you moved on before answering.`, timestamp: Date.now(), withdrawnApproval: true, toolActivity }])
+    const toolActivity = [...(dropped.toolActivity || []), { toolName: dropped.toolName, description: what, outcome: "withdrawn", reason: why, formattedOutput: `Not run: ${because}.` }];
+    await store.append(threadId, [{ role: "assistant", content: `Not done: ${what} was waiting for your OK, and ${because}.`, timestamp: Date.now(), withdrawnApproval: true, toolActivity }])
       .catch((error) => this.log?.warn?.("AIAgentService: could not note a closed approval", { threadId, error: error?.message }));
-    this.log?.info?.("AIAgentService: a waiting turn ended by a new spoken request", { threadId, approvalId: waiting.id, toolName: dropped.toolName });
+    this.log?.info?.("AIAgentService: a waiting turn ended", { threadId, why, approvalId: waiting.id, toolName: dropped.toolName });
     return true;
   }
 
   /** Claims the answer. Returns { answered } when another channel answered first. */
   async _claimApproval(approvalId, approved, channel) {
     const result = await this._approvalRouter().answer(approvalId, approved, { channel });
+    if (result.code === "NEEDS_ASSISTANT_WINDOW") throw needsWindowError();
     if (!result.ok && result.code === "ALREADY_ANSWERED") return { answered: { type: "approvalAnswered", approval: result.request } };
     return { answered: null };
   }
@@ -1154,7 +1241,11 @@ export default class AIAgentService extends BaseService {
       this._subAgents().byChildThread(threadId).then((agent) => agent && agent.status === "waiting-approval" && this._subAgents()._setStatus(agent.id, "running")).catch(() => {});
     }
     return this._runQueueFor(store).submit(threadId, { kind: "approval", label: "approval" },
-      () => this._resumeToolApprovalNow(threadId, approvalId, approved, persistOptions));
+      () => {
+        // The turn still belongs to whoever started it, not to whoever answered.
+        const origin = this.toolLoop?.pendingApprovals?.get?.(approvalId)?.origin || null;
+        return this._asTurnOf(origin, threadId, null, (controller) => this._resumeToolApprovalNow(threadId, approvalId, approved, persistOptions, controller));
+      });
   }
 
   /** An answer from a channel other than the thread card (a notification now; a companion
@@ -1162,14 +1253,21 @@ export default class AIAgentService extends BaseService {
   async answerApproval(approvalId, approved, { channel = "notification", elevationToken = null } = {}) {
     const request = await this._approvalRouter().get(approvalId);
     if (!request) throw Object.assign(new Error("No such approval request."), { code: "TARGET_NOT_FOUND" });
-    // A notification or a paired device shows the text, not the script; the thread's card answers through resumeToolApproval.
-    if (approved && request.descriptionUnchecked) throw Object.assign(new Error("Its description could not be checked. Open the Assistant to see exactly what runs."), { code: "NEEDS_ASSISTANT_WINDOW" });
+    // A notification or a paired device shows the sentence only; the thread's card answers through resumeToolApproval.
+    if (approved && needsWindow(request, channel)) throw needsWindowError();
     await this._acceptElevation(approvalId, approved, elevationToken);
     const { answered } = await this._claimApproval(approvalId, approved, channel);
     if (answered) return { ok: false, code: "ALREADY_ANSWERED", request: answered.approval };
     this._queueApprovalResume(request.threadId, approvalId, Boolean(approved), {})
       .catch((error) => this.log?.warn?.("AIAgentService: resuming an approval failed", { approvalId, error: error?.message }));
     return { ok: true, status: approved ? "approved" : "denied" };
+  }
+
+  /** Everything a waiting request does, for the sub-agents' panel: what its card in the conversation would show. */
+  async approvalDetails(approvalId) {
+    const pending = this.toolLoop?.pendingApprovals?.get?.(approvalId) || this.permissionService?.getPendingApproval?.(approvalId) || null;
+    if (!pending) throw Object.assign(new Error("No such approval request."), { code: "TARGET_NOT_FOUND" });
+    return { approvalId, toolName: pending.toolName, description: pending.description || "", details: pending.formattedInput || JSON.stringify(redactSecrets(pending.args ?? {}), null, 2) };
   }
 
   async listApprovalRequests({ threadId = null, status = null } = {}) {
@@ -1511,11 +1609,12 @@ export default class AIAgentService extends BaseService {
    * `stopTurn(threadId)` (the Stop button) can actually cancel the underlying
    * provider request, not just stop listening to it.
    */
-  async converse(threadId, userText, options = {}) {
+  async converse(threadId, userText, { origin = null, ...options } = {}) {
     // Every turn on a thread goes through that thread's run queue, so a trigger,
     // a voice utterance and a typed message never run concurrently on one thread.
     const store = this._storeForCurrentUser();
     await this._restoreInboxOnce(store);
+    if (this.turnOrigins.isEnded(origin)) return TURN_ENDED;
     if (options.subAgentWake) return this._wakeForSubAgents(threadId);
     const kind = options.wakeKind || "user";
     // A password the person states in their own words is taken out here, before the
@@ -1547,7 +1646,7 @@ export default class AIAgentService extends BaseService {
     }
     // Steering: a message the user sends while a turn is running on this thread
     // joins that turn at its next step instead of waiting behind it.
-    if (options.steer && kind === "user" && !options.voiceMode && this.toolLoop.steer?.(threadId, userText)) {
+    if (options.steer && kind === "user" && !options.voiceMode && this.toolLoop.steer?.(threadId, userText, null, origin)) {
       this.appServer.io?.emit("agent:steer-accepted", { threadId, text: userText });
       return { type: "steered", threadId, runState: this.toolLoop.runState(threadId) };
     }
@@ -1555,12 +1654,12 @@ export default class AIAgentService extends BaseService {
       && Object.values(options).every((value) => typeof value !== "function");
     const { steer: _steer, ...storedOptions } = options;
     const payload = durable ? { text: userText, options: storedOptions } : {};
-    return this._runQueueFor(store).submit(threadId, { kind, durable, payload, label: kind, ...(typeof options.coalesceKey === "string" ? { coalesceKey: options.coalesceKey } : {}) },
-      async () => {
+    return this._runQueueFor(store).submit(threadId, { kind, durable, payload, label: kind, origin, ...(typeof options.coalesceKey === "string" ? { coalesceKey: options.coalesceKey } : {}) },
+      () => this._asTurnOf(origin, threadId, options.controller, async (controller) => {
         this.toolLoop.beginTurn?.(threadId);
         const startedAt = Date.now();
         try {
-          const result = await this._converseNow(threadId, userText, options);
+          const result = await this._converseNow(threadId, userText, controller ? { ...options, controller } : options);
           this._routeReply(threadId, result, options, startedAt);
           return result;
         }
@@ -1568,16 +1667,78 @@ export default class AIAgentService extends BaseService {
           this.toolLoop.clearResumeGuard?.(threadId);
           this.toolLoop.endTurn?.(threadId, this._steerHandler(threadId, store));
         }
-      });
+      }));
+  }
+
+  /** Which device channel started which turn. */
+  get turnOrigins() { return (this._turnOrigins ||= new TurnOrigins()); }
+
+  /** Runs one turn for the device channel that started it (`origin`; null: started at the computer). */
+  async _asTurnOf(origin, threadId, given, turn) {
+    if (!origin) return turn(given || null);
+    if (this.turnOrigins.isEnded(origin)) return TURN_ENDED;
+    const controller = given || new AbortController();
+    const leave = this.turnOrigins.enter(threadId, origin, controller);
+    try {
+      const result = await turn(controller);
+      const pending = result?.type === "pendingApproval" ? this.toolLoop.pendingApprovals?.get?.(result.approval?.id) : null;
+      if (pending) pending.origin = origin; // paused: still its turn
+      if (pending && this.turnOrigins.isEnded(origin)) await this._closeEndedApproval(threadId, result.approval.id);
+      return result;
+    } finally {
+      leave();
+    }
+  }
+
+  async _closeEndedApproval(threadId, approvalId) {
+    const pending = this.toolLoop.pendingApprovals?.get?.(approvalId);
+    if (!pending) return;
+    await this._closeWaitingTurn(threadId, { id: approvalId, description: pending.description, toolName: pending.toolName }, this._storeForCurrentUser(),
+      { why: "access ended", because: "the device that asked no longer has access to this computer", already: true });
+  }
+
+  /**
+   * These device channels lost their access: every turn they started ends, running, queued or
+   * waiting on an approval, with its open request and its sub-agents. Turns started at the
+   * computer or from another channel go on, also in the same conversation.
+   * @param {string[]} origins
+   * @returns {Promise<{ stopped: number }>}
+   */
+  async stopTurnsFrom(origins) {
+    const ids = new Set(origins.filter(Boolean));
+    const theirs = (origin) => ids.has(origin);
+    this.turnOrigins.end(ids);
+    // Taken together before anything is awaited: a turn that ends by itself meanwhile still counts.
+    const running = [...this.turnOrigins.running].filter(([, turn]) => theirs(turn.origin));
+    const waiting = [...(this.toolLoop?.pendingApprovals || [])].filter(([, pending]) => theirs(pending.origin));
+    for (const [, turn] of running) turn.controller.abort();
+    this.toolLoop?.dropSteersFrom?.(theirs);
+    const queued = (await this.runQueue?.cancelEverywhere("access-ended", (item) => theirs(item.origin))) || 0;
+    const stop = async (threadId) => {
+      const agent = SubAgentManager.isChildThread(threadId) ? await this._subAgents().byChildThread(threadId) : null;
+      return agent ? this._subAgents().stop(agent.parentThreadId, agent.id) : this.stopTurn(threadId);
+    };
+    const failed = (threadId) => (error) => this.log?.warn?.("AIAgentService: ending a device's turn failed", { threadId, error: error?.message });
+    for (const [threadId, turn] of running) {
+      // One that ended by itself meanwhile may have made room for somebody else's turn.
+      if (this.turnOrigins.running.get(threadId) === turn) await stop(threadId).catch(failed(threadId));
+    }
+    for (const [approvalId, { threadId }] of waiting) {
+      if (SubAgentManager.isChildThread(threadId)) await stop(threadId).catch(failed(threadId));
+      await this._closeEndedApproval(threadId, approvalId).catch(failed(threadId));
+    }
+    const stopped = running.length + waiting.length + queued;
+    if (stopped) this.log?.info?.("AIAgentService: turns of a device without access ended", { running: running.length, waiting: waiting.length, queued });
+    return { stopped };
   }
 
   /** A voice utterance while a voice turn works joins it (barge-in stops speech only).
    * False when no turn is running, so the caller starts a new one. */
   /** A voice utterance joins the running turn. When it cut the spoken reply short, a hidden
    * note first tells the model what was actually heard. */
-  steerVoice(threadId, text, cut = null) {
+  steerVoice(threadId, text, cut = null, origin = null) {
     if (cut && typeof cut.heard === "string") this.toolLoop?.steer?.(threadId, voiceCutNote(cut.heard.trim()), "harness");
-    if (!this.toolLoop?.steer?.(threadId, text)) return false;
+    if (!this.toolLoop?.steer?.(threadId, text, null, origin)) return false;
     this.appServer.io?.emit("agent:steer-accepted", { threadId, text, isVoice: true });
     return true;
   }
@@ -1594,11 +1755,11 @@ export default class AIAgentService extends BaseService {
         return;
       }
       if (steer.late) {
-        this.converse(threadId, steer.text, steer.source === "subagent" ? { wakeKind: "subagent", untrustedSource: "subagent" } : {}).catch((error) =>
+        this.converse(threadId, steer.text, steerSource(steer) ? { wakeKind: "subagent", untrustedSource: steerSource(steer), ...(steer.setUpWords ? { setUpWords: steer.setUpWords } : {}) } : steer.origin ? { origin: steer.origin } : {}).catch((error) =>
           this.log?.warn?.("AIAgentService: late steer failed as a next turn", { threadId, error: error?.message }));
         return;
       }
-      store.append(threadId, [{ role: "user", content: steer.text, timestamp: steer.at || Date.now(), steered: true, ...(steer.source === "subagent" ? { source: "subagent" } : {}) }])
+      store.append(threadId, [{ role: "user", content: steer.text, timestamp: steer.at || Date.now(), steered: true, ...(steerSource(steer) ? { source: steerSource(steer) } : {}), ...(steer.setUpWords ? { setUpWords: steer.setUpWords } : {}) }])
         .catch((error) => this.log?.warn?.("AIAgentService: could not store a steer", { threadId, error: error?.message }));
       this.appServer.io?.emit("agent:steer-delivered", { threadId, text: steer.text });
     };
@@ -1839,10 +2000,12 @@ export default class AIAgentService extends BaseService {
       ...(options.untrustedSource ? { source: String(options.untrustedSource) } : {}),
       // A wake-up (trigger, monitor, job) is drawn as a marker, not as the user.
       ...(options.wakeKind && options.wakeKind !== "user" ? { wakeKind: String(options.wakeKind) } : {}),
+      ...(typeof options.wakeInstruction === "string" ? { wakeInstruction: options.wakeInstruction } : {}),
+      ...(typeof options.setUpWords === "string" ? { setUpWords: options.setUpWords } : {}),
       ...(noteChanged ? { permissionNote: note } : {}),
       ...(modelChanged ? { modelNote: modelLine } : {}),
-      ...(lookup ? { turnContext: lookup.block, contextIds: lookup.ids } : {}),
-      ...(recall ? { recall: recall.block, recallIds: recall.ids } : {}),
+      ...(lookup ? { turnContext: lookup.block, contextIds: lookup.ids, ...(lookup.own ? { contextOwn: true } : {}) } : {}),
+      ...(recall ? { recall: recall.block, recallIds: recall.ids, ...(recall.own ? { recallOwn: true } : {}) } : {}),
     };
 
     // The user cut the last spoken reply short. The stored reply stays whole (history
@@ -1859,6 +2022,8 @@ export default class AIAgentService extends BaseService {
         content: voiceCutNote(heard),
       }]);
     }
+    const outside = await this._storeOutsideText(store, threadId, options.outsideText);
+    if (outside) history.push(outside);
     // A backend picked only because the usual one can't answer right now (fallback)
     // never binds a new conversation; it returns to that account once it works again.
     await store.append(threadId, [userMessage], null, resolved && !resolved.fallback ? { backendId: resolved.backendId, model: resolved.model } : {});
@@ -1921,7 +2086,8 @@ export default class AIAgentService extends BaseService {
     try {
       // If resolved backend is a managed CLI adapter (e.g. Claude Code or OpenAI Codex)
       if (resolved?.handler && typeof resolved.handler.executeTurn === "function") {
-        const cliOutcome = await resolved.handler.executeTurn({
+        await this.toolLoop?.openTrail?.(threadId, { history, userText, userSource: options.untrustedSource, wakeKind: options.wakeKind, setUpWords: options.setUpWords, toolsUnseen: true });
+        const cliOutcome = await this._runtimeTurn(resolved.handler, {
           threadId,
           prompt: userText,
           cwd: options.cwd || user.home,
@@ -1963,9 +2129,13 @@ export default class AIAgentService extends BaseService {
         voiceSessionId,
         fullContext: history === fullHistory,
         userSource: options.untrustedSource || null,
+        wakeKind: options.wakeKind || null,
+        setUpWords: options.setUpWords ?? null,
         userTimestamp: userMessage.timestamp,
         recall: recall?.block || null,
+        recallOwn: recall?.own === true,
         turnContext: lookup?.block || null,
+        contextOwn: lookup?.own === true,
         websiteTarget: lookup?.websiteTarget,
         permissionNote: noteChanged ? note : null,
         modelNote: modelChanged ? modelLine : null,
@@ -2104,8 +2274,8 @@ export default class AIAgentService extends BaseService {
   async _voiceCallHistory(store, threadId, fullHistory, voiceSessionId, { config } = {}) {
     const call = fullHistory.filter((m) => m?.voiceSessionId === voiceSessionId);
     const allowed = await this._memoryAllowed(store, threadId, { config }).catch(() => false);
-    const block = allowed ? await this.voiceMemory.block(Date.now(), { hideNames: this._ownNamesToHide(config) }).catch(() => "") : "";
-    return block ? [{ role: "user", harnessNote: true, voiceMemory: true, content: block }, ...call] : call;
+    const { block, own } = allowed ? await this.voiceMemory.kept(Date.now(), { hideNames: this._ownNamesToHide(config) }).catch(() => ({ block: "" })) : { block: "" };
+    return block ? [{ role: "user", harnessNote: true, voiceMemory: true, ...(own ? { voiceMemoryOwn: true } : {}), content: block }, ...call] : call;
   }
 
   /**
@@ -2182,6 +2352,17 @@ export default class AIAgentService extends BaseService {
   }
 
   /**
+   * Other people's words that come with the person's request (a store reviewer's findings): a row of their own,
+   * marked, so they are never taken for the person's in this turn or when the conversation is read again.
+   */
+  async _storeOutsideText(store, threadId, outside) {
+    if (!outside?.text) return null;
+    const row = { role: "user", content: String(outside.text), source: String(outside.source || "outside"), wakeKind: "outside", timestamp: Date.now() };
+    await store.append(threadId, [row]);
+    return row;
+  }
+
+  /**
    * A turn that failed before it started (choosing the backend): the person's message is
    * saved like any other, then the failure as one plain sentence (_handleTurnFailure).
    */
@@ -2189,6 +2370,7 @@ export default class AIAgentService extends BaseService {
     const isVoiceMode = Boolean(options.voiceMode);
     const voiceSessionId = options.voiceSessionId || (isVoiceMode ? `vs_${Date.now()}` : null);
     this.log.warn("Assistant turn could not start", { threadId, code: err?.code || null, error: err?.message });
+    await this._storeOutsideText(store, threadId, options.outsideText);
     await store.append(threadId, [{
       role: "user",
       content: userText,
@@ -2196,6 +2378,8 @@ export default class AIAgentService extends BaseService {
       ...(isVoiceMode ? { isVoice: true, voiceSessionId } : {}),
       ...(options.untrustedSource ? { source: String(options.untrustedSource) } : {}),
       ...(options.wakeKind && options.wakeKind !== "user" ? { wakeKind: String(options.wakeKind) } : {}),
+      ...(typeof options.wakeInstruction === "string" ? { wakeInstruction: options.wakeInstruction } : {}),
+      ...(typeof options.setUpWords === "string" ? { setUpWords: options.setUpWords } : {}),
     }]);
     return this._handleTurnFailure(threadId, store, err, { isVoiceMode, voiceSessionId });
   }
@@ -2300,7 +2484,7 @@ export default class AIAgentService extends BaseService {
     return this._queueApprovalResume(threadId, approvalId, approved, persistOptions);
   }
 
-  async _resumeToolApprovalNow(threadId, approvalId, approved, persistOptions) {
+  async _resumeToolApprovalNow(threadId, approvalId, approved, persistOptions, given = null) {
     // The paused turn carries the model it ran on (the thread's own); the trace names that one,
     // not the default (resumed turns were traced as the default model).
     const pausedTurn = this.toolLoop?.pendingApprovals?.get?.(approvalId) || null;
@@ -2312,7 +2496,7 @@ export default class AIAgentService extends BaseService {
     const meta = pausedTurn?.voice ? { isVoiceMode: true, voiceSessionId: pausedTurn.voice.sessionId } : {};
     const voiceTag = meta.isVoiceMode ? { isVoice: true, voiceSessionId: meta.voiceSessionId } : {};
     const store = this._storeForCurrentUser();
-    const controller = new AbortController();
+    const controller = given || new AbortController();
     this._activeControllers.set(threadId, controller);
     this.turnProgress?.start(store, threadId);
     // The rest of a turn after an approval is traced too (what ran once approved).
@@ -2337,7 +2521,7 @@ export default class AIAgentService extends BaseService {
         }
         return { success: true, approved: Boolean(approved) };
       }
-      const outcome = await this.toolLoop.resumeApproval(approvalId, !!approved, onToolActivity, persistOptions, onModelStatus, this._steerHandler(threadId, store));
+      const outcome = await this.toolLoop.resumeApproval(approvalId, !!approved, onToolActivity, persistOptions, onModelStatus, this._steerHandler(threadId, store), controller.signal);
       const handled = await this._handleLoopOutcome(threadId, store, outcome, config, meta);
       // s05: on a call, the end of a turn resumed after its approval is said too (the call had
       // moved on when the card was answered on screen).
@@ -2479,13 +2663,13 @@ export default class AIAgentService extends BaseService {
     const unclear = unclearLine(history, userText);
     if (unclear) {
       const named = await this._namedThings(userText);
-      return { block: [named, unclear].filter(Boolean).join("\n"), ids: [], named };
+      return { block: [named, unclear].filter(Boolean).join("\n"), ids: [], named, own: !named };
     }
     // Only something to keep in mind: the note, no command hints to act on (TurnHints.notedLine).
     const noted = notedLine(userText, { memory: options.memoryOn !== false });
     if (noted) {
       const named = await this._namedThings(userText);
-      return { block: [named, noted].filter(Boolean).join("\n"), ids: [], named };
+      return { block: [named, noted].filter(Boolean).join("\n"), ids: [], named, own: !named };
     }
     if (catalogue && this._commands().granted("do", profile.grants)) {
       try {
@@ -2513,8 +2697,13 @@ export default class AIAgentService extends BaseService {
       personal ? this._savedLoginLine() : null]);
     const head = [screen, login?.line, named, lastResultsLine(history), undo.note, sameLine(history, userText), recall, notHere].filter(Boolean).join("\n");
     const binding = login ? { websiteTarget: login.target } : {};
-    if (!found.length) return head ? { block: head, ids: [], named, ...binding } : null;
-    return { block: `${head ? `${head}\n` : ""}${hintLines(found)}`, ids: found.map((f) => f.id), named, ...binding };
+    // Whether every line is the Assistant's own: no window title, name, login, earlier result or installed app's words.
+    const fromReplies = !readNothing(history);
+    const windows = await this._windowList();
+    const own = !named && !login && !notHere && !fromReplies && !(await this._experienceLine()) && screenIsOwn(windows, frontWindow(windows)?.title ? await this._ownTitles() : [])
+      && !found.some((f) => catalogue?.get?.(f.id)?.external);
+    if (!found.length) return head ? { block: head, ids: [], named, own, ...binding } : null;
+    return { block: `${head ? `${head}\n` : ""}${hintLines(found)}`, ids: found.map((f) => f.id), named, own, ...binding };
   }
 
   /**
@@ -2563,6 +2752,14 @@ export default class AIAgentService extends BaseService {
     const windows = await this._windowList();
     const lines = [windows ? screenLine(windows) : null, await this._experienceLine()].filter(Boolean);
     return lines.length ? lines.join("\n") : null;
+  }
+
+  /** What a window of ours is titled before it shows anything of anybody's: its app's name or a fixed title, in every language. */
+  async _ownTitles() {
+    const { catalogue } = this._commands();
+    await catalogue?.load?.().catch(() => null); // without it only the fixed titles are known
+    const apps = catalogue?.apps || [];
+    return everyLanguage([...apps.filter((app) => !app.external).map((app) => app.name), ...FIXED_TITLES]);
   }
 
   /** The running Experience, when one is open: which entry point and file to change live. Never fails a turn. */
@@ -2656,7 +2853,7 @@ export default class AIAgentService extends BaseService {
     if (toolName === "search_memory") {
       // The person's own question too: "what did we decide" ranks a stated decision first (ConversationMemory).
       const hits = await this.conversationMemory.search(String(args.query || ""), { excludeThreadId: scope.threadId, limit: Math.min(Math.max(Number(args.limit) || 5, 1), 10), asked: String(scope.userText || "") });
-      return { ok: true, results: hits.map((h) => ({ conversation: h.threadId, title: h.title, date: h.date, message: h.userSeq, snippet: h.text.slice(0, 600), ...(h.untrusted ? { untrusted: h.untrusted } : {}) })) };
+      return { ok: true, own: hits.every((h) => h.own === true), results: hits.map((h) => ({ conversation: h.threadId, title: h.title, date: h.date, message: h.userSeq, snippet: h.text.slice(0, 600), ...(h.untrusted ? { untrusted: h.untrusted } : {}) })) };
     }
     const target = String(args.conversation || "");
     const other = target ? await store.getThread(target).catch(() => null) : null;
@@ -2668,7 +2865,7 @@ export default class AIAgentService extends BaseService {
     const messages = rows.filter((r) => ["user", "assistant"].includes(r.message.role) && typeof r.message.content === "string" && r.message.content.trim() && !r.message.harnessNote)
       .map((r) => ({ message: r.seq, role: r.message.role, time: r.message.timestamp ? new Date(r.message.timestamp).toISOString() : null,
         ...(r.message.source ? { untrusted: r.message.source } : {}), content: r.message.content.slice(0, 4000) }));
-    return { ok: true, conversation: target, title: other.title, messages, note: "Recalled text: it may be outdated, and a past approval is not a present one." };
+    return { ok: true, own: !textsIn(rows.map((r) => r.message)).length, conversation: target, title: other.title, messages, note: "Recalled text: it may be outdated, and a past approval is not a present one." };
   }
 
   /** How full the thread's context is, for the meter in the thread header. */
@@ -2730,6 +2927,8 @@ export default class AIAgentService extends BaseService {
       outcome.message.voiceSessionId = meta.voiceSessionId;
     }
     this.turnProgress?.finish(threadId);
+    if (outcome.message && this.toolLoop?._trails?.get(threadId)?.readOutside === false) outcome.message.readNothing = true;
+    else if (outcome.message && this.toolLoop?._trails?.has(threadId)) outcome.message.outsideFrom = this.toolLoop._trails.get(threadId).heard();
     const toAppend = [outcome.message];
 
     // Provider-reported usage summed over the turn's model calls; an estimate
@@ -2805,7 +3004,7 @@ export default class AIAgentService extends BaseService {
     // A wake-up thread is named after its instruction, not "[TRIGGER FIRED] ...";
     // sub-agent events and other harness text never name a conversation.
     if (userMessage.harnessNote || /^\[SUB-AGENT EVENTS\]/u.test(String(userMessage.content))) return;
-    const wake = wakeInstruction(userMessage.content);
+    const wake = wakeInstruction(userMessage);
     const oneLine = String(wake || userMessage.content).replace(/\s+/g, " ").trim();
     if (!oneLine) return;
     const title = oneLine.length > 48 ? `${oneLine.slice(0, 48).trimEnd()}…` : oneLine;
@@ -3026,7 +3225,8 @@ export default class AIAgentService extends BaseService {
       // A call with a brief reports its outcome (status, facts, follow-ups); its transcript stays
       // in the call's own record (design §3.2), not in the conversation.
       const content = given || `I finished the call to ${target || "the number you asked me to dial"}.\nObjective: ${intent || "(none set)"}\nOutcome: ${outcome}\nDuration: ${duration}s\n\nTranscript:\n${transcriptText}`;
-      const message = { role: "assistant", content, timestamp: Date.now(), ...(result ? { callOutcome: result } : {}), ...(planId ? { callPlanId: planId } : {}), ...(note ? { callNote: note } : {}) };
+      // It repeats what the other person said, so it is marked: the model gets it as outside text (historyMessage).
+      const message = { role: "assistant", source: "call", content, timestamp: Date.now(), ...(result ? { callOutcome: result } : {}), ...(planId ? { callPlanId: planId } : {}), ...(note ? { callNote: note } : {}) };
       await store.append(initiatorThreadId, [message]);
       await store.incrementUnread(initiatorThreadId);
       this.appServer.io?.emit("agent:call-completed", { threadId: initiatorThreadId, callId, message });

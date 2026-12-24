@@ -13,9 +13,9 @@
 
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
 import { readFile, readlink } from "node:fs/promises";
 import { readJsonSafe, writeJsonAtomic, withFileLock } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { showQuestion } from "../desktop/PersonQuestion.js";
 import { serverText } from "../desktop/serverText.js";
 
 /** Every kind the shell can ask about, and what the dialog says the site wants to do. */
@@ -140,26 +140,8 @@ export function sitePermissionDialog(t, { appName, origin, kind }) {
 /** @returns {(request: {appId, appName, origin, kind}) => Promise<"deny"|"once"|"always">} */
 export function createSitePermissionPrompter(appServer) {
   return async (request) => {
-    const windows = await appServer?.getService?.("DesktopWindowService");
-    if (!windows?.openTransientSurface || !windows.awaitTransientResult) return "deny";
     const t = await serverText(appServer);
-    const requestId = randomUUID();
-    const result = windows.awaitTransientResult(requestId);
-    try {
-      await windows.openTransientSurface({
-        requestId, component: "dialog", lane: "modal", placement: "center",
-        source: { coordinateSpace: "screen" }, anchor: {}, deadlineMs: DEADLINE_MS,
-        behavior: { keyboard: "exclusive", dismissOnEscape: true, dismissOnOutsideClick: false, dismissOnFocusLoss: false, toggle: false },
-        props: sitePermissionDialog(t, request),
-      });
-    } catch (error) {
-      windows.forgetTransientResult?.(requestId);
-      throw error;
-    }
-    let timer;
-    const ended = await Promise.race([result, new Promise((resolve) => { timer = setTimeout(() => resolve({ reason: "timeout" }), DEADLINE_MS + 5000); })]);
-    clearTimeout(timer);
-    windows.forgetTransientResult?.(requestId);
+    const ended = await showQuestion(appServer, { deadlineMs: DEADLINE_MS, props: sitePermissionDialog(t, request) });
     return ended?.reason === "action" && ANSWERS.has(ended.action) ? ended.action : "deny";
   };
 }
@@ -173,7 +155,13 @@ export async function decideSitePermission({ store = sitePermissionStore, prompt
   if (!site || !Object.hasOwn(SITE_PERMISSION_KINDS, kind) || !appId) return { decision: "deny", remembered: false };
   const known = await store.lookup(appId, site, kind);
   if (known !== null) return { decision: known ? "always" : "deny", remembered: true };
-  const decision = prompt ? await prompt({ appId, appName: appName || appId, origin: site, kind }) : "deny";
+  let decision;
+  try {
+    decision = prompt ? await prompt({ appId, appName: appName || appId, origin: site, kind }) : "deny";
+  } catch (error) {
+    if (error?.code !== "QUESTION_NOT_SHOWN") throw error;
+    return { decision: "not-asked", remembered: false }; // not allowed now; the site may ask again
+  }
   if (decision === "always") await store.remember({ appId, appName, origin: site, kind, allow: true });
   return { decision: ANSWERS.has(decision) ? decision : "deny", remembered: false };
 }

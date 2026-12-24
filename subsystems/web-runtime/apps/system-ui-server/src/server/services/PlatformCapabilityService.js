@@ -16,10 +16,17 @@ export function validPlatformState(value) {
 // the session socket for clients and on the in-process event bus for services. "unknown" is never
 // offline: only "unavailable" (no internet) and "blocked" (a network sign-in page) are.
 export const CONNECTIVITY_EVENT = "connectivity-changed";
+// In-process only: this computer came onto another network (new Wi-Fi, new address), also when the
+// connectivity state is the same before and after. OnlineGate's onNetworkChange carries it.
+export const NETWORK_CHANGED_EVENT = "network-changed";
 export const CONNECTIVITY_STATES = Object.freeze(["available", "degraded", "blocked", "unavailable", "unknown"]);
 export const UNKNOWN_CONNECTIVITY = Object.freeze({ state: "unknown", reason: "not-known", captivePortalUrl: null, clockSuspect: false, since: 0, generation: 0 });
 const WAIT_MAX_MS = 8000;
 const WATCH_RESTART_MS = [2000, 5000, 15_000, 60_000];
+// recheckConnectivity(): Root1 probes at most every 10 s, and one probe takes at most about 11 s.
+const ROOT1_PROBE_MIN_AGE_MS = 10_000;
+const RECHECK_WAIT_MS = 12_000;
+const RECHECK_POLL_MS = 1000;
 
 /** True only for a definite "no internet" or "sign in to this network". */
 export function isOffline(connectivity) {
@@ -43,8 +50,25 @@ export function normalizeConnectivity(value) {
 const sameConnectivity = (a, b) => Boolean(a && b) && a.state === b.state && a.reason === b.reason &&
   a.captivePortalUrl === b.captivePortalUrl && a.clockSuspect === b.clockSuspect && a.generation === b.generation;
 
+/**
+ * The event bus of the host this runs in, the same one OnlineGate listens on, or null. Every host (a
+ * session, the machine agent) has getEventManager(); `eventManager` and `io` exist only in a session,
+ * so nothing here may send through those.
+ */
+export function connectivityBus(appServer) {
+  const events = appServer?.getEventManager?.();
+  return typeof events?.emit === "function" && typeof events.local?.on === "function" ? events : null;
+}
+
 export default class PlatformCapabilityService extends BaseService {
   async initialize() {
+    // Without a bus every service here would keep its first connectivity state for good: say so at
+    // start instead of leaving, for example, a control channel offline until the next reboot.
+    if (!connectivityBus(this.appServer)) {
+      const message = "PlatformCapabilityService: this host's app server has no event bus (getEventManager() with emit and local); connectivity changes would reach nobody";
+      this.log.error(message);
+      throw new Error(message);
+    }
     this.lastState = null;
     this.connectivityState = null;
     this._restarts = 0;
@@ -56,11 +80,15 @@ export default class PlatformCapabilityService extends BaseService {
     try {
       const watcher = spawn(ROOTCTL, ["platform-watch"], { stdio: ["ignore", "pipe", "ignore"] });
       this.watcher = watcher;
-      watcher.on("error", () => { if (this.watcher === watcher) this.watcher = null; });
+      // A watcher that could not start gives "error" and no "exit": start it again all the same.
+      watcher.on("error", () => { if (this.watcher === watcher) this.watcher = null; this._scheduleRewatch(); });
       if (watcher.stdout) {
         this.lines = readline.createInterface({ input: watcher.stdout });
+        // A watcher's first line is Root1's state now, whatever its generation or clock says: Root1
+        // may have restarted (generations from 0) or the clock may have been set back since.
+        let first = true;
         this.lines.on("line", line => {
-          try { this._acceptState(JSON.parse(line)); } catch {}
+          try { const state = JSON.parse(line); if (this._acceptState(state, { current: first })) first = false; } catch {}
         });
       }
       watcher.once("exit", () => {
@@ -82,26 +110,37 @@ export default class PlatformCapabilityService extends BaseService {
     this._rewatchTimer.unref?.();
   }
 
-  _acceptState(state) {
-    if (!validPlatformState(state)) return;
-    if (this.lastState && state.generation <= this.lastState.generation) {
-      // A restarted Root1 counts generations from 0 again; its newer observation still counts.
-      const restarted = state.generation < this.lastState.generation && Number(state.observedAt) > Number(this.lastState.observedAt || 0);
-      if (!restarted) return;
-    }
+  /** `current`: this is known to be Root1's state now (a new watcher's first line). True when taken. */
+  _acceptState(state, { current = false } = {}) {
+    if (!validPlatformState(state)) return false;
+    const last = this.lastState;
+    // A restarted Root1 counts generations from 0 again, and may already have reached the same
+    // number; its newer observation still counts.
+    const newer = !last || current || state.generation > last.generation || Number(state.observedAt) > Number(last.observedAt || 0);
+    if (!newer) return false;
     this._restarts = 0;
     this.lastState = state;
-    this.appServer?.io?.emit("platform-state-changed", state);
+    const connectivity = normalizeConnectivity(state.connectivity);
+    const changed = !last || state.generation !== last.generation || (connectivity && !sameConnectivity(connectivity, this.connectivityState));
+    if (changed) this.appServer?.io?.emit("platform-state-changed", state);
     this._publishConnectivity(state.connectivity);
+    this._publishNetworkChange(state.networkChangedAt);
+    return true;
+  }
+
+  _publishNetworkChange(at) {
+    if (!Number.isFinite(at) || at <= 0 || at === this.networkChangedAt) return;
+    const first = !this.networkChangedAt;
+    this.networkChangedAt = at;
+    if (!first) connectivityBus(this.appServer)?.local.emit(NETWORK_CHANGED_EVENT, { at });
   }
 
   _publishConnectivity(raw) {
     const next = normalizeConnectivity(raw);
     if (!next || sameConnectivity(next, this.connectivityState)) return false;
     this.connectivityState = next;
-    const events = this.appServer?.eventManager;
-    if (typeof events?.emit === "function") events.emit(CONNECTIVITY_EVENT, next);
-    else this.appServer?.io?.emit?.(CONNECTIVITY_EVENT, next);
+    // events: connectivity-changed
+    connectivityBus(this.appServer)?.emit(CONNECTIVITY_EVENT, next);
     for (const waiter of [...(this._waiters || [])]) waiter(next);
     return true;
   }
@@ -123,6 +162,39 @@ export default class PlatformCapabilityService extends BaseService {
       if (validPlatformState(state)) this._acceptState(state);
     } catch {}
     return this.getConnectivity();
+  }
+
+  /**
+   * The real state now, for whoever holds an "offline" that may be stale (OnlineGate) and for a
+   * person's "Try again": Root1 checks link, route and DNS first, then probes, and this waits
+   * (bounded) for that probe's answer instead of returning the one from before it. It reads the
+   * answer itself, so a watcher that is alive but silent, or a missed event, is corrected too.
+   * One check at a time however many ask; never throws.
+   */
+  recheckConnectivity({ waitMs = RECHECK_WAIT_MS } = {}) {
+    this._recheck ||= this._recheckNow(waitMs).finally(() => { this._recheck = null; });
+    return this._recheck;
+  }
+
+  async _recheckNow(waitMs) {
+    const asked = Date.now();
+    const started = performance.now();
+    let command = "platform-refresh";
+    for (;;) {
+      let state = null;
+      try { state = await this.invoke(command); } catch {}
+      if (validPlatformState(state)) {
+        this._acceptState(state);
+        command = "platform-state";
+        const checkedAt = Number(state.connectivityCheckedAt);
+        // An older Root1 does not say when it probed: only a reachable answer is taken at once.
+        const settled = Number.isFinite(checkedAt) ? checkedAt >= asked - ROOT1_PROBE_MIN_AGE_MS : !isOffline(state.connectivity);
+        if (settled) break;
+      }
+      if (this._destroyed || performance.now() - started >= waitMs) break;
+      await new Promise(resolve => setTimeout(resolve, this.recheckPollMs ?? RECHECK_POLL_MS));
+    }
+    return this.connectivityState || { ...UNKNOWN_CONNECTIVITY };
   }
 
   /** "Sign in to this network" (panel, notification, installer). Opens the Browser at the

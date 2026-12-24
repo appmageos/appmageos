@@ -122,11 +122,12 @@ function withTimeout(promise, ms) {
  * asked again while its previous statfs is still pending (no thread-pool pile-up).
  */
 export class StorageMonitor {
-  constructor({ procRoot = "/proc", statfs = fsStatfs, refreshMs = STORAGE_REFRESH_MS, dataPath = DATA_PATH, log = null } = {}) {
+  constructor({ procRoot = "/proc", statfs = fsStatfs, refreshMs = STORAGE_REFRESH_MS, dataPath = DATA_PATH, dataOnly = false, log = null } = {}) {
     this.procRoot = procRoot;
     this.statfs = statfs;
     this.refreshMs = refreshMs;
     this.dataPath = dataPath;
+    this.dataOnly = dataOnly; // only the data pool: no drives, no network mounts
     this.log = log;
     this.model = null;
     this.generation = 0;
@@ -178,7 +179,8 @@ export class StorageMonitor {
 
   async _refresh() {
     const mountinfo = await readFile(`${this.procRoot}/self/mountinfo`, "utf8").catch(() => "");
-    const volumes = await Promise.all(selectVolumes(parseMountinfo(mountinfo), this.dataPath).map(async volume => {
+    const chosen = selectVolumes(parseMountinfo(mountinfo), this.dataPath).filter(volume => !this.dataOnly || volume.kind === "data");
+    const volumes = await Promise.all(chosen.map(async volume => {
       try {
         // A network mount whose last statfs never answered is reported stale, not waited for again.
         if (volume.kind === "remote" && this.pending.has(volume.path)) throw Object.assign(new Error("still pending"), { code: "ETIMEDOUT" });

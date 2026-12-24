@@ -1,0 +1,6 @@
+[Default Applications]
+inode/directory=org.appmage.Files.desktop
+text/html=org.appmage.Browser.desktop
+text/plain=org.appmage.TextEditor.desktop
+x-scheme-handler/http=org.appmage.Browser.desktop
+x-scheme-handler/https=org.appmage.Browser.desktop

@@ -3,7 +3,7 @@ use gtk4::{Application, ApplicationWindow};
 use webkit6::prelude::*;
 use webkit6::{UserContentManager, WebView};
 
-pub fn run(app: &Application, title: &str, url: &str, token: &str) {
+pub fn run(app: &Application, title: &str, url: &str) {
     let window = ApplicationWindow::builder()
         .application(app)
         .title(title)
@@ -39,15 +39,13 @@ pub fn run(app: &Application, title: &str, url: &str, token: &str) {
     });
 
     let content_manager = UserContentManager::new();
-    crate::bridge::inject_token(&content_manager, token);
+    crate::session_cookie::provide(&content_manager);
     crate::bridge::inject_dialog_api(&content_manager);
 
     // Register script message handler for closing the overlay from JavaScript
-    content_manager.register_script_message_handler("overlay", None);
     let window_for_close = window.clone();
-    content_manager.connect_script_message_received(Some("overlay"), move |_, js_res| {
-        let json_str = js_res.to_string();
-        if let Ok(data) = serde_json::from_str::<serde_json::Value>(&json_str) {
+    crate::native_bridge::register(&content_manager, "overlay", &crate::native_bridge::system_origins(), move |message| {
+        if let Ok(data) = serde_json::from_str::<serde_json::Value>(message) {
             if data["action"].as_str() == Some("close") {
                 println!("[Overlay Shell] Close requested. Exiting overlay.");
                 window_for_close.close();
@@ -61,11 +59,12 @@ pub fn run(app: &Application, title: &str, url: &str, token: &str) {
         .website_policies(&policies)
         .build();
     crate::supervisor::install_webview_close_teardown(&window, &webview, None);
-    crate::bridge::configure_app_webview(&content_manager, &webview);
+    crate::bridge::configure_app_webview(&content_manager, &webview, crate::view_profile::Profile::System);
+    crate::bridge_policy::lock_to_first_party(&webview);
     crate::bridge::set_initial_background(&webview, true);
 
     crate::bridge::setup_webview_logging(&webview);
-    crate::bridge::setup_dialog_bridge(app, &content_manager, &webview);
+    crate::bridge::setup_dialog_bridge(app, &content_manager, &webview, &crate::native_bridge::system_origins(), crate::bridge::Requester::System);
     crate::responsiveness::watch(&webview, "overlay", "org.appmage.Overlay", crate::responsiveness::Kind::Shell);
     webview.load_uri(url);
 

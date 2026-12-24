@@ -4,7 +4,7 @@
   "operationInventory": {
     "status": "reviewed",
     "scope": "all-user-visible-jobs",
-    "sourceDigest": "sha256:2d841f45ea38098df62d7fa51d41719509e38b86aa299548bf31ad6b68d0722f",
+    "sourceDigest": "sha256:f9872d9189e2355d1d3b88eec92789a61482005f59dd5cc566a259a2e70a51c9",
     "reviewedSources": [
       {
         "path": "subsystems/web-runtime/apps/open-with/src/client/OpenWithModel.js",

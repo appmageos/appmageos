@@ -1,5 +1,7 @@
-import { exec, spawn } from "child_process";
+import { execFile, spawn } from "child_process";
 import os from "node:os";
+import { childEnvironment } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { sessionCommand } from "../session-command.js";
 
 export default class Audio {
   constructor(service) {
@@ -15,12 +17,9 @@ export default class Audio {
     this._startMicPrivacyMonitor();
   }
 
-  runCmd(user, cmdString) {
-    const isRoot = process.getuid?.() === 0;
-    const prefix = isRoot
-      ? `runuser -u ${user.username} -- env WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/${user.uid} PULSE_RUNTIME_PATH=/run/user/${user.uid}/pulse `
-      : `env WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/${user.uid} PULSE_RUNTIME_PATH=/run/user/${user.uid}/pulse `;
-    return `${prefix}${cmdString}`;
+  /** [program, arguments] that run ARGV in the person's session, with its sound server. */
+  runCmd(user, argv) {
+    return sessionCommand(user, argv, { pulse: true });
   }
 
   _startMicPrivacyMonitor() {
@@ -32,8 +31,8 @@ export default class Audio {
 
       // pactl subscribe receives instant source-output events without triggering
       // feedback loops with PipeWire clients.
-      const cmd = this.runCmd(user, "pactl subscribe");
-      this.micPrivacyProcess = exec(cmd);
+      const [file, args] = this.runCmd(user, ["pactl", "subscribe"]);
+      this.micPrivacyProcess = execFile(file, args, { env: childEnvironment() });
       this.micPrivacyProcess.stdout?.on("data", (chunk) => {
         const text = chunk.toString();
         if (/on (sink|source|card|server) #/.test(text) && /'(new|change|remove)'/.test(text)) {
@@ -78,8 +77,8 @@ export default class Audio {
       if (!user.uid || user.uid <= 0) return;
       if (this._isRefreshingMicPrivacy) return;
       this._isRefreshingMicPrivacy = true;
-      const cmd = this.runCmd(user, "pactl list source-outputs");
-      exec(cmd, { maxBuffer: 1024 * 1024 }, (err, stdout) => {
+      const [file, args] = this.runCmd(user, ["pactl", "list", "source-outputs"]);
+      execFile(file, args, { env: childEnvironment(), maxBuffer: 1024 * 1024 }, (err, stdout) => {
         this._isRefreshingMicPrivacy = false;
         if (err || !stdout) {
           this._fallbackRefreshMicPrivacy(user);
@@ -95,8 +94,8 @@ export default class Audio {
   }
 
   _fallbackRefreshMicPrivacy(user) {
-    const cmd = this.runCmd(user, "pw-dump");
-    exec(cmd, { maxBuffer: 10 * 1024 * 1024 }, (err, stdout) => {
+    const [file, args] = this.runCmd(user, ["pw-dump"]);
+    execFile(file, args, { env: childEnvironment(), maxBuffer: 10 * 1024 * 1024 }, (err, stdout) => {
       if (err || !stdout) return;
       const trimmed = stdout.trim();
       if (!trimmed.startsWith("[") && !trimmed.startsWith("{")) return;
@@ -190,21 +189,22 @@ export default class Audio {
     this.micPrivacyProcess = null;
   }
 
-  _run(user, cmdString) {
+  _run(user, argv) {
+    const [file, args] = this.runCmd(user, argv);
     return new Promise(resolve => {
-      exec(this.runCmd(user, cmdString), { timeout: 10_000 }, (err, stdout) => resolve(err ? null : String(stdout || "")));
+      execFile(file, args, { env: childEnvironment(), timeout: 10_000 }, (err, stdout) => resolve(err ? null : String(stdout || "")));
     });
   }
 
   async _readState(user) {
-    const stdout = await this._run(user, "wpctl status");
+    const stdout = await this._run(user, ["wpctl", "status"]);
     if (stdout === null) return null;
     const state = parseWpctlStatus(stdout);
     // Filter nodes (a Bluetooth headset's microphone) carry no volume in
     // `wpctl status`; read theirs directly.
     for (const node of [...state.sinks, ...state.sources]) {
       if (node.volume !== null) continue;
-      const out = await this._run(user, `wpctl get-volume ${Number(node.id)}`);
+      const out = await this._run(user, ["wpctl", "get-volume", String(Number(node.id))]);
       const match = out?.match(/Volume:\s+([\d.]+)(\s+\[MUTED\])?/);
       node.volume = match ? Math.round(parseFloat(match[1]) * 100) : 100;
       node.muted = Boolean(match?.[2]);
@@ -232,23 +232,23 @@ export default class Audio {
       && Number(settings.defaultSourceId) !== source?.id;
 
     if (sinkSwitch) {
-      steps.push(`wpctl set-default ${Number(settings.defaultSinkId)}`);
+      steps.push(["wpctl", "set-default", String(Number(settings.defaultSinkId))]);
     } else {
       if (settings.volume !== undefined && Number(settings.volume) !== sink?.volume) {
-        steps.push(`wpctl set-volume @DEFAULT_AUDIO_SINK@ ${(Number(settings.volume) / 100).toFixed(2)}`);
+        steps.push(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", (Number(settings.volume) / 100).toFixed(2)]);
       }
       if (settings.muted !== undefined && Boolean(settings.muted) !== Boolean(sink?.muted)) {
-        steps.push(`wpctl set-mute @DEFAULT_AUDIO_SINK@ ${settings.muted ? 1 : 0}`);
+        steps.push(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", settings.muted ? "1" : "0"]);
       }
     }
     if (sourceSwitch) {
-      steps.push(`wpctl set-default ${Number(settings.defaultSourceId)}`);
+      steps.push(["wpctl", "set-default", String(Number(settings.defaultSourceId))]);
     } else {
       if (settings.inputVolume !== undefined && Number(settings.inputVolume) !== source?.volume) {
-        steps.push(`wpctl set-volume @DEFAULT_AUDIO_SOURCE@ ${(Number(settings.inputVolume) / 100).toFixed(2)}`);
+        steps.push(["wpctl", "set-volume", "@DEFAULT_AUDIO_SOURCE@", (Number(settings.inputVolume) / 100).toFixed(2)]);
       }
       if (settings.inputMuted !== undefined && Boolean(settings.inputMuted) !== Boolean(source?.muted)) {
-        steps.push(`wpctl set-mute @DEFAULT_AUDIO_SOURCE@ ${settings.inputMuted ? 1 : 0}`);
+        steps.push(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", settings.inputMuted ? "1" : "0"]);
       }
     }
     for (const step of steps) await this._run(user, step);
@@ -317,8 +317,8 @@ export default class Audio {
         }
       }
 
-      const cmd = this.runCmd(user, "pw-play --raw --rate 44100 --channels 2 --format s16 -");
-      const proc = exec(cmd, (err) => {
+      const [file, args] = this.runCmd(user, ["pw-play", "--raw", "--rate", "44100", "--channels", "2", "--format", "s16", "-"]);
+      const proc = execFile(file, args, { env: childEnvironment() }, (err) => {
         if (err) {
           this.service.log.error(`Audio Helper: Speaker test via pw-play failed: ${err.message}`);
           resolve(false);
@@ -337,28 +337,8 @@ export default class Audio {
       this.stopMicMonitoring();
     }
 
-    const isRoot = process.getuid?.() === 0;
-    let proc;
-    if (isRoot) {
-      proc = spawn("runuser", [
-        "-u", user.username, "--",
-        "env",
-        "WAYLAND_DISPLAY=wayland-1",
-        `XDG_RUNTIME_DIR=/run/user/${user.uid}`,
-        `PULSE_RUNTIME_PATH=/run/user/${user.uid}/pulse`,
-        "pw-record", "--raw", "--format", "s16", "--rate", "8000", "--channels", "1", "-"
-      ], { stdio: ["ignore", "pipe", "pipe"] });
-    } else {
-      proc = spawn("pw-record", ["--raw", "--format", "s16", "--rate", "8000", "--channels", "1", "-"], {
-        env: {
-          ...process.env,
-          WAYLAND_DISPLAY: "wayland-1",
-          XDG_RUNTIME_DIR: `/run/user/${user.uid}`,
-          PULSE_RUNTIME_PATH: `/run/user/${user.uid}/pulse`
-        },
-        stdio: ["ignore", "pipe", "pipe"]
-      });
-    }
+    const [file, args] = this.runCmd(user, ["pw-record", "--raw", "--format", "s16", "--rate", "8000", "--channels", "1", "-"]);
+    const proc = spawn(file, args, { env: childEnvironment(), stdio: ["ignore", "pipe", "pipe"] });
 
     this.micProcess = proc;
     this._refreshMicPrivacy();

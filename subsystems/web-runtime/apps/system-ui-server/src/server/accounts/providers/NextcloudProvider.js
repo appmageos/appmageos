@@ -1,3 +1,4 @@
+import { accountServerUrl } from "../accountPrivacy.js";
 import { BaseAccountProvider } from "../BaseAccountProvider.js";
 import { isExplicitRejection } from "../accountFailure.js";
 
@@ -98,7 +99,7 @@ export default class NextcloudProvider extends BaseAccountProvider {
   }
 
   async _httpGet(urlStr, authHeader) {
-    const parsed = new URL(urlStr);
+    const parsed = accountServerUrl(urlStr);
     const mod = parsed.protocol === "https:" ? await import("https") : await import("http");
     return new Promise((resolve, reject) => {
       const req = mod.default.request(parsed, {

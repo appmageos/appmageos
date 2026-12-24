@@ -1,5 +1,7 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { oneOutputTargets } from "../overlays/WorkspaceOverviewLayout.js";
+import { shellSurfaceId } from "../../ShellSurface.js";
 
 /**
  * The panel's workspace indicator. It only ever shows the compositor's own state: every switch, from
@@ -40,6 +42,7 @@ export class WorkspacesApplet extends DesktopComponentBase {
       event.preventDefault();
       this.switchRelative(event.deltaY > 0 || event.deltaX > 0 ? 1 : -1);
     }, { passive: false });
+    // not-a-text-field: the switcher holds no text field
     this.element.addEventListener("keydown", event => {
       if (["ArrowLeft", "ArrowUp"].includes(event.key)) { event.preventDefault(); this.switchRelative(-1); }
       if (["ArrowRight", "ArrowDown"].includes(event.key)) { event.preventDefault(); this.switchRelative(1); }
@@ -50,8 +53,10 @@ export class WorkspacesApplet extends DesktopComponentBase {
       e.stopPropagation();
       this.rpc("DesktopWindowRpc.requestContextMenu", {
         type: "workspaces_switcher",
+        surface: shellSurfaceId(),
         x: e.clientX,
         y: e.clientY,
+        anchor: this.panel?.anchorFor?.({ x: e.clientX, y: e.clientY }),
         sourcePanelId: this.panelContext?.panelId,
         sourceEdge: this.panelContext?.position,
         sourceThickness: this.panelContext?.thickness
@@ -115,7 +120,7 @@ export class WorkspacesApplet extends DesktopComponentBase {
     const owner = this.panel?.appletMenuOwner?.("workspaces", "workspaces");
     this.rpc("DesktopWindowRpc.openTransientSurface", {
       ...(owner ? { owner } : {}),
-      component: "workspaces", lane: "interactive", source: { coordinateSpace: "screen" },
+      component: "workspaces", lane: "interactive", source: { coordinateSpace: "screen", surface: shellSurfaceId() },
       anchor: { x: 0, y: 0, width: 0, height: 0 }, placement: "center",
       behavior: { keyboard: "exclusive", dismissOnEscape: true, dismissOnOutsideClick: true, dismissOnFocusLoss: true, toggle: true }, props: {}
     }).catch(() => {});
@@ -131,7 +136,7 @@ export class WorkspacesApplet extends DesktopComponentBase {
       button.title = this.t(target.current ? "Current: Workspace {n}" : "Workspace {n}", { n: index + 1 });
       button.setAttribute("aria-label", this.t(target.current ? "Current workspace {n}" : "Workspace {n}", { n: index + 1 }));
       button.setAttribute("aria-pressed", String(Boolean(target.current)));
-      button.innerHTML = `<span class="workspace-number">${index + 1}</span>`;
+      button.innerHTML = `<span class="workspace-number">${escapeHtml(index + 1)}</span>`;
       button.dataset.index = String(index);
       button.tabIndex = -1;
       this.element.append(button);

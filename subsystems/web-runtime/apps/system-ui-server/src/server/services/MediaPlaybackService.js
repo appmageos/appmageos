@@ -12,6 +12,7 @@
 // (NameOwnerChanged, PropertiesChanged); only Position, which MPRIS never signals, is read on demand.
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import dbus from "../helpers/dbus.js";
+import { holdBus, sessionBus } from "../helpers/system-bus.js";
 
 const PREFIX = "org.mpris.MediaPlayer2.";
 const PATH = "/org/mpris/MediaPlayer2";
@@ -91,27 +92,42 @@ export default class MediaPlaybackService extends BaseService {
     this.owners = new Map(); // unique name (":1.42") -> well-known name
     this.waiting = new Set(); // control() waits for an app's next report
     this.bus = null;
-    this.busFactory = config.busFactory || (() => {
-      const runtimeDir = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`;
-      return dbus.sessionBus({ busAddress: process.env.DBUS_SESSION_BUS_ADDRESS || `unix:path=${runtimeDir}/bus` });
-    });
+    this.busFactory = config.busFactory || (() => sessionBus());
+    this.held = null;
+    this.retryMs = config.retryMs;
   }
 
   async initialize() {
-    this.connect().catch((error) => this.log.warn("Media playback: session bus not available", { error: error.message }));
+    void this.connect();
   }
 
   async destroy() {
-    try { this.bus?.disconnect(); } catch {}
-    this.bus = null;
+    this.held?.close();
+    this.held = this.bus = null;
   }
 
   call(destination, iface, member, signature = "", body = [], path = PATH) {
+    if (!this.bus) return Promise.reject(new Error("the session bus is not connected"));
     return this.bus.call(new dbus.Message({ destination, path, interface: iface, member, signature, body }));
   }
 
-  async connect() {
-    this.bus = this.busFactory();
+  /** Settles after the first attempt; a lost bus is connected again by itself. */
+  connect() {
+    this.held ||= holdBus(this.busFactory, (bus) => this.watch(bus), { name: "media playback", retryMs: this.retryMs, onLost: () => this.forget() });
+    return this.held.ready;
+  }
+
+  /** Without the bus nothing is known about its players. */
+  forget() {
+    this.bus = null;
+    const had = this.players.size;
+    this.players.clear();
+    this.owners.clear();
+    if (had) this.changed();
+  }
+
+  async watch(bus) {
+    this.bus = bus;
     this.bus.on("message", (msg) => this.onMessage(msg).catch(() => {}));
     for (const rule of [
       `type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0namespace='org.mpris.MediaPlayer2'`,
@@ -227,7 +243,7 @@ export default class MediaPlaybackService extends BaseService {
 
   /** What is playing now (position read fresh), the active player first. */
   async nowPlaying({ player = null } = {}) {
-    if (!this.bus) await this.connect().catch(() => {});
+    if (!this.bus) await this.connect();
     const active = pickActive(this.entries(), player);
     const name = active && [...this.players].find(([, p]) => p === active)?.[0];
     if (name) {
@@ -239,7 +255,7 @@ export default class MediaPlaybackService extends BaseService {
 
   /** play, pause, toggle, next, previous, stop, seek (seconds, + or -) or volume (0-100); confirmed. */
   async control({ action, player = null, seconds, volume } = {}) {
-    if (!this.bus) await this.connect().catch(() => {});
+    if (!this.bus) await this.connect();
     const target = pickActive(this.entries(), player);
     if (!target) return { ok: false, code: "NOTHING_PLAYING", error: player ? `No media player named ${player} is open.` : "No app is playing or holding media right now." };
     if (target.report) return this.controlApp(target, { action, seconds, volume });

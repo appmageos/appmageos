@@ -47,6 +47,21 @@ class StructuredLoggingTests(unittest.TestCase):
         self.assertEqual("audit", record["APPMAGE_EVENT"])
         self.assertEqual(name + ".users", record["APPMAGE_COMPONENT"])
 
+    def test_a_secret_inside_text_is_redacted_and_plain_text_is_not(self):
+        cases = json.loads((ROOT / "subsystems/web-runtime/apps/user-session-server/tests/logger-canaries.json").read_text())
+        logger = StructuredLogger("test", "/missing/journal.sock")
+        for text in cases:
+            with mock.patch("sys.stderr.write") as write:
+                logger.event("info", "x", text, url=text)
+            self.assertNotRegex(write.call_args.args[0], "CANARY|eyJDQU5B", text)
+        self.assertEqual("Opened /a?page=2 for 3 tokens in 12:30", appmage_logging.redact_text("Opened /a?page=2 for 3 tokens in 12:30"))
+
+    def test_no_rust_program_logs_an_address_that_carries_a_token(self):
+        for source in (ROOT / "subsystems/web-runtime/appmage-streamd/src").rglob("*.rs"):
+            for line in source.read_text().splitlines():
+                if any(call in line for call in ("info!(", "warn!(", "error!(", "debug!(", "println!(")):
+                    self.assertNotRegex(line, r"\b(?:self\.|desc\.)?(?:signaling_)?(?:url|token)\b", source.name)
+
     def test_fields_are_structured_and_sensitive_values_are_redacted(self):
         logger = StructuredLogger("test", "/missing/journal.sock")
         with mock.patch("sys.stderr.write") as write:

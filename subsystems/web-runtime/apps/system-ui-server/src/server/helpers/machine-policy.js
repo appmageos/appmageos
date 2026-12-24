@@ -1,13 +1,15 @@
 // The machine policy: what a machine's config profile turned off (cloud-try-compute-pool.md §9.2,
 // §14.4, AC 1.13). Written by root at provisioning (services/provisioning/MachineProvisioning.js) into
 // a root-owned file every user can read and none can change; read here, cached by mtime. No file, or
-// a switch that isn't listed, means allowed: only an explicit `false` turns something off.
+// a switch that isn't listed, means allowed: only an explicit `false` turns something off. A policy that
+// can't be read (closed folder or file, damaged) turns off every switch it could hold, until it can be read.
 //
 //   features  what the machine may do (mail, calls, chat linking, sync, subsystems, ...)
 //   boot      generic boot switches: `installer` (offer installing AppMageOS), `firstBootSetup`
 //   lease     when the machine ends and whether it is wiped then ({label, endsAt, wipedAtEnd}), or null
 // Generic: nothing here knows why a machine was made.
 import { readFile, stat } from "node:fs/promises";
+import { Logger } from "../../../../user-session-server/src/runtime-kit/index.js";
 // Whether something applies here is answered by the one availability resolver, which
 // reads this policy together with the environment (live/installed) and the network. The import is
 // circular on purpose; neither module uses the other's bindings at load time.
@@ -42,26 +44,33 @@ export function checkLease(lease) {
   };
 }
 
+const log = Logger.getLogger("os-core", "MachinePolicy");
+const object = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : null);
+const allOff = (names) => Object.freeze(Object.fromEntries(names.map((name) => [name, false])));
 const EMPTY = Object.freeze({ features: {}, boot: {}, lease: null });
+const UNREADABLE = Object.freeze({ features: allOff(Object.keys(MACHINE_FEATURE_WORDS)), boot: allOff(BOOT_SWITCHES), lease: null });
 let cache = { path: null, mtimeMs: -1, policy: EMPTY };
+let reported = "";
 
 async function readPolicy(path) {
-  let info;
-  try { info = await stat(path); } catch { cache = { path, mtimeMs: -1, policy: EMPTY }; return EMPTY; }
-  if (cache.path === path && cache.mtimeMs === info.mtimeMs) return cache.policy;
-  let policy = EMPTY;
   try {
-    const parsed = JSON.parse(await readFile(path, "utf8"));
-    if (parsed && typeof parsed === "object") {
-      policy = {
-        features: parsed.features && typeof parsed.features === "object" ? parsed.features : {},
-        boot: parsed.boot && typeof parsed.boot === "object" ? parsed.boot : {},
-        lease: checkLease(parsed.lease),
-      };
-    }
-  } catch { policy = EMPTY; }
-  cache = { path, mtimeMs: info.mtimeMs, policy };
-  return policy;
+    const info = await stat(path);
+    if (cache.path === path && cache.mtimeMs === info.mtimeMs) return cache.policy;
+    const parsed = object(JSON.parse(await readFile(path, "utf8")));
+    if (!parsed) throw new Error("not a policy");
+    const policy = { features: object(parsed.features) || {}, boot: object(parsed.boot) || {}, lease: checkLease(parsed.lease) };
+    cache = { path, mtimeMs: info.mtimeMs, policy };
+    reported = "";
+    return policy;
+  } catch (error) {
+    // Not kept: opening the folder or the file again doesn't change its time.
+    cache = { path: null, mtimeMs: -1, policy: EMPTY };
+    if (["ENOENT", "ENOTDIR"].includes(error.code)) return EMPTY;
+    const problem = `${path} ${error.code || "damaged"}`;
+    if (reported !== problem) log.error("machine-policy.unreadable: what it could turn off is off", { path, code: error.code || "damaged" });
+    reported = problem;
+    return UNREADABLE;
+  }
 }
 
 /** The features turned off on this machine: { name: false }. */

@@ -47,7 +47,7 @@ async function displayOn(content) {
   };
   const display = new Display(service);
   const commands = [];
-  display.exec = async command => { commands.push(command); return { stdout: "", stderr: "" }; };
+  display.exec = async (file, args) => { commands.push([file, ...args].join(" ")); return { stdout: "", stderr: "" }; };
   return {
     save: settings => display.onSettingsChanged(settings, { user }),
     ini: () => readFile(ini, "utf8"),

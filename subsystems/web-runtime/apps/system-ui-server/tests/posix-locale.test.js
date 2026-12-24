@@ -58,7 +58,8 @@ test("a session left with LANG=en is repaired once at startup; a right one is le
   const prefs = new NativePreferences(service);
   assert.equal(await prefs.repairLocale(), true);
   assert.equal(await readFile(file, "utf8"), "LANG=en_US.UTF-8\nLANGUAGE=en\nLC_MESSAGES=en_US.UTF-8\n");
-  assert.match(commands[0], /set-environment LANG='en_US\.UTF-8'/u);
+  assert.deepEqual(commands[0].slice(0, 4), ["systemctl", "--user", "set-environment", "LANG=en_US.UTF-8"]);
+  const ran = commands.length;
   assert.equal(await prefs.repairLocale(), false, "already right: nothing is rewritten");
-  assert.equal(commands.length, 1);
+  assert.equal(commands.length, ran);
 });

@@ -12,7 +12,7 @@
 import { spawn } from "node:child_process";
 import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { Logger } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { Logger, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 const SOCKET_RE = /wayland-[0-9]+/gu;
 
@@ -48,9 +48,7 @@ export class HeadlessDisplay {
     this.tmp = await mkdtemp(path.join(this.runtimeDir, this.prefix));   // mkdtemp creates it 0700
     const config = path.join(this.tmp, "wayfire.ini");
     await writeFile(config, `[core]\nplugins =\nxwayland = false\n\n[output:HEADLESS-1]\nmode = ${this.width}x${this.height}@${Math.round(this.refreshHz * 1000)}\nscale = 1\n`);
-    const env = { ...process.env, XDG_RUNTIME_DIR: this.tmp, WLR_BACKENDS: "headless", WLR_LIBINPUT_NO_DEVICES: "1" };
-    delete env.WAYLAND_DISPLAY;
-    delete env.DISPLAY;
+    const env = childEnvironment({ XDG_RUNTIME_DIR: this.tmp, WLR_BACKENDS: "headless", WLR_LIBINPUT_NO_DEVICES: "1", WAYLAND_DISPLAY: null, DISPLAY: null });
     this.child = spawn(this.wayfire, ["-c", config], { env, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     const collect = chunk => { output = (output + chunk.toString()).slice(-8000); };
@@ -87,7 +85,7 @@ export class HeadlessDisplay {
    * Environment for a client of this display: absolute WAYLAND_DISPLAY, the user's runtime dir, and no 8x
    * antialiasing for CSS filters in WebKit (shell/src/webkit_env.rs has the reason).
    */
-  env(base = process.env) {
+  env(base = childEnvironment()) {
     return { ...base, XDG_RUNTIME_DIR: this.runtimeDir, WAYLAND_DISPLAY: this.socket, GDK_BACKEND: "wayland", WEBKIT_SKIA_MSAA_SAMPLE_COUNT: "0" };
   }
 

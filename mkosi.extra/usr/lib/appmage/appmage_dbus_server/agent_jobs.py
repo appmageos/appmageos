@@ -27,14 +27,18 @@ class Unidentified(Exception):
     """The calling process can't be told for certain."""
 
 
-def cgroup_of(pidfd):
-    """The cgroup path of the process this pidfd stands for."""
+def _process_of(pidfd):
+    """(executable, cgroup path) of the process this pidfd stands for."""
     try:
         info = (PROC / "self/fdinfo" / str(pidfd)).read_text()
         found = re.search(r"^Pid:\s+(\d+)$", info, re.M)
         if not found or int(found[1]) <= 0:
             raise Unidentified("the process is gone")
         lines = (PROC / found[1] / "cgroup").read_text().splitlines()
+        try:
+            executable = os.readlink(PROC / found[1] / "exe")
+        except OSError:
+            executable = ""  # a kernel thread has none
     except OSError as error:
         raise Unidentified(type(error).__name__) from None
     # Still the same process after the read: until it ends, its PID can't belong to another.
@@ -45,7 +49,11 @@ def cgroup_of(pidfd):
     path = next((line[3:] for line in lines if line.startswith("0::")), "")
     if not path.startswith("/"):
         raise Unidentified("no cgroup")
-    return path
+    return executable, path
+
+
+def cgroup_of(pidfd):
+    return _process_of(pidfd)[1]
 
 
 def in_agent_job(pidfd):
@@ -60,6 +68,15 @@ def caller_pidfd(bus, sender):
     if handle is None:
         raise Unidentified("the bus gives no process handle")
     return handle.take()
+
+
+def caller_process(bus, sender):
+    """(executable, cgroup path) of the calling process."""
+    pidfd = caller_pidfd(bus, sender)
+    try:
+        return _process_of(pidfd)
+    finally:
+        os.close(pidfd)
 
 
 def _refuse(open_pidfd):

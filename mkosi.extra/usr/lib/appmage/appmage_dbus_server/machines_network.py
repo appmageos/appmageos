@@ -13,7 +13,6 @@ import subprocess
 
 import dbus
 
-ACTION = "org.appmage.machines.network"
 HELPER = ["/usr/bin/bun", "/usr/share/appmage/web-runtime/apps/system-ui-server/src/bin/appmage-machines-network.js", "ensure"]
 FIELDS = {"network", "acl", "site", "extraDeny", "turnPorts", "dnsUpstreams"}
 NETWORK = re.compile(r"^[a-z][a-z0-9-]{0,14}$")
@@ -78,7 +77,6 @@ class MachinesNetworkOperations:
         self.service, self.runner = service, runner
 
     def isolate(self, payload_json, sender):
-        self.service.authorize_admin(sender, ACTION)
         request = validate_request(str(payload_json))
         result = self.runner(HELPER, input=json.dumps(request), capture_output=True, text=True, timeout=180, check=False)
         lines = (result.stdout or "").strip().splitlines()

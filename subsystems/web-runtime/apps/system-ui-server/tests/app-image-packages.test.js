@@ -1,14 +1,15 @@
 // Signed .appmage packages (one read-only EROFS image per version), signature and
 // key pinning, id squatting, side-load sources, diff updates, rollback and the kill switch.
+import { installPackage } from "./helpers/folder-installed-app.js"; // as an earlier release left it
 import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { buildPackage, chunkBoundaries, findMkfs, readEnvelope, signRotation, verifyPackage } from "../src/server/creations/AppImage.js";
+import { buildPackage, chunkBoundaries, extractImage, findMkfs, readEnvelope, signRotation, verifyPackage } from "../src/server/creations/AppImage.js";
 import {
-  allowSource, disablePackage, enablePackage, installedAppRoot, installPackage, installPackageFile as realInstallPackageFile, listPackages, registryEntries, rollbackPackage as realRollbackPackage, uninstallPackage,
+  allowSource, disablePackage, enablePackage, installedAppRoot, installPackageFile as realInstallPackageFile, listPackages, registryEntries, rollbackPackage as realRollbackPackage, uninstallPackage,
 } from "../src/server/creations/AppPackages.js";
 import { publishToRepo, updateFromRepo as realUpdateFromRepo } from "../src/server/creations/AppUpdates.js";
 import { fsverityDigest, fsverityDigestOfFile } from "../src/server/creations/FsVerity.js";
@@ -115,13 +116,12 @@ test("signatures: a good package verifies; a changed image or header or a forged
   await assert.rejects(verifyPackage(await rewrite("stripped.appmage", stripped)), { code: "BAD_SIGNATURE" });
 });
 
-test("unsigned packages are refused unless the developer setting allows them; side-loads need their source allowed", { skip }, async () => {
+test("unsigned packages are refused unless the person chose them; signed side-loads need their source allowed", { skip }, async () => {
   const dir = await tmp("unsigned");
   const home = path.join(dir, "home");
   const unsigned = await pack(path.join(dir, "src"), path.join(dir, "u"), null);
   await assert.rejects(installPackageFile({ home, file: unsigned.file, trust: "side-loaded" }), { code: "UNSIGNED" });
-  await assert.rejects(installPackageFile({ home, file: unsigned.file, trust: "side-loaded", policy: { allowUnsigned: true } }), { code: "SOURCE_NOT_ALLOWED" });
-  await allowSource(home, { source: "unsigned" });
+  await assert.rejects(allowSource(home, { source: "unsigned" }), { code: "INVALID_COMMAND_INPUT" }, "no standing yes for unsigned packages");
   const installed = await installPackageFile({ home, file: unsigned.file, trust: "side-loaded", policy: { allowUnsigned: true } });
   assert.equal(installed.app.signed, false);
 
@@ -388,7 +388,7 @@ test("the permission gate follows install, update, rollback and uninstall", { sk
   const v2 = await pack(path.join(dir, "src"), path.join(dir, "2"), signer, { version: "1.0.1", permissions: ["notifications", "camera", "location", "media.read"] });
   const updated = await installPackageFile({ home, file: v2.file, trust: "local", gate, policy: { acceptPermissions: true } });
   assert.deepEqual(updated.permissions.added.sort(), ["location", "media.read"]);
-  assert.deepEqual(await state(), { notifications: true, camera: true, location: false, "media.read": true }, "the person's camera grant is kept; added location asks again");
+  assert.deepEqual(await state(), { notifications: true, camera: true, location: false, "media.read": false }, "the person's camera grant is kept; the added ones ask");
   await rollbackPackage({ home, id: ID, gate });
   assert.deepEqual(await state(), { notifications: true, camera: true }, "back to what the live version declares");
   await uninstallPackage({ home, id: ID, keepData: false, gate });
@@ -398,6 +398,34 @@ test("the permission gate follows install, update, rollback and uninstall", { sk
   await appFixture(folder, { id: "local.test.Folder", permissions: ["notifications"] });
   await installPackage({ home, folder, trust: "local", gate });
   assert.deepEqual(gate.grantedOf("local.test.Folder"), ["notifications"]);
+});
+
+test("an app from an earlier release whose manifest has a permission of that time can be rolled back to", { skip }, async () => {
+  const { PermissionGate } = await import("../src/server/permissions/PermissionGate.js");
+  const dir = await tmp("earlier");
+  const home = path.join(dir, "home");
+  const gate = new PermissionGate({ file: path.join(dir, "grants.json") });
+  const signer = keyPair();
+  const allowed = await pack(path.join(dir, "src"), path.join(dir, "1"), signer, { permissions: ["notifications"] });
+  await installPackageFile({ home, file: allowed.file, trust: "local", gate });
+  // What release 0.3.0 left on the disk for the same app with a plain "network" permission.
+  const earlier = await pack(path.join(dir, "src"), path.join(dir, "0"), signer, { permissions: ["notifications", "network"] });
+  await assert.rejects(installPackageFile({ home: path.join(dir, "new"), file: earlier.file, trust: "local" }), /network/u, "a new install must name its sites");
+  const root = path.join(home, "appmage", "apps", ID);
+  const slot = path.join(root, "versions", "1");
+  const verified = await verifyPackage(earlier.file);
+  await rm(path.join(slot, "image.erofs"), { force: true });
+  await extractImage(earlier.file, verified.imageOffset, path.join(slot, "image.erofs"), verified.body.image.sha256);
+  const edit = async (file, fn) => writeFile(file, JSON.stringify(fn(JSON.parse(await readFile(file, "utf8")))));
+  await edit(path.join(slot, "package.json"), (record) => ({ ...record, body: verified.body, signature: verified.signature }));
+  await edit(path.join(slot, "app.json"), (manifest) => ({ ...manifest, permissions: ["notifications", "network"] }));
+  await edit(path.join(root, "state.json"), (state) => ({ ...state, imageSha256: verified.body.image.sha256 }));
+
+  const update = await pack(path.join(dir, "src"), path.join(dir, "2"), signer, { version: "1.0.1", permissions: ["notifications", "network:api.example.org"] });
+  await installPackageFile({ home, file: update.file, trust: "local", gate, policy: { acceptPermissions: true } });
+  const back = await rollbackPackage({ home, id: ID, gate });
+  assert.equal(back.current, 1);
+  assert.deepEqual((await gate.list())[0].permissions.map((p) => p.key), ["notifications"], "it runs without the permission that names no site");
 });
 
 test("fs-verity digests equal the kernel's measure (sha256, 4 KiB blocks, no salt)", () => {
@@ -488,4 +516,100 @@ test("device launches use a signed private generation and require an authorized 
   envelope.body.image.verityDigest = "00".repeat(32);
   await writeFile(record, JSON.stringify(envelope));
   await assert.rejects(launch(), { code: "BROKEN" });
+});
+
+test("allowing a source does not hide the installed apps", async () => {
+  const dir = await tmp("sources");
+  const home = path.join(dir, "home");
+  await appFixture(path.join(dir, "src"));
+  await installPackage({ home, folder: path.join(dir, "src"), trust: "side-loaded" });
+  await allowSource(home, { source: "publisher:0123456789abcdef0123456789abcdef", name: "Example" });
+  assert.deepEqual((await listPackages(home)).map((app) => app.id), [ID]);
+  assert.deepEqual((await registryEntries(home)).map((app) => app.id), [ID]);
+});
+
+/** CreationPackages over a throwaway home, as CreationService has it. */
+async function packagesFor(root) {
+  const { CreationPackages } = await import("../src/server/creations/CreationPackages.js");
+  const home = path.join(root, "person");
+  await mkdir(home, { recursive: true });
+  const states = new Map();
+  const service = { appServer: { getService: async () => null }, home: () => home, dataHome: () => path.join(home, "data"), verity: standInVerity, mounts: fakeMounts(),
+    gate: { install: async () => ({}), update: async () => ({}) }, contentInstalled: async (kind, id) => states.has(`${kind}:${id}`),
+    readState: async (kind, id) => states.get(`${kind}:${id}`) || null, writeState: async (kind, id, state) => { states.set(`${kind}:${id}`, state); },
+    stateDir: () => path.join(home, "state"), install: async () => ({ verified: true }) };
+  return { packages: new CreationPackages(service), home };
+}
+
+test("every way to install refuses the same packages", { skip }, async () => {
+  const dir = await tmp("policy-table");
+  const signer = keyPair("Example Labs");
+  const { packages, home } = await packagesFor(dir);
+  const widget = async (version, key, extra = {}) => {
+    const folder = path.join(dir, `w-${version}`);
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, "index.html"), `<div>${version}</div>`);
+    return (await buildPackage({ folder, out: path.join(home, "w"), id: "water-glass", kind: "widget", name: "Water", version, manifest: { kind: "widget", id: "water-glass" }, signer: key, ...extra })).file;
+  };
+  const app = async (version, key, extra = {}) => (await pack(path.join(dir, `a-${version}`), path.join(home, "a"), key, { version, ...extra })).file;
+  const repo = path.join(home, "repo");
+  const ways = {
+    "an app file": { make: app, install: (file) => packages.install({ file }) },
+    "a widget file": { make: widget, install: (file) => packages.install({ file }) },
+    "an update from a repository": { make: async (...input) => { const file = await app(...input); await publishToRepo({ file, repo }); return file; },
+      install: async (file) => packages.update({ appId: ID, repo, version: (await verifyPackage(file)).body.version }) },
+  };
+  await allowSource(packages.dataHome(), { source: `publisher:${(await verifyPackage(await app("1.0.0", signer))).body.publisher.keyId}` });
+  for (const [name, way] of Object.entries(ways)) {
+    if (!name.includes("update")) await way.install(await way.make("1.2.0", signer));
+    const refused = async (what, file, code) => { const answer = await way.install(file).catch((error) => error); assert.equal(answer.code, code, `${name}: ${what}: ${answer.message || JSON.stringify(answer)}`); };
+    await refused("older than what is installed", await way.make("1.1.0", signer), "OLDER_VERSION");
+    await refused("unsigned", await way.make("1.3.0", null), "UNSIGNED");
+    await refused("another publisher", await way.make("1.4.0", keyPair("Other")), "KEY_CHANGED");
+    const bad = await way.make("1.5.0", signer);
+    await writeFile(path.join(packages.dataHome(), "appmage/apps/known-bad.json"), JSON.stringify([{ imageSha256: (await verifyPackage(bad)).body.image.sha256 }]));
+    await refused("on the known-bad list", bad, "KNOWN_BAD");
+    await writeFile(path.join(packages.dataHome(), "appmage/apps/known-bad.json"), "[]");
+    if (!name.includes("widget")) await refused("more permissions", await way.make("1.6.0", signer, { permissions: ["camera"] }), "PERMISSIONS_ADDED");
+  }
+});
+
+test("an unsigned app folder installs only as the person's own choice, through the same policy as a file", { skip }, async () => {
+  const dir = await tmp("unsigned-folder");
+  const { packages, home } = await packagesFor(dir);
+  const folder = path.join(home, "Projects", "water");
+  await appFixture(folder);
+  await assert.rejects(packages.install({ file: folder }), "a folder is no package file");
+  const done = await packages.installUnsigned({ path: "~/Projects/water" });
+  assert.deepEqual([done.app.trust, done.app.signed], ["side-loaded", false]);
+  await appFixture(folder, { permissions: ["camera"] });
+  await assert.rejects(packages.installUnsigned({ path: folder }), { code: "PERMISSIONS_ADDED" });
+  await assert.rejects(packages.installUnsigned({ path: "/etc" }), { code: "OUTSIDE_HOME" });
+  await writeFile(path.join(packages.dataHome(), "appmage/apps/known-bad.json"), JSON.stringify([{ id: ID }]));
+  await assert.rejects(packages.installUnsigned({ path: folder }), { code: "KNOWN_BAD" });
+});
+
+test("only the installer calls the functions that put a package in place", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const root = path.resolve(import.meta.dirname, "../../../../..");
+  const files = execFileSync("git", ["grep", "-lE", "\\b(installPackageFile|installVerified|unpackImage|extractImage)\\b", "--", "subsystems/web-runtime/apps/*/src/*.js"], { cwd: root, encoding: "utf8" }).trim().split("\n").map((file) => path.basename(file)).sort();
+  assert.deepEqual(files, ["AppImage.js", "AppPackages.js", "AppStoreService.js", "AppUpdates.js", "CreationPackages.js"], "a new way to install goes through these, so installPolicy sees it");
+  const source = await readFile(path.join(root, "subsystems/web-runtime/apps/system-ui-server/src/server/creations/AppPackages.js"), "utf8");
+  assert.match(source.split("async function installVerified(")[1].slice(0, 700), /await installPolicy\(/u);
+  const packages = await readFile(path.join(root, "subsystems/web-runtime/apps/system-ui-server/src/server/creations/CreationPackages.js"), "utf8");
+  assert.ok(packages.indexOf("await desktopContentPolicy(") < packages.indexOf("await unpackImage({"), "before anything is unpacked");
+});
+
+test("a package that unpacks to more than its limit is refused before unpacking", async () => {
+  const { listedFiles } = await import("../src/server/creations/CreationPackages.js");
+  assert.equal(listedFiles({ files: [["a", "h", 5], ["b", "h", 5]] }, 10).size, 2);
+  assert.throws(() => listedFiles({ files: [["a", "h", 5], ["b", "h", 6]] }, 10), { code: "PACKAGE_TOO_LARGE" });
+  for (const files of [[], null, [["a", "h", -1]], [["a", "h", "5"]], [["a", "h", 1], ["a", "h", 1]]]) assert.throws(() => listedFiles({ files }), { code: "BAD_PACKAGE" });
+});
+
+test("package versions compare by number, with a test version before its release", async () => {
+  const { compareVersions } = await import("../src/server/creations/PackageVersions.js");
+  const order = ["0.9", "1.0.0-alpha", "1.0.0-beta.2", "1.0.0-beta.10", "1.0.0", "1.0.0-1", "1.0.1", "1.2", "1.10.0"];
+  for (let i = 1; i < order.length; i += 1) assert.equal(compareVersions(order[i - 1], order[i]), -1, `${order[i - 1]} < ${order[i]}`);
+  assert.equal(compareVersions("1.0", "1.0.0+build.7"), 0);
 });

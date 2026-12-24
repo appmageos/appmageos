@@ -11,13 +11,14 @@
 // this shell owns RPC + state and mounts focused sub-components (AgentMessageTimeline,
 // AgentComposer) that only know render(state)/mount(parentEl), rather than cramming
 // rendering into one file.
+import { approvalWords } from "./privateReadWords.js";
 import { NORMAL_SIZE, VOICE_THREAD_ID } from "./voiceCard.js";
 import { approveText, CHECKED_WHEN_RUN, denyText, FILES_CHANGED, plainPlan, shortHomePaths, UNCHECKED_DESCRIPTION } from "./planApproval.js";
 import { AssistantVoiceSession, voiceUnavailableMessage, voiceUnavailableAction, sayVoiceNotice, readinessActionTarget, READINESS_ACTION_LABELS } from "./voiceSession.js";
 
 // Conversations loaded per request (the sidebar draws 80 at a time of those).
 const THREAD_PAGE = 200;
-import { OsAppShellBase, command, state } from "@appmage/app-sdk";
+import { OsAppShellBase, command, state, escapeHtml } from "@appmage/app-sdk";
 import { AgentMessageTimeline, passwordApproval, passwordApprovalHint } from "./AgentMessageTimeline.js";
 import { AgentComposer } from "./AgentComposer.js";
 import { AgentRunningStep } from "./AgentRunningStep.js";
@@ -31,7 +32,6 @@ import { flushStreamingText, resumeTarget } from "./toolTrace.js";
 
 const HISTORY_PAGE = 60; // messages per history page
 
-const escapeHtml = (str) => String(str ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] || c);
 
 // The `since` conversation filter outlives the window (a take closes and reopens the Assistant), until another
 // filter is chosen. Local to this machine's Assistant page; nothing in the history changes.
@@ -290,6 +290,9 @@ export class OsAgentApp extends OsAppShellBase {
     .aga-subagent-compose button:hover { background: color-mix(in srgb, var(--bs-primary) 12%, transparent); }
     .aga-subagent-approval { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: var(--os-radius-md); border: 1px solid color-mix(in srgb, var(--bs-warning) 45%, transparent); background: color-mix(in srgb, var(--bs-warning) 8%, transparent); }
     .aga-subagent-approval-text { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; font-size: var(--os-text-xs); }
+    .aga-subagent-approval.is-open { flex-wrap: wrap; }
+    .aga-subagent-approval.is-open .aga-subagent-approval-text { display: block; flex-basis: 100%; -webkit-line-clamp: none; }
+    .aga-subagent-approval-all { max-block-size: 40vh; overflow: auto; margin-block: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
     .aga-subagent-approval-text i { color: var(--bs-warning); margin-inline-end: 4px; }
     .aga-subagent-approval button[data-answer="approve"] { border-color: color-mix(in srgb, var(--bs-success) 50%, transparent); color: var(--bs-success); }
     .aga-subagent-notice { width: 100%; max-width: 860px; margin: 0 auto; box-sizing: border-box; padding: 6px 20px 0; animation: aga-rise var(--os-motion-duration-base) var(--os-motion-easing-standard); }
@@ -508,7 +511,12 @@ export class OsAgentApp extends OsAppShellBase {
     .aga-approval-banner { border: 1px solid color-mix(in srgb, var(--bs-warning) 40%, var(--bs-border-color)); border-radius: var(--os-radius-md); padding: 10px 12px; background: color-mix(in srgb, var(--bs-warning) 8%, var(--bs-secondary-bg)); box-shadow: 0 6px 22px color-mix(in srgb, var(--os-shadow-color) 22%, transparent); display: flex; flex-direction: column; gap: 8px; font-size: var(--os-text-sm); }
     .aga-approval-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .aga-approval-icon { color: var(--bs-warning); font-size: calc(var(--os-text-base) * 1.071); flex-shrink: 0; }
-    .aga-approval-line .aga-approval-what.is-whole { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+    /* Shown whole: the question stays, what the call does scrolls, and the buttons below never leave the window. */
+    .aga-approval-line:has(.is-whole) { flex-wrap: wrap; }
+    .aga-approval-line .aga-approval-what.is-whole { flex-basis: calc(100% - 3em); overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+    .aga-approval-question { display: block; margin-block-end: 4px; }
+    .aga-approval-does { display: block; max-block-size: min(24vh, 14em); overflow-y: auto; overscroll-behavior: contain; }
+    .aga-approval-does:focus-visible { outline: 2px solid var(--bs-primary); outline-offset: 1px; }
     .aga-approval-what { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .aga-risk-tag { flex-shrink: 0; font-size: var(--os-text-2xs); font-weight: 600; border-radius: var(--os-radius-sm); padding: 1px 7px; background: color-mix(in srgb, var(--bs-warning) 22%, transparent); color: var(--bs-warning-text-emphasis, var(--bs-warning)); }
     .aga-risk-tag[data-risk="read"] { background: color-mix(in srgb, var(--bs-success) 20%, transparent); color: var(--bs-success-text-emphasis, var(--bs-success)); }
@@ -796,7 +804,7 @@ export class OsAgentApp extends OsAppShellBase {
 
     this.setMenuModel([
       { label: "Conversation", type: "submenu", children: [
-        { id: "agent.history.clear", label: "Clear Conversation", icon: "trash", shortcut: "Ctrl+L", action: () => this.clearConversation() },
+        { id: "agent.history.clear", label: "Clear Conversation", icon: "trash", action: () => this.clearConversation() },
       ]},
       { type: "separator" },
       // Close hides a resident Assistant (it stays ready); Quit really closes it.
@@ -804,7 +812,7 @@ export class OsAgentApp extends OsAppShellBase {
       { labelKey: "Quit", icon: "power", hint: "Alt+F4", action: () => this.quitApp() },
     ]);
 
-    this.registerHotkey("agent-clear", { key: "l", ctrlKey: true }, this.t("Clear Conversation"), () => this.clearConversation());
+    // No key clears the conversation: it deletes for good, and keys also work while typing in the message box.
     this.registerHotkey("agent-focus-input", { key: "/", ctrlKey: true }, this.t("Focus message input"), () => this.composer?.focus());
 
     const host = this.el("div", "aga-host");
@@ -1086,7 +1094,7 @@ export class OsAgentApp extends OsAppShellBase {
       this.switchThread(data.threadId).catch((err) => this.log.warn("Failed to open the requested conversation:", err));
     };
     this._socket?.on?.("app:open-tab", this._openThreadHandler);
-    const startThread = typeof window !== "undefined" && window.location ? new URLSearchParams(window.location.search).get("threadId") : null;
+    const startThread = this.launchParameter("threadId");
     if (startThread && /^[\w.-]{1,120}$/u.test(startThread)) this._pendingThreadId = startThread;
     await super.initialize();
     this._agentLoaded = true;
@@ -1495,14 +1503,17 @@ export class OsAgentApp extends OsAppShellBase {
             ? escapeHtml(this.t("Also save in the profile “{name}”").replace("{name}", remember.profileName || ""))
             : t("Saved in this conversation (built-in profiles can't be changed)")}</label>
           <div class="aga-remember-actions">
-            <button type="button" class="aga-approve-remember">${t("Approve and remember")}</button>
-            <button type="button" class="aga-deny-remember">${t("Always deny")}</button>
+            <button type="button" data-human-only class="aga-approve-remember">${t("Approve and remember")}</button>
+            <button type="button" data-human-only class="aga-deny-remember">${t("Always deny")}</button>
           </div>
         </div>` : "";
 
     // A plan asked up front lists its actions openly, with one answer for all -- in plain words
     // (the task, then one line per action); the raw list with its method names stays behind Details.
     const isPlan = toolName === "request_permissions";
+    const said = approvalWords(approval, (text, vars) => this.t(text, vars));
+    const whole = toolName === "run_privileged" || Boolean(said.question);
+    const does = escapeHtml(shortHomePaths(said.does));
     const plan = isPlan ? plainPlan({ args, formattedInput }) : null;
     const planBody = plan && plan.items.length ? `
         <div class="aga-approval-plan">
@@ -1515,7 +1526,8 @@ export class OsAgentApp extends OsAppShellBase {
       <section class="aga-approval-banner" data-human-only role="region" aria-label="${t("Approval needed")}">
         <div class="aga-approval-line">
           <i class="bi ${elevation ? "bi-shield-lock-fill" : "bi-hand-index-thumb"} aga-approval-icon" aria-hidden="true"></i>
-          <span class="aga-approval-what${toolName === "run_privileged" ? " is-whole" : ""}">${escapeHtml(shortHomePaths(description || toolName))}</span>
+          ${whole ? `<div class="aga-approval-what is-whole">${said.question ? `<span class="aga-approval-question">${escapeHtml(said.question)}</span>` : ""}<span class="aga-approval-does" tabindex="0">${does}</span></div>`
+            : `<span class="aga-approval-what">${does}</span>`}
           ${approval.passwordOnly ? `<span class="aga-approval-note">${t("Allowed; needs your password")}</span>` : ""}
           ${riskLabel ? `<span class="aga-risk-tag" data-risk="${escapeHtml(elevation ? "privileged" : risk)}">${t(riskLabel)}</span>` : ""}
           ${approval.expiresAt ? `<span class="aga-approval-countdown" role="timer" aria-live="off"><span class="aga-countdown-text"></span><span class="aga-countdown-bar"><span class="aga-countdown-fill"></span></span></span>` : ""}
@@ -2328,7 +2340,7 @@ export class OsAgentApp extends OsAppShellBase {
         // "agent.run-privileged" (a command as root) or the { appId, scopes } a privileged
         // operation checks; the dialog names the Assistant and the action.
         const need = typeof approval.elevation === "object" ? approval.elevation : { appId: "org.appmage.Agent", scopes: [approval.elevation] };
-        elevationToken = await this.requestElevationForApp({ id: need.appId, name: this.t("Assistant") }, need.scopes, { reason: `${this.t("Assistant")}: ${approval.description || approval.toolName}` });
+        elevationToken = await this.requestElevationForApp({ id: need.appId, name: this.t("Assistant") }, need.scopes, { reason: `${this.t("Assistant")}: ${approval.description || approval.toolName}`, approvalId: approval.id });
       } catch (error) {
         this.log.warn("Administrator authorization failed", { error: error?.message });
       }
@@ -2502,13 +2514,26 @@ export class OsAgentApp extends OsAppShellBase {
     }
   }
 
+  /** Deletes every message of the open conversation, after asking. The messages stay on screen
+   * unless the server deleted them. */
   async clearConversation() {
+    const threadId = this.threadId;
+    if (!this.messages.length) return;
+    const confirmed = await this.confirmDialog(this.t("Clear this conversation? All its messages are deleted. This can't be undone."), {
+      title: this.t("Clear conversation"), confirmLabel: this.t("Clear conversation"), isDestructive: true,
+    });
+    if (!confirmed) return;
     try {
-      await this.rpc("AiAgentRpc.clearHistory", { threadId: this.threadId });
+      const result = await this.rpc("AiAgentRpc.clearHistory", { threadId });
+      if (result?.success !== true) throw new Error("The server did not confirm the clear");
     } catch (err) {
-      this.log.warn("Failed to clear conversation history", err);
+      this.log.warn("Failed to clear conversation history", { threadId, error: err?.message });
+      this.notify(this.t("The conversation couldn't be cleared. Try again."));
+      return;
     }
+    if (this.threadId !== threadId) return; // another conversation was opened meanwhile
     this.messages = [];
+    this._historyHasMore = false; this._historyOldestSeq = null;
     this._renderAll();
   }
 

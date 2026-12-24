@@ -5,6 +5,7 @@ import dbus
 from contextlib import ExitStack, contextmanager
 from appmage_dbus_server.jobs import valid_job_id
 from appmage_dbus_server import owner_identity
+from appmage_dbus_server.authorization import SECURITY_ADMIN, STORAGE_ADMIN
 
 ROOT=pathlib.Path("/var/lib/appmage/security")
 RESTORES=pathlib.Path("/var/lib/appmage/storage/restores")
@@ -29,7 +30,7 @@ class SecurityEventStore:
             if fd>=0:os.close(fd)
             pathlib.Path(name).unlink(missing_ok=True)
     def create(self,**fields):
-        now=int(time.time()*1000);record={"schemaVersion":1,"eventId":str(uuid.uuid4()),"generation":1,"createdAt":now,"updatedAt":now,**fields}
+        now=int(time.time()*1000);record={**fields,"schemaVersion":1,"eventId":str(uuid.uuid4()),"generation":1,"createdAt":now,"updatedAt":now}
         owner_identity.stamp(record)
         with self.lock:self.write(record)
         return record
@@ -87,7 +88,7 @@ class SecurityOperations:
             raise dbus.exceptions.DBusException("Security event not found.", name="org.appmage.Root1.Error.InvalidArgument")
         uid = self.service.sender_uid(sender)
         if uid != 0 and not owner_identity.owns(event, uid):
-            self.service.authorize(sender, "org.appmage.security.manage", session_agent=True)
+            self.service.require(sender, SECURITY_ADMIN)
         if event.get("origin") == "backup-restore" and event.get("quarantineId"):
             # The Settings buttons and the original prompt must change the
             # same restore, event and interaction under the same authority.
@@ -100,7 +101,7 @@ class SecurityOperations:
                 interactions.respond(request["requestId"], request["generation"], action, sender)
             elif (request["state"] == "resolved" and request["resolution"]["action"] == "keep-blocked"
                   and event.get("decision") == "keep-blocked"):
-                self.service.authorize(sender, "org.appmage.storage.manage", session_agent=True)
+                self.service.require(sender, STORAGE_ADMIN)
                 self.apply_interaction(request, action, uid)
             else:
                 raise dbus.exceptions.DBusException("Restore decision is stale.", name="org.appmage.Root1.Error.InvalidArgument")
@@ -134,7 +135,6 @@ class SecurityOperations:
         except Exception:pass
         return json.dumps({"enabled":True,"downloads":True,"removable":True,"cloudSync":True,"appCenter":True,"backupRestores":True},separators=(",",":"))
     def config_set(self,payload_json,sender):
-        self.service.authorize(sender,"org.appmage.security.manage",session_agent=True)
         try:data=json.loads(str(payload_json))
         except Exception as e:raise dbus.exceptions.DBusException(f"Invalid payload: {e}",name="org.appmage.Root1.Error.InvalidArgument")
         ROOT.mkdir(parents=True,exist_ok=True,mode=0o700);os.chmod(ROOT,0o700)
@@ -154,7 +154,7 @@ class SecurityOperations:
         if not valid_job_id(identifier):raise dbus.exceptions.DBusException("Invalid restore identifier.",name="org.appmage.Root1.Error.InvalidArgument")
         restore=self.service.jobs.store.get(identifier);uid=self.service.sender_uid(sender)
         if (uid!=0 and not owner_identity.owns(restore,uid)) or restore["kind"]!="storage.backup.restore-stage" or restore["state"]!="succeeded" or restore.get("metadata",{}).get("securityState")!="pending-scan":raise dbus.exceptions.DBusException("Restore is not awaiting a scan.",name="org.appmage.Root1.Error.InvalidArgument")
-        self.service.authorize(sender,"org.appmage.storage.manage",session_agent=True)
+        self.service.require(sender, STORAGE_ADMIN)
         with self._restore_access(restore):
             return self._start_scan(identifier, restore["ownerUid"])
 
@@ -169,7 +169,6 @@ class SecurityOperations:
         job=self.service.jobs.start(kind="security.scan-restore",owner_uid=owner_uid,title="Scan restored data",message="Security scan queued.",metadata={"restoreId":identifier})
         return json.dumps(self.service.jobs.public(job))
     def signatures_refresh(self,sender):
-        self.service.authorize(sender,"org.appmage.security.manage",session_agent=True)
         self.service.run_command(["systemctl","start","appmage-security-signatures.service"],timeout=120)
         return json.dumps({"success":True})
     def apply_interaction(self,request,action,responder_uid):

@@ -38,7 +38,7 @@ test("one click talks at once: the request goes out with no waiting, and the orb
   assert.deepEqual(requests(writes), ["open"]);
   assert.deepEqual([a.element.dataset.active, a.element.dataset.state], ["true", "connecting"], "optimistic: active at once");
   const busId = writes.find(([k]) => k === ISLAND_REQUEST_KEY)[1].id;
-  assert.deepEqual(calls, [["RealtimeAiRpc.openVoiceCard", { action: "open", view: "panel", source: "panel", requestId: busId }]],
+  assert.deepEqual(calls, [["RealtimeAiRpc.openVoiceCard", { action: "open", view: "panel", source: "panel", surface: "desktop", requestId: busId }]],
     "the same press (same id) also goes through the server at once; never the window");
   clearTimeout(a._fallbackTimer);
 }));

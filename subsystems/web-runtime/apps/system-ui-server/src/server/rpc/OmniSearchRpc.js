@@ -4,7 +4,7 @@ import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runti
  * OmniSearchRpc: Exposes universal search queries, action dispatch, and provider discovery over RPC.
  */
 export default class OmniSearchRpc extends BaseRpc {
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Execute a unified search query across all active search providers.",
     schema: z.object({
       query: z.string(),
@@ -25,7 +25,7 @@ export default class OmniSearchRpc extends BaseRpc {
     });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { payload: "fetch", "payload.url": "fetch" }, paths: { "payload.filePath": "read" }, permission: "system-only",
     description: "Execute a primary or secondary action on an OmniSearch result item.",
     schema: z.object({
       providerId: z.string(),
@@ -48,7 +48,7 @@ export default class OmniSearchRpc extends BaseRpc {
     });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List all registered search providers and their statuses.",
     schema: z.object({}).optional()
   })

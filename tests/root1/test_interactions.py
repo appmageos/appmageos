@@ -2,6 +2,7 @@ import json,pathlib,sys,tempfile,threading,unittest
 from types import SimpleNamespace
 ROOT=pathlib.Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/"mkosi.extra/usr/lib/appmage"))
 from appmage_dbus_server import owner_identity; owner_identity.RESOLVER = lambda uid: None  # unit tests have no homed
+from appmage_dbus_server import authorization
 from appmage_dbus_server.interactions import InteractionStore, InteractionOperations
 
 class InteractionTests(unittest.TestCase):
@@ -23,9 +24,9 @@ class InteractionResponseTests(unittest.TestCase):
         self.store=InteractionStore(self.temp.name)
         self.request=self.store.create(origin="security",owner_uid=1000,severity="critical",message_token="appmage.security.detection",actions=["delete","keep-blocked"],required_authority="administrator")
         self.effects=[];self.events=[];self.approvals=[]
-        self.service=SimpleNamespace(sender_uid=lambda sender:int(sender),authorize=self.authorize,security=SimpleNamespace(apply_interaction=self.apply),InteractionChanged=self.events.append)
+        self.service=SimpleNamespace(sender_uid=lambda sender:int(sender),require=self.authorize,security=SimpleNamespace(apply_interaction=self.apply),InteractionChanged=self.events.append)
         self.operations=InteractionOperations(self.service,self.store)
-    def authorize(self,sender,policy,**kwargs):self.approvals.append((sender,policy,kwargs))
+    def authorize(self,sender,rule):self.approvals.append((sender,rule))
     def apply(self,record,action,uid):
         self.assertEqual("pending",self.store.get(record["requestId"])["state"])
         self.effects.append((record["requestId"],action,uid))
@@ -43,15 +44,14 @@ class InteractionResponseTests(unittest.TestCase):
         self.assertEqual([],self.approvals);self.assertEqual([],self.effects)
     def test_denied_authorization_has_no_effect(self):
         def denied(*args,**kwargs):raise PermissionError("denied")
-        self.service.authorize=denied
+        self.service.require=denied
         with self.assertRaises(PermissionError):self.respond()
         self.assertEqual([],self.effects);self.assertEqual([],self.events)
     def test_success_resolves_once_and_replay_has_no_effect(self):
         result=json.loads(self.respond())
         self.assertEqual("resolved",result["state"]);self.assertEqual(2,result["generation"])
         self.assertEqual([(self.request["requestId"],"delete",1000)],self.effects)
-        self.assertEqual(1,len(self.events));self.assertEqual("org.appmage.storage.manage",self.approvals[0][1])
-        self.assertEqual({"session_agent":True},self.approvals[0][2])
+        self.assertEqual(1,len(self.events));self.assertEqual(authorization.STORAGE_ADMIN,self.approvals[0][1])
         with self.assertRaises(Exception):self.respond()
         self.assertEqual(1,len(self.effects));self.assertEqual(1,len(self.events))
     def test_effect_failure_leaves_pending_without_success_event(self):
@@ -64,7 +64,7 @@ class InteractionResponseTests(unittest.TestCase):
         self.assertEqual("resolved",json.loads(self.respond())["state"])
     def test_recheck_after_authorization_changed_generation(self):
         def authorize(*args,**kwargs):self.store.resolve(self.request["requestId"],1,"keep-blocked",1000)
-        self.service.authorize=authorize
+        self.service.require=authorize
         with self.assertRaises(Exception):self.respond()
         self.assertEqual([],self.effects);self.assertEqual([],self.events)
     def test_recheck_owner_and_authority_after_authorization(self):
@@ -72,13 +72,13 @@ class InteractionResponseTests(unittest.TestCase):
             with self.subTest(field=field):
                 def authorize(*args,**kwargs):
                     record=self.store.get(self.request["requestId"]);record[field]=value;self.store.write(record)
-                self.service.authorize=authorize
+                self.service.require=authorize
                 with self.assertRaises(Exception):self.respond()
                 self.assertEqual([],self.effects);self.assertEqual([],self.events)
                 record=self.store.get(self.request["requestId"]);record.update(ownerUid=1000,requiredAuthority="administrator");self.store.write(record)
     def test_concurrent_responses_execute_exactly_one_effect(self):
         barrier=threading.Barrier(2);errors=[];results=[]
-        self.service.authorize=lambda *args,**kwargs:barrier.wait(timeout=5)
+        self.service.require=lambda *args,**kwargs:barrier.wait(timeout=5)
         def run():
             try:results.append(self.respond())
             except Exception as error:errors.append(error)

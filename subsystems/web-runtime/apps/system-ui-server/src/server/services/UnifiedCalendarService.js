@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { accountProviderRegistry } from "../accounts/AccountProviderRegistry.js";
+import { elevationNeeds } from "../helpers/elevation-needs.js";
 import { CalendarStorage } from "../calendar/CalendarStorage.js";
 import { RecurrenceEngine } from "../calendar/RecurrenceEngine.js";
 import { ReminderEngine } from "../calendar/ReminderEngine.js";
@@ -27,8 +28,35 @@ function occurrenceScopeError(message) {
   return Object.assign(new Error(message), { code: "RECURRENCE_SCOPE_UNSUPPORTED" });
 }
 
+/**
+ * A series named by its own id doesn't say which of its days is meant. Nothing is changed then, and the refusal says how to
+ * name one day, that day and the later ones, or all.
+ */
+function assertScopeNamed(event, scope, from = null) {
+  if (!event.isRecurringMaster || scope === "series" || (scope === "following" && from)) return;
+  const day = `${event.id}_${event.allDay ? event.startDate : new Date(event.startAtUtc).toISOString()}`;
+  throw Object.assign(new Error(`"${event.title}" repeats, and it isn't clear which of its days are meant. Nothing was changed. Ask the person, then name one day by its own id (its first is ${day}; the ids are in the list of events by date), that day and all later ones with that id and scope "following", or every day with scope "series".`), { code: "RECURRENCE_SCOPE_NEEDED" });
+}
+
 function hiddenCalendarError(calendar) {
   return Object.assign(new Error(`The calendar "${calendar.name || calendar.id}" is hidden. Show it again in Calendar before adding or changing its events.`), { code: "CALENDAR_HIDDEN", calendarId: calendar.id });
+}
+
+/** Whether this change comes from the Assistant in a conversation that holds somebody else's text (AgentToolRegistry). */
+const writtenAfterOutsideText = () => elevationNeeds.getStore()?.outsideText === true;
+
+/** What a change does to whose words an entry holds: new words from such a conversation make it somebody else's. */
+const ownAfter = (patch) => (writtenAfterOutsideText() && ["title", "description", "location", "attendees", "conference", "links"].some((field) => patch?.[field]) ? { own: false } : {});
+
+/**
+ * Whether the account's person wrote a synchronized entry: made and organized by the account itself, with no guest
+ * (their names and answers are theirs) and nobody else allowed to change it. An account that doesn't say: no.
+ */
+function accountWrote(event, addresses) {
+  const mine = new Set(addresses.filter(Boolean).map((address) => String(address).toLowerCase()));
+  const isMine = (self, address) => self === true || mine.has(String(address || "").toLowerCase());
+  return event.othersWrite === false && isMine(event.creatorIsSelf, event.creatorEmail) && isMine(event.organizerIsSelf, event.organizerEmail)
+    && !(event.attendees || []).some((guest) => !guest.isSelf);
 }
 
 export default class UnifiedCalendarService extends BaseService {
@@ -102,7 +130,27 @@ export default class UnifiedCalendarService extends BaseService {
   // --- CALENDAR MANAGEMENT ---
 
   async listCalendars(filter = {}) {
-    return this.storage.getCalendars(filter);
+    return (await this.storage.getCalendars(filter)).map((calendar) => ({ ...calendar, guestNotices: this._guestNotices(calendar) }));
+  }
+
+  /** What a calendar's account does about guests ({choices, quietReachesGuests}), for the editor; null when nobody is told. */
+  _guestNotices(calendar) {
+    if (calendar.providerType === "local") return null;
+    const notices = accountProviderRegistry.getProvider(calendar.providerType)?.guestNotices;
+    return notices ? { choices: Object.keys(notices.choices), quietReachesGuests: notices.quietReachesGuests !== false } : null;
+  }
+
+  /**
+   * Whether a write to this calendar reaches the guests of the event: never from a calendar kept on this computer, and not
+   * when the person chose "none" and the account then really tells them nothing. An account that doesn't say, does.
+   * @param {{calendarId?: string|null, notifyAttendees?: string|null}} change without a calendar: the default local one
+   */
+  async reachesGuests({ calendarId, notifyAttendees }) {
+    if (!calendarId) return false;
+    const calendar = await this.storage.getCalendar(calendarId);
+    if (calendar?.providerType === "local") return false;
+    const notices = calendar ? accountProviderRegistry.getProvider(calendar.providerType)?.guestNotices : null;
+    return !(notifyAttendees === "none" && notices && Object.hasOwn(notices.choices, "none") && notices.quietReachesGuests === false);
   }
 
   async getCalendar(calendarId) {
@@ -320,12 +368,12 @@ export default class UnifiedCalendarService extends BaseService {
       }
       const later = exdates.filter(item => item > key);
       const recurrence = patch.recurrence !== undefined ? patch.recurrence : { rrule: [nextRule], ...(later.length ? { exdate: later } : {}) };
-      created = await this.storage.createEvent({ ...this._occurrenceBase(occurrence), ...patch, recurrence, isRecurringMaster: undefined,
+      created = await this.storage.createEvent({ ...this._occurrenceBase(occurrence), ...patch, ...ownAfter(patch), recurrence, isRecurringMaster: undefined,
         calendarId: master.calendarId, syncState: "clean" });
       await this.storage.updateEvent(master.id, { recurrence: { ...master.recurrence, rrule: [this._rulesEndingBefore(master, key)], exdate: exdates.filter(item => item < key) } });
     } else {
       // This occurrence only: it leaves the series and becomes its own event.
-      created = await this.storage.createEvent({ ...this._occurrenceBase(occurrence), ...patch, recurrence: null, isRecurringMaster: false,
+      created = await this.storage.createEvent({ ...this._occurrenceBase(occurrence), ...patch, ...ownAfter(patch), recurrence: null, isRecurringMaster: false,
         calendarId: master.calendarId, syncState: "clean" });
       await this._excludeOccurrence(master, key);
     }
@@ -394,6 +442,7 @@ export default class UnifiedCalendarService extends BaseService {
       markers[dateKey].events.push({
         id: occ.occurrenceId || occ.id,
         title: occ.title,
+        own: occ.own,
         color: occ.color || "#3b82f6",
         startAtUtc: occ.startAtUtc,
         allDay: occ.allDay
@@ -433,6 +482,7 @@ export default class UnifiedCalendarService extends BaseService {
           start: occ.allDay ? `${occ.startDate}T00:00:00Z` : occ.startAtUtc,
           end: occ.allDay ? `${occ.endDate}T23:59:59Z` : occ.endAtUtc,
           title: occ.title,
+          own: occ.own,
           calendarId: occ.calendarId
         });
       }
@@ -484,7 +534,11 @@ export default class UnifiedCalendarService extends BaseService {
 
   // --- MUTATIONS & OFFLINE QUEUE ---
 
-  async createEvent(eventData) {
+  /**
+   * A new entry. `own`: the words in it are the person's. Entries of an imported file are not, nor is what the
+   * Assistant writes in a conversation that holds somebody else's text.
+   */
+  async createEvent(eventData, { own = !writtenAfterOutsideText() } = {}) {
     let targetCalendarId = eventData.calendarId;
     if (!targetCalendarId) {
       const defaultCal = await this.storage.ensureDefaultLocalCalendar();
@@ -499,6 +553,7 @@ export default class UnifiedCalendarService extends BaseService {
     const created = await this.storage.createEvent({
       ...eventData,
       calendarId: targetCalendarId,
+      own,
       syncState
     });
 
@@ -527,6 +582,7 @@ export default class UnifiedCalendarService extends BaseService {
   }
 
   async updateEvent(eventId, patch, scope = "event", notifyAttendees = "default") {
+    scope ||= "event";
     const existing = await this.storage.getEvent(eventId);
     if (!existing) {
       // One occurrence of a series, named by its occurrence id: the scope decides what changes.
@@ -534,6 +590,7 @@ export default class UnifiedCalendarService extends BaseService {
       if (resolved) return this._updateOccurrence(resolved, patch || {}, scope, notifyAttendees);
       throw new Error(`Event not found: ${eventId}`);
     }
+    assertScopeNamed(existing, scope, patch?.targetOccurrenceStartUtc);
     // Restating the same rule keeps the occurrences removed from it.
     if (patch?.recurrence && Array.isArray(existing.recurrence?.exdate) && patch.recurrence.exdate === undefined && sameRules(patch.recurrence.rrule, existing.recurrence.rrule)) {
       patch = { ...patch, recurrence: { ...patch.recurrence, exdate: existing.recurrence.exdate } };
@@ -550,6 +607,7 @@ export default class UnifiedCalendarService extends BaseService {
         await this.storage.updateEvent(existing.id, splitResult.shortenedMasterPatch);
         const newMaster = await this.storage.createEvent({
           ...splitResult.newMasterData,
+          ...ownAfter(patch),
           calendarId: existing.calendarId,
           syncState: calendar?.providerType === "local" ? "clean" : "pending_create"
         });
@@ -578,6 +636,7 @@ export default class UnifiedCalendarService extends BaseService {
     const syncState = calendar?.providerType === "local" ? "clean" : "pending_update";
     const updated = await this.storage.updateEvent(eventId, {
       ...patch,
+      ...ownAfter(patch),
       syncState
     });
 
@@ -612,6 +671,7 @@ export default class UnifiedCalendarService extends BaseService {
       if (resolved) return this._deleteOccurrence(resolved, scope, notifyAttendees);
       return { id: eventId, deleted: false };
     }
+    assertScopeNamed(existing, scope);
 
     const calendar = await this.storage.getCalendar(existing.calendarId);
     this._assertWritable(calendar);
@@ -786,8 +846,10 @@ export default class UnifiedCalendarService extends BaseService {
         // getEventByProviderId/deleteEvent/updateEvent/createEvent, which is
         // JS control flow, not a flat list of SQL statements; the worker
         // thread still serializes every call, so this stays non-blocking.
-        for (const rEvent of delta.events) {
-          const existing = await this.storage.getEventByProviderId(calendar.id, rEvent.providerEventId);
+        for (const event of delta.events) {
+          const existing = await this.storage.getEventByProviderId(calendar.id, event.providerEventId);
+          // An entry once known as somebody else's stays so: the account only knows who saved it there.
+          const rEvent = { ...event, own: existing?.own !== false && accountWrote(event, [account.email, credentials?.email]) };
           if (existing) {
             if (rEvent.status === "cancelled" || rEvent.deletedAt) {
               await this.storage.deleteEvent(existing.id, true);
@@ -850,12 +912,14 @@ export default class UnifiedCalendarService extends BaseService {
       if (!credentials) continue;
 
       const onTokenRefreshed = async (renewed) => userAccountService.storeCredentials(calendar.accountId, renewed);
+      // The person's choice about mailing the guests, and the guests their change was made on.
+      const told = { notifyAttendees: mut.notifyAttendees, guestsBefore: mut.baseSnapshot?.attendees ?? null };
 
       try {
         if (mut.operation === "create") {
           const localEvent = await this.storage.getEvent(mut.eventId);
           if (localEvent) {
-            const remoteEvent = await provider.createCalendarEvent(credentials, calendar.providerCalendarId, localEvent, onTokenRefreshed);
+            const remoteEvent = await provider.createCalendarEvent(credentials, calendar.providerCalendarId, localEvent, onTokenRefreshed, told);
             await this.storage.updateEvent(localEvent.id, {
               providerEventId: remoteEvent.providerEventId,
               providerEtag: remoteEvent.providerEtag,
@@ -865,7 +929,7 @@ export default class UnifiedCalendarService extends BaseService {
         } else if (mut.operation === "update") {
           const localEvent = await this.storage.getEvent(mut.eventId);
           if (localEvent && localEvent.providerEventId) {
-            const remoteEvent = await provider.updateCalendarEvent(credentials, calendar.providerCalendarId, localEvent.providerEventId, mut.payload, mut.scope, onTokenRefreshed);
+            const remoteEvent = await provider.updateCalendarEvent(credentials, calendar.providerCalendarId, localEvent.providerEventId, mut.payload, mut.scope, onTokenRefreshed, told);
             await this.storage.updateEvent(localEvent.id, {
               providerEtag: remoteEvent.providerEtag,
               syncState: "clean"
@@ -873,7 +937,7 @@ export default class UnifiedCalendarService extends BaseService {
           }
         } else if (mut.operation === "delete") {
           if (mut.payload?.providerEventId) {
-            await provider.deleteCalendarEvent(credentials, calendar.providerCalendarId, mut.payload.providerEventId, onTokenRefreshed);
+            await provider.deleteCalendarEvent(credentials, calendar.providerCalendarId, mut.payload.providerEventId, onTokenRefreshed, told);
           }
           await this.storage.deleteEvent(mut.eventId, true);
         } else if (mut.operation === "respond") {
@@ -952,7 +1016,8 @@ export default class UnifiedCalendarService extends BaseService {
 
     const created = [];
     for (const evt of parsedEvents) {
-      created.push(await this.createEvent({ ...evt, calendarId: calId }));
+      // Keeping a copy of somebody's file invites nobody again.
+      created.push(await this.createEvent({ ...evt, calendarId: calId, notifyAttendees: "none" }, { own: false }));
     }
     return { count: created.length, events: created };
   }

@@ -90,7 +90,7 @@ fn is_transparent_overlay_surface(id: &str) -> bool {
 /// two outputs it lands where the compositor puts it; the page needs that output's geometry (work area, logical
 /// size) to place menus, mirrors and input regions. Sent when the surface enters an output and on request.
 fn overlay_output_script(connector: &str) -> String {
-    let name = serde_json::to_string(connector).unwrap_or_else(|_| "\"\"".to_string());
+    let name = crate::page_text::js(connector);
     format!("window.__appmageOverlayOutput={name};window.dispatchEvent(new CustomEvent('appmage-overlay-output',{{detail:{{output:{name}}}}}));")
 }
 
@@ -102,9 +102,22 @@ fn monitor_named(name: &str) -> Option<gtk4::gdk::Monitor> {
         .find(|m| m.connector().is_some_and(|c| c.as_str() == name))
 }
 
+/// The monitor a shell window is assigned to, else the one its surface is on. The assignment first: right after a
+/// move the new surface is on no monitor yet, and GDK then answers with any monitor.
 fn monitor_of(win: &ApplicationWindow) -> Option<gtk4::gdk::Monitor> {
-    let surface = win.surface()?;
-    surface.display().monitor_at_surface(&surface)
+    use gtk4_layer_shell::LayerShell;
+    win.is_layer_window().then(|| win.monitor()).flatten().filter(|m| m.is_valid()).or_else(|| {
+        let surface = win.surface()?;
+        surface.display().monitor_at_surface(&surface)
+    })
+}
+
+thread_local! {
+    /// The overlays (by window id) whose present surface has entered its monitor. A move clears it, so the page is
+    /// told a monitor only once the overlay is really there.
+    static ARRIVED: RefCell<std::collections::HashSet<String>> = RefCell::default();
+    /// The monitor a page chose for a surface by name (window id -> connector). It stays there while that one is connected.
+    static GIVEN: RefCell<HashMap<String, String>> = RefCell::default();
 }
 
 fn send_overlay_output(webview: &WebView, monitor: &gtk4::gdk::Monitor) {
@@ -114,13 +127,16 @@ fn send_overlay_output(webview: &WebView, monitor: &gtk4::gdk::Monitor) {
 
 /// Reports every output the overlay's surface enters. A monitor change remaps the layer surface, which realizes a
 /// new GdkSurface, so the hook is attached on every realize.
-fn report_overlay_output(win: &ApplicationWindow, webview: &WebView) {
+fn report_overlay_output(id: &str, win: &ApplicationWindow, webview: &WebView) {
     let attach = {
         let web = webview.downgrade();
+        let id = id.to_string();
         move |w: &ApplicationWindow| {
             if let Some(surface) = w.surface() {
                 let web = web.clone();
+                let id = id.clone();
                 surface.connect_enter_monitor(move |_, monitor| {
+                    ARRIVED.with_borrow_mut(|arrived| arrived.insert(id.clone()));
                     if let Some(web) = web.upgrade() {
                         send_overlay_output(&web, monitor);
                     }
@@ -132,7 +148,9 @@ fn report_overlay_output(win: &ApplicationWindow, webview: &WebView) {
     if win.is_realized() {
         attach(win);
     }
+    let id = id.to_string();
     win.connect_realize(move |w| {
+        ARRIVED.with_borrow_mut(|arrived| arrived.remove(&id));
         // A remap onto another output: start click-through (a new surface takes every click by default) until the
         // page, told its new output, re-asserts its own input region.
         if realized.replace(true) {
@@ -144,6 +162,45 @@ fn report_overlay_output(win: &ApplicationWindow, webview: &WebView) {
     });
 }
 
+/// How long a mapped shell surface may take to be on a monitor before that is an error.
+const SHOWN_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Logs once when a surface that should be seen is on no monitor: mapped for GTK, but it never drew a first frame.
+/// The page cannot tell (it renders and answers as usual), so without this a missing panel leaves no trace.
+fn report_never_shown(id: &str, win: &ApplicationWindow) {
+    let shown = Rc::new(std::cell::Cell::new(false));
+    let attach = {
+        let shown = shown.clone();
+        move |w: &ApplicationWindow| {
+            shown.set(false);
+            if let Some(surface) = w.surface() {
+                let shown = shown.clone();
+                surface.connect_enter_monitor(move |_, _| shown.set(true));
+            }
+        }
+    };
+    if win.is_realized() {
+        attach(win);
+    }
+    win.connect_realize(attach);
+    let reported = Rc::new(std::cell::Cell::new(false));
+    let id = id.to_string();
+    let check = move |w: &ApplicationWindow| {
+        let (weak, shown, reported, id) = (w.downgrade(), shown.clone(), reported.clone(), id.clone());
+        gtk4::glib::timeout_add_local_once(SHOWN_WITHIN, move || {
+            let Some(w) = weak.upgrade() else { return };
+            // Without any monitor there is nothing to be shown on.
+            if w.is_mapped() && !shown.get() && crate::outputs::main_monitor().is_some() && !reported.replace(true) {
+                eprintln!("[Gtk Shell] ERROR: '{id}' is not on the screen {} s after it was shown: it has drawn no first frame.", SHOWN_WITHIN.as_secs());
+            }
+        });
+    };
+    if win.is_mapped() {
+        check(win);
+    }
+    win.connect_map(check);
+}
+
 /// Writes a journal-backed boot-timing marker (appmage-boot-mark), never fatal.
 pub(crate) fn boot_mark(name: &str) {
     let _ = std::process::Command::new("/usr/lib/appmage/appmage-boot-mark")
@@ -151,7 +208,7 @@ pub(crate) fn boot_mark(name: &str) {
         .spawn();
 }
 
-pub fn run(app: &Application, token: &str) {
+pub fn run(app: &Application) {
     // Bisects "compositor/systemd slow to launch this process" (the gap
     // between this mark and appmage-start-session's login-session-start)
     // from "this process is slow internally before anything paints" (the
@@ -160,7 +217,15 @@ pub fn run(app: &Application, token: &str) {
     // 1. Initialize a global CSS provider to make all native parent window containers
     // fully transparent so that WebKit's CSS opacity and blur blend natively with Wayland.
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data("window { background: transparent; background-color: rgba(0,0,0,0); } .os-desktop-window { background-color: #000000; } .appmage-panel-loader { background: #000000; } .appmage-panel-loader-label { color: rgba(255,255,255,0.6); font-size: 11px; } .appmage-desktop-loader-label { color: hsl(230,15%,70%); font-size: 15px; }");
+    let clear = crate::bridge::CLEAR_BACKGROUND;
+    provider.load_from_data(&format!("window {{ {clear} }}"));
+    gtk4::style_context_add_provider_for_display(
+        &gtk4::gdk::Display::default().expect("Failed to initialize GDK display"),
+        &provider,
+        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_data(".os-desktop-window { background-color: #000000; } .appmage-panel-loader { background: #000000; } .appmage-panel-loader-label { color: rgba(255,255,255,0.6); font-size: 11px; } .appmage-desktop-loader-label { color: hsl(230,15%,70%); font-size: 15px; }");
     gtk4::style_context_add_provider_for_display(
         &gtk4::gdk::Display::default().expect("Failed to initialize GDK display"),
         &provider,
@@ -177,43 +242,9 @@ pub fn run(app: &Application, token: &str) {
     // Layer shell setup for desktop canvas background
     use gtk4_layer_shell::LayerShell;
 
-    let display = gtk4::gdk::Display::default().expect("Failed to get default display");
-    let monitors = display.monitors();
-    let mut width = 1920;
-    let mut height = 1080;
-    if let Some(monitor) = monitors.item(0) {
-        if let Some(monitor) = monitor.downcast_ref::<gtk4::gdk::Monitor>() {
-            let geometry = monitor.geometry();
-            width = geometry.width();
-            height = geometry.height();
-
-            // Dynamically update window size on resolution changes.
-            // Guarded against no-op re-application (bisection,
-            // 2026-08-23): calling set_size_request unconditionally on every
-            // "geometry" notify, with no check that the size actually
-            // changed, is a real feedback-loop risk if applying the size
-            // itself can cause the compositor/layer-shell negotiation to
-            // re-emit a geometry notification -- confirmed live that this
-            // window is the one common factor across every reproduction of
-            // sustained ~100% Wayfire CPU in this investigation, and only
-            // configurations that trigger at least one geometry-adjacent
-            // event (panel exclusive-zone changes, dynamic canvas layout)
-            // reproduce it; a fully static page never does.
-            let window_weak = window.downgrade();
-            let last_size = Rc::new(RefCell::new((width, height)));
-            monitor.connect_notify_local(Some("geometry"), move |mon, _| {
-                if let Some(win) = window_weak.upgrade() {
-                    let geom = mon.geometry();
-                    let new_size = (geom.width(), geom.height());
-                    let mut last = last_size.borrow_mut();
-                    if *last != new_size {
-                        *last = new_size;
-                        win.set_size_request(new_size.0, new_size.1);
-                    }
-                }
-            });
-        }
-    }
+    // The size of the main monitor; it is pinned there and follows it (outputs.rs, below).
+    let main_monitor = crate::outputs::main_monitor();
+    let (width, height) = main_monitor.as_ref().map_or((1920, 1080), |m| (m.geometry().width(), m.geometry().height()));
 
     window.init_layer_shell();
     window.set_layer(gtk4_layer_shell::Layer::Background);
@@ -247,29 +278,25 @@ pub fn run(app: &Application, token: &str) {
     window.set_default_height(height);
 
     let content_manager = UserContentManager::new();
-    crate::bridge::inject_token(&content_manager, token);
+    crate::session_cookie::provide(&content_manager);
     crate::bridge::inject_dialog_api(&content_manager);
     crate::bridge::inject_loader_api(&content_manager);
     crate::bridge::inject_memory_api(&content_manager);
-    content_manager.register_script_message_handler("loader", None);
 
     // Keep track of dynamically created standalone panel/dock/overlay windows under the same process
     let window_map = Rc::new(RefCell::new(
         HashMap::<String, (ApplicationWindow, WebView)>::new(),
     ));
     let app_clone = app.clone();
-    let token_str = token.to_string();
 
-    content_manager.register_script_message_handler("desktop", None);
-
+    let origins = crate::native_bridge::system_origins();
     let window_map_clone = window_map.clone();
-    content_manager.connect_script_message_received(Some("desktop"), move |_, js_res| {
+    crate::native_bridge::register(&content_manager, "desktop", &origins, move |message| {
         handle_desktop_message(
             &app_clone,
-            &token_str,
             &window_map_clone,
             &crate::external_app::Sender { id: "desktop".to_string(), kind: crate::external_app::SenderKind::Desktop },
-            &js_res.to_string(),
+            message,
         );
     });
 
@@ -278,20 +305,12 @@ pub fn run(app: &Application, token: &str) {
         .user_content_manager(&content_manager)
         .website_policies(&policies)
         .build();
-    crate::bridge::configure_app_webview(&content_manager, &webview);
+    crate::bridge::configure_app_webview(&content_manager, &webview, crate::view_profile::Profile::System);
+    crate::bridge_policy::lock_to_first_party(&webview);
     crate::bridge::set_initial_background(&webview, false);
 
     crate::bridge::setup_webview_logging(&webview);
-    crate::bridge::setup_dialog_bridge(app, &content_manager, &webview);
-
-    // Enable WebKitGTK local file access to load the offline logo image
-    if let Some(settings) = webkit6::prelude::WebViewExt::settings(&webview) {
-        let _ = settings.set_property("allow-file-access-from-file-urls", true);
-        let _ = settings.set_property("allow-universal-access-from-file-urls", true);
-        let _ = settings.set_property("media-playback-requires-user-gesture", false);
-        let _ = settings.set_property("media-playback-allows-inline", true);
-        let _ = settings.set_property("enable-webaudio", true);
-    }
+    crate::bridge::setup_dialog_bridge(app, &content_manager, &webview, &origins, crate::bridge::Requester::System);
 
     let dark_color = gtk4::gdk::RGBA::builder()
         .red(0.0)
@@ -309,8 +328,8 @@ pub fn run(app: &Application, token: &str) {
 
     let loader_for_msg = loader.clone();
     let revealed = std::cell::Cell::new(false);
-    content_manager.connect_script_message_received(Some("loader"), move |_, js_res| {
-        let Ok(msg) = serde_json::from_str::<Value>(&js_res.to_string()) else { return; };
+    crate::native_bridge::register(&content_manager, "loader", &origins, move |message| {
+        let Ok(msg) = serde_json::from_str::<Value>(message) else { return; };
         match msg["action"].as_str() {
             Some("hide") => {
                 // The desktop page has replaced the native loader on screen.
@@ -340,6 +359,43 @@ pub fn run(app: &Application, token: &str) {
     );
 
     window.set_child(Some(&desktop_overlay));
+
+    // The desktop and the panels on the main monitor, the wallpaper alone on every other one.
+    let window_map_for_outputs = window_map.clone();
+    let desktop_weak = window.downgrade();
+    // Guarded against no-op re-application (bisection, 2026-08-23): calling set_size_request on every
+    // geometry notify, with no check that the size actually changed, is a real feedback-loop risk if
+    // applying the size makes the compositor/layer-shell negotiation re-emit a geometry notification --
+    // confirmed live that this window is the one common factor across every reproduction of sustained
+    // ~100% Wayfire CPU in that investigation.
+    let last_size = std::cell::Cell::new((width, height));
+    crate::outputs::Outputs::install(app, &window, &webview, &content_manager, move |main| {
+        let size = (main.geometry().width(), main.geometry().height());
+        if last_size.replace(size) != size {
+            if let Some(win) = desktop_weak.upgrade() {
+                win.set_size_request(size.0, size.1);
+            }
+        }
+        let main_name = main.connector().map(|name| name.to_string()).unwrap_or_default();
+        let connected = crate::outputs::connected_names();
+        let moving: Vec<(ApplicationWindow, String)> = window_map_for_outputs.borrow().iter().filter_map(|(id, (win, _))| {
+            if id == "desktop" || !win.is_layer_window() {
+                return None; // asking an app window for its monitor only fills the log with warnings
+            }
+            let on = win.monitor();
+            let alive = on.as_ref().is_some_and(|m| m.is_valid());
+            let name = on.and_then(|m| m.connector()).map(|name| name.to_string());
+            GIVEN.with_borrow(|given| {
+                crate::outputs::moves_to(is_transparent_overlay_surface(id), name.as_deref(), alive, given.get(id).map(String::as_str), &connected, &main_name)
+                    .map(|to| (win.clone(), to.to_string()))
+            })
+        }).collect();
+        // The map is free again: moving a surface maps it anew, and what listens to that may use the map.
+        for (win, to) in moving {
+            win.set_monitor(monitor_named(&to).as_ref().unwrap_or(main));
+        }
+    });
+
     // The first frame of this background surface (the native loader on
     // black) is the first thing this session draws over the compositor's
     // own background. Boot timing only; the splash handoff waits for the
@@ -374,7 +430,6 @@ pub fn run(app: &Application, token: &str) {
 
 fn handle_desktop_message(
     app: &Application,
-    token: &str,
     window_map: &Rc<RefCell<HashMap<String, (ApplicationWindow, WebView)>>>,
     sender: &crate::external_app::Sender,
     json_str: &str,
@@ -387,6 +442,12 @@ fn handle_desktop_message(
         return;
     };
 
+    // Who may do what, and to which window: one list for every action (bridge_policy.rs).
+    if !crate::bridge_policy::allows(sender, &data) {
+        eprintln!("[Gtk Shell] {action:?} on {:?} refused for window '{}'.", data["id"].as_str().unwrap_or(""), sender.id);
+        return;
+    }
+
     use gtk4_layer_shell::LayerShell;
 
     match action {
@@ -394,20 +455,21 @@ fn handle_desktop_message(
             let Some(id) = data["id"].as_str() else {
                 return;
             };
-            // Audit F3: inline-HTML windows and installed-app windows are made only by the desktop
-            // and shell surfaces; an app-host page loads only with its app session.
+            // An app-host page loads only with its app session.
             let external = crate::external_app::ExternalApp::from_message(&data);
             let external_url = data["url"].as_str().filter(|url| crate::external_app::is_external_app_url(url)).map(str::to_string);
-            if !crate::external_app::may_create(sender, !data["html"].is_null(), external.is_some() || external_url.is_some()) {
-                eprintln!("[Gtk Shell] create_window '{id}' refused: window '{}' may not create this kind of window.", sender.id);
-                return;
-            }
-            if external.is_some() != external_url.is_some() || (external.is_some() && !data["html"].is_null()) {
+            if external.is_some() != external_url.is_some() {
                 eprintln!("[Gtk Shell] create_window '{id}' refused: an installed app's page needs its app session and its own origin.");
                 return;
             }
             if id == "experience_overlay" && !data["url"].as_str().is_some_and(crate::external_app::is_experience_url) {
                 eprintln!("[Gtk Shell] create_window refused: the Experience loads only from its own origin.");
+                return;
+            }
+            // A page of the system, of an app, of the Experience or of a site. Never a file, inline
+            // text or a script: those would be shown in a window with a channel into the shell.
+            if !data["url"].as_str().is_some_and(|url| crate::bridge_policy::is_system_page(url) || crate::web_app::is_remote_page(url)) {
+                eprintln!("[Gtk Shell] create_window '{id}' refused: it names no page a window may show.");
                 return;
             }
 
@@ -496,6 +558,10 @@ fn handle_desktop_message(
 
             if is_layer_shell {
                 win.init_layer_shell();
+                if id.starts_with("remote_sign_") {
+                    // The compositor keeps this one above every other surface (wayfire-remote, sign-layer.hpp).
+                    win.set_namespace("appmage-remote-sign");
+                }
 
                 let layer = match layer_str {
                     "background" => gtk4_layer_shell::Layer::Background,
@@ -504,6 +570,10 @@ fn handle_desktop_message(
                     _ => gtk4_layer_shell::Layer::Top,
                 };
                 win.set_layer(layer);
+                // Without a monitor it would open on whichever one is active, and move at every plug and unplug.
+                if let Some(main) = crate::outputs::main_monitor() {
+                    win.set_monitor(&main);
+                }
 
                 // Anchors configuration
                 if let Some(anchors_str) = data["anchors"].as_str() {
@@ -607,9 +677,15 @@ fn handle_desktop_message(
             // desktop bridge, the session token or shared storage; see web_app.rs.
             let is_external = external.is_some();
             let web_app_url = data["url"].as_str()
-                .filter(|url| !is_experience && !is_external && data["html"].is_null() && crate::web_app::is_remote_page(url))
+                .filter(|url| !is_experience && !is_external && crate::web_app::is_remote_page(url))
                 .map(str::to_string);
             let is_web_app = web_app_url.is_some();
+            // Whose pages this window shows: only they reach the channels it is given.
+            let page_origins = match external_url.as_deref().and_then(crate::external_app::app_origin_of) {
+                Some(origin) => vec![origin],
+                None if is_experience => vec![crate::external_app::EXPERIENCE_ORIGIN.to_string()],
+                None => crate::native_bridge::system_origins(),
+            };
 
             // An ordinary app window on the app origin takes the spare WebView
             // (its web process already running and warmed; see spare_view.rs). Its content
@@ -618,7 +694,6 @@ fn handle_desktop_message(
                 && !is_experience
                 && !is_web_app
                 && data["appId"].as_str() != Some("org.appmage.Browser")
-                && data["html"].is_null()
                 && data["url"].as_str().is_some_and(crate::spare_view::matches_origin)
             {
                 crate::spare_view::take()
@@ -635,9 +710,13 @@ fn handle_desktop_message(
                     app_id: data["appId"].as_str().unwrap_or(id).to_string(),
                     app_name: frame_name,
                     grants: external.as_ref().map(|ext| ext.grants.clone()).unwrap_or_default(),
+                    origin: web_app_url.as_deref().or(external_url.as_deref()).and_then(crate::app_scope::origin_of),
                 },
             };
-            let app_scope = web_app_url.as_deref().or(external_url.as_deref()).and_then(|url| crate::app_scope::AppScope::from_message(url, data.get("scope")));
+            let app_scope = web_app_url.as_deref().or(external_url.as_deref()).and_then(|url| crate::app_scope::AppScope::from_message(url, data.get("scope"))).map(|mut scope| {
+                scope.installed = external.is_some();
+                scope
+            });
             let web_app_view = web_app_url.as_deref().zip(app_scope.clone()).map(|(_, scope)| crate::web_app::build_webview(data["trust"].as_str().unwrap_or("local"), scope, frame_info.clone()));
             // An installed app's view joins its trust group's pool (external_app.rs).
             let external_view = external.as_ref().map(|ext| {
@@ -655,34 +734,23 @@ fn handle_desktop_message(
                 // Only the dialog API: no token, loader or memory API (audit F3).
                 crate::bridge::inject_dialog_api(&sub_content_manager);
             } else if !is_experience && !is_web_app {
-                crate::bridge::inject_token(&sub_content_manager, token);
+                crate::session_cookie::provide(&sub_content_manager);
                 crate::bridge::inject_dialog_api(&sub_content_manager);
                 crate::bridge::inject_loader_api(&sub_content_manager);
-                crate::bridge::inject_memory_api(&sub_content_manager);
+                // It tunes every window of this process, so an app's window does not have it.
+                if is_layer_shell {
+                    crate::bridge::inject_memory_api(&sub_content_manager);
+                }
             }
 
             if !is_layer_shell && !is_web_app {
-                let app_id = data["appId"].as_str().unwrap_or("org.appmage.UnknownApp");
-                crate::supervisor::setup_window_bridge(&sub_content_manager, &win, app_id);
-            }
-
-            // Register native message handlers on the subwindow webview!
-            if is_web_app || is_external {
-                // None: a web app's page reaches nothing of the OS (web_app.rs); an installed
-                // app has only its own window, dialogs and picked files (external_app.rs).
-            } else if !is_experience {
-                sub_content_manager.register_script_message_handler("desktop", None);
-                sub_content_manager.register_script_message_handler("overlay", None);
-                sub_content_manager.register_script_message_handler("loader", None);
-            } else {
-                let desktop_webview = window_map.borrow().get("desktop").map(|(_, w)| w.clone());
-                crate::experience_bridge::install(&sub_content_manager, &win, desktop_webview);
+                crate::supervisor::setup_window_bridge(&sub_content_manager, &win, &page_origins);
             }
 
             let loader_widgets = Rc::new(RefCell::new(None::<LoaderWidgets>));
             let loader_widgets_for_message = loader_widgets.clone();
-            sub_content_manager.connect_script_message_received(Some("loader"), move |_, js_res| {
-                let Ok(message) = serde_json::from_str::<Value>(&js_res.to_string()) else { return; };
+            let on_loader = move |message: &str| {
+                let Ok(message) = serde_json::from_str::<Value>(message) else { return; };
                 let Some(loader) = loader_widgets_for_message.borrow().as_ref().cloned() else { return; };
                 match message["action"].as_str() {
                     Some("hide") => loader.container.set_visible(false),
@@ -704,27 +772,17 @@ fn handle_desktop_message(
                     }
                     _ => {}
                 }
-            });
+            };
 
             let app_clone = app.clone();
-            let token_clone = token.to_string();
             let window_map_clone = window_map.clone();
             let window_sender = crate::external_app::Sender {
                 id: id.to_string(),
                 kind: if is_layer_shell { crate::external_app::SenderKind::Shell } else { crate::external_app::SenderKind::App },
             };
-            sub_content_manager.connect_script_message_received(
-                Some("desktop"),
-                move |_, js_res| {
-                    handle_desktop_message(
-                        &app_clone,
-                        &token_clone,
-                        &window_map_clone,
-                        &window_sender,
-                        &js_res.to_string(),
-                    );
-                },
-            );
+            let on_desktop = move |message: &str| {
+                handle_desktop_message(&app_clone, &window_map_clone, &window_sender, message);
+            };
 
             let win_weak = win.downgrade();
             let id_str = id.to_string();
@@ -733,9 +791,8 @@ fn handle_desktop_message(
             // causes the compositor to stop delivering pointer events on the next show until
             // the cursor moves. Use an empty input region instead so clicks pass through.
             let is_system_overlay_for_close = is_transparent_overlay_surface(id);
-            sub_content_manager.connect_script_message_received(Some("overlay"), move |_, js_res| {
-                let json_str = js_res.to_string();
-                if let Ok(data) = serde_json::from_str::<Value>(&json_str) {
+            let on_overlay = move |message: &str| {
+                if let Ok(data) = serde_json::from_str::<Value>(message) {
                     if data["action"].as_str() == Some("close") {
                         if let Some(w) = win_weak.upgrade() {
                             if is_layer_shell_for_close {
@@ -761,7 +818,20 @@ fn handle_desktop_message(
                         }
                     }
                 }
-            });
+            };
+
+            // Register native message handlers on the subwindow webview!
+            if is_web_app || is_external {
+                // None: a web app's page reaches nothing of the OS (web_app.rs); an installed
+                // app has only its own window, dialogs and picked files (external_app.rs).
+            } else if !is_experience {
+                crate::native_bridge::register(&sub_content_manager, "desktop", &page_origins, on_desktop);
+                crate::native_bridge::register(&sub_content_manager, "overlay", &page_origins, on_overlay);
+                crate::native_bridge::register(&sub_content_manager, "loader", &page_origins, on_loader);
+            } else {
+                let desktop_webview = window_map.borrow().get("desktop").map(|(_, w)| w.clone());
+                crate::experience_bridge::install(&sub_content_manager, &win, desktop_webview);
+            }
 
             let webview = match (web_app_view, spare) {
                 (Some((_, webview)), _) => webview,
@@ -775,7 +845,7 @@ fn handle_desktop_message(
                 }
             };
             if external.is_some() {
-                crate::external_app::apply_settings(&webview);
+                crate::view_profile::apply(&webview, crate::view_profile::Profile::Installed);
                 // Camera, location, notifications, ...: the install grants, else the person
                 // (site_permissions.rs).
                 crate::site_permissions::gate(&webview, frame_info.permissions.clone());
@@ -783,38 +853,24 @@ fn handle_desktop_message(
                     crate::web_app::lock_to_scope(&webview, scope, frame_info.clone());
                 }
             } else if !is_web_app {
-                crate::bridge::configure_app_webview(&sub_content_manager, &webview);
+                let profile = if is_experience { crate::view_profile::Profile::Experience } else { crate::view_profile::Profile::System };
+                crate::bridge::configure_app_webview(&sub_content_manager, &webview, profile);
+                if is_experience {
+                    // Made by the Assistant or somebody else, so the person is asked for the camera, the microphone
+                    // and the place. Holding the pointer (Escape lets it go) is part of playing.
+                    crate::site_permissions::gate(&webview, crate::site_permissions::Subject {
+                        app_id: "org.appmage.Experience".into(),
+                        app_name: "Experience Center".into(),
+                        grants: vec!["pointer-lock".into()],
+                        origin: Some(crate::external_app::EXPERIENCE_ORIGIN.to_string()),
+                    });
+                    crate::bridge_policy::lock_to_experience(&webview);
+                } else {
+                    crate::bridge_policy::lock_to_first_party(&webview);
+                }
             }
 
             if is_experience {
-                // Confirmed live 2026-09-15 (blank-window bug hunt, see
-                // bridge.rs's disable_webgpu_for_reliable_webgl doc comment
-                // for the full finding): configure_app_webview above enables
-                // WebGPU for every trusted-chrome webview, which silently
-                // breaks WebGL compositing entirely on this hardware -- the
-                // Experience runtime never uses WebGPU (Babylon's Engine
-                // here is the plain WebGL2 class), so this costs it nothing.
-                crate::bridge::disable_webgpu_for_reliable_webgl(&webview);
-
-                // Asset Engine hot-swap (environment-host-asset-engine.md
-                // items 11/13): a downloaded asset lands under
-                // /var/lib/appmage/assets/objects/sha256/<hash> -- a
-                // DIFFERENT directory tree than this page's own
-                // file:///usr/share/appmage/experience-host/assets/ origin.
-                // WebKitGTK treats separate file:// paths as separate
-                // origins by default and blocks cross-origin image/texture
-                // loads ("Cannot load image ... due to access control
-                // checks", confirmed live on a test laptop). Scoped to Experience
-                // windows only -- the general app-webview path (bridge.rs's
-                // browser.rs) deliberately leaves this false for arbitrary
-                // web content; Experience content's WebProcess is still
-                // sandboxed (bubblewrap) regardless of this setting, and the
-                // only files reachable this way are project assets/the
-                // shared asset cache, not the host filesystem at large.
-                if let Some(settings) = webkit6::prelude::WebViewExt::settings(&webview) {
-                    let _ = settings.set_property("allow-file-access-from-file-urls", true);
-                    let _ = settings.set_property("allow-universal-access-from-file-urls", true);
-                }
                 // Crash-detection boundary for the Experience WebProcess
                 // (section 5 of the shared-shell hosting deliverable):
                 // `connect_web_process_terminated` was unused anywhere in
@@ -958,7 +1014,22 @@ fn handle_desktop_message(
             }
 
             crate::bridge::setup_webview_logging(&webview);
-            crate::bridge::setup_dialog_bridge(app, &sub_content_manager, &webview);
+            // An app is named by its own record. A web app or an Experience has no channel to the OS
+            // dialog, only its page's alert/confirm/prompt.
+            let requester = match (external.as_ref(), web_app_url.as_deref()) {
+                (Some(ext), _) => crate::bridge::Requester::App { name: ext.name.clone(), from: crate::external_app::trust_label(&ext.trust).to_string() },
+                (None, Some(url)) => crate::bridge::Requester::App {
+                    name: data["title"].as_str().unwrap_or("Web app").to_string(),
+                    from: crate::web_app::origin_of(url).unwrap_or_default(),
+                },
+                (None, None) if is_experience => crate::bridge::Requester::App { name: "Experience".to_string(), from: String::new() },
+                (None, None) => crate::bridge::Requester::System,
+            };
+            if is_web_app || is_experience {
+                crate::bridge::route_script_dialogs(app, &webview, requester);
+            } else {
+                crate::bridge::setup_dialog_bridge(app, &sub_content_manager, &webview, &page_origins, requester);
+            }
 
             // Every window the desktop creates is watched for "not responding".
             // App windows ask Wait / Reload; panels and overlays recover by themselves.
@@ -1006,7 +1077,6 @@ fn handle_desktop_message(
             let close_id = id.to_string();
             let close_cleanup: Option<Rc<dyn Fn()>> = Some(Rc::new(move || {
                 println!("[Gtk Shell] Window closing; removing registry entry: {}", close_id);
-                crate::external_app::forget_window(&close_id);
                 if let Some(map_rc) = window_map_weak.upgrade() {
                     map_rc.borrow_mut().remove(&close_id);
                 }
@@ -1099,9 +1169,7 @@ fn handle_desktop_message(
 
             // Connect loading UI before navigation so fast cached pages cannot
             // finish before the indicator observes the completion event.
-            if let Some(html) = data["html"].as_str() {
-                webview.load_html(html, None);
-            } else if let (Some(ext), Some(url)) = (external.as_ref(), external_url.as_deref()) {
+            if let (Some(ext), Some(url)) = (external.as_ref(), external_url.as_deref()) {
                 // The app session cookie first, then the page, so its first request is signed in.
                 let origin = crate::external_app::app_origin_of(url).unwrap_or_default();
                 let view = webview.clone();
@@ -1148,12 +1216,14 @@ fn handle_desktop_message(
             }
 
             if is_transparent_overlay_surface(id) {
-                report_overlay_output(&win, &webview);
+                report_overlay_output(id, &win, &webview);
+            }
+            if is_layer_shell {
+                report_never_shown(id, &win);
             }
             window_map
                 .borrow_mut()
                 .insert(id.to_string(), (win, webview));
-            crate::external_app::note_created(id, sender);
         }
         "configure_window" => {
             let Some(id) = data["id"].as_str() else {
@@ -1169,6 +1239,7 @@ fn handle_desktop_message(
                 // as the output another shell window is on (the tour: the panel's). Only a change remaps it.
                 if win.is_layer_window() {
                     let wanted = if let Some(name) = props.get("output").and_then(|v| v.as_str()) {
+                        GIVEN.with_borrow_mut(|given| given.insert(id.to_string(), name.to_string()));
                         monitor_named(name)
                     } else if let Some(other) = props.get("outputOf").and_then(|v| v.as_str()) {
                         borrowed.get(other).and_then(|(w, _)| monitor_of(w))
@@ -1177,11 +1248,14 @@ fn handle_desktop_message(
                     };
                     if let Some(monitor) = wanted {
                         if monitor_of(win).as_ref() != Some(&monitor) {
+                            ARRIVED.with_borrow_mut(|arrived| arrived.remove(id));
                             win.set_monitor(&monitor);
                         }
                     }
                 }
-                if props.get("reportOutput").and_then(|v| v.as_bool()) == Some(true) && is_transparent_overlay_surface(id) {
+                // Under way: the page is told when the surface enters the monitor.
+                let arrived = ARRIVED.with_borrow(|arrived| arrived.contains(id));
+                if arrived && props.get("reportOutput").and_then(|v| v.as_bool()) == Some(true) && is_transparent_overlay_surface(id) {
                     if let Some(monitor) = monitor_of(win) {
                         send_overlay_output(webview, &monitor);
                     }
@@ -1418,15 +1492,14 @@ fn handle_desktop_message(
                     webview.set_background_color(&bg_color);
                 }
 
-                if let Some(html) = props.get("html").and_then(|v| v.as_str()) {
-                    webview.load_html(html, None);
-                } else if let Some(url) = props.get("url").and_then(|v| v.as_str()) {
-                    // A window made with the desktop bridge never loads a remote page
-                    // (it would hand that page the session token); web apps get their own window.
-                    if crate::web_app::is_remote_page(url) {
-                        eprintln!("[Gtk Shell] configure_window refused to load a remote page into a trusted window.");
-                    } else {
+                if let Some(url) = props.get("url").and_then(|v| v.as_str()) {
+                    // A window keeps the kind it was made as, so its page is replaced only by
+                    // another page of the system; web apps and installed apps get their own window.
+                    let shown = webview.uri().unwrap_or_default();
+                    if crate::bridge_policy::is_system_page(url) && crate::bridge_policy::is_system_page(&shown) {
                         webview.load_uri(url);
+                    } else {
+                        eprintln!("[Gtk Shell] configure_window refused: it names a page this window may not show.");
                     }
                 }
             }
@@ -1435,12 +1508,7 @@ fn handle_desktop_message(
             let Some(id) = data["id"].as_str() else {
                 return;
             };
-            // Audit F3: an app window closes only itself or windows it made.
-            if !crate::external_app::may_target(sender, id) {
-                eprintln!("[Gtk Shell] destroy_window '{id}' refused for window '{}'.", sender.id);
-                return;
-            }
-            crate::external_app::forget_window(id);
+            GIVEN.with_borrow_mut(|given| given.remove(id));
             if let Some((win, _)) = window_map.borrow_mut().remove(id) {
                 win.destroy();
             }
@@ -1452,11 +1520,6 @@ fn handle_desktop_message(
         // caller-facing capability. Never expose this as an agent-
         // facing operation.
         "experience_eval" => {
-            // Audit F2/F3: debug eval into the Experience comes only from the system desktop.
-            if !crate::external_app::may_eval_experience(sender) {
-                eprintln!("[Gtk Shell] experience_eval refused for window '{}'.", sender.id);
-                return;
-            }
             let Some(script) = data["script"].as_str() else {
                 return;
             };
@@ -1485,7 +1548,7 @@ fn handle_desktop_message(
                 return;
             };
             let envelope = data.to_string();
-            let escaped = serde_json::to_string(&envelope).unwrap_or_else(|_| "\"{}\"".to_string());
+            let escaped = crate::page_text::js(&envelope);
             let request_id_owned = request_id.to_string();
             let window_map_for_reply = window_map.clone();
 
@@ -1499,7 +1562,7 @@ fn handle_desktop_message(
                         "ok": false,
                         "error": { "code": "SESSION_NOT_FOUND", "message": "no active experience_overlay" }
                     }).to_string();
-                    let escaped_error = serde_json::to_string(&error_envelope).unwrap_or_else(|_| "\"{}\"".to_string());
+                    let escaped_error = crate::page_text::js(&error_envelope);
                     let script = format!("window.__appmageExperienceBridgeResolve?.({escaped_error})");
                     desktop_webview.evaluate_javascript(&script, None, None, None::<&gtk4::gio::Cancellable>, |_| {});
                 }
@@ -1525,7 +1588,7 @@ fn handle_desktop_message(
                     }).to_string(),
                 };
                 if let Some((_, desktop_webview)) = window_map_for_reply.borrow().get("desktop") {
-                    let escaped_response = serde_json::to_string(&response_json).unwrap_or_else(|_| "\"{}\"".to_string());
+                    let escaped_response = crate::page_text::js(&response_json);
                     let script = format!("window.__appmageExperienceBridgeResolve?.({escaped_response})");
                     desktop_webview.evaluate_javascript(&script, None, None, None::<&gtk4::gio::Cancellable>, |_| {});
                 }
@@ -1568,19 +1631,10 @@ fn handle_desktop_message(
         // for pages allowed to know it (site_permissions.rs; SitePermissionBridge.js). Only the
         // desktop page answers: an app page could otherwise allow itself.
         "set_app_options" => {
-            // Options changed in Settings or by the Assistant (AppWindowOptionsRpc.set): only the
-            // desktop page carries them.
-            if sender.kind != crate::external_app::SenderKind::Desktop {
-                eprintln!("[Gtk Shell] set_app_options refused from window '{}'.", sender.id);
-                return;
-            }
+            // Options changed in Settings or by the Assistant (AppWindowOptionsRpc.set).
             crate::app_window_options::set_options(&data);
         }
         "site_permission_response" | "location_response" => {
-            if sender.kind != crate::external_app::SenderKind::Desktop {
-                eprintln!("[Gtk Shell] {action} refused from window '{}'.", sender.id);
-                return;
-            }
             if action == "location_response" {
                 crate::site_permissions::location_response(&data);
             } else if let Some(request_id) = data["requestId"].as_str() {
@@ -1590,10 +1644,6 @@ fn handle_desktop_message(
         // Downloads from app windows: the desktop page answers the free-space question, passes on the
         // person's Cancel and Try again, and says whether the computer is offline.
         "app_download" => {
-            if sender.kind != crate::external_app::SenderKind::Desktop {
-                eprintln!("[Gtk Shell] {action} refused from window '{}'.", sender.id);
-                return;
-            }
             use crate::browser_downloads as downloads;
             match (data["op"].as_str(), data["downloadId"].as_str()) {
                 (Some("network"), _) => downloads::set_offline(data["offline"].as_bool() == Some(true)),

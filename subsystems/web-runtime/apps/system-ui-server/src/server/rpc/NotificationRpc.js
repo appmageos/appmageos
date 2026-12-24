@@ -1,16 +1,23 @@
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { SYSTEM_TRUST, permissionGate, trustOf } from "../permissions/PermissionGate.js";
+import { actorFrom, currentActor } from "../helpers/agent-actor.js";
 
 export default class NotificationRpc extends BaseRpc {
   static agentScope = "global";
-  @rpcMethod({ permission: "notifications", agent: false,
+  @rpcMethod({ destinations: { notif: "fetch" }, permission: "notifications", agent: false,
     risk: "local-write",
-    description: "Receive a notification from the D-Bus system daemon.",
+    description: "Show a notification. An installed app gives a title and a text; the rest is for the system's own pages.",
     schema: z.object({
       notif: z.any()
     })
   })
-  async receiveNotification({ notif }) {
+  async receiveNotification({ notif }, { identity } = {}) {
     const service = await this.appServer.getService("OSNotificationService");
+    // An installed app notifies under its own name, and only with a title and a text.
+    if (identity && trustOf(identity) !== SYSTEM_TRUST) {
+      const appId = String(identity.appId);
+      return service.addAppNotification({ id: appId, name: permissionGate.describe(appId)?.name }, { title: notif?.title, text: notif?.text ?? notif?.body });
+    }
     return service.addNotification(notif);
   }
 
@@ -48,12 +55,15 @@ export default class NotificationRpc extends BaseRpc {
   }
 
   @rpcMethod({ permission: "system-only",
+    risk: "outward", sensitive: true, // what the button does is the notification's: call back, answer a question to the person
     description: "Invoke a structured action exposed by a trusted system notification.",
     schema: z.object({ id: z.union([z.string().min(1).max(256), z.number().finite()]), actionId: z.string().min(1).max(128) })
   })
-  async invokeAction({ id, actionId }) {
+  async invokeAction({ id, actionId }, context) {
     const service = await this.appServer.getService("OSNotificationService");
-    return service.invokeAction(id, actionId);
+    // Pressed on one of the person's own surfaces, not sent by a program or a tool.
+    const byPerson = context?.identity?.page === true && !currentActor() && !actorFrom(context?.actor);
+    return service.invokeAction(id, actionId, { byPerson });
   }
 
   @rpcMethod({ permission: "system-only",
@@ -180,7 +190,7 @@ export default class NotificationRpc extends BaseRpc {
     return service.setSummaryExcluded({ appId, excluded });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ returns: "own", permission: "system-only",
     risk: "read",
     description: "Get the canonical Do Not Disturb state (true while any focus mode is on).",
     schema: z.object({}).optional()
@@ -190,7 +200,7 @@ export default class NotificationRpc extends BaseRpc {
     return { enabled: service.isDndEnabled() };
   }
 
-  @rpcMethod({ permission: "system-only", check: "NotificationRpc.getDndState", intents: ["do not disturb", "silence notifications", "turn off notifications", "no notifications for now", "I need to focus", "notifications back on", "I want my notifications again", "let notifications through again", "show me notifications again"], 
+  @rpcMethod({ returns: "own", permission: "system-only", check: "NotificationRpc.getDndState", intents: ["do not disturb", "silence notifications", "turn off notifications", "no notifications for now", "I need to focus", "notifications back on", "I want my notifications again", "let notifications through again", "show me notifications again"], 
     description: "Turn Do Not Disturb on or off with no end time (applies to notifications and incoming calls). For a while (\"for 45 minutes\", \"only for the next hour\", \"until lunch\") use NotificationRpc.setFocusMode with mode dnd and minutes.",
     schema: z.object({ enabled: z.boolean() })
   })

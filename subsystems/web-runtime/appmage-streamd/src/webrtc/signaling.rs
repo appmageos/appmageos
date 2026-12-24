@@ -3,14 +3,18 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::client::Request;
+use tokio_tungstenite::tungstenite::http::header::{HeaderValue, AUTHORIZATION};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, error, info};
 
 use crate::control::protocol::DisplayTarget;
 use crate::session::capabilities::SourceCapabilities;
 use crate::session::state::SessionState;
+use crate::source::monitors::Change;
 use crate::source::traits::StreamSource;
-use crate::webrtc::transport::WebRtcTransport;
+use crate::webrtc::transport::{end_session, WebRtcTransport, EXIT_MEDIA_FAILED, START_TIMEOUT};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IceCandidateObject {
@@ -60,12 +64,27 @@ pub enum SignalingMessage {
     MediaFailed {
         reason: String,
     },
+    /// The monitor being shown is gone ("unplugged") or has another shape ("reshaped"). This
+    /// worker ends and the next one shows the monitor that is the main one by then.
+    #[serde(rename = "monitor-changed")]
+    MonitorChanged {
+        monitor: String,
+        reason: String,
+    },
+    /// Answer to `stream-pause`: whether the video is off now.
+    #[serde(rename = "stream-paused")]
+    StreamPaused {
+        paused: bool,
+    },
     /// The phone camera's state on this machine: asking, live, denied, stopped.
     #[serde(rename = "camera-state")]
     CameraState {
         state: String,
         #[serde(default)]
         reason: String,
+        /// With "denied": CAMERA_NOT_ALLOWED, CAMERA_QUESTION_NOT_SHOWN, CAMERA_ALREADY_ASKING, CAMERA_FAILED.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        code: String,
     },
     #[serde(rename = "ping")]
     Ping,
@@ -77,6 +96,17 @@ fn default_dpr() -> f64 {
     1.0
 }
 
+/// Proxies on the way to the portal cut a connection on which nothing was said for about two minutes, and a session says
+/// nothing here while its video runs directly between the two computers.
+const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+
+async fn next_change(watch: &mut Option<mpsc::Receiver<Change>>) -> Option<Change> {
+    match watch {
+        Some(watch) => watch.recv().await,
+        None => None,
+    }
+}
+
 pub struct SignalingClient {
     url: String,
     token: String,
@@ -85,6 +115,9 @@ pub struct SignalingClient {
     transport: WebRtcTransport,
     state: Arc<RwLock<SessionState>>,
     source: Arc<Mutex<Box<dyn StreamSource>>>,
+    /// The viewer that asked for no video has left: the next one starts with video.
+    pause_is_over: bool,
+    replies: Option<mpsc::Sender<SignalingMessage>>,
 }
 
 impl SignalingClient {
@@ -105,29 +138,29 @@ impl SignalingClient {
             transport,
             state,
             source,
+            pause_is_over: false,
+            replies: None,
         }
     }
 
     pub async fn run(&mut self) -> Result<(), String> {
-        // Construct full URL with token query param or authorization header
-        let url = if self.url.contains("token=") || self.token.is_empty() {
-            self.url.clone()
-        } else if self.url.contains('?') {
-            format!("{}&token={}", self.url, self.token)
-        } else {
-            format!("{}?token={}", self.url, self.token)
-        };
+        info!(sessionId = %self.session_id, "Connecting to WebSocket signaling");
 
-        info!(sessionId = %self.session_id, "Connecting to WebSocket signaling: {}", self.url);
-
-        let (ws_stream, _) = connect_async(&url)
+        use_tls_provider();
+        let (ws_stream, _) = connect_async(relay_request(&self.url, &self.token)?)
             .await
             .map_err(|e| format!("WebSocket connection failed: {}", e))?;
 
         let (mut write, mut read) = ws_stream.split();
 
-        let source_type = self.source.lock().await.source_type().to_string();
+        let (source_type, gestures, monitor, mut monitor_watch) = {
+            let mut source = self.source.lock().await;
+            (source.source_type().to_string(), source.takes_gestures().await, source.monitor(), source.take_monitor_watch())
+        };
         let relative_pointer = source_type != "spice";
+        // Only these sources pass input on to appmage-remote-inputd.
+        let touchpad = matches!(source_type.as_str(), "shadow" | "input");
+        let input_only = source_type == "input";
         let camera_in = crate::camera::ingress_supported(&source_type);
         // 1. Send worker-ready matching OSPortal expected structure
         let ready_msg = serde_json::json!({
@@ -136,18 +169,25 @@ impl SignalingClient {
             "capabilities": {
                 "signaling": true,
                 "media": "gstreamer-pipewire-webrtc",
-                "video": "vp8",
-                "audio": "opus",
+                "video": if input_only { serde_json::json!(false) } else { serde_json::json!("vp8") },
+                "audio": if input_only { serde_json::json!(false) } else { serde_json::json!("opus") },
                 "cursor": false,
                 "audioIn": self.capabilities.audio_in,
                 "keyboard": true,
                 "pointer": true,
-                "clipboard": true,
+                "clipboard": !input_only,
                 "login": self.capabilities.login,
                 // appmage-remote-inputd takes relative motion (MageLink touchpad);
                 // a phone camera becomes a PipeWire camera after the person here allows it.
                 "relativePointer": relative_pointer,
-                "cameraIn": camera_in
+                "relativeTotals": touchpad,
+                "fingerScroll": touchpad,
+                "gestures": gestures,
+                "cameraIn": camera_in,
+                // `stream-pause` is understood, also before the first offer.
+                "streamPause": true,
+                // The name of the monitor shown; null for a VM or before signing in.
+                "monitor": monitor
             }
         });
         write
@@ -159,18 +199,54 @@ impl SignalingClient {
 
         // Channel for outgoing signaling messages from WebRtcTransport (answer, ice candidates)
         let (out_tx, mut out_rx) = mpsc::channel::<SignalingMessage>(64);
+        self.replies = Some(out_tx.clone());
         self.transport.set_signaling_sender(out_tx).await;
 
-        // Initialize WebRTC pipeline
-        self.transport.initialize_pipeline().await?;
+        // The sound source connects to its server here, which blocks for as long as that server is stuck. In a task of
+        // its own, because the wait holds its thread.
+        let transport = self.transport.clone();
+        let started = tokio::time::timeout(START_TIMEOUT, tokio::spawn(async move { transport.initialize_pipeline().await })).await;
+        let failure = match started {
+            Ok(Ok(Ok(()))) => None,
+            Ok(Ok(Err(e))) => Some(e),
+            Ok(Err(e)) => Some(format!("start task failed: {e}")),
+            Err(_) => Some(format!("the media did not get ready within {} s", START_TIMEOUT.as_secs())),
+        };
+        if let Some(reason) = failure {
+            error!(sessionId = %self.session_id, reason = %reason, "Media could not start; reporting to the viewer and exiting for a fresh worker");
+            if let Ok(json) = serde_json::to_string(&SignalingMessage::MediaFailed { reason: reason.clone() }) {
+                let _ = write.send(Message::Text(json)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            end_session(&self.transport.fatal_signal(), EXIT_MEDIA_FAILED);
+            return Err(reason);
+        }
 
         // Signaling message pump
         let fatal = self.transport.fatal_signal();
+        let mut ping = tokio::time::interval(PING_EVERY);
+        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
+                _ = ping.tick() => {
+                    if let Err(e) = write.send(Message::Ping(Vec::new())).await {
+                        error!(sessionId = %self.session_id, "Failed to send WebSocket ping: {}", e);
+                        break;
+                    }
+                }
                 // A fatal media error in the shared daemon ends this session only.
                 _ = fatal.notified() => {
                     return Err("media failed; session ended".to_string());
+                }
+                Some(change) = next_change(&mut monitor_watch) => {
+                    let notice = SignalingMessage::MonitorChanged {
+                        monitor: monitor.clone().unwrap_or_default(),
+                        reason: change.name().to_string(),
+                    };
+                    if let Ok(json) = serde_json::to_string(&notice) {
+                        let _ = write.send(Message::Text(json)).await;
+                    }
+                    return Err(format!("the shown monitor was {}; the session starts again on the main one", change.name()));
                 }
                 // Outgoing messages from WebRTC transport
                 Some(msg) = out_rx.recv() => {
@@ -239,6 +315,9 @@ impl SignalingClient {
             "offer" => {
                 if let Some(sdp) = payload.get("sdp").and_then(|s| s.as_str()) {
                     info!(sessionId = %self.session_id, "Received SDP offer from browser");
+                    if std::mem::take(&mut self.pause_is_over) {
+                        self.transport.pause_video(false).await?;
+                    }
                     self.transport.handle_sdp_offer(sdp.to_string()).await?;
                     *self.state.write().await = SessionState::Connected;
                 } else {
@@ -278,15 +357,24 @@ impl SignalingClient {
                 let target = DisplayTarget { width, height, dpr };
                 let mut src = self.source.lock().await;
                 let _ = src.apply_display_target(&target).await;
-                let _ = self.transport.apply_display_target(&target).await;
+                let _ = self.transport.apply_display_target(&target, src.picture_size()).await;
             }
             "camera-stop" => {
                 info!(sessionId = %self.session_id, "Phone stopped its camera");
-                self.transport.stop_camera().await;
+                self.transport.stop_camera();
             }
             "camera-start" => {
                 info!(sessionId = %self.session_id, "Phone started its camera");
-                self.transport.start_camera();
+                self.transport.start_camera(payload.get("deviceName").and_then(|n| n.as_str())).await;
+            }
+            "stream-pause" | "stream-resume" => {
+                let paused = msg_type == "stream-pause" && payload.get("paused").and_then(|p| p.as_bool()).unwrap_or(true);
+                info!(sessionId = %self.session_id, paused, "The viewer pauses or resumes the video");
+                self.pause_is_over = false;
+                self.transport.pause_video(paused).await?;
+                if let Some(replies) = &self.replies {
+                    let _ = replies.try_send(SignalingMessage::StreamPaused { paused });
+                }
             }
             "keyframe-request" => {
                 info!(sessionId = %self.session_id, "Browser requested a recovery keyframe");
@@ -294,6 +382,8 @@ impl SignalingClient {
             }
             "browser-disconnected" => {
                 info!(sessionId = %self.session_id, "Browser disconnected from session");
+                self.pause_is_over = true;
+                self.transport.viewer_left().await;
             }
             "disconnect" => {
                 let reason = payload.get("reason").and_then(|r| r.as_str());
@@ -308,5 +398,58 @@ impl SignalingClient {
         }
 
         Ok(())
+    }
+}
+
+/// The request that opens the relay's socket. The token goes in a header: an address is written to the logs of
+/// every server on the way.
+fn relay_request(url: &str, token: &str) -> Result<Request, String> {
+    let mut request = url.into_client_request().map_err(|e| format!("The relay's address is not valid: {e}"))?;
+    if request.uri().query().is_some() {
+        return Err("The relay's address carries a query; the token belongs in the header".into());
+    }
+    if !token.is_empty() {
+        let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| "The relay's token is not valid".to_string())?;
+        value.set_sensitive(true);
+        request.headers_mut().insert(AUTHORIZATION, value);
+    }
+    Ok(request)
+}
+
+/// Chooses the crypto for `wss://` once per process; a second call changes nothing.
+fn use_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+#[cfg(test)]
+mod secure_connection_tests {
+    use super::*;
+
+    #[test]
+    fn the_token_travels_in_a_header_and_never_in_the_address() {
+        let request = relay_request("wss://relay.example/agent/remote-worker/x", "abc.def").unwrap();
+        assert_eq!(request.uri().to_string(), "wss://relay.example/agent/remote-worker/x");
+        assert_eq!(request.headers()[AUTHORIZATION], "Bearer abc.def");
+        assert!(!format!("{:?}", request.headers()).contains("abc.def"), "not even in a debug line");
+        assert!(relay_request("wss://relay.example/x?token=abc", "abc").is_err());
+        assert!(!relay_request("ws://localhost:4036/x", "").unwrap().headers().contains_key(AUTHORIZATION));
+    }
+
+    /// A build without TLS refuses every `wss://` address before it opens a connection, and
+    /// every portal outside a developer's own computer is `wss://`.
+    #[tokio::test]
+    async fn a_secure_address_reaches_the_tls_handshake() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let first_byte = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.read_u8().await.unwrap()
+        });
+        use_tls_provider();
+        let _ = connect_async(format!("wss://localhost:{port}/agent/remote-worker/x")).await;
+        let byte = tokio::time::timeout(std::time::Duration::from_secs(5), first_byte)
+            .await.expect("no connection was opened").unwrap();
+        assert_eq!(byte, 0x16, "the first byte must be a TLS handshake record");
     }
 }

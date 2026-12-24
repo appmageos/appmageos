@@ -1,6 +1,12 @@
+import { remoteSignLine } from "../applets/remoteSignLine.js";
 import { savePageCopy } from "@appmage/app-sdk/hosting";
-import { DesktopComponentBase } from "@appmage/app-sdk/component";
+import { DesktopComponentBase, textFieldOf } from "@appmage/app-sdk/component";
 import { screenSizedUrl } from "../../WallpaperCrossfade.js";
+import { wallpaperBackground } from "../../DesktopWallpaperBackground.js";
+import { OutputBackdrops } from "../../OutputBackdrops.js";
+import { followLockKeys, refusePaste } from "../../LockKeys.js";
+import { keepTabInside } from "../../TabRing.js";
+import { clockText, countDown, unlockOutcome } from "../../UnlockOutcome.js";
 
 export class OsLockScreen extends DesktopComponentBase {
   async render() {
@@ -10,7 +16,7 @@ export class OsLockScreen extends DesktopComponentBase {
 
     // Disable right-click and text selection
     root.addEventListener("contextmenu", (e) => e.preventDefault());
-    root.addEventListener("selectstart", (e) => e.preventDefault());
+    root.addEventListener("selectstart", (e) => { if (!textFieldOf(e)) e.preventDefault(); });
 
     root.innerHTML = `
       <div class="os-lock-clock-container">
@@ -25,7 +31,7 @@ export class OsLockScreen extends DesktopComponentBase {
           </div>
         </div>
         <button class="os-primary-btn" type="submit">${this.t("Unlock")}</button>
-        <div class="os-lock-message"></div>
+        <div class="os-lock-message" role="status"></div>
       </form>
     `;
 
@@ -66,14 +72,12 @@ export class OsLockScreen extends DesktopComponentBase {
     passwordInput.addEventListener("blur", () => {
       capsLockIndicator?.classList.add("hidden");
     });
-    // Super+L never bypasses authentication. While already locked it simply
-    // restores keyboard focus to the password prompt.
-    root.addEventListener("keydown", (event) => {
-      if (event.metaKey && event.code === "KeyL") {
-        event.preventDefault();
-        passwordInput.focus();
-      }
-    });
+    this._stopKeys?.();
+    this._stopKeys = followLockKeys(document, passwordInput);
+    this._stopTab?.();
+    this._stopTab = keepTabInside(document, root);
+    this._stopPaste?.();
+    this._stopPaste = refusePaste(document);
 
     root.querySelector("form").addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -104,31 +108,19 @@ export class OsLockScreen extends DesktopComponentBase {
             this.log.info("Mock session unlock: lock message handler not found.");
             this.appClient.layoutEngine.navigate("/desktop");
           }
-        } else {
-          messageEl.style.color = "var(--danger, #ff4d4d)";
-          messageEl.textContent = (globalThis.translationManager?.t("Incorrect password. Please try again.") ?? "Incorrect password. Please try again.");
-          passwordInput.value = "";
-          submitBtn.disabled = false;
-          passwordInput.disabled = false;
-          passwordInput.focus();
-
-          card.classList.add("shake");
-          setTimeout(() => card.classList.remove("shake"), 500);
-        }
+        } else this._notUnlocked(root, null);
       } catch (err) {
-        messageEl.style.color = "var(--danger, #ff4d4d)";
-        messageEl.textContent = (globalThis.translationManager?.t("Authentication error: ") ?? "Authentication error: ") + err.message;
-        submitBtn.disabled = false;
-        passwordInput.disabled = false;
-
-        card.classList.add("shake");
-        setTimeout(() => card.classList.remove("shake"), 500);
+        this.log.warn("The password was not checked", { code: err?.code });
+        this._notUnlocked(root, err);
       }
     });
 
     let lockToken = 0;
+    // Every other monitor is covered by the shell and shows the picture too, darkened like this page.
+    const backdrops = new OutputBackdrops({ shade: 0.5 });
     const setWallpaper = async (bg) => {
       if (!bg) return;
+      backdrops.show(wallpaperBackground(bg));
       const gradient = "radial-gradient(circle at center, rgba(10, 10, 15, 0.25) 0%, rgba(0, 0, 0, 0.72) 100%)";
       
       if (typeof bg === "string") {
@@ -191,10 +183,41 @@ export class OsLockScreen extends DesktopComponentBase {
       this.log.warn("Failed to fetch initial greeter settings:", e);
     }
 
+    root.append(remoteSignLine(this));
     return root;
   }
 
+  /** Says why, and gives the field back: at once, or after the wait the server asked for. */
+  _notUnlocked(root, error) {
+    const t = (text, values) => this.t(text, values);
+    const input = root.querySelector(".os-input"), button = root.querySelector(".os-primary-btn");
+    const message = root.querySelector(".os-lock-message"), card = root.querySelector(".os-lock-card");
+    const ready = () => { button.disabled = false; input.disabled = false; input.focus(); };
+    const { text, waitSeconds } = unlockOutcome(error, t);
+    message.style.color = "var(--danger, #ff4d4d)";
+    message.textContent = text;
+    // A password that could not be checked may be right: it stays in the field.
+    if (!error || waitSeconds) input.value = "";
+    card.classList.add("shake");
+    setTimeout(() => card.classList.remove("shake"), 500);
+    this._stopWait?.();
+    if (!waitSeconds) { ready(); return; }
+    // A screen reader says the wait once; the numbers that follow are only drawn.
+    const spoken = this.el("span", "os-lock-spoken"), drawn = this.el("span");
+    spoken.textContent = text;
+    drawn.setAttribute("aria-hidden", "true");
+    message.replaceChildren(spoken, drawn);
+    this._stopWait = countDown(waitSeconds, {
+      onTick: (left) => { drawn.textContent = t("Too many attempts. Try again in {time}.", { time: clockText(left) }); },
+      onEnd: () => { message.textContent = ""; ready(); },
+    });
+  }
+
   destroy() {
+    this._stopWait?.();
+    this._stopKeys?.();
+    this._stopTab?.();
+    this._stopPaste?.();
     if (this._clockTimeout) {
       clearTimeout(this._clockTimeout);
       this._clockTimeout = null;
@@ -356,6 +379,15 @@ OsLockScreen.styles = `
 
   .os-primary-btn:active {
     transform: scale(0.96);
+  }
+
+  .os-lock-spoken {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .os-lock-message {

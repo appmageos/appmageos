@@ -104,7 +104,7 @@ export class WebSocketRelay extends BaseClass {
       state.everConnected = true;
     } catch (err) {
       // A missing or refusing socket is the runtime restarting, an expected state.
-      if (err?.code === "ENOENT" || err?.code === "ECONNREFUSED") this.log.info(`Session runtime not listening yet (${err.code})`);
+      if (err?.code === "ENOENT" || err?.code === "EACCES" || err?.code === "ECONNREFUSED") this.log.info(`Session runtime not listening yet (${err.code})`);
       else this.log.error("Connection failed:", err);
       this.#onUpstreamClose(state);
     }

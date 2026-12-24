@@ -206,6 +206,9 @@ export class AgentSecrets {
     if (item.attributes?.type === "website login" || item.attributes?.kind === "browser-password") {
       throw Object.assign(new Error("Use the saved login on its website."), { code: "WEBSITE_ONLY" });
     }
+    if (!isPersonsPassword(item)) {
+      throw Object.assign(new Error(`"${item.label}" belongs to an app or an account of this computer; the Assistant can use only passwords the person saved in Wallet or it made itself.`), { code: "SECRET_NOT_FOR_ASSISTANT" });
+    }
     const value = String(item.secret ?? "");
     if (!value) throw Object.assign(new Error(`The secret "${item.label}" is empty.`), { code: "SECRET_EMPTY" });
     const used = this.usedByThread.get(threadId) || new Set();
@@ -336,12 +339,12 @@ export class AgentSecrets {
     return [...values].filter((v) => v.length >= MIN_REDACT_LENGTH).sort((a, b) => b.length - a.length);
   }
 
-  /** `text` with every secret value (as is, and as escaped inside JSON) replaced. */
+  /** `text` with every secret value replaced, as is and in the common ways to write it. */
   async redact(threadId, text) {
     if (typeof text !== "string" || !text) return text;
     let out = text;
     for (const value of await this._values(threadId)) {
-      for (const form of new Set([value, JSON.stringify(value).slice(1, -1)])) {
+      for (const form of writtenForms(value)) {
         if (form && out.includes(form)) out = out.split(form).join(MASK);
       }
     }
@@ -368,6 +371,22 @@ function accountOf(item) {
   if (a.username || a.user) out.username = String(a.username || a.user);
   if (item?.created) out.created = new Date(item.created).toISOString().slice(0, 10);
   return out;
+}
+
+// What a person can write on an item in Wallet. Anything else on it was put there by the program that owns it
+// (a sign-in, a provider key, a signing key, an app's secret, another program's item).
+const PERSONS_ATTRIBUTES = new Set(["username", "user", "url", "website", "notes"]);
+export function isPersonsPassword(item) {
+  const attributes = item?.attributes || {};
+  if (attributes.type === "password") return true;
+  return Object.keys(attributes).every((key) => PERSONS_ATTRIBUTES.has(key));
+}
+
+function writtenForms(value) {
+  const bytes = Buffer.from(value, "utf8");
+  const base64 = bytes.toString("base64").replace(/=+$/u, "");
+  return new Set([value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value), base64, base64.replaceAll("+", "-").replaceAll("/", "_"),
+    bytes.toString("hex"), bytes.toString("hex").toUpperCase(), [...value].reverse().join("")]);
 }
 
 function kindOf(item) {

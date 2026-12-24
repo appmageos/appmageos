@@ -71,6 +71,7 @@ json.dump({
     "packages": {name: items for name, items in index["packages"].items() if name in names}
 }, sys.stdout)
 `;
+import { childEnvironment } from "../../../../../user-session-server/src/runtime-kit/ChildEnvironment.js";
 
 export async function decodeAndroidIndex(response, cache) {
   const dir = await fs.promises.mkdtemp(path.join(cache, "android-index-"));
@@ -86,7 +87,7 @@ export async function decodeAndroidIndex(response, cache) {
     }
     await pipeline(bounded(), fs.createWriteStream(archive, { flags: "wx", mode: 0o600 }));
     const { stdout } = await promisify(execFile)("/usr/bin/python3", ["-I", "-c", filterIndex, archive, ...ANDROID_CURATED_PACKAGES],
-      { timeout: 30_000, maxBuffer: 12 * 1024 * 1024 });
+      { env: childEnvironment(), timeout: 30_000, maxBuffer: 12 * 1024 * 1024 });
     return stdout;
   } finally {
     await fs.promises.rm(dir, { recursive: true, force: true });

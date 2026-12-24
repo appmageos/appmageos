@@ -9,16 +9,17 @@
 //   update    from a repository, fetching only the chunks the installed image lacks
 //   disable   the kill switch: the app is turned off and unmounted, its data kept, the person told
 import { execFile } from "node:child_process";
-import { access, constants, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { access, constants, lstat, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { buildPackage, extractImage, sha256, signRotation, verifyPackage } from "./AppImage.js";
 import { AppImageMounts } from "./AppImageMounts.js";
+import { freeSpaceAt } from "../helpers/storage-space.js";
 import { invalidate as invalidateInstalledApps } from "../app-runtime/InstalledApps.js";
 import {
-  allowSource, appsRoot, checkPublisher, disablePackage, enablePackage, installedAppRoot, installPackageFile, listPackages, listSources,
-  loadKnownBad, matchKnownBad, removeSource, rollbackPackage, sourceOf,
+  allowSource, appsRoot, checkManifest, desktopContentPolicy, disablePackage, enablePackage, installedAppRoot, installPackageFile, listPackages, listSources,
+  loadKnownBad, removeSource, rollbackPackage,
 } from "./AppPackages.js";
 import { publishToRepo, updateFromRepo } from "./AppUpdates.js";
 import { readCreation, validContentId } from "./CreationChecks.js";
@@ -26,7 +27,7 @@ import { notifyDamagedApp } from "../desktop/DamagedAppNotice.js";
 import { permissionGate } from "../permissions/PermissionGate.js";
 import { keyringItems, PublisherKeys } from "./PublisherKeys.js";
 import { kernelVerity } from "./FsVerity.js";
-import { BaseClass } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseClass, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { complianceSummary } from "./AppCompliance.js";
 
 const execFileAsync = promisify(execFile);
@@ -39,18 +40,63 @@ async function findTool(candidates, name) {
   throw problem("EROFS_UNAVAILABLE", `${name} (erofs-utils) is not installed on this machine.`);
 }
 
+/** The most a theme, widget, applet or experience may unpack to. */
+export const MAX_UNPACKED = 1024 * 1024 * 1024;
+
+/** The signed file list as path -> { hash, size }, refused before anything is unpacked when it is malformed or too large. */
+export function listedFiles(body, limit = MAX_UNPACKED) {
+  const files = Array.isArray(body.files) ? body.files : [];
+  if (!files.length || files.some((entry) => !Array.isArray(entry) || typeof entry[0] !== "string" || !Number.isSafeInteger(entry[2]) || entry[2] < 0)) throw problem("BAD_PACKAGE", "The signed file list is damaged.");
+  if (files.reduce((sum, [, , size]) => sum + size, 0) > limit) throw problem("PACKAGE_TOO_LARGE", "The package unpacks to more than 1 GiB.");
+  const listed = new Map(files.map(([rel, hash, size]) => [rel, { hash, size }]));
+  if (listed.size !== files.length) throw problem("BAD_PACKAGE", "The signed file list contains duplicate paths.");
+  return listed;
+}
+
+/** Bytes and entries under a folder being written. */
+async function measure(dir) {
+  const total = { bytes: 0, entries: 0 };
+  for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    total.entries += 1;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) { const inner = await measure(full); total.bytes += inner.bytes; total.entries += inner.entries; }
+    else total.bytes += (await lstat(full).catch(() => null))?.size || 0;
+  }
+  return total;
+}
+
 /** Unpack an image's files (unprivileged, no mount) and check each against the signed list. */
 export async function unpackImage({ file, verified, into }) {
+  const listed = listedFiles(verified.body);
+  const bytes = [...listed.values()].reduce((sum, { size }) => sum + size, 0);
+  const folders = new Set([...listed.keys()].flatMap((rel) => rel.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))));
+  // The image is written to the temporary folder first, its files then to theirs; the two may be one file system.
+  const needed = bytes + verified.body.image.size;
+  const [there, temporary] = await Promise.all([freeSpaceAt(path.dirname(into)), freeSpaceAt(os.tmpdir())]);
+  if (needed > there.availableBytes || verified.body.image.size > temporary.availableBytes) throw problem("NO_SPACE", "There is not enough free space to unpack this package.");
   const work = await mkdtemp(path.join(os.tmpdir(), "appmage-unpack-"));
+  // The image itself says how much comes out; more than the signed list names stops it.
+  const stop = new AbortController();
+  let watching = true;
+  const watch = (async () => {
+    while (watching) {
+      const seen = await measure(into);
+      if (seen.bytes > bytes || seen.entries > listed.size + folders.size) { stop.abort(); return; }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  })();
   try {
     const image = path.join(work, "image.erofs");
     await extractImage(file, verified.imageOffset, image, verified.body.image.sha256);
-    await execFileAsync(await findTool(FSCK_CANDIDATES, "fsck.erofs"), [`--extract=${into}`, "--no-preserve", image], { timeout: 120000 });
+    await execFileAsync(await findTool(FSCK_CANDIDATES, "fsck.erofs"), [`--extract=${into}`, "--no-preserve", image], { env: childEnvironment(), timeout: 120000, signal: stop.signal });
+  } catch (error) {
+    if (stop.signal.aborted) throw problem("BAD_PACKAGE", "The image holds more than its signed file list.");
+    throw error;
   } finally {
+    watching = false;
+    await watch;
     await rm(work, { recursive: true, force: true });
   }
-  const listed = new Map(verified.body.files.map(([rel, hash, size]) => [rel, { hash, size }]));
-  if (listed.size !== verified.body.files.length) throw problem("BAD_PACKAGE", "The signed file list contains duplicate paths.");
   const seen = new Set();
   const walk = async (dir, rel) => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -128,25 +174,11 @@ export class CreationPackages extends BaseClass {
     return { signer, rotation };
   }
 
-  async developerSettings() {
-    const config = await this.appServer.getService("OSConfigurationService").catch(() => null);
-    return (await config?.getSettings?.("developer").catch(() => null)) || {};
-  }
-
-  async setAllowUnsigned(enabled) {
-    const config = await this.appServer.getService("OSConfigurationService");
-    const current = (await config.getSettings("developer").catch(() => null)) || {};
-    await config.saveSettings("developer", { ...current, allowUnsignedPackages: Boolean(enabled) });
-    const read = await this.developerSettings();
-    return { allowUnsignedPackages: read.allowUnsignedPackages === true, verified: (read.allowUnsignedPackages === true) === Boolean(enabled) };
-  }
-
   async policy({ acceptPermissions = false } = {}) {
-    const developer = await this.developerSettings();
     const systemIds = new Set();
     const registry = await this.appServer.getService("DesktopAppRegistryService").catch(() => null);
     for (const app of registry?.apps || []) if (!app.userInstalled) systemIds.add(app.id);
-    return { allowUnsigned: developer.allowUnsignedPackages === true, isSystemId: (id) => systemIds.has(id),
+    return { allowUnsigned: false, isSystemId: (id) => systemIds.has(id),
       knownBad: await loadKnownBad(this.dataHome()), acceptPermissions };
   }
 
@@ -219,18 +251,44 @@ export class CreationPackages extends BaseClass {
     return full;
   }
 
-  async install({ file, acceptPermissions = false }) {
-    const full = this.resolveFile(file);
+  /** `allowUnsigned`: only from installUnsigned, the person's own choice. */
+  async install({ file, acceptPermissions = false }, { allowUnsigned = false } = {}) {
+    const full = allowUnsigned ? file : this.resolveFile(file);
     const verified = await verifyPackage(full);
     const { body } = verified;
+    const policy = { ...(await this.policy({ acceptPermissions })), allowUnsigned };
     if (["app", "web"].includes(body.kind)) {
-      const result = await installPackageFile({ home: this.dataHome(), file: full, verified, trust: "side-loaded",
-        policy: await this.policy({ acceptPermissions }), mounts: this.mounts(), gate: this.gate(), verity: this.verity() });
+      const result = await installPackageFile({ home: this.dataHome(), file: full, verified, trust: "side-loaded", policy, mounts: this.mounts(), gate: this.gate(), verity: this.verity() });
       await this.refreshRegistry();
       return { ok: true, verified: true, kind: body.kind, ...result,
         next: body.kind === "web" ? `Open it: DesktopAppRegistryRpc.launchApp {"appId":"${body.id}"}.` : `Installed; it starts when the app runtime launches it (installedAppRoot).` };
     }
-    return this.installExtension({ file: full, verified });
+    return this.installExtension({ file: full, verified, policy });
+  }
+
+  /**
+   * The person chose, past a warning, to install something nobody signed: a .appmage file or an app
+   * folder. A folder becomes a package first, so it goes through everything a file does.
+   */
+  async installUnsigned({ path: chosen, acceptPermissions = false }) {
+    const full = this.resolveFile(chosen);
+    const info = await lstat(full).catch(() => null);
+    if (!info) throw problem("NOT_FOUND", "There is nothing at that place.");
+    if (!info.isDirectory()) return this.install({ file: full, acceptPermissions }, { allowUnsigned: true });
+    let manifest;
+    try { manifest = JSON.parse(await readFile(path.join(full, "app.json"), "utf8")); } catch (error) {
+      throw problem("INVALID_PACKAGE", error.code === "ENOENT" ? "This folder is not an app: it has no app.json." : `app.json is not valid JSON: ${error.message}`);
+    }
+    const { errors } = checkManifest(manifest);
+    if (errors.length) throw problem("INVALID_PACKAGE", `The app is not valid: ${errors.join(" ")}`, { errors });
+    const work = await mkdtemp(path.join(os.tmpdir(), "appmage-folder-"));
+    try {
+      const version = VERSION.test(String(manifest.version || "")) ? String(manifest.version) : "0.0.0";
+      const built = await buildPackage({ folder: full, out: work, id: manifest.id, kind: manifest.kind, name: manifest.name, version, manifest });
+      return await this.install({ file: built.file, acceptPermissions }, { allowUnsigned: true });
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
   }
 
   /**
@@ -238,31 +296,21 @@ export class CreationPackages extends BaseClass {
    * trust "store" (from the AppMageOS store, key-checked by the caller) skips the
    * side-load source permission; everything else is the same.
    */
-  async installExtension({ file, verified, trust = "side-loaded", publicStore = false }) {
+  async installExtension({ file, verified, trust = "side-loaded", publicStore = false, policy = null }) {
     const { body } = verified;
-    const policy = await this.policy();
-    if (!verified.signed && !policy.allowUnsigned) throw problem("UNSIGNED", "This package is not signed, so it can't be installed. A developer can allow unsigned packages on this computer (create allow-unsigned).");
-    const bad = matchKnownBad(policy.knownBad, { id: body.id, keyId: body.publisher?.keyId, imageSha256: body.image.sha256 });
-    if (bad) throw problem("KNOWN_BAD", `This package is on the known-bad list${bad.reason ? `: ${bad.reason}` : ""}.`);
-    if (!["theme", "widget", "applet", "experience"].includes(body.kind)) throw problem("WRONG_KIND", `Unknown package kind ${body.kind}.`);
+    const state = await this.service.readState(body.kind, body.id);
+    const installedState = state ? { trust: state.trust || "local", publisher: state.publisher || null, packageVersion: state.packageVersion && await this.service.contentInstalled(body.kind, body.id) ? state.packageVersion : null } : null;
+    const publisher = await desktopContentPolicy({ home: this.dataHome(), trust, policy: policy || await this.policy() }, verified, installedState);
     if (!validContentId(body.kind, body.id) || body.manifest?.id !== body.id || body.manifest.kind !== body.kind) {
       throw problem("BAD_PACKAGE", "The desktop content must have a valid ID and match the signed package ID and kind.");
     }
     const creation = { ...body.manifest, kind: body.kind, id: body.id, name: body.name };
-    const state = await this.service.readState(body.kind, body.id);
-    const pinned = state ? { trust: state.trust || "local", publisher: state.publisher || null } : null;
-    const publisher = checkPublisher(pinned, body, trust);
-    const source = sourceOf(body);
-    if (trust !== "store" && !(await listSources(this.dataHome())).some((entry) => entry.source === source)) {
-      throw problem("SOURCE_NOT_ALLOWED", `Packages from ${body.publisher ? `publisher ${body.publisher.name ? `"${body.publisher.name}" ` : ""}(key ${body.publisher.keyId})` : "unsigned sources"} aren't allowed on this computer yet. Ask the person whether to allow this source, then allow it and install again.`,
-        { source, publisher: body.publisher ? { keyId: body.publisher.keyId, name: body.publisher.name || "" } : null });
-    }
     const work = await mkdtemp(path.join(os.tmpdir(), "appmage-ext-"));
     try {
       const into = path.join(work, "files");
       await unpackImage({ file, verified, into });
-      const publicFiles = publicStore && trust === "store" && verified.signed ? body.files : null;
-      const installed = await this.service.install(creation, into, { publicFiles });
+      const publicPackage = publicStore && trust === "store" && verified.signed ? { body, signature: verified.signature } : null;
+      const installed = await this.service.install(creation, into, { publicPackage });
       if (!installed.verified) throw problem("NOT_VERIFIED", "The installed desktop content could not be verified.");
       const dir = this.service.stateDir(body.kind, body.id);
       await mkdir(dir, { recursive: true, mode: 0o700 });

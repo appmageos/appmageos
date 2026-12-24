@@ -182,13 +182,14 @@ export class MachineProvisioning {
     const config = JSON.stringify(agentConfigFor(cfg, base), null, 2);
     // Root1 takes file paths, so the token never appears in argv; a private root-only directory.
     const tmp = "/run/appmage/provisioning";
+    const tokenFile = `${tmp}/agent-token`; // protected-place: a folder only root can open, emptied below
     await this.files.mkdir(tmp, { mode: 0o700, uid: 0, gid: 0 });
     try {
       await this.files.write(`${tmp}/agent-config.json`, config, { mode: 0o600, uid: 0, gid: 0 });
-      await this.files.write(`${tmp}/agent-token`, String(cfg.agentToken), { mode: 0o600, uid: 0, gid: 0 });
-      await this.rootctl(["remote-agent-enroll", `${tmp}/agent-config.json`, `${tmp}/agent-token`]);
+      await this.files.write(tokenFile, String(cfg.agentToken), { mode: 0o600, uid: 0, gid: 0 });
+      await this.rootctl(["remote-agent-enroll", `${tmp}/agent-config.json`, tokenFile]);
     } finally {
-      await this.files.remove(`${tmp}/agent-token`);
+      await this.files.remove(tokenFile);
       await this.files.remove(`${tmp}/agent-config.json`);
     }
     // The user's own view of the enrolment, as OSSupernet writes it.

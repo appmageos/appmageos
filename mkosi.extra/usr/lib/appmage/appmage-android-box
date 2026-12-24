@@ -23,9 +23,12 @@ EOF
     chmod 0755 "$shim_dir/getprop"
     PATH="$shim_dir:$PATH" waydroid --details-to-stdout init -f -s "$system_type" >&2
     grep -Eq '^images_path[[:space:]]*=[[:space:]]*/etc/waydroid-extra/images$' "$root/waydroid.cfg"
-    python3 /usr/lib/appmage/configure_waydroid_cfg.py
+    python3 /usr/lib/appmage/configure_waydroid_cfg.py >/dev/null
     waydroid upgrade -o >&2
     touch "$root/runtime/initialized"
+elif [[ "$(python3 /usr/lib/appmage/configure_waydroid_cfg.py)" == changed ]]; then
+    # A Box made by an earlier version takes the settings once.
+    waydroid upgrade -o >&2
 fi
 # Waydroid lists every camera at init; the Box's Camera setting decides (android_camera_nodes.py).
 python3 -I /usr/lib/appmage/android_camera_nodes.py "$camera"

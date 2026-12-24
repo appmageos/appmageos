@@ -12,14 +12,33 @@ import sys
 
 PRIORITIES = {"debug": 7, "info": 6, "notice": 5, "warning": 4, "error": 3, "critical": 2}
 SENSITIVE = re.compile(r"(secret|password|token|credential|authorization|cookie|content)", re.I)
+RECOVERY_KEY = r"[cbdefghijklnrtuv]{8}(?:-[cbdefghijklnrtuv]{8}){7}"
+# The same table as TEXT_SECRETS in runtime-kit/Logger.js.
+TEXT_SECRETS = [(re.compile(shape, re.I), by) for shape, by in (
+    (r"([?&#;][\w.-]*(?:token|secret|password|passwd|signature|credential|api_?key|access_?key|code|state|sig|auth)[\w.-]*=)[^&\s\"'#]+", r"\1[REDACTED]"),
+    (r"(\b[a-z][a-z0-9+.-]*://[^\s/:@\"']*:)[^\s/@\"']+@", r"\1[REDACTED]@"),
+    (r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}", r"\1 [REDACTED]"),
+    (r"(\b[\w-]*(?:token|secret|password|passwd|passphrase|credential|api_?key|access_?key|private_?key)[\w-]*[\"']?\s*[=:]\s*)"
+     r"(?:\"[^\"]*\"|'[^']*'|(?!\[REDACTED\])[^\s\"',;&})]+)", r"\1[REDACTED]"),
+    (r"\beyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?", "[REDACTED]"),
+    (RECOVERY_KEY, "[REDACTED]"),
+)]
 FIELD = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+
+
+def redact_text(text):
+    """The text with every secret shape replaced. Applied to messages and to every text field."""
+    text = str(text)
+    for shape, by in TEXT_SECRETS:
+        text = shape.sub(by, text)
+    return text
 
 
 def _safe(value):
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
-        return value[:2048]
+        return redact_text(value)[:2048]
     return value.__class__.__name__
 
 
@@ -38,7 +57,7 @@ class StructuredLogger:
             for key, value in fields.items() if FIELD.match(key)
         }
         record = {
-            "MESSAGE": str(message)[:2048],
+            "MESSAGE": redact_text(message)[:2048],
             "PRIORITY": PRIORITIES.get(level, 6),
             "APPMAGE_COMPONENT": self.component,
             "APPMAGE_EVENT": str(event)[:128],

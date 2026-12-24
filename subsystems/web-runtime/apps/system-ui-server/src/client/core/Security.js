@@ -27,7 +27,7 @@ export function escapeHtml(str) {
             '<': '&lt;',
             '>': '&gt;',
             '"': '&quot;',
-            "'": '&#039;'
+            "'": '&#39;'
         }[m];
     });
 }
@@ -125,6 +125,131 @@ export function sanitize(dirtyHtml, config = {}) {
 
     const clean = window.DOMPurify.sanitize(dirtyHtml, defaultConfig);
     return new SafeHtml(clean);
+}
+
+/** Formatting a markdown text may write as tags, only without attributes. Any other tag is shown as text. */
+const PLAIN_TAGS = "b|strong|i|em|u|s|del|sub|sup|kbd|mark|small|code|br|details|summary";
+const PLAIN_TAG = new RegExp(`&lt;(/?)(${PLAIN_TAGS})\\s*/?&gt;`, "giu");
+const LINK_SCHEMES = new Set(["http:", "https:", "mailto:", "tel:"]);
+const RASTER_DATA = /^data:image\/(?:png|jpe?g|webp|gif|bmp);base64,[a-z0-9+/=]+$/iu;
+/** What sanitised HTML may hold: formatting and links. Nothing in it loads, runs or submits. */
+const UNTRUSTED_HTML = {
+  ALLOWED_TAGS: ["b", "strong", "i", "em", "u", "s", "del", "sub", "sup", "kbd", "mark", "small", "a", "p", "br", "hr", "ul", "ol", "li", "dl", "dt", "dd", "code", "pre",
+    "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "span", "div", "table", "thead", "tbody", "tr", "th", "td", "details", "summary", "img", "button"],
+  ALLOWED_ATTR: ["href", "target", "rel", "class", "title", "alt", "start", "align", "colspan", "rowspan", "open", "src", "type", "data-remote-image", "data-alt"],
+  ADD_ATTR: [], ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
+};
+
+function webAddress(value, base = undefined) {
+  try { return new URL(String(value ?? "").trim(), base); } catch { return null; }
+}
+
+/** A link's address when it may be opened (http, https, mailto, tel, or a place in the page), else "". */
+export function safeLink(value) {
+  const raw = String(value ?? "").trim();
+  if (raw.startsWith("#")) return raw;
+  const url = webAddress(raw);
+  return url && LINK_SCHEMES.has(url.protocol) ? url.href : "";
+}
+
+/**
+ * A picture from outside: a button that names its site. A person's click loads it
+ * (RemoteImages.js); nothing is asked of the site before that.
+ */
+export function remoteImageHtml(address, { alt = "", t = (key, values = {}) => key.replace(/\{(\w+)\}/gu, (whole, name) => values[name] ?? whole) } = {}) {
+  const url = webAddress(address);
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) return escapeHtml(alt);
+  const label = t("Load image from {host}", { host: url.host });
+  return `<button type="button" class="os-remote-image" data-remote-image="${escapeHtml(url.href)}" data-alt="${escapeHtml(alt)}" title="${escapeHtml(url.href)}">${escapeHtml(alt ? `${alt} · ${label}` : label)}</button>`;
+}
+
+/** A picture's address when showing it asks no other computer: a path of this origin, or an inline raster picture; else "". */
+export function ownPicture(value) {
+  const raw = String(value ?? "").trim();
+  return RASTER_DATA.test(raw) || /^\/(?![\/\\])[^\s\\]*$/u.test(raw) ? raw : "";
+}
+
+function markdownRenderer({ t, pictures, resolveLink }) {
+  return {
+    html({ text }) { return escapeHtml(text).replace(PLAIN_TAG, "<$1$2>"); },
+    image({ href, text }) { if (!pictures) return ""; return RASTER_DATA.test(href) ? `<img src="${escapeHtml(href)}" alt="${escapeHtml(text)}">` : remoteImageHtml(href, { alt: text, t }); },
+    link({ href, title, tokens }) {
+      const inner = this.parser.parseInline(tokens);
+      const to = resolveLink(href);
+      const away = /^https?:/iu.test(to);
+      return to ? `<a href="${escapeHtml(to)}"${title ? ` title="${escapeHtml(title)}"` : ""}${away ? ' target="_blank" rel="noopener noreferrer"' : ""}>${inner}</a>` : inner;
+    },
+    checkbox({ checked }) { return checked ? "☑ " : "☐ "; },
+  };
+}
+
+/** A form another app asked the system to show: fields and text stay; nothing loads, runs or frames. */
+export function sanitizeFormHtml(html) {
+  const purify = globalThis.window?.DOMPurify;
+  if (typeof purify?.sanitize !== "function") return escapeHtml(html);
+  return String(purify.sanitize(String(html ?? ""), {
+    USE_PROFILES: { html: true }, SANITIZE_DOM: false, // field names such as "name" are the form's own
+    FORBID_TAGS: ["style", "iframe", "frame", "object", "embed", "link", "meta", "base", "img", "picture", "video", "audio", "source"],
+    FORBID_ATTR: ["srcset", "action", "formaction"],
+  }));
+}
+
+const vendorLoading = new Map();
+/** Adds one vendored script to the page once; a failed load can be tried again. */
+function loadVendor(name, src, doc) {
+  if (globalThis.window?.[name]) return Promise.resolve();
+  if (!vendorLoading.has(name)) vendorLoading.set(name, new Promise((resolve, reject) => {
+    const script = doc.createElement("script");
+    script.src = src;
+    script.onload = () => resolve();
+    script.onerror = () => { vendorLoading.delete(name); reject(new Error(`${src} did not load`)); };
+    doc.head.appendChild(script);
+  }));
+  return vendorLoading.get(name);
+}
+
+/** The sanitiser alone, enough for `format: "html"` and forms. Every page loads it at start (ApplicationClient). */
+export async function loadSanitizer(doc = globalThis.document) { await loadVendor("DOMPurify", "/vendor/purify.min.js", doc); }
+
+/** The markdown parser and the sanitiser; renderUntrusted shows plain text until they are there. */
+export async function loadUntrustedRenderer(doc = globalThis.document) {
+  await Promise.all([loadVendor("marked", "/vendor/marked.js", doc), loadSanitizer(doc)]);
+}
+
+/**
+ * The one way text from a model, mail, chat, store, file or any other program becomes markup.
+ * `format`: "markdown" (tags in it are shown as text, but for plain formatting), or "html" (kept to
+ * formatting and links). `resolveLink` answers which address a link gets ("" = none). Pictures from outside become a button (remoteImageHtml).
+ * Without the parser or the sanitiser the text is shown as it is. Returns a string for innerHTML.
+ */
+export function renderUntrusted(text, { format = "markdown", breaks = true, pictures = true, resolveLink = safeLink, t = undefined } = {}) {
+  const source = String(text ?? "");
+  const plain = () => `<p>${escapeHtml(source).replace(/\n/g, "<br>")}</p>`;
+  const lib = globalThis.window?.marked;
+  let out = source;
+  if (format === "markdown") {
+    if (!lib?.Marked) return plain();
+    try { out = new lib.Marked({ gfm: true, breaks, renderer: markdownRenderer({ t, pictures, resolveLink }) }).parse(source); } catch (error) {
+      secLog.warn("Markdown could not be rendered; shown as text", { error: error?.message });
+      return plain();
+    }
+  }
+  const purify = globalThis.window?.DOMPurify;
+  if (typeof purify?.sanitize !== "function") {
+    secLog.error("The sanitiser is not loaded; text shown without formatting");
+    return plain();
+  }
+  // Rendered markdown holds only our own <img> (inline data); HTML from outside keeps no picture and no button.
+  const limits = format === "markdown" ? UNTRUSTED_HTML : { ...UNTRUSTED_HTML, ALLOWED_TAGS: UNTRUSTED_HTML.ALLOWED_TAGS.filter((tag) => tag !== "img" && tag !== "button") };
+  // A class of ours would give outside HTML our look: only the language of a code block stays, and our own picture button.
+  const ours = format === "markdown" ? /^(?:language-[\w+#.-]+|os-remote-image)$/u : /^language-[\w+#.-]+$/u;
+  const keepClass = (_node, data) => {
+    if (data.attrName !== "class") return;
+    data.attrValue = String(data.attrValue).split(/\s+/u).filter((name) => ours.test(name)).join(" ");
+    if (!data.attrValue) data.keepAttr = false;
+  };
+  purify.addHook("uponSanitizeAttribute", keepClass);
+  try { return String(purify.sanitize(out, limits)); } finally { purify.removeHook("uponSanitizeAttribute", keepClass); }
 }
 
 /**

@@ -2,9 +2,7 @@
 unit, through the pidfd the bus recorded, whatever the command looks like (agent_jobs.py)."""
 from __future__ import annotations
 
-import ast
 import importlib
-import json
 import os
 import pathlib
 import subprocess
@@ -23,7 +21,10 @@ from dbus_isolation import FakeDBusException, fake_dbus_module, isolate, restore
 _had_dbus = "dbus" in sys.modules
 sys.modules.setdefault("dbus", fake_dbus_module())
 users = importlib.import_module("appmage_dbus_server.users")
-agent_jobs, account_erase = users.agent_jobs, users.account_erase
+agent_jobs, account_erase, authorization = users.agent_jobs, users.account_erase, users.authorization
+from _dbus_bindings import UInt32, UnixFd  # noqa: E402
+from real_dbus import StandIn  # noqa: E402
+from root1_call import Root  # noqa: E402
 if not _had_dbus:
     del sys.modules["dbus"]
 _patches = []
@@ -34,7 +35,7 @@ PERSON = "/user.slice/user-1000.slice/user@1000.service/app.slice/appmage-sessio
 
 def setUpModule():
     isolate(_patches)
-    for module in (users, agent_jobs):
+    for module in (users, agent_jobs, authorization):
         module.dbus.Interface = lambda target, _name: target
 
 
@@ -52,18 +53,22 @@ class Bus:
     def __init__(self, pid=None, known=True):
         self.pid, self.known = pid, known
     def get_object(self, *_): return self
-    def GetConnectionCredentials(self, _sender):
-        return {"ProcessID": self.pid, **({"ProcessFD": Handle(os.pidfd_open(self.pid))} if self.known else {})}
+    def GetConnectionCredentials(self, sender):
+        def credentials(_sender):
+            fd = os.pidfd_open(self.pid) if self.known else None
+            try:
+                return {"ProcessID": UInt32(self.pid), **({"ProcessFD": UnixFd(fd)} if self.known else {})}
+            finally:
+                if fd is not None:
+                    os.close(fd)
+        return StandIn("org.freedesktop.DBus", GetConnectionCredentials=credentials).GetConnectionCredentials(sender)
 
 
-def facade(name):
-    tree = ast.parse((LIB / "appmage-dbus-server.py").read_text())
-    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "RootService")
-    method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == name)
-    method.decorator_list = []
-    space = {"json": json, "agent_jobs": agent_jobs, "account_erase": account_erase, "LOG": mock.Mock(), "INTERFACE": "x"}
-    exec(compile(ast.Module(body=[method], type_ignores=[]), name, "exec"), space)
-    return space[name]
+class JobCaller(Root):
+    """The real decision with the real caller lookup: only the session agent test is a stand-in."""
+    def __init__(self, bus, **more):
+        super().__init__(window=True, **more)
+        self.bus = bus
 
 
 class AgentJobTests(unittest.TestCase):
@@ -89,34 +94,43 @@ class AgentJobTests(unittest.TestCase):
             call()
         self.assertEqual(error.exception.name, agent_jobs.REFUSED)
 
-    def service(self, bus):
-        return types.SimpleNamespace(
-            bus=bus, authorized=[], authorize_admin=lambda *args: self.asked.append(args),
-            authorize=lambda *args, **_: self.asked.append(args), sender_uid=lambda _: 1000,
-            mesh=types.SimpleNamespace(run_detached=lambda work, reply, error: reply(work())),
-            users=types.SimpleNamespace(erase_removed=lambda target: {"data": "erased", "target": target}))
-
     def test_erase_with_a_removal_is_refused_to_the_assistants_root_job(self):
-        self.asked = []
-        operations = users.UserOperations(self.service(Bus(self.caller.pid)))
+        caller = JobCaller(Bus(self.caller.pid))
+        erase = ("remove", "alice", '{"erase": true}')
         for cgroup in (JOB, JOB + "/payload"):
             self.in_unit(cgroup)
-            self.refused(lambda: operations.begin("remove", "alice", '{"erase": true}', ":1.7"), "Only a person.*Settings")
-        self.assertEqual(self.asked, [], "before any administrator check")
+            self.refused(lambda: caller.call("UserManage", self.fail, *erase), "Only a person.*Settings")
+        self.assertEqual(caller.asked, [], "before any administrator check")
         self.in_unit(PERSON)
-        self.assertTrue(callable(operations.begin("remove", "alice", '{"erase": true}', ":1.7")), "the Settings dialog")
+        self.assertTrue(caller.call("UserManage", lambda *_: True, *erase), "the Settings dialog")
         self.in_unit(JOB)
-        self.assertTrue(callable(operations.begin("remove", "alice", "{}", ":1.7")), "keeping the data is not closed to it")
+        self.assertTrue(caller.call("UserManage", lambda *_: True, "remove", "alice", "{}"), "keeping the data is not closed to it")
 
     def test_erase_of_kept_data_is_refused_to_the_assistants_root_job(self):
-        self.asked, answers = [], []
-        erase, root = facade("RemovedAccountErase"), self.service(Bus(self.caller.pid))
+        caller = JobCaller(Bus(self.caller.pid))
         self.in_unit(JOB)
-        self.refused(lambda: erase(root, "t", ":1.7", answers.append), "Only a person")
-        self.assertEqual((self.asked, answers), ([], []))
+        self.refused(lambda: caller.call("RemovedAccountErase", self.fail, "t"), "Only a person")
+        self.assertEqual(caller.asked, [])
         self.in_unit(PERSON)
-        erase(root, "t", ":1.7", answers.append)
-        self.assertEqual(json.loads(answers[0])["data"], "erased")
+        self.assertEqual(caller.call("RemovedAccountErase", lambda *_: "erased", "t"), "erased")
+
+    def test_the_session_agent_is_its_own_executable_in_its_own_unit(self):
+        caller = types.SimpleNamespace(bus=Bus(self.caller.pid), sender_uid=lambda _: 1000)
+        problem = lambda: authorization.RootAuthorization.session_agent_identity_error(caller, ":1.7")  # noqa: E731
+        self.in_unit(PERSON)
+        exe = self.proc / str(self.caller.pid) / "exe"
+        exe.symlink_to(authorization.SESSION_AGENT_EXE)
+        self.assertIsNone(problem())
+        for cgroup in (PERSON.replace("1000", "1001"), PERSON + "/child", PERSON.replace("app.slice/", "app.slice/x-"),
+                       "/user.slice/user-1000.slice/user@1000.service/app.slice/run-appmage-session-agent.service.scope"):
+            self.in_unit(cgroup)
+            self.assertIsNotNone(problem(), cgroup)
+        self.in_unit(PERSON)
+        exe.unlink()
+        exe.symlink_to("/usr/bin/python3")
+        self.assertIsNotNone(problem())
+        caller.bus.known = False
+        self.assertIsNotNone(problem(), "a caller the bus can't pin is not the agent")
 
     def test_a_caller_that_cannot_be_identified_is_refused(self):
         self.refused(lambda: agent_jobs.refuse_caller(Bus(self.caller.pid, known=False), ":1.7"), "can't be identified")
@@ -154,23 +168,14 @@ class AgentJobTests(unittest.TestCase):
             self.refused(lambda: operations.remove("alice", {"erase": True}), "Only a person")
             self.refused(lambda: operations.erase_removed("t"), "Only a person")
 
-    def test_only_an_administrator_sees_the_removed_accounts(self):
-        rows, admin = [{"username": "dee", "bytes": 7}], [False]
-        root = types.SimpleNamespace(sender_uid=lambda _: 1000, require_session_agent=lambda _: None,
-                                     users=types.SimpleNamespace(removed_accounts=lambda: rows, is_administrator=lambda _: admin[0]))
-        listing = facade("RemovedAccountsList")
-        self.assertEqual(json.loads(listing(root, ":1.7")), {"accounts": [], "canErase": True})
-        admin[0] = True
-        self.assertEqual(json.loads(listing(root, ":1.7"))["accounts"], rows)
-
     def test_an_administrator_is_root_or_in_wheel(self):
-        person = types.SimpleNamespace(pw_name="dee", pw_gid=1000)
-        with mock.patch.object(users.pwd, "getpwuid", return_value=person), \
-                mock.patch.object(users.grp, "getgrnam", return_value=types.SimpleNamespace(gr_gid=998)), \
-                mock.patch.object(users.os, "getgrouplist", side_effect=[[1000], [1000, 998]]):
+        person = types.SimpleNamespace(pw_name="dee", pw_uid=1000, pw_gid=1000)
+        with mock.patch.object(authorization.pwd, "getpwuid", return_value=person), \
+                mock.patch.object(authorization.grp, "getgrnam", return_value=types.SimpleNamespace(gr_gid=998)), \
+                mock.patch.object(authorization.os, "getgrouplist", side_effect=[[1000], [1000, 998]]):
             self.assertFalse(users.UserOperations.is_administrator(1000))
             self.assertTrue(users.UserOperations.is_administrator(1000))
-        with mock.patch.object(users.pwd, "getpwuid", side_effect=KeyError):
+        with mock.patch.object(authorization.pwd, "getpwuid", side_effect=KeyError):
             self.assertFalse(users.UserOperations.is_administrator(1000), "unknown")
 
 

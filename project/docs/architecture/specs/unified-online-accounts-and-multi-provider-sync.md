@@ -3,7 +3,7 @@ title: Unified Online Accounts and Multi-Provider Communication Engines
 description: Architectural specification for per-user online account orchestration, Keyring secret isolation, OAuth2 PKCE lifecycle, and the 4 unified communication engines (Mail, Calendar, Contacts, Chat, VoIP).
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-19
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -106,16 +106,24 @@ and release profiles; a profile-specific
 A dev or release build fails before image construction unless the resolved
 file defines exactly one `APPMAGE_GOOGLE_CLIENT_ID` and
 `APPMAGE_GOOGLE_CLIENT_SECRET`; it installs that file as
-`/etc/appmage/online-accounts.env` with mode `0600`.
+`/etc/appmage/online-accounts.env` with mode `0600`, owned by root, in the
+image too. A file under `/etc` or `/var` named like a secret that every account
+can read fails the build (`scripts/check-staged-image-tree.py`).
 `just sync` is deliberately dev-only and provisions only the dev file. The
 `user-session-server@.service` imports the installed file before changing to
-the session UID. The provider catalog may expose the public client ID but never
+the session UID; the server takes the secret out of its environment at once
+([What a started program gets](privilege-elevation-and-root-execution.md#what-a-started-program-gets)). The
+AppMageOS sign-in is an installed application in OAuth terms: whoever has the image can read this file, so
+the client secret proves nothing about who is asking. What protects a sign-in is PKCE, the one-use `state`
+and the loopback redirect, and nothing may be granted because a request carries the client secret.
+The provider catalog may expose the public client ID but never
 returns the client secret. User OAuth tokens remain in Keyring and are never
 image inputs.
 
 1. **Client Initiation (`AccountRpc.startOAuthFlow`)**:
    - Generates a cryptographically random 32-byte `code_verifier` and SHA-256 `code_challenge` (`base64url`).
-   - Generates a unique `state` nonce and persists the pending session in memory.
+   - Generates a unique `state` nonce and keeps the pending session in the account's own service process, for at most 10 minutes and one use.
+   - The callback listener on the loopback interface runs only while a sign-in is pending. A request whose `state` is not one of those sign-ins gets an error and changes nothing.
    - Returns the provider's authorization URL configured with all required service scopes.
 2. **User Consent & Browser Handshake**:
    - The desktop opens a secure browser window (`window.open(authUrl, "oauth_popup")`).

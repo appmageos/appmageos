@@ -815,6 +815,26 @@ export const APPLICATION_PACKAGES = [
       },
       {
         "kind": "component",
+        "id": "remote-session-applet",
+        "host": "shell:panel",
+        "entry": {
+          "component": "RemoteSessionApplet",
+          "componentSource": "subsystems/web-runtime/apps/desktop-shell/src/client/components/applets/RemoteSessionApplet.js",
+          "componentUrl": "/app-packages/desktop-shell/src/client/components/applets/RemoteSessionApplet.js"
+        }
+      },
+      {
+        "kind": "component",
+        "id": "remote-session-sign",
+        "host": "shell:system_overlay",
+        "entry": {
+          "component": "RemoteSessionSign",
+          "componentSource": "subsystems/web-runtime/apps/desktop-shell/src/client/components/overlays/RemoteSessionSign.js",
+          "componentUrl": "/app-packages/desktop-shell/src/client/components/overlays/RemoteSessionSign.js"
+        }
+      },
+      {
+        "kind": "component",
         "id": "system-monitor-applet",
         "host": "shell:panel",
         "entry": {

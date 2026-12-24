@@ -3,7 +3,7 @@ title: Native OS Shell Architecture
 description: Architecture of the Rust GTK4 and WebKitGTK shell used for AppMageOS system surfaces.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-12
+last_updated: 2026-12-23
 maturity: preview
 status: active
 ---
@@ -82,8 +82,8 @@ The binary contains a single code footprint with an internal execution switch th
 ## Mode C: The Lock Screen (--lock-mode)
 
 * Trigger: Invoked by the authenticated shell shortcut/runtime lock action (bound to `Super+Shift+L`); future idle and lid policies must call the same native lock path rather than installing a second locker.
-* Privilege Boundary: Runs in the same user session — it does not drop privileges, but it claims a Wayland layer-shell overlay at the highest overlay layer (`LAYER_TOP`, `EXCLUSIVE_ZONE=-1`), making it physically impossible for any other Wayland client to receive input.
-* Authentication: The lock WebView re-runs the same PAM authentication path as login. On success, the overlay is destroyed and the desktop compositor resumes.
+* Privilege Boundary: Runs in the same user session — it does not drop privileges. It holds the compositor's session lock (`ext-session-lock-v1`), so the compositor shows no other client and gives none of them input, also after the lock screen stops without unlocking. See [Lock Screen App](apps/lock-screen-app.md).
+* Authentication: The lock WebView re-runs the same PAM authentication path as login. On success it gives the lock back and ends with status 0; after any other end it is started again.
 
 
 ------------------------------

@@ -55,6 +55,12 @@ Code and tests implement these rules; tests cite them by number.
   device only. The result reports those messages as `localOnly`, and the app
   says "on this device only". It never claims a server change it didn't make.
 
+- **M8. From the account that was chosen.** Mail never sends from another
+  address by itself. When the account of a mail is no longer connected, nothing is
+  sent and the mail is kept in Drafts. From names the missing account, and the
+  person chooses the one to send from. The same holds for a quick answer from a
+  notification and for a mail the Assistant or `os-cfg` sends.
+
 ### Selection and bulk actions
 
 - **M5. Select all or none.** A checkbox above the list selects every
@@ -75,6 +81,13 @@ Code and tests implement these rules; tests cite them by number.
   succeeded. If any failed, a notice names each failed message by subject,
   with the provider's error. The failed messages stay selected, so you can try
   again. A bulk action never reports success for a message that failed.
+
+### Writing and sending
+
+- **W4. What is shown is what is sent.** Every person and every file of the mail
+  has its own pill or chip as soon as it is added, and its ✕ removes exactly
+  that one. A file that can't be read is named and not attached. One press of
+  Send, or one Ctrl+Enter, sends one mail.
 
 ### Security of untrusted mail
 

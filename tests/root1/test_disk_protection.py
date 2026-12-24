@@ -26,6 +26,7 @@ sys.modules.setdefault("dbus", fake_dbus_module())
 import appmage_disk_protection as shared  # noqa: E402
 from appmage_dbus_server import disk_protection, recovery_key  # noqa: E402
 from disk_fakes import TEST_KEY, FakeLuks, make_disk  # noqa: E402
+from root1_call import Root  # noqa: E402
 
 POLKIT = ROOT / "mkosi.extra/usr/share/polkit-1"
 _patches = []
@@ -74,7 +75,7 @@ class Captured:
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.service = mock.Mock(spec=["authorize_admin", "authorize_one_time", "sender_uid", "run_command"])
+        self.service = mock.Mock(spec=["sender_uid", "run_command"])
         self.service.sender_uid.return_value = 1000
         self.luks = FakeLuks()
         self.users = mock.Mock()
@@ -97,29 +98,31 @@ class Base(unittest.TestCase):
 
 
 class GatingTests(Base):
+    METHODS = {"DiskRecoveryKeyShow": ("show", "org.appmage.disk.recovery-key.show"),
+               "DiskRecoveryKeyRotate": ("rotate", "org.appmage.disk.recovery-key.rotate"),
+               "DiskTpmReseal": ("reseal", "org.appmage.disk.tpm.reseal")}
+
     def test_each_method_authorizes_its_own_action_with_a_one_time_approval(self):
-        # Never the administrator window (authorize_admin): each action spends its own approval.
-        self.dp.show(":1.5")
-        self.service.authorize_one_time.assert_called_with(":1.5", "org.appmage.disk.recovery-key.show", "disk.recovery-key")
-        self.dp.rotate(":1.5")
-        self.service.authorize_one_time.assert_called_with(":1.5", "org.appmage.disk.recovery-key.rotate", "disk.recovery-key")
-        with mock.patch.object(shared, "reseal"):
-            self.dp.reseal(":1.5")
-        self.service.authorize_one_time.assert_called_with(":1.5", "org.appmage.disk.tpm.reseal", "disk.recovery-key")
-        self.service.authorize_admin.assert_not_called()
+        # Never the administrator window: each action spends its own approval.
+        for name, (method, action) in self.METHODS.items():
+            with self.subTest(name), mock.patch.object(shared, "reseal"):
+                root = Root(approval="disk.recovery-key")
+                root.call(name, getattr(self.dp, method))
+                self.assertEqual(root.asked, [(action, True)])
+                with self.assertRaises(FakeDBusException):
+                    root.call(name, self.fail)
 
     def test_refused_authorization_runs_nothing(self):
-        self.service.authorize_one_time.side_effect = FakeDBusException("denied", name="org.appmage.Root1.Error.NotAuthorized")
-        for method in (self.dp.show, self.dp.rotate, self.dp.reseal):
-            with self.subTest(method=method.__name__), self.assertRaises(FakeDBusException):
-                method(":1.5")
+        for name, (method, _action) in self.METHODS.items():
+            for root in (Root(window=True), Root(admin=False, approval="disk.recovery-key"), Root(agent=False, polkit=False)):
+                with self.subTest(name), self.assertRaises(FakeDBusException):
+                    root.call(name, getattr(self.dp, method))
         self.assertEqual(self.luks.calls, [])
         self.assertEqual(self.stored(), TEST_KEY)
 
     def test_status_needs_no_polkit_and_carries_no_secret(self):
         with mock.patch.object(shared, "luks_metadata", return_value={"tokens": self.luks.tokens}):
             status = self.dp.status()
-        self.service.authorize_admin.assert_not_called()
         self.assertEqual(status["encrypted"], True)
         self.assertEqual(status["keyStored"], True)
         self.assertEqual(status["tpmBound"], True)
@@ -136,6 +139,11 @@ class GatingTests(Base):
         dp.installed_marker.parent.mkdir(parents=True, exist_ok=True)
         dp.installed_marker.write_text("{}")
         self.assertEqual(dp.status()["reason"], "installed-before")
+
+    def test_the_installed_marker_is_the_one_that_is_written(self):
+        marker = str(sys.modules[type(self.dp).__module__].INSTALLED_MARKER)
+        written = (ROOT / "mkosi.extra/usr/lib/appmage/appmage-mark-installed").read_text()
+        self.assertIn(f'mv "$tmp" "${{VAR_ROOT}}{marker.removeprefix("/var")}"', written)
 
     def test_dbus_methods_route_to_disk_protection(self):
         server = (ROOT / "mkosi.extra/usr/lib/appmage/appmage-dbus-server.py").read_text()
@@ -354,7 +362,6 @@ class ResetPasswordTests(Base):
         self.assertNotIn(TEST_KEY, seen.text)
         self.assertNotIn(TEST_KEY.replace("-", ""), seen.text)
         self.assertNotIn("new-pass-1", seen.text)
-        self.service.authorize_admin.assert_not_called()
 
     def test_only_the_login_screen_may_ask(self):
         for uid in (1000, 0, None):

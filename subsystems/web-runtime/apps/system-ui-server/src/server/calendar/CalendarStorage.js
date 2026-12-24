@@ -276,7 +276,7 @@ export class CalendarStorage extends BaseClass {
         creator_name, creator_email, visibility, availability, conference_json,
         recurrence_json, recurring_parent_provider_id, original_start_at, original_start_date,
         is_recurring_master, is_recurrence_exception, user_response, sync_state,
-        local_revision, created_at, updated_at
+        local_revision, created_at, updated_at, own
       ) VALUES (
         ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?,
@@ -285,7 +285,7 @@ export class CalendarStorage extends BaseClass {
         ?, ?, ?, ?, ?,
         ?, ?, ?, ?,
         ?, ?, ?, ?,
-        ?, ?, ?
+        ?, ?, ?, ?
       )
     `);
 
@@ -326,7 +326,8 @@ export class CalendarStorage extends BaseClass {
       eventData.syncState || "clean",
       eventData.localRevision || 1,
       now,
-      now
+      now,
+      typeof eventData.own === "boolean" ? Number(eventData.own) : null
     ]);
 
     if (Array.isArray(eventData.attendees)) {
@@ -401,7 +402,8 @@ export class CalendarStorage extends BaseClass {
       isRecurrenceException: "is_recurrence_exception",
       userResponse: "user_response",
       syncState: "sync_state",
-      deletedAt: "deleted_at"
+      deletedAt: "deleted_at",
+      own: "own"
     };
 
     for (const [key, col] of Object.entries(fieldMap)) {
@@ -429,7 +431,9 @@ export class CalendarStorage extends BaseClass {
     await this.db.prepare(`UPDATE events SET ${sets.join(", ")} WHERE id = ?`).run(params);
 
     if (Array.isArray(patch.attendees)) {
-      await this.setAttendees(eventId, patch.attendees);
+      // A form knows a guest's name and address only: the answer and notes already here stay.
+      const there = new Map((existing.attendees || []).map((guest) => [guest.email.trim().toLowerCase(), guest]));
+      await this.setAttendees(eventId, patch.attendees.map((guest) => ({ ...there.get(String(guest.email || "").trim().toLowerCase()), ...guest })));
     }
 
     if (Array.isArray(patch.reminders)) {
@@ -584,6 +588,7 @@ export class CalendarStorage extends BaseClass {
       deletedAt: row.deleted_at,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
+      own: row.own === null || row.own === undefined ? null : Boolean(row.own), // the person wrote it; null: not known
       attendees,
       reminders,
       links

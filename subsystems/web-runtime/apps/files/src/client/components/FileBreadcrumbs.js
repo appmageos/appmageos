@@ -125,7 +125,7 @@ export class FileBreadcrumbs extends DesktopComponentBase {
     const segments = (place ? this.path.slice(place.base.length) : this.path).split("/").filter(Boolean);
 
     // Root Segment
-    const rootBtn = this.button("ofm-breadcrumb-segment", `<i class="bi bi-${place ? place.icon : "hdd"}"></i>`, () => {
+    const rootBtn = this.button("ofm-breadcrumb-segment", `<i class="bi bi-${this.escapeHtml(place ? place.icon : "hdd")}"></i>`, () => {
       this.app.navigateTo(place ? place.base : "/");
     });
     if (place) {

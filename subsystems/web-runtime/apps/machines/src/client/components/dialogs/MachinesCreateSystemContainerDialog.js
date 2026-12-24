@@ -1,8 +1,5 @@
-import { DesktopComponentBase } from "@appmage/app-sdk";
+import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk";
 
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
 const DEFAULT_CONTAINER_CATALOG = [
   { id: "ubuntu", name: "Ubuntu", release: "24.04 LTS (Noble)", icon: "bi-ubuntu", desc: "Canonical enterprise LTS OS userspace", alias: "ubuntu/24.04", cpus: 2, ram: "2GiB", disk: "15GiB" },

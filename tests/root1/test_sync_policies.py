@@ -3,6 +3,8 @@ import pathlib,sys,tempfile,types,unittest
 from unittest import mock
 ROOT=pathlib.Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/"mkosi.extra/usr/lib/appmage"))
 from appmage_dbus_server import owner_identity; owner_identity.RESOLVER = lambda uid: None  # unit tests have no homed
+sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent))
+from real_dbus import answer
 from appmage_storage_server.schemas import sync_policy_request
 from appmage_storage_server.sync import SyncOperations,SyncPolicyStore,active_home,home_is_active,resolve_source
 from appmage_storage_server.worker_handlers import _sync_error
@@ -32,7 +34,8 @@ class SyncPolicyTests(unittest.TestCase):
                 ("bob", "active", 1700, "/home/alice", False),
                 ("alice", "active", 1700, "/home/bob", False),
             ]:
-                manager.GetHomeByUID.return_value = (name, state, gid, "Alice", home, "/bin/bash", "/home/object")
+                manager.GetHomeByUID.return_value = answer(
+                    "org.freedesktop.home1.Manager", "GetHomeByUID", name, state, gid, "Alice", home, "/bin/bash", "/home/object")
                 self.assertEqual(home_is_active(1000), expected)
                 content = active_home(1000, allow_online_resize=True)
                 self.assertEqual(content is not None, expected or (state == "resizing-while-active" and gid == 1700))
@@ -79,7 +82,7 @@ class SyncPolicyTests(unittest.TestCase):
         self.assertIn('state="needs-initialization" if initialize else "suspended"',source)
         self.assertEqual(2,source.count('"--compare","size,checksum"'))
     def test_batch_creation_rolls_back_if_a_store_write_fails(self):
-        service=types.SimpleNamespace(authorize=lambda *a,**k:None,sender_uid=lambda _s:1000,storage_accounts=types.SimpleNamespace(store=types.SimpleNamespace(get=lambda _:{"health":"usable"})),log=types.SimpleNamespace(event=lambda *a,**k:None))
+        service=types.SimpleNamespace(require=lambda *a,**k:None,sender_uid=lambda _s:1000,storage_accounts=types.SimpleNamespace(store=types.SimpleNamespace(get=lambda _:{"health":"usable","ownerUid":1000})),log=types.SimpleNamespace(event=lambda *a,**k:None))
         with tempfile.TemporaryDirectory() as directory:
             store=SyncPolicyStore(directory);operations=SyncOperations(service,store);original=store.create;calls=0
             def create(data,owner):

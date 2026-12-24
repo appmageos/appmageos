@@ -84,7 +84,7 @@ test("Display: position buttons save, and every display change asks Keep / Rever
   const panel = new DisplayPanel();
   panel.renderDisplayContent = () => {};
   await panel.bindEvents(shell, container);
-  container.querySelector(".btn-mon-pos").dataset.action = "reset";
+  container.querySelector(".btn-mon-pos").dataset.action = "left";
   const before = shell.changes;
   await container.querySelector(".btn-mon-pos").fire("click");
   assert.equal(shell.changes - before, 1, "moving a display saves (and so asks Keep / Revert)");

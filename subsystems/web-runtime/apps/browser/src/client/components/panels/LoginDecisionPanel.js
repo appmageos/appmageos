@@ -223,6 +223,7 @@ export class LoginDecisionPanel {
         list.append(row);
         options.push(option);
       }
+      // not-a-text-field: only the account rows (options) are moved between
       list.addEventListener("keydown", event => {
         const at = options.indexOf(event.target);
         if (at < 0) return;

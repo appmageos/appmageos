@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 export default class StartupPanel {
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("StartupPanel") : (window.Logger ? new window.Logger("StartupPanel") : console));
@@ -25,11 +26,13 @@ export default class StartupPanel {
   async render(shell, container) {
     this.shell = shell;
     try {
-      const res = await shell.rpc("OSConfigurationRpc.getSettings", { name: "startup" }) || {};
-      this.appsList = res.apps || [];
+      // The entries themselves (~/.config/autostart), the same list Task Manager shows.
+      this.appsList = await shell.rpc("SystemRpc.listStartupApps") || [];
+      this.listFailed = false;
     } catch (err) {
       this.log.warn("Failed to query startup apps:", err);
       this.appsList = [];
+      this.listFailed = true;
     }
     // Web apps and installed apps: start at login, tray icon, close/minimize to the tray.
     try {
@@ -75,7 +78,12 @@ export default class StartupPanel {
         </div>
 
         <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 14px;" id="startup-apps-list">
-          ${this.appsList.length === 0 ? `
+          ${this.listFailed ? `
+            <div role="alert" style="padding: 20px; text-align: center; color: var(--os-text-secondary, var(--bs-secondary-color)); font-size: var(--os-text-sm);">
+              <span data-i18n="Startup applications could not be read.">${shell.t("Startup applications could not be read.")}</span>
+              <button type="button" class="settings-btn" id="btn-retry-startup" data-i18n="Try again">${shell.t("Try again")}</button>
+            </div>
+          ` : this.appsList.length === 0 ? `
             <div style="padding: 20px; text-align: center; color: var(--os-text-secondary, var(--bs-secondary-color)); font-style: italic; font-size: var(--os-text-sm);" data-i18n="No applications configured to launch on startup.">
               ${shell.t("No applications configured to launch on startup.")}
             </div>
@@ -89,9 +97,7 @@ export default class StartupPanel {
                   ${app.comment ? `<div style="font-size: var(--os-text-2xs); color: var(--os-text-secondary, var(--bs-secondary-color)); margin-top: 2px;">${shell.escapeHtml(app.comment)}</div>` : ""}
                 </div>
               </div>
-              <button class="settings-btn settings-btn-danger btn-delete-startup" data-id="${shell.escapeHtml(app.id)}" data-i18n-title="Remove Application" title="${shell.t("Remove Application")}" style="height: 32px; padding: 0 10px;">
-                <i class="bi bi-trash-fill"></i>
-              </button>
+              <button type="button" class="settings-btn btn-delete-startup" data-id="${shell.escapeHtml(app.id)}" data-i18n="Don't start at login" style="height: 32px; padding: 0 10px;">${shell.t("Don't start at login")}</button>
             </div>
           `).join("")}
         </div>
@@ -122,8 +128,8 @@ export default class StartupPanel {
             const needsTray = name === "closeToTray" || name === "minimizeToTray";
             const disabled = needsTray && !app.options?.tray;
             return `<label style="display: flex; align-items: center; gap: 6px; font-size: var(--os-text-sm); ${disabled ? "opacity: .55;" : ""}">
-              <input type="checkbox" role="switch" class="startup-window-option" data-app-id="${esc(app.appId)}" data-option="${name}" ${app.options?.[name] ? "checked" : ""} ${disabled ? "disabled" : ""}>
-              <span data-i18n="${label}">${shell.t(label)}</span>
+              <input type="checkbox" role="switch" class="startup-window-option" data-app-id="${esc(app.appId)}" data-option="${escapeHtml(name)}" ${app.options?.[name] ? "checked" : ""} ${disabled ? "disabled" : ""}>
+              <span data-i18n="${escapeHtml(label)}">${escapeHtml(shell.t(label))}</span>
             </label>`;
           }).join("")}
         </div>
@@ -142,6 +148,8 @@ export default class StartupPanel {
     const submitAddBtn = container.querySelector("#btn-submit-add-startup");
     const formContainer = container.querySelector("#add-startup-form-container");
     const errorDiv = container.querySelector("#startup-error");
+
+    container.querySelector("#btn-retry-startup")?.addEventListener("click", () => this.render(shell, container));
 
     if (showAddBtn) {
       showAddBtn.addEventListener("click", () => {

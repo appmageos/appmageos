@@ -18,6 +18,9 @@ Clear Canvas is destructive; the human interface retains its confirmation.
 Only clear or discard a dirty tab with user intent. Preserve/checkpoint user
 content before destructive operations. Undo history is bounded, not a backup.
 
+Draw opens its own drawings. Any other file, also one made by Excalidraw, is
+refused with a message and stays as it was.
+
 Save a document as element JSON, or export PNG for a raster image. Explicit-path
 writes use the owning verified file contract and readback; a digest does not by
 itself prove every intended visual edit. Verify the saved graph or rendered

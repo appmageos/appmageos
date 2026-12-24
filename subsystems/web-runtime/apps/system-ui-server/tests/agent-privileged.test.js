@@ -169,7 +169,7 @@ function service({ grantValid = true, askEveryTime = false } = {}) {
   const subsystem = { run: async (args, timeout) => { calls.run.push({ args, timeout }); return { ok: true, exitCode: 0, stdout: "done", stderr: "", timedOut: false }; } };
   s.appServer = { getService: async (name) => ({ OSElevationService: elevation, SubsystemService: subsystem })[name] || null };
   s.getAgentConfig = async () => ({ privileged: { askEveryTime } });
-  s.toolLoop = { pendingApprovals: new Map([["a1", { elevation: "agent.run-privileged" }], ["a2", {}]]) };
+  s.toolLoop = { pendingApprovals: new Map([["a1", { elevation: "agent.run-privileged", toolName: "run_privileged", args: { argv: ["ls"] } }], ["a2", {}]]) };
   return { s, calls };
 }
 
@@ -200,6 +200,26 @@ test("ask every time: the grant is used once; without a grant nothing reaches th
   assert.deepEqual(calls.revoked, ["tok"]);
   assert.equal(await s.privilegedGrantActive(), false);
   assert.equal((await s.runPrivileged({ argv: ["bash", "-c", "id"] })).code, "EXCLUDED");
+});
+
+test("ask every time: a plan's root commands each run once on one password, and nothing else does", async () => {
+  const { s, calls } = service({ askEveryTime: true });
+  const items = [["id"], ["dmesg"]].map((argv) => ({ tool: "run_privileged", args: { argv } }));
+  s.toolLoop.pendingApprovals.set("plan", { elevation: "agent.run-privileged", toolName: "request_permissions", args: { items } });
+  const run = async (...argv) => (await s.runPrivileged({ argv }, {}, { terminal: fakeTerminal() })).code;
+  await s._acceptElevation("plan", true, "tok");
+  assert.equal(await run("id"), undefined);
+  assert.equal(await s.privilegedGrantActive({ argv: ["dmesg"] }), true, "the second is not asked about again");
+  assert.equal(await s.privilegedGrantActive({ argv: ["ls"] }), false, "a command the plan did not name is");
+  assert.equal(await run("ls"), "ELEVATION_REQUIRED");
+  assert.equal(await run("id"), "ELEVATION_REQUIRED", "once each");
+  assert.deepEqual(calls.revoked, []);
+  // A second approval adds to what is left of the first.
+  await s._acceptElevation("a1", true, "tok");
+  assert.equal(await run("ls"), undefined);
+  assert.equal(await run("dmesg"), undefined);
+  assert.deepEqual(calls.revoked, ["tok"], "closed with the last one");
+  assert.equal(calls.run.length, 3);
 });
 
 test("a script is sent whole and pinned by its SHA-256; excluded scripts never start", async () => {
@@ -259,4 +279,29 @@ test("a notification can deny a command as administrator but not approve it", as
   await channel.deliver({ id: "a1", threadId: "t", toolName: "run_privileged", description: "Run as administrator (root): pacman -S htop", risk: "privileged", elevation: "agent.run-privileged" });
   assert.deepEqual(added[0].actions.map((a) => a.id), ["deny"]);
   assert.match(added[0].text, /Open the Assistant to approve it with your password/u);
+});
+
+test("the digest of a root command is the same here and in Root1", async () => {
+  const { rootJobDigest } = await import("../src/server/ai/privileged/PrivilegedCommand.js");
+  const jobs = [{ argv: ["pacman", "-Syu"] }, { argv: ["pacman", "-Syu", "x y"] }, { argv: ["pacman", "-Syu", "x", "y"] }, { argv: ["echo", "தமிழ்", "a b"] }, { script: "id\r\necho hi" }];
+  const mine = jobs.map(rootJobDigest);
+  assert.equal(new Set(mine).size, jobs.length);
+  const code = "import json,sys; sys.path.insert(0, sys.argv[1]); from appmage_dbus_server import agent_commands as a\n"
+    + "print(json.dumps([a.job_digest(argv=j.get('argv'), script=a.normalize_script(j['script']) if 'script' in j else None) for j in json.loads(sys.argv[2])]))";
+  const lib = new URL("../../../../../mkosi.extra/usr/lib/appmage", import.meta.url).pathname;
+  const { execFileSync } = await import("node:child_process");
+  assert.deepEqual(JSON.parse(execFileSync("python3", ["-c", code, lib, JSON.stringify(jobs)], { encoding: "utf8" })), mine);
+});
+
+test("asking for the password every time covers exactly the waiting request's root commands", async () => {
+  const { rootJobDigest } = await import("../src/server/ai/privileged/PrivilegedCommand.js");
+  const { s } = service({ askEveryTime: true });
+  s.toolLoop = { pendingApprovals: new Map([
+    ["one", { toolName: "run_privileged", args: { argv: ["id"], reason: "x" } }],
+    ["plan", { toolName: "request_permissions", args: { items: [{ tool: "run_privileged", args: { script: "id" } }, { tool: "bash", args: { command: "ls" } }] } }],
+  ]) };
+  assert.deepEqual(await s.approvedRootJobs("one"), [rootJobDigest({ argv: ["id"] })]);
+  assert.deepEqual(await s.approvedRootJobs("plan"), [rootJobDigest({ script: "id" })]);
+  assert.deepEqual(await s.approvedRootJobs("gone"), []);
+  assert.equal(await service({ askEveryTime: false }).s.approvedRootJobs("one"), null);
 });

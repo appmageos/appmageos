@@ -1,4 +1,4 @@
-import { Logger } from "@appmage/app-sdk";
+import { Logger, escapeHtml } from "@appmage/app-sdk";
 
 // AgentThreadSidebar: the conversation list/switcher for the Assistant app. Matches
 // AppBuilder's WorkspaceSidebar.js capabilities (single-agent-adapted -- no Direct/
@@ -16,9 +16,6 @@ import { Logger } from "@appmage/app-sdk";
 // Same mount(parentEl)/render(state) component pattern as AgentMessageTimeline/
 // AgentComposer (see OsAgentApp.js's own header comment). `this.host` is the OsAgentApp
 // instance -- both for this.t()/this.log and because confirmDialog/rpc live there.
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
 function relativeTime(ts, t) {
   if (!ts) return "";
@@ -418,7 +415,7 @@ export class AgentThreadSidebar {
       badges.innerHTML = [
         thread.pinned ? `<i class="bi bi-pin-angle-fill" style="color:var(--bs-primary);" title="${escapeHtml(this.host.t("Pinned"))}"></i>` : "",
         thread.starred ? `<i class="bi bi-star-fill" style="color:var(--os-warning);" title="${escapeHtml(this.host.t("Starred"))}"></i>` : "",
-        thread.unreadCount > 0 ? `<span class="aga-sidebar-unread-badge">${thread.unreadCount}</span>` : "",
+        thread.unreadCount > 0 ? `<span class="aga-sidebar-unread-badge">${escapeHtml(thread.unreadCount)}</span>` : "",
       ].join("");
     }
     const timeStr = relativeTime(thread.updatedAt, (k, r) => this.host.t(k, r));
@@ -516,7 +513,7 @@ export class AgentThreadSidebar {
           <div class="aga-token-info-card">
             <div class="aga-token-info-title">${escapeHtml(thread.title || this.host.t("Untitled Conversation"))}</div>
             <div class="aga-token-info-meta">
-              <span><i class="bi bi-chat-left-text"></i> ${thread.messageCount || 0} ${escapeHtml(this.host.t("messages"))}</span>
+              <span><i class="bi bi-chat-left-text"></i> ${escapeHtml(thread.messageCount || 0)} ${escapeHtml(this.host.t("messages"))}</span>
               <span>•</span>
               <span><i class="bi bi-clock"></i> ${escapeHtml(this.host.t("Updated"))}: ${escapeHtml(updatedStr)}</span>
             </div>
@@ -525,15 +522,15 @@ export class AgentThreadSidebar {
           <div class="aga-token-stat-grid">
             <div class="aga-token-stat-card total">
               <div class="aga-token-stat-label"><i class="bi bi-speedometer2"></i><span>${escapeHtml(this.host.t("Total Token Usage"))}</span></div>
-              <div class="aga-token-stat-value">${totalTokens.toLocaleString()}</div>
+              <div class="aga-token-stat-value">${escapeHtml(totalTokens.toLocaleString())}</div>
             </div>
             <div class="aga-token-stat-card">
               <div class="aga-token-stat-label"><i class="bi bi-arrow-down-left" style="color:var(--bs-primary);"></i><span>${escapeHtml(this.host.t("Prompt / Input"))}</span></div>
-              <div class="aga-token-stat-value">${promptTokens.toLocaleString()}</div>
+              <div class="aga-token-stat-value">${escapeHtml(promptTokens.toLocaleString())}</div>
             </div>
             <div class="aga-token-stat-card">
               <div class="aga-token-stat-label"><i class="bi bi-arrow-up-right" style="color:var(--bs-info);"></i><span>${escapeHtml(this.host.t("Completion / Output"))}</span></div>
-              <div class="aga-token-stat-value">${completionTokens.toLocaleString()}</div>
+              <div class="aga-token-stat-value">${escapeHtml(completionTokens.toLocaleString())}</div>
             </div>
           </div>
 

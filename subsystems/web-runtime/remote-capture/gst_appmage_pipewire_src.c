@@ -1,3 +1,4 @@
+#include <fcntl.h>
 #include <gst/base/gstpushsrc.h>
 #include <gst/gst.h>
 #include <pipewire/pipewire.h>
@@ -37,6 +38,9 @@ struct _GstAppmagePipeWireSrc {
     GstBuffer *last_buffer;
     GstCaps *negotiated_caps;
     gboolean stopping;
+    gboolean unlocked;
+    gboolean resend;
+    gboolean paused;
     gboolean failed;
     gchar *failure;
     guint64 frame_count;
@@ -113,6 +117,17 @@ static void on_process(void *data) {
     GstAppmagePipeWireSrc *self = data;
     struct pw_buffer *pw_buffer;
     while ((pw_buffer = pw_stream_dequeue_buffer(self->pw_stream))) {
+        g_mutex_lock(&self->mutex);
+        gboolean paused = self->paused;
+        if (paused) {
+            gst_clear_buffer(&self->latest);
+            gst_clear_buffer(&self->last_buffer);
+        }
+        g_mutex_unlock(&self->mutex);
+        if (paused) {
+            pw_stream_queue_buffer(self->pw_stream, pw_buffer);
+            continue;
+        }
         struct spa_buffer *spa_buffer = pw_buffer->buffer;
         gsize total = 0;
         for (uint32_t i = 0; i < spa_buffer->n_datas; i++) {
@@ -226,13 +241,14 @@ static gboolean gst_appmage_pipewire_src_start(GstBaseSrc *base) {
         return FALSE;
     }
     self->stopping = FALSE;
+    self->paused = FALSE;
     self->failed = FALSE;
     self->frame_count = 0;
     self->pw_loop = pw_thread_loop_new("appmage-pipewire-source", NULL);
     if (!self->pw_loop)
         return FALSE;
     self->pw_context = pw_context_new(pw_thread_loop_get_loop(self->pw_loop), NULL, 0);
-    int inherited_fd = dup(self->portal_fd);
+    int inherited_fd = fcntl(self->portal_fd, F_DUPFD_CLOEXEC, 3);
     self->pw_core = inherited_fd >= 0 ?
         pw_context_connect_fd(self->pw_context, inherited_fd, NULL, 0) : NULL;
     if (!self->pw_core) {
@@ -309,6 +325,48 @@ static gboolean gst_appmage_pipewire_src_stop(GstBaseSrc *base) {
     return TRUE;
 }
 
+/* GStreamer asks for this before it waits for the streaming thread, both to stop and to pause. Without it a
+ * create() that waits for a first frame is never woken, and the state change waits for ever. */
+static gboolean gst_appmage_pipewire_src_unlock(GstBaseSrc *base) {
+    GstAppmagePipeWireSrc *self = GST_APPMAGE_PIPEWIRE_SRC(base);
+    g_mutex_lock(&self->mutex);
+    self->unlocked = TRUE;
+    g_cond_broadcast(&self->condition);
+    g_mutex_unlock(&self->mutex);
+    return TRUE;
+}
+
+static gboolean gst_appmage_pipewire_src_unlock_stop(GstBaseSrc *base) {
+    GstAppmagePipeWireSrc *self = GST_APPMAGE_PIPEWIRE_SRC(base);
+    g_mutex_lock(&self->mutex);
+    self->unlocked = FALSE;
+    g_mutex_unlock(&self->mutex);
+    return TRUE;
+}
+
+/* The PipeWire stream goes on while this element is paused: xdg-desktop-portal-wlr ends with a protocol error when a
+ * stream is paused and started again on a still screen (its frame request is still open and it makes a second one).
+ * Frames that come meanwhile go back unread. */
+static void set_paused(GstAppmagePipeWireSrc *self, gboolean paused) {
+    g_mutex_lock(&self->mutex);
+    self->paused = paused;
+    /* A still screen sends nothing new: start with the last picture, when it is still what the screen shows. */
+    self->resend = !paused;
+    g_mutex_unlock(&self->mutex);
+}
+
+static GstStateChangeReturn gst_appmage_pipewire_src_change_state(GstElement *element,
+                                                                  GstStateChange transition) {
+    GstAppmagePipeWireSrc *self = GST_APPMAGE_PIPEWIRE_SRC(element);
+    if (transition == GST_STATE_CHANGE_PAUSED_TO_PLAYING)
+        set_paused(self, FALSE);
+    GstStateChangeReturn result = GST_ELEMENT_CLASS(gst_appmage_pipewire_src_parent_class)
+        ->change_state(element, transition);
+    if (transition == GST_STATE_CHANGE_PLAYING_TO_PAUSED)
+        set_paused(self, TRUE);
+    return result;
+}
+
 static GstCaps *gst_appmage_pipewire_src_get_caps(GstBaseSrc *base,
                                                    GstCaps *filter) {
     GstAppmagePipeWireSrc *self = GST_APPMAGE_PIPEWIRE_SRC(base);
@@ -338,8 +396,10 @@ static GstFlowReturn gst_appmage_pipewire_src_create(GstPushSrc *push,
     gint64 timeout_us = G_TIME_SPAN_SECOND;
     gint64 deadline = g_get_monotonic_time() + timeout_us;
 
-    while (!self->latest && !self->stopping && !self->failed) {
+    while (!self->latest && !self->stopping && !self->unlocked && !self->failed) {
         if (self->last_buffer) {
+            if (self->resend)
+                break;
             if (!g_cond_wait_until(&self->condition, &self->mutex, deadline)) {
                 // Timeout fired while desktop is idle: duplicate last frame
                 break;
@@ -349,6 +409,12 @@ static GstFlowReturn gst_appmage_pipewire_src_create(GstPushSrc *push,
             g_cond_wait(&self->condition, &self->mutex);
         }
     }
+
+    if (self->unlocked && !self->failed) {
+        g_mutex_unlock(&self->mutex);
+        return GST_FLOW_FLUSHING;
+    }
+    self->resend = FALSE;
 
     if (self->latest) {
         *buffer = g_steal_pointer(&self->latest);
@@ -425,6 +491,9 @@ static void gst_appmage_pipewire_src_class_init(GstAppmagePipeWireSrcClass *klas
         "Consumes an XDG portal restricted PipeWire stream", "AppMageOS");
     base_class->start = gst_appmage_pipewire_src_start;
     base_class->stop = gst_appmage_pipewire_src_stop;
+    base_class->unlock = gst_appmage_pipewire_src_unlock;
+    base_class->unlock_stop = gst_appmage_pipewire_src_unlock_stop;
+    element_class->change_state = gst_appmage_pipewire_src_change_state;
     base_class->get_caps = gst_appmage_pipewire_src_get_caps;
     push_class->create = gst_appmage_pipewire_src_create;
 }

@@ -3,7 +3,7 @@ title: AppMageOS Container and Virtualization Support
 description: One release image detecting its own hypervisor/container environment at runtime, instead of separate build-time profiles per target; container distribution as a genuinely different output format, not a variant of the bootable image.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-17
+last_updated: 2026-12-23
 maturity: planned
 document_stage: draft
 ---
@@ -140,6 +140,17 @@ btrfs available) -- the NOCOW performance tuning and NOCOW itself simply
 wouldn't apply, which is a performance-only concession, not a correctness
 break. Needs a real end-to-end test against an actual container once one
 exists, not just this static-analysis conclusion.
+
+# 5a. A Box's own ports
+
+A Box's control and debug ports are closed to everything but its own service.
+
+The Android Box keeps Android's debug bridge secured (`ro.adb.secure=1`, `ro.debuggable=0`) and connects no debugger
+by itself (`configure_waydroid_cfg.py`, applied to a new Box and once to one an earlier version made). The managed
+firewall drops connections from this computer to its debug port, TCP 5555, which also covers Linux Boxes: theirs start
+on the host. `GUEST_CONTROL_PORTS` in `appmage_dbus_server/firewall.py` lists such ports; add a guest's here when it
+has one. A developer who attaches a debugger adds an outbound rule that allows port 5555 in Settings > Firewall, and
+allows the computer inside Android.
 
 # 6. The initrd `/etc` Setup Is a Non-Issue, Not a Port Target
 

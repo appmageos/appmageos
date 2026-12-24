@@ -35,7 +35,7 @@ Current shape, for reference while reading the rest of this doc:
   max 8 iterations per turn. Approval is binary and un-cacheable: every write/shell/
   delete/os-cfg call asks every time, no policy layer.
 - `AgentToolRegistry.js` — `run_shell_command` (one-shot `execFile`, no persistence),
-  `read_file`/`write_file`/`list_directory`/`delete_file`/`grant_file_scope`, `os_cfg_call_rpc`/
+  `read_file`/`write_file`/`list_directory`/`delete_file`/`grant_file_scope`, `os_rpc_call`/
   `os_cfg_list_rpc_methods`. No search, no targeted edit, no PTY.
 - `AgentToolExclusions.js` — permanent glob-based hard blocklist, never overridable.
 - `JsonThreadStore.js` — one flat JSON file per thread, 200-message hard-truncate window,
@@ -435,3 +435,12 @@ surface driving them.
   separately — TTS wiring itself is still a real gap, see §0's baseline), voice-without-
   app path logs into its own dedicated thread, 2-4 additional VRM models sourced and
   registered.
+
+## Every message to the model names its source
+
+Only what the person typed or said in this conversation is their request. Everything else that reaches
+the model (a page, a file, a program's output, a job's or trigger's report, another agent, the other side
+of a call) is marked with where it came from (`markMessage`, `markUntrusted` in `AgentToolLoop.js`), and a
+message without a mark counts as not the person's. Checks that ask "did the person want this?" read only
+the person's words (`personsWords` in `permissions/Destinations.js`); for a reminder or job those are the
+words given when it was set up, kept beside it, never read out of its text.

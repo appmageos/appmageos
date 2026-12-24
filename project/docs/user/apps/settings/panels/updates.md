@@ -4,7 +4,7 @@ description: How AppMageOS updates itself, what you control, and what happens if
 guide: user
 category: settings
 version: 0.2.0
-last_updated: 2026-12-01
+last_updated: 2026-12-23
 maturity: implemented
 ---
 
@@ -45,6 +45,11 @@ own unless you turn that on.
    downloaded, so updates are usually much smaller than a full image.
 3. When the update has been downloaded and verified, you'll see **Ready to
    restart**. Finish what you're doing and select **Restart now**.
+
+Downloading and cancelling an update need an administrator of the computer.
+**Restart now** works for anyone who is alone on it. When someone else is signed
+in, an administrator is asked, because everybody's work ends with a restart.
+Updates that you set to install automatically never ask.
 
 You can **Cancel** at any time before the restart. Your current system is
 never changed while an update is being prepared.

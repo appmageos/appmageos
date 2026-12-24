@@ -3,7 +3,7 @@ title: Speed Budget, Motion System and Touchpad Gestures
 description: How open times for shell surfaces and apps are measured and held to a budget, the one motion system with its reduce-motion switch, layout-jump checks, and touchpad gestures.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-17
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -128,6 +128,8 @@ Wayfire 0.11 in the image ships `vswipe` (workspace swipe) and accepts gestures 
   vertical off so that vertical swipes stay free).
 - Three or four fingers up open the workspace overview: `| swipe up 3 | swipe up 4` on the existing
   `binding_workspace_overview`, so the gesture and Super+W run the same command.
+  Wayfire itself runs such bindings only for touch screens, so our plugin
+  (`subsystems/wayfire-remote/src/input/`) runs them for swipes on a touchpad, a phone's included.
 
 This follows GNOME (three-finger sideways for workspaces, up for the overview) and is close to macOS and
 Windows (up for the overview). The shipped `wayfire.ini` (skeleton and factory copy) has it on. Settings >

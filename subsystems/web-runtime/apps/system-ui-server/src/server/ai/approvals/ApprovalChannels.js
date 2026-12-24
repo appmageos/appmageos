@@ -7,6 +7,7 @@
 //                        (AiAgentRpc.answerApproval), from the user's own session.
 // Both run inside the user's session server, so the session transport has already
 // authenticated whoever answers.
+import { notShownWhole } from "./ApprovalRouter.js";
 import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
 
 export class ThreadCardChannel {
@@ -23,6 +24,13 @@ export class ThreadCardChannel {
     this.getIo()?.emit("agent:approval-resolved", request);
   }
 }
+
+/** What a notification adds when it can't show everything: it can only be denied there. */
+const WINDOW_ONLY = {
+  files: "A file this command uses changed while you were deciding. Open the Assistant to check it again.",
+  unchecked: "This description could not be checked. Open the Assistant to see exactly what runs.",
+  cut: "This is not everything. Open the Assistant to see it in full and approve it.",
+};
 
 const OUTCOME_TITLES = {
   approved: "Assistant action approved",
@@ -46,13 +54,14 @@ export class NotificationChannel extends BaseClass {
   async deliver(request) {
     const notifications = await this.getNotifications();
     if (!notifications) return;
+    const why = notShownWhole(request);
     const high = request.sensitive || ["privileged", "destructive", "outward"].includes(request.risk);
     await notifications.addNotification({
       id: NotificationChannel.notificationId(request),
       title: "Assistant needs your approval",
       // A command as administrator is approved in the Assistant, which asks for the
       // password with the system dialog; here it can only be denied.
-      text: request.filesChanged ? `${request.description || request.toolName}\nA file this command uses changed while you were deciding. Open the Assistant to check it again.` : request.descriptionUnchecked ? `${request.description || request.toolName}\nThis description could not be checked. Open the Assistant to see exactly what runs.` : request.elevation ? `${request.description || request.toolName}\nOpen the Assistant to approve it with your password.` : (request.description || request.toolName),
+      text: [request.description || request.toolName, why ? WINDOW_ONLY[why] : request.elevation ? "Open the Assistant to approve it with your password." : null].filter(Boolean).join("\n"),
       appName: "Assistant",
       appId: "org.appmage.Agent",
       category: "agent-approval",
@@ -60,7 +69,7 @@ export class NotificationChannel extends BaseClass {
       persistent: true,
       data: { threadId: request.threadId, approvalId: request.id },
       actions: [
-        ...(request.elevation || request.descriptionUnchecked || request.filesChanged ? [] : [{ id: "approve", label: request.onceOnly ? "Run once" : "Approve", rpc: "AiAgentRpc.answerApproval", params: { approvalId: request.id, approved: true } }]),
+        ...(request.elevation || why ? [] : [{ id: "approve", label: request.onceOnly ? "Run once" : "Approve", rpc: "AiAgentRpc.answerApproval", params: { approvalId: request.id, approved: true } }]),
         { id: "deny", label: request.onceOnly ? "Don't run" : "Deny", rpc: "AiAgentRpc.answerApproval", params: { approvalId: request.id, approved: false } },
       ],
     });

@@ -264,6 +264,18 @@ test("CommandExecutionService: system.console.status and system.console.switch-u
   assert.deepEqual(calls, ["switchConsoleUser", "logoutConsoleUser", "lockConsole"]);
 });
 
+test("CommandExecutionService: a console or power action that root did not do is a failed job", async () => {
+  const methods = { "system.console.switch-user": "RemoteSessionSwitchConsoleUser", "system.console.logout": "RemoteSessionLogoutConsoleUser",
+    "system.console.lock": "RemoteSessionLockConsoleUser", "system.power.reboot": "RemoteSessionReboot", "system.power.shutdown": "RemoteSessionPoweroff" };
+  for (const [operation, method] of Object.entries(methods)) {
+    const run = (answer) => new CommandExecutionService({}, { fakeRoot: { [method]: answer } }).executeJob({ jobId: "j1", operation, payload: {} });
+    const failed = { code: "ROOT_CALL_FAILED", message: /^This computer could not [a-z -]+\.$/ };
+    await assert.rejects(run(async () => { throw new Error("org.freedesktop.DBus.Python.TypeError: secret detail"); }), failed, `${operation} threw`);
+    await assert.rejects(run(async () => JSON.stringify({ ok: false, error: "busy" })), failed, `${operation} refused`);
+    assert.equal((await run(async () => JSON.stringify({ ok: true }))).ok, true, operation);
+  }
+});
+
 test("CommandExecutionService: machines.instance.list lists nobody's VMs for a non-admin with no OS users", async () => {
   const service = new CommandExecutionService({}, { incusProvider: {} });
   const asked = [];
@@ -294,7 +306,7 @@ test("CommandExecutionService: machines.instance.create refuses an explicit owne
 // before import; a mismatch imports nothing.
 test("CommandExecutionService: machines.image.pull verifies an AppMageOS image digest before import", async () => {
   const { createHash } = await import("node:crypto");
-  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { mkdir, mkdtemp, readdir, stat, symlink, utimes, writeFile, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const path = await import("node:path");
   const dir = await mkdtemp(path.join(tmpdir(), "img-digest-"));
@@ -313,6 +325,27 @@ test("CommandExecutionService: machines.image.pull verifies an AppMageOS image d
       operation: "machines.image.pull",
       payload: { reference: "appmageos-0.3.0", vm: true, url: `file://${dir}/disk.qcow2`, metadataUrl: `file://${dir}/meta.tar.xz`, sha256: good }
     }), (err) => !/digest mismatch/.test(err.message));
+    // A folder somebody else prepared: the download goes into a new private one inside, which is gone afterwards.
+    const place = path.join(dir, "images");
+    await mkdir(path.join(place, "download-old"), { recursive: true });
+    await utimes(path.join(place, "download-old"), 1, 1); // left by a killed download
+    await symlink("nowhere", path.join(place, "download-dead"));
+    service.imagePlaces = [place];
+    const made = [];
+    const newFolder = service._newImageFolder.bind(service);
+    service._newImageFolder = async () => { const folder = await newFolder(); made.push([folder, (await stat(folder)).mode & 0o777]); return folder; };
+    await assert.rejects(service.executeJob({
+      operation: "machines.image.pull",
+      payload: { reference: "appmageos-0.3.0", vm: true, url: `file://${dir}/none.qcow2`, metadataUrl: `file://${dir}/meta.tar.xz`, sha256: good }
+    }));
+    assert.equal(made.length, 1);
+    assert.equal(path.dirname(made[0][0]), place);
+    assert.equal(made[0][1], 0o700);
+    assert.deepEqual(await readdir(place), ["download-dead"], "nothing stays after a failed download");
+    service.imagePlaces = ["/proc/none"];
+    const [one, two] = [await newFolder(), await newFolder()];
+    await Promise.all([one, two].map((folder) => rm(folder, { recursive: true })));
+    assert.notEqual(one, two, "no name that is known before");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -365,4 +398,28 @@ test("CommandExecutionService: machines.instance.config sets and clears only ine
     await assert.rejects(service.executeJob({ operation: "machines.instance.config", payload: { name: "am-try-abc", ownerUser: "try-agent", ...bad } }), /user\.\*|string/);
   }
   assert.equal(calls.length, 2);
+});
+
+test("a person's machines go by the engine's name, never by the name they are shown by; a list that can't be read is an error", async () => {
+  const service = new CommandExecutionService({ getService: async () => null }, {});
+  service._runOsCfgJson = async (args, { APPMAGE_UID }) => (APPMAGE_UID === "1000" ? [{ name: "box", runtimeName: "am-ann-box" }, { name: "plain" }] : null);
+  assert.deepEqual(await service.machinesOf(1000), ["am-ann-box", "plain"]);
+  await assert.rejects(service.machinesOf(1001), /could not be read/u);
+});
+
+test("removing a machine takes the one with that engine name, not one that is shown by it", async () => {
+  const service = new CommandExecutionService({ getService: async () => null }, {});
+  const deleted = [];
+  service._jobUid = async () => 1000;
+  service._runOsCfgJson = async () => [{ id: "c1", name: "box", runtimeName: "am-1" }, { id: "c2", name: "work", runtimeName: "box" }];
+  service._runOsCfg = async (args) => { deleted.push(args[3]); };
+  await service.executeJob({ operation: "machines.instance.destroy", payload: { name: "box" } });
+  assert.deepEqual(deleted, ["c2"]);
+});
+
+test("a job without a person runs in this service's own account, also when names can't be looked up", async () => {
+  const service = new CommandExecutionService({ getService: async () => null }, {});
+  service._resolveUserUid = async () => 4242; // what an unknown name falls back to
+  assert.equal(await service._jobUid({ name: "3f0c" }), process.getuid());
+  assert.equal(await service._jobUid({ name: "3f0c", ownerUser: null }), process.getuid());
 });

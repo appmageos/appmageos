@@ -1,5 +1,6 @@
 import { rename, rm, writeFile, stat } from "node:fs/promises";
 import { execFile } from "node:child_process";
+import { childEnvironment } from "../../../../user-session-server/src/runtime-kit/ChildEnvironment.js";
 
 /**
  * Pause and resume for a screen recording. The recorder (appmage-streamd) has no pause, so a pause
@@ -179,7 +180,7 @@ export async function joinMp4Pieces(pieces, out, { execFileImpl = execFile, time
   await writeFile(list, pieces.map(concatListLine).join("\n") + "\n", { mode: 0o600 });
   const run = (codec) => new Promise((resolve, reject) => execFileImpl("ffmpeg",
     ["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", list, ...codec, "-movflags", "+faststart", out],
-    { timeout: timeoutMs }, (error, _stdout, stderr) => error ? reject(Object.assign(new Error(String(stderr || error.message).trim().slice(-400)), { code: "RECORDING_JOIN_FAILED" })) : resolve()));
+    { env: childEnvironment(), timeout: timeoutMs }, (error, _stdout, stderr) => error ? reject(Object.assign(new Error(String(stderr || error.message).trim().slice(-400)), { code: "RECORDING_JOIN_FAILED" })) : resolve()));
   try {
     try {
       await run(["-c", "copy"]);

@@ -72,8 +72,15 @@ def resolve_portal_url():
     return _read_baked_default()
 
 
+def _open_folder(folder):
+    """The folder of these files. Other accounts pass through it: the sign-in screen reads its display scale there,
+    every session the policy of this computer. Root1's umask (0077) would close it; each file has its own mode."""
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o755)
+
+
 def _write_autologin(record):
-    AUTOLOGIN_STATE.parent.mkdir(parents=True, exist_ok=True)
+    _open_folder(AUTOLOGIN_STATE.parent)
     fd, temporary = tempfile.mkstemp(
         prefix=".autologin.", dir=AUTOLOGIN_STATE.parent
     )
@@ -122,9 +129,6 @@ class SystemConfigurationOperations:
         self.service = service
 
     def configure_autologin(self, raw_config, sender):
-        self.service.authorize(
-            sender, "org.appmage.system.configure", session_agent=True
-        )
         try:
             config = json.loads(str(raw_config))
         except Exception:
@@ -173,11 +177,7 @@ class SystemConfigurationOperations:
     def set_portal_url(self, url, sender):
         # Machine-wide and admin-gated: which portal this machine talks
         # to affects OS updates, subsystem installs, and app-catalog
-        # access for every user on it. From the desktop this arrives through
-        # the session agent and needs an administrator's recent approval
-        # (authorize_admin); a direct polkit check from the session server
-        # can never prompt (it has no logind session or agent) and failed.
-        self.service.authorize_admin(sender, "org.appmage.system.portal.policy")
+        # access for every user on it.
         url = str(url or "").strip()
         if not url:
             # Clear the override -- revert to this profile's baked default.
@@ -188,7 +188,7 @@ class SystemConfigurationOperations:
                 f"Unsupported or invalid portal URL: {url}",
                 name="org.appmage.Root1.Error.InvalidArgument",
             )
-        PORTAL_URL_OVERRIDE.parent.mkdir(parents=True, exist_ok=True)
+        _open_folder(PORTAL_URL_OVERRIDE.parent)
         fd, temporary = tempfile.mkstemp(prefix=".portal-url.", dir=PORTAL_URL_OVERRIDE.parent)
         try:
             with os.fdopen(fd, "w") as output:

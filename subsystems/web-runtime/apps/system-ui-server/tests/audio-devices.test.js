@@ -13,7 +13,8 @@ function helper(getVolume = "Volume: 0.80") {
   const commands = [];
   audio.service = { identity: { requireCurrentUser: () => ({ username: "u", uid: 1000 }) }, log: {} };
   audio._scheduleStateBroadcast = () => {};
-  audio._run = async (_user, cmd) => {
+  audio._run = async (_user, argv) => {
+    const cmd = argv.join(" ");
     if (cmd === "wpctl status") return status;
     if (cmd.startsWith("wpctl get-volume")) return getVolume;
     commands.push(cmd);

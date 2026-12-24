@@ -1,5 +1,8 @@
 import { BaseAccountProvider } from "./BaseAccountProvider.js";
 
+/** Said where Claude Code or Codex is chosen, and as the reply when a turn can't start. */
+export const RUNTIME_NOT_HERE = "Claude Code and Codex don't work in the Assistant yet. Open them from App Center to use them in the Terminal.";
+
 // Provider instances belong to the shared registry. Resolve session services
 // through the calling account service and never cache a user's installation.
 export class BoxCliAccountProvider extends BaseAccountProvider {
@@ -10,7 +13,7 @@ export class BoxCliAccountProvider extends BaseAccountProvider {
 
   getAuthSpec() {
     return { mode: this.authMode, type: "cli_status", catalogAppId: this.constructor.catalogAppId,
-      cliBinary: this.constructor.cliBinary, fields: [] };
+      cliBinary: this.constructor.cliBinary, note: RUNTIME_NOT_HERE, fields: [] };
   }
 
   async verifyConnection(account, credentials, server = this.appServer) {

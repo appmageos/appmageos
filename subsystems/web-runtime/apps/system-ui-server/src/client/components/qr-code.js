@@ -1,3 +1,4 @@
+import { escapeHtml } from "../core/Security.js";
 // A small QR code encoder (ISO/IEC 18004): byte mode, error correction level M, versions 1-10
 // (up to 213 bytes, enough for a sign-in address). Used for "Sign in on another device"
 //: the person scans the portal's /device?code=… address with their phone.
@@ -273,5 +274,5 @@ export function qrSvg(text, { label = "QR code" } = {}) {
   let d = "";
   m.forEach((row, y) => row.forEach((dark, x) => { if (dark) d += `M${x + 4} ${y + 4}h1v1h-1z`; }));
   const safeLabel = String(label).replace(/[<>&"]/g, "");
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n} ${n}" role="img" aria-label="${safeLabel}" shape-rendering="crispEdges"><rect width="${n}" height="${n}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n} ${n}" role="img" aria-label="${escapeHtml(safeLabel)}" shape-rendering="crispEdges"><rect width="${n}" height="${n}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
 }

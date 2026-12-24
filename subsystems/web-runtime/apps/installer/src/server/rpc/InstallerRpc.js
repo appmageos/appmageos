@@ -11,12 +11,12 @@ export default class InstallerRpc extends BaseRpc {
     this.appId = "org.appmage.Installer";
   }
 
-  @rpcMethod({ permission: "system-only", description: "Return installer availability and payload readiness.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Return installer availability and payload readiness.", schema: z.object({}).optional() })
   async getStatus() {
     return (await this.appServer.getService("InstallerService")).status();
   }
 
-  @rpcMethod({ permission: "system-only", description: "Inventory installable storage devices.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Inventory installable storage devices.", schema: z.object({}).optional() })
   async listDisks() {
     return (await this.appServer.getService("InstallerService")).listDisks();
   }
@@ -47,6 +47,8 @@ export default class InstallerRpc extends BaseRpc {
       computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
       language: z.string().min(1).max(40),
       keyboard: z.string().min(1).max(40),
+      // The layout's XKB variant ("" for the layout's own); the daemon checks it like the layout.
+      keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(),
       timezone: z.string().min(1).max(100),
       // Regional formats: LC_TIME, LC_NUMERIC, LC_MONETARY, LC_MEASUREMENT, LC_PAPER.
       formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\.UTF-8$/u).optional(),
@@ -73,6 +75,8 @@ export default class InstallerRpc extends BaseRpc {
       computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
       language: z.string().min(1).max(40),
       keyboard: z.string().min(1).max(40),
+      // The layout's XKB variant ("" for the layout's own); the daemon checks it like the layout.
+      keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(),
       timezone: z.string().min(1).max(100),
       // Regional formats: LC_TIME, LC_NUMERIC, LC_MONETARY, LC_MEASUREMENT, LC_PAPER.
       formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\.UTF-8$/u).optional(),
@@ -103,6 +107,8 @@ export default class InstallerRpc extends BaseRpc {
       computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
       language: z.string().min(1).max(40),
       keyboard: z.string().min(1).max(40),
+      // The layout's XKB variant ("" for the layout's own); the daemon checks it like the layout.
+      keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(),
       timezone: z.string().min(1).max(100),
       // Regional formats: LC_TIME, LC_NUMERIC, LC_MONETARY, LC_MEASUREMENT, LC_PAPER.
       formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\.UTF-8$/u).optional(),
@@ -128,6 +134,8 @@ export default class InstallerRpc extends BaseRpc {
       computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
       language: z.string().min(1).max(40),
       keyboard: z.string().min(1).max(40),
+      // The layout's XKB variant ("" for the layout's own); the daemon checks it like the layout.
+      keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(),
       timezone: z.string().min(1).max(100),
       // Regional formats: LC_TIME, LC_NUMERIC, LC_MONETARY, LC_MEASUREMENT, LC_PAPER.
       formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\.UTF-8$/u).optional(),
@@ -198,7 +206,7 @@ export default class InstallerRpc extends BaseRpc {
     return (await this.appServer.getService("InstallerService")).windowClosed();
   }
 
-  @rpcMethod({ permission: "system-only", description: "Poll the progress of a currently-executing installation plan.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Poll the progress of a currently-executing installation plan.", schema: z.object({}).optional() })
   async getExecutionProgress() {
     return (await this.appServer.getService("InstallerService")).getExecutionProgress();
   }

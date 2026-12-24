@@ -3,7 +3,7 @@ from __future__ import annotations
 import json,os,pathlib,tempfile,threading,time,uuid
 import dbus
 
-from . import owner_identity
+from . import authorization, owner_identity
 
 ROOT=pathlib.Path("/var/lib/appmage/storage/interactions")
 SAFE_ACTIONS={"quarantine","delete","keep-blocked","ignore-once","cancel","confirm","retry","reauthenticate"}
@@ -75,16 +75,18 @@ class InteractionOperations:
         record=self.store.get(str(identifier));uid=self.service.sender_uid(sender)
         if uid!=0 and not owner_identity.owns(record,uid):raise dbus.exceptions.DBusException("Interaction not found.",name="org.appmage.Root1.Error.InvalidArgument")
         return json.dumps(record,separators=(",",":"))
+    @staticmethod
+    def _rule(record):
+        return authorization.STORAGE_ADMIN if record["requiredAuthority"]=="administrator" else authorization.INTERACTION_OWN
     def respond(self,identifier,generation,action,sender):
         record=self.store.get(str(identifier));uid=self.service.sender_uid(sender)
         account=owner_identity.resolve(uid)
         if not owner_identity.owns(record,uid,account,resolved=True):raise dbus.exceptions.DBusException("Interaction not found.",name="org.appmage.Root1.Error.InvalidArgument")
-        policy="org.appmage.storage.manage" if record["requiredAuthority"]=="administrator" else "org.appmage.interactions.respond"
-        self.service.authorize(sender,policy,session_agent=True)
+        rule=self._rule(record)
+        self.service.require(sender,rule)
         def apply(current):
             if not owner_identity.owns(current,uid,account,resolved=True):raise dbus.exceptions.DBusException("Interaction not found.",name="org.appmage.Root1.Error.InvalidArgument")
-            current_policy="org.appmage.storage.manage" if current["requiredAuthority"]=="administrator" else "org.appmage.interactions.respond"
-            if current_policy!=policy:raise dbus.exceptions.DBusException("Interaction authorization is stale.",name="org.appmage.Root1.Error.InvalidArgument")
+            if self._rule(current)!=rule:raise dbus.exceptions.DBusException("Interaction authorization is stale.",name="org.appmage.Root1.Error.InvalidArgument")
             if current.get("origin")=="security":self.service.security.apply_interaction(current,str(action),uid)
         result=self.store.resolve(str(identifier),int(generation),str(action),uid,before_resolve=apply)
         self.service.InteractionChanged(json.dumps(result,separators=(",",":")))

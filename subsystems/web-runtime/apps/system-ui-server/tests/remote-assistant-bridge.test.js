@@ -47,7 +47,7 @@ function w5Trust({ answer = "allow" } = {}) {
     machine: async () => ({ machineId: MACHINE, subscriptionId: SUB }),
     localUser: () => USER,
     fetchTicketKey: async () => portal.doc,
-    ask: async () => answer,
+    ask: async () => (typeof answer === "function" ? answer() : answer),
   });
   return { trust, gate: new TrustServiceGate(async () => trust) };
 }
@@ -110,7 +110,7 @@ function machineChannel({ gate = w5Trust().gate, localUser = USER } = {}) {
   const closed = [];
   const channelId = randomUUID();
   const channel = new MachineChannel({ channelId, machineId: MACHINE, localUser, machineKey: new MemoryMachineKey(), gate,
-    send: (t) => sent.push(t), onClose: (reason, message) => closed.push({ reason, message }) });
+    send: (t) => sent.push(t), onClose: (reason, message, code) => closed.push({ reason, message, code }) });
   return { channel, sent, closed, channelId };
 }
 
@@ -147,7 +147,9 @@ test("handshake with W5's DeviceTrust: signed ticket, proof over our challenge, 
   mc.channel.onReady = (info) => { ready = info; };
   await handshake(device, mc);
   assert.equal(mc.channel.state, "ready", JSON.stringify(mc.closed));
-  const msg = device.open(mc.sent[1]);
+  const waiting = device.open(mc.sent[1]);
+  assert.deepEqual(waiting, { t: "waiting", for: "person", timeoutMs: 60_000 }, "the device is told that a person here is being asked");
+  const msg = device.open(mc.sent[2]);
   assert.deepEqual([msg.t, msg.appId, msg.ticketVerified], ["ready", APP_ID, true]);
   assert.equal(ready.deviceId, device.deviceId);
 });
@@ -194,7 +196,7 @@ test("handshake: wrong user, machine, capability, expired, forged, reused or oth
 test("handshake: the person saying no, a proof by another key, or a call before auth all close", async () => {
   const no = machineChannel({ gate: w5Trust({ answer: "deny" }).gate });
   await handshake(new TestDevice(), no);
-  assert.equal(no.closed[0].reason, "refused");
+  assert.deepEqual([no.closed[0].reason, no.closed[0].code], ["refused", "DEVICE_NOT_ALLOWED"]);
 
   const d = new TestDevice();
   const mc = machineChannel();
@@ -209,6 +211,60 @@ test("handshake: the person saying no, a proof by another key, or a call before 
   d2.out = new RecordCipher(d2.out.key, m2.channelId);
   await m2.channel.receive(d2.record({ t: "call", id: 1, method: "AiAgentRpc.listThreads" }));
   assert.equal(m2.channel.state, "closed");
+});
+
+test("handshake: waiting is sent before the person answers, and only when one is asked", async () => {
+  let answer;
+  const { gate } = w5Trust({ answer: () => new Promise((resolve) => { answer = resolve; }) });
+  const device = new TestDevice();
+  const mc = machineChannel({ gate });
+  const done = handshake(device, mc);
+  for (let i = 0; i < 200 && !answer; i++) await tick();
+  assert.equal(mc.sent.length, 2, "told while the question is still open");
+  assert.equal(device.open(mc.sent[1]).t, "waiting");
+  answer("allow");
+  await done;
+  assert.equal(device.open(mc.sent[2]).t, "ready");
+  const next = machineChannel({ gate });
+  await handshake(device, next);
+  assert.equal(device.open(next.sent[1]).t, "ready", "a device that is already allowed waits for nobody");
+});
+
+test("handshake: a question that could not be shown is not a refusal", async () => {
+  const mc = machineChannel({ gate: w5Trust({ answer: async () => { throw new Error("locked"); } }).gate });
+  await handshake(new TestDevice(), mc);
+  assert.deepEqual([mc.closed[0].reason, mc.closed[0].code], ["not-asked", "DEVICE_QUESTION_NOT_SHOWN"]);
+});
+
+test("handshake: on a locked screen the device gets a code and a text it can show", async () => {
+  const mc = machineChannel({ gate: w5Trust({ answer: async () => { throw Object.assign(new Error("not shown"), { code: "QUESTION_NOT_SHOWN", reason: "SESSION_LOCKED" }); } }).gate });
+  await handshake(new TestDevice(), mc);
+  assert.deepEqual([mc.closed[0].reason, mc.closed[0].code, mc.closed[0].message], ["refused", "DEVICE_SCREEN_LOCKED", "This computer is locked. Unlock it, then try again."]);
+});
+
+test("handshake: a device that left while the person was asked never becomes ready", async () => {
+  let answer;
+  const { gate, trust } = w5Trust({ answer: () => new Promise((resolve) => { answer = resolve; }) });
+  const mc = machineChannel({ gate });
+  let ready = false;
+  mc.channel.onReady = () => { ready = true; };
+  const done = handshake(new TestDevice(), mc);
+  for (let i = 0; i < 200 && !answer; i++) await tick();
+  mc.channel.close("closed");
+  answer("allow");
+  await done;
+  assert.deepEqual([mc.channel.state, ready], ["closed", false]);
+  assert.equal([...trust.live.values()].reduce((n, set) => n + set.size, 0), 0, "nothing stays attached");
+});
+
+test("router: the refusal's code reaches the manager; anything else in its place does not", async () => {
+  const sent = [];
+  const router = new DeviceChannelRouter({ send: (f) => sent.push(f), machineId: () => MACHINE });
+  const link = { channels: new Set(["c-1", "c-2"]) };
+  router._fromSession(1500, link, { type: "close", channelId: "c-1", reason: "refused", code: "DEVICE_NOT_ALLOWED" });
+  router._fromSession(1500, link, { type: "close", channelId: "c-2", reason: "refused", code: "<b>x</b>" });
+  assert.equal(sent[0].code, "DEVICE_NOT_ALLOWED");
+  assert.equal("code" in sent[1], false);
 });
 
 test("revocation through DeviceTrust closes a live channel at once", async () => {
@@ -265,6 +321,7 @@ function fakeAppServer(trust) {
       io.emit("not-forwarded", { secret: true });
       return { type: "reply", content: "Hello" };
     },
+    stopTurnsFrom: async (origins) => { calls.push(["stopTurnsFrom", origins]); return { stopped: 2 }; },
     listThreads: async () => [{ id: "t1" }],
     listApprovalRequests: async () => approvals,
     answerApproval: async (approvalId, approved, options) => { calls.push(["answerApproval", approvalId, approved, options]); return { ok: true, status: approved ? "approved" : "denied" }; },
@@ -275,7 +332,7 @@ function fakeAppServer(trust) {
     getAgentConfig: async () => ({ providerKeys: { openai: "sk-secret" }, assistantAvailable: true, chatAvailable: true, voiceMode: { available: true, missing: [] }, sttAvailable: true }),
     settingsStore: { read: async () => ({}) },
   };
-  const services = { AIAgentService: service, DeviceTrustService: trust };
+  const services = { AIAgentService: service, DeviceTrustService: trust, OSNotificationService: { addNotification: async (n) => { calls.push(["notify", n.text]); } } };
   return { appServer: { io, getService: async (n) => services[n], getContextManager: () => contextManager }, calls, contexts, approvals };
 }
 
@@ -316,13 +373,17 @@ async function connected({ allowDevTickets = false, stub = false, ticket = null,
   c.stop = async () => { router.stop(); await bridge.stop(); };
   if (!frames().length) return c;
   await router.handle({ type: "device-channel-frame", channelId, data: device.accept(JSON.parse(frames()[0].data)) });
-  for (let i = 0; i < 400 && frames().length < 2; i++) await tick();
-  if (frames().length < 2) {
+  // A first connection says {t:"waiting"} before {t:"ready"}.
+  let seen = 1;
+  let ready = false;
+  for (let i = 0; i < 2000 && !ready; i++) {
+    if (frames().length > seen) ready = device.open(frames()[seen++].data).t === "ready";
+    else await tick();
+  }
+  if (!ready) {
     await c.stop(); // a refused handshake must fail the test, not leave the socket holding the run open
     assert.fail(`no ready record: ${JSON.stringify(toManager.filter((f) => f.type === "device-channel-close"))}`);
   }
-  assert.equal(device.open(frames()[1].data).t, "ready");
-  let seen = 2;
   c.drain = () => { while (frames().length > seen) device.open(frames()[seen++].data); };
   c.send = (message) => router.handle({ type: "device-channel-frame", channelId, data: device.record(message) });
   c.call = async (id, method, params) => {
@@ -530,13 +591,15 @@ test("handshake: a browser ticket without a presence key is verified and reports
   const mc = machineChannel();
   await handshake(device, mc, device.signedTicket(BROWSER_TICKET));
   assert.equal(mc.channel.state, "ready", JSON.stringify(mc.closed));
-  const msg = device.open(mc.sent[1]);
+  assert.equal(device.open(mc.sent[1]).t, "waiting");
+  const msg = device.open(mc.sent[2]);
   assert.deepEqual([msg.t, msg.ticketVerified, msg.approvals], ["ready", true, false]);
   assert.equal(mc.channel.device.presenceKey, null, "the page's own presence key is never trusted");
   const phone = new TestDevice();
   const mc2 = machineChannel();
   await handshake(phone, mc2);
-  assert.equal(phone.open(mc2.sent[1]).approvals, true, "a device with a presence key may approve");
+  phone.open(mc2.sent[1]);
+  assert.equal(phone.open(mc2.sent[2]).approvals, true, "a device with a presence key may approve");
 });
 
 test("bridge: a browser device chats as the user but cannot approve or widen the run mode", async () => {
@@ -604,4 +667,21 @@ test("bridge: voice mode feeds the machine's voice session and returns its audio
     assert.ok(sessions[0].isStopped);
     assert.ok(c.device.received.some((m) => m.t === "voice" && m.kind === "ended"));
   } finally { await c.stop(); }
+});
+
+test("bridge: a channel closed as revoked ends its turns and says so once; a dropped one does neither", async () => {
+  for (const [reason, ends] of [["revoked", true], ["machine-offline", false], ["closed", false]]) {
+    const c = await connected();
+    try {
+      await c.call(1, "AiAgentRpc.chat", { threadId: "t1", message: "hi" });
+      assert.equal(c.fake.calls[0][3].origin, c.channelId, "the turn is the channel's");
+      c.bridge.dropped.set(c.device.deviceId, ["chan-before"]); // the same phone, before its connection dropped
+      await c.router.handle({ type: "device-channel-close", channelId: c.channelId, reason });
+      for (let i = 0; i < 200 && (c.bridge.channels.size || (ends && !c.fake.calls.some((x) => x[0] === "notify"))); i++) await tick();
+      assert.deepEqual(c.fake.calls.filter((x) => x[0] === "stopTurnsFrom"), ends ? [["stopTurnsFrom", [c.channelId, "chan-before"]]] : [], reason);
+      const said = c.fake.calls.filter((x) => x[0] === "notify");
+      assert.equal(said.length, ends ? 1 : 0, reason);
+      if (ends) assert.match(said[0][1], /no longer has access to this computer, so the Assistant stopped/);
+    } finally { await c.stop(); }
+  }
 });

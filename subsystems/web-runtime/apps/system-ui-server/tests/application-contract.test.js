@@ -28,6 +28,21 @@ test("verification failure is not dispatch success; absence remains unsupported"
   assert.deepEqual((await unverified.execute("test.command")).verification, { supported: false });
 });
 
+test("a command that settles overlap itself neither waits for a stuck command nor holds others back", async () => {
+  let settle;
+  const contract = new ApplicationContract();
+  const definition = feature(() => new Promise(resolve => { settle = resolve; }));
+  definition.commands.push({ ...feature(() => "done").commands[0], id: "test.light", overlaps: true });
+  contract.addFeature(definition);
+  const stuck = contract.execute("test.command");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await contract.execute("test.light")).result, "done");
+  await assert.rejects(contract.execute("test.command"), { code: "COMMAND_BUSY" }, "the stuck command still holds its turn");
+  settle(null);
+  await stuck;
+  assert.equal(contract.busy, false);
+});
+
 test("timeout retains mutation lease until underlying work actually settles", async () => {
   let settle;
   const contract = new ApplicationContract();

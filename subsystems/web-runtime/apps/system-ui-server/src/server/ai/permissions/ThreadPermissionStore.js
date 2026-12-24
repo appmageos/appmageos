@@ -33,6 +33,7 @@ const canonical = (value) => (Array.isArray(value)
 export class ThreadPermissionStore extends BaseClass {
   constructor(userConfigDir, appServer = null) {
     super(appServer);
+    // protected-place: the registered "assistant-store" of the settings folder it is given
     this.dir = path.join(userConfigDir, "ai-agent", "thread-permissions");
   }
 
@@ -80,6 +81,12 @@ export class ThreadPermissionStore extends BaseClass {
       mode: RUN_MODES.includes(raw?.mode) ? raw.mode : defaultRunMode(threadId),
       autoFallback: raw?.autoFallback || null,
     };
+  }
+
+  /** Throws when what is stored for this conversation can't be read whole, instead of going on with the defaults. */
+  async assertReadable(threadId) {
+    const raw = await this.readJson(this._pathFor(threadId), {}, { throwOnCorrupt: true });
+    if (raw?.profileRef && !(await this._profileOf(raw))) throw new Error("The conversation's permission profile is missing.");
   }
 
   /** Stores (or with null clears) fields of the thread's profile state. */

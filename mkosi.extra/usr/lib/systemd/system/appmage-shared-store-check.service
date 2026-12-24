@@ -1,0 +1,20 @@
+[Unit]
+Description=Read shared AI models and assets from before once
+ConditionPathExists=!/var/lib/appmage/storage/shared-stores-checked
+After=systemd-tmpfiles-setup.service multi-user.target
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/appmage/appmage-shared-store-check
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+UMask=0077
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_LEASE
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/appmage/ai-models /var/lib/appmage/assets /var/lib/appmage/storage

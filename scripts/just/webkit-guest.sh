@@ -162,7 +162,7 @@ docker run --rm --name webkit-compile -v "$PWD/build:/build" webkit-builder
 kill "$sampler" || true
 stage=upload
 report upload
-tar -C build -cf result.tar libsoup3-3.8.1-1.1-x86_64.pkg.tar.zst appmage-librice-0.4.3-3-x86_64.pkg.tar.zst webkitgtk-6.0-2.54.5-1.1-x86_64.pkg.tar.zst CMakeCache.txt PKGBUILD SHA256SUMS
+tar -C build -cf result.tar libsoup3-3.8.1-1.1-x86_64.pkg.tar.zst appmage-librice-0.4.3-3-x86_64.pkg.tar.zst webkitgtk-6.0-2.54.5-1.4-x86_64.pkg.tar.zst CMakeCache.txt PKGBUILD SHA256SUMS
 digest=$(sha256sum result.tar | cut -d' ' -f1)
 upload result.tar
 outcome="done-$digest-$(cat peak)"

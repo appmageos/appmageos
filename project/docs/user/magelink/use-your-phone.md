@@ -2,8 +2,8 @@
 title: Use Your Phone with Your Computer
 description: Use your phone as a touchpad, keyboard or webcam, chat with the Assistant and get its notifications, through MageLink.
 guide: user
-version: 0.3.0
-last_updated: 2026-12-19
+version: 0.3.1
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -13,30 +13,32 @@ With **MageLink** on your phone, signed in to the same AppMage Account, your
 phone can work with your AppMageOS computer. It can:
 
 - act as a **touchpad** or **keyboard** for the computer;
-- act as a **webcam** for the computer. It asks you first, each time;
+- act as a **webcam** for the computer, without a question once it is paired;
 - **chat with the Assistant** on the computer;
 - show the Assistant's **notifications**.
 
 ## Connect your phone
 
 1. Sign in to MageLink on your phone with your AppMage Account.
-2. The first time the phone connects, your computer asks you to allow it, on
-   its own screen. Choose to allow it.
+2. The first time the phone wants to use your computer, the computer asks
+   **Pair this device?** on its own screen. Switch off what the phone should not
+   do, and choose **Allow**.
 
-After that, the phone connects without asking again. You can change this in
-**Settings › Connected devices**: either every new device waits for you on
-the screen (the default), or your own devices connect without asking.
+After that, the touchpad, the remote desktop and the Assistant start without
+asking again. Do this once while you are at the computer: when you are away and
+nobody can answer, a phone that isn't paired can't open its desktop.
 
-## Rename or remove a phone
+## What the phone may do, and forgetting it
 
-Open **Settings › Connected devices**. Each phone shows when it was added and
-last used. **Remove** disconnects it at once and signs it out of your AppMage
-Account. The [Connected Devices guide](../apps/settings/panels/connected-devices.md)
+Open **Settings › Paired devices**. Each phone shows when it was added and last
+used, and has **Allow**, **Ask** or **Off** for what it may do. **Forget this
+device** disconnects it at once and signs it out of your AppMage Account. The
+[Paired Devices guide](../apps/settings/panels/connected-devices.md)
 has the details.
 
 ## Limits
 
-- MageLink in a web browser only gets notifications. It does not connect to
-  the computer, so it can't be a touchpad, keyboard or webcam.
-- The Assistant can show you the list of devices, but only you can remove a
-  device.
+- MageLink in a web browser is paired once too, like a phone. A private window
+  is a new device each time.
+- The Assistant can show you the list of devices, but only you can pair or
+  forget a device.

@@ -62,6 +62,11 @@ for pch in stale:
     pch.unlink()
 PCH_CHECK
 fi
+# The patched files as the last build compiled them, for apply_socket_fix().
+rm -rf .compiled && mkdir .compiled
+if [[ -d src/webkitgtk-$pkgver ]]; then
+  (cd src && find "webkitgtk-$pkgver/Source" -type f -newer "/build/webkitgtk-$pkgver.tar.xz" -exec cp -p --parents -t ../.compiled {} +)
+fi
 # Always unpack the verified source over the warm tree: a restored cache can
 # hold an incomplete source directory. Unchanged files keep their archive
 # mtimes, so ninja rebuilds only what the patches touch.
@@ -78,6 +83,6 @@ cp src/build/CMakeCache.txt ..
 cd ..
 cp /opt/appmage-librice-0.4.3-3-x86_64.pkg.tar.zst .
 cp /opt/libsoup3-3.8.1-1.1-x86_64.pkg.tar.zst .
-sha256sum libsoup3-3.8.1-1.1-x86_64.pkg.tar.zst appmage-librice-0.4.3-3-x86_64.pkg.tar.zst webkitgtk-6.0-2.54.5-1.1-x86_64.pkg.tar.zst CMakeCache.txt PKGBUILD > SHA256SUMS
+sha256sum libsoup3-3.8.1-1.1-x86_64.pkg.tar.zst appmage-librice-0.4.3-3-x86_64.pkg.tar.zst webkitgtk-6.0-2.54.5-1.4-x86_64.pkg.tar.zst CMakeCache.txt PKGBUILD > SHA256SUMS
 ccache --show-stats
 mv "$tree/.packages-current" "$tree/.packages-built"

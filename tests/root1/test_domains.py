@@ -607,11 +607,22 @@ class DomainValidationTests(unittest.TestCase):
                 users.UserOperations.parse_payload(invalid)
 
     def test_network_interface_rejects_paths_before_writing(self):
-        service = types.SimpleNamespace(authorize=lambda *_args, **_kwargs: None)
+        service = types.SimpleNamespace()
         operations = network.NetworkOperations(service)
         for invalid in ("../eth0", "eth0/../../etc", "lo", ""):
             with self.assertRaises(DBusException):
                 operations.configure(invalid, '{"dhcp":true}', ":1.1")
+
+    def test_an_address_with_a_zone_is_refused(self):
+        operations = network.NetworkOperations(types.SimpleNamespace(run_command=mock.Mock()))
+        plain = {"address": "fd00::2/64", "gateway": "fd00::1", "dns": "fd00::1"}
+        for key, value in (("address", "fe80::1%x\nDHCP=yes/64"), ("gateway", "fe80::1%eth0"), ("dns", "fe80::1%eth0")):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as folder, \
+                 mock.patch.object(network.pathlib.Path, "exists", return_value=True), \
+                 mock.patch.object(network, "NETWORK_DIR", pathlib.Path(folder)):
+                with self.assertRaises(DBusException):
+                    operations.configure("eth0", json.dumps({**plain, key: value}), ":1.1")
+                self.assertEqual(list(pathlib.Path(folder).iterdir()), [])
 
     def test_static_network_values_are_parsed_with_ipaddress(self):
         source = (MODULES / "appmage_dbus_server/network.py").read_text()
@@ -620,7 +631,7 @@ class DomainValidationTests(unittest.TestCase):
         self.assertNotIn("shell=True", source)
 
     def test_machine_configuration_payloads_require_objects(self):
-        service = types.SimpleNamespace(authorize=lambda *_args, **_kwargs: None)
+        service = types.SimpleNamespace()
         for invalid in ("[]", "null", '"value"'):
             with self.assertRaises(DBusException):
                 system_config.SystemConfigurationOperations(service).configure_autologin(
@@ -637,7 +648,7 @@ class DomainValidationTests(unittest.TestCase):
                                     ("/bin/false", 1000, False)):
             with self.subTest(shell=shell), tempfile.TemporaryDirectory() as directory:
                 target = pathlib.Path(directory) / "autologin.json"
-                service = types.SimpleNamespace(authorize=mock.Mock(), run_command=mock.Mock())
+                service = types.SimpleNamespace(run_command=mock.Mock())
                 operations = system_config.SystemConfigurationOperations(service)
                 user = types.SimpleNamespace(pw_shell=shell, pw_uid=uid)
                 with mock.patch.object(system_config, "AUTOLOGIN_STATE", target), \
@@ -651,8 +662,6 @@ class DomainValidationTests(unittest.TestCase):
                             operations.configure_autologin('{"enabled":true,"username":"fixture"}', ":1.1")
                         self.assertFalse(target.exists())
                         service.run_command.assert_not_called()
-                service.authorize.assert_called_once_with(
-                    ":1.1", "org.appmage.system.configure", session_agent=True)
 
 
 class SubvolumeHomeTests(unittest.TestCase):
@@ -870,7 +879,7 @@ class NeverReplaceAnExistingHomeTests(unittest.TestCase):
     def test_the_desktop_path_cannot_claim_a_staged_resume(self):
         # Only the root-only CLI (firstboot) may resume a staged account; Root1's
         # manage("create") from a session drops "staged" and so is refused.
-        ops = users.UserOperations(service=mock.Mock())
+        ops = users.UserOperations(service=mock.Mock(sender_uid=lambda _sender: 1000))
         seen = {}
         with mock.patch.object(ops, "create", side_effect=lambda u, p: seen.setdefault("p", p) and {}):
             ops.manage("create", "meera", json.dumps({"password": "pw", "staged": self.STAGED}), ":1.5")

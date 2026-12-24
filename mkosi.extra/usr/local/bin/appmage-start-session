@@ -32,12 +32,6 @@ fi
 # waiting for something else to trigger a redraw.
 setterm -term linux -background black -foreground black -clear all > /dev/tty7 2>/dev/null || true
 
-# Add temporary GStreamer paths if extracted in /tmp/ (interactive VM debug mode fallback)
-if [ -d /tmp/gstreamer-root ]; then
-  export GST_PLUGIN_PATH=/tmp/gstreamer-root/usr/lib/gstreamer-1.0
-  export LD_LIBRARY_PATH=/tmp/gstreamer-root/usr/lib:$LD_LIBRARY_PATH
-fi
-
 # Ensure the Trash folders exist in background. The standard folders (Desktop,
 # Documents, ...) and ~/.config/user-dirs.dirs are created and repaired by the
 # session server (OSDesktopInitService, user-home-persistence.md "User folders"),
@@ -129,8 +123,16 @@ else
   export WLR_NO_HARDWARE_CURSORS=0
   systemctl --user set-environment WLR_NO_HARDWARE_CURSORS=0 || true
 fi
-export GSK_RENDERER=gl VK_ICD_FILENAMES=/nonexistent MESA_SHADER_CACHE_DIR="/var/lib/appmage/cache/mesa/$UID"
-systemctl --user set-environment GSK_RENDERER=gl VK_ICD_FILENAMES=/nonexistent MESA_SHADER_CACHE_DIR="/var/lib/appmage/cache/mesa/$UID" &
+# The driver loads what it finds in its cache, so only a real folder of this account is used
+# (appmage_machines_owner.py makes it before the session). Otherwise no cache for this session.
+shader_cache="/var/lib/appmage/cache/mesa/$UID"
+if [ -d "$shader_cache" ] && [ ! -L "$shader_cache" ] && [ -O "$shader_cache" ]; then
+  export MESA_SHADER_CACHE_DISABLE=false
+else
+  export MESA_SHADER_CACHE_DISABLE=true
+fi
+export GSK_RENDERER=gl VK_ICD_FILENAMES=/nonexistent MESA_SHADER_CACHE_DIR="$shader_cache"
+systemctl --user set-environment GSK_RENDERER=gl VK_ICD_FILENAMES=/nonexistent MESA_SHADER_CACHE_DIR="$shader_cache" MESA_SHADER_CACHE_DISABLE="$MESA_SHADER_CACHE_DISABLE" &
 # A session that arrives without an OS session token (live autologin, or a
 # greeter that could not mint one) asks the gateway for its own. The gateway
 # issues it only for this same account, checked by the connection's kernel

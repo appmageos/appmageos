@@ -182,7 +182,7 @@ fn set_input_regions(window: &ApplicationWindow, regions: &[RegionRect]) {
 fn relay_event_to_desktop(desktop_webview: &Option<webkit6::WebView>, session_id: &str, entrypoint: &str, runtime_generation: u64, event: &str, payload: &serde_json::Value) {
     let Some(desktop_webview) = desktop_webview else { return };
     let envelope = serde_json::json!({ "source": "experience_overlay", "sessionId": session_id, "entrypoint": entrypoint, "runtimeGeneration": runtime_generation, "event": event, "payload": payload }).to_string();
-    let escaped = serde_json::to_string(&envelope).unwrap_or_else(|_| "\"{}\"".to_string());
+    let escaped = crate::page_text::js(&envelope);
     let script = format!("window.__appmageExperienceEventDispatch?.({escaped})");
     desktop_webview.evaluate_javascript(&script, None, None, None::<&gtk4::gio::Cancellable>, |_| {});
 }
@@ -195,13 +195,11 @@ fn relay_event_to_desktop(desktop_webview: &Option<webkit6::WebView>, session_id
 /// they can reach a real subscriber (system-ui-server, over the existing
 /// socket.io transport) -- see ExperienceRuntimeBridge.js on the client side.
 pub fn install(content_manager: &UserContentManager, window: &ApplicationWindow, desktop_webview: Option<webkit6::WebView>) {
-    content_manager.register_script_message_handler("experienceBridge", None);
-
     let window_weak = window.downgrade();
     let desktop_webview_for_events = desktop_webview;
-    content_manager.connect_script_message_received(Some("experienceBridge"), move |_, js_res| {
+    let origins = [crate::external_app::EXPERIENCE_ORIGIN.to_string()];
+    crate::native_bridge::register(content_manager, "experienceBridge", &origins, move |raw| {
         let Some(window) = window_weak.upgrade() else { return };
-        let raw = js_res.to_string();
 
         // Hard size cap BEFORE anything else touches this string.
         if raw.len() > MAX_MESSAGE_BYTES {
@@ -214,12 +212,12 @@ pub fn install(content_manager: &UserContentManager, window: &ApplicationWindow,
         }
 
         // Depth cap BEFORE serde_json ever parses it.
-        if !json_depth_within_bound(&raw, MAX_JSON_DEPTH) {
+        if !json_depth_within_bound(raw, MAX_JSON_DEPTH) {
             eprintln!("[experience-bridge] rejected message exceeding max JSON depth ({MAX_JSON_DEPTH})");
             return;
         }
 
-        let request = match serde_json::from_str::<ExperienceRequest>(&raw) {
+        let request = match serde_json::from_str::<ExperienceRequest>(raw) {
             Ok(request) => request,
             Err(err) => {
                 // Typed-error-to-JS is a future enhancement once this

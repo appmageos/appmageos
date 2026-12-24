@@ -18,8 +18,11 @@ import urllib.request
 
 import dbus
 
+from appmage_dbus_server import signed_artifacts, system_config
 
 ARCHIVE = pathlib.Path("/var/lib/appmage/subsystems/archive")
+ACCEPTED = pathlib.Path("/var/lib/appmage/subsystems/accepted.json")
+UNVERIFIED = "This extension could not be verified, so it was not installed."
 
 
 DOWNLOAD_ATTEMPTS = 5
@@ -39,6 +42,7 @@ def download_resumable(url, path, attempts=DOWNLOAD_ATTEMPTS):
     answer to a ranged request (Range ignored, or the object changed so
     If-Range failed) or a 416 rewrites the file from zero. The caller still
     verifies the SHA-256 from the signed payload metadata."""
+    # verified-by: download_and_stage, before anything it fetched is read or moved
     path = pathlib.Path(path)
     validator = ""
     last_error = None
@@ -98,18 +102,13 @@ def valid_subsystem_id(value):
     return text not in ("android", "windows") and re.fullmatch(r"[a-z0-9][a-z0-9-]*", text) is not None
 
 
-def valid_update_url(value):
-    # Received over D-Bus from an already-polkit-authorized caller, but still
-    # not implicitly trusted: download_and_stage() feeds this straight into
-    # urllib requests, so reject anything that isn't a plain http(s) URL
-    # (e.g. no file:// for local disclosure, no surprises).
-    try:
-        from urllib.parse import urlparse
-
-        parsed = urlparse(str(value))
-        return parsed.scheme in ("http", "https") and bool(parsed.netloc)
-    except Exception:
-        return False
+def artifacts_base():
+    """Where extensions are fetched from: the computer's own portal, never an address from a caller.
+    The signature decides what is accepted; https keeps the request private and intact."""
+    portal = system_config.resolve_portal_url().rstrip("/")
+    if not portal.startswith("https://") and not signed_artifacts.DEV_MODE_MARKER.exists():
+        raise ValueError("Extensions are only fetched over https.")
+    return f"{portal}/artifacts/subsystems"
 
 
 def sha256_file(path):
@@ -132,132 +131,73 @@ class SubsystemOperations:
             )
         return value
 
-    def registry(self, update_url):
-        request = urllib.request.Request(
-            f"{update_url}/manifest.json", headers={"User-Agent": "AppMageOS-rootd/1"}
-        )
-        with urllib.request.urlopen(request, timeout=30) as response:
-            manifest = json.loads(response.read().decode("utf-8"))
-        if (not isinstance(manifest, dict) or manifest.get("schemaVersion") != 1
-                or not isinstance(manifest.get("subsystems"), list)):
-            raise ValueError("Unsupported subsystem registry.")
-        records = {}
-        for item in manifest["subsystems"]:
-            if not isinstance(item, dict) or not valid_subsystem_id(item.get("id")):
-                continue
-            if item["id"] in records:
-                raise ValueError("Ambiguous subsystem registry.")
-            records[item["id"]] = item
-        return records
+    @staticmethod
+    def _accepted():
+        """{extension: highest releaseSequence activated on this computer}"""
+        try:
+            record = json.loads(ACCEPTED.read_text(encoding="utf-8"))
+            return {k: v for k, v in record.items() if type(v) is int} if isinstance(record, dict) else {}
+        except (OSError, ValueError):
+            return {}
 
-    def artifacts(self, subsystem, update_url):
-        record = self.registry(update_url).get(subsystem)
-        if not record:
-            raise dbus.exceptions.DBusException(
-                "Subsystem is not available in the artifact registry.",
-                name="org.appmage.Root1.Error.InvalidArgument",
-            )
-        # Archive names are part of the build and activation contract.
-        # Registry URLs may point to a mirror, never to a local archive path.
-        payload = f"appmage-{subsystem}.payload.json"
-        image = f"appmage-{subsystem}.raw.zst"
-        raw = (record.get("artifacts") or {}).get("raw", {})
-        if record.get("payloadPath", payload) != payload or raw.get("file") != image:
-            raise ValueError("Unexpected extension artifact name.")
-        downloads = [(payload, record.get("payloadUrl") or f"{update_url}/{payload}", "payload"),
-                     (image, raw.get("url") or f"{update_url}/{image}", "raw")]
-        if any(not isinstance(url, str) or not valid_update_url(url) for _, url, _ in downloads):
-            raise ValueError("Invalid extension artifact URL.")
-        return downloads
+    def _accept(self, subsystem, sequence):
+        record = {**self._accepted(), subsystem: sequence}
+        fd, temporary = tempfile.mkstemp(prefix=".accepted.", dir=ACCEPTED.parent)
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            json.dump(record, output)
+        os.replace(temporary, ACCEPTED)
 
-    def download_and_stage(self, subsystem, update_url):
-        downloads = self.artifacts(self.validate(subsystem), update_url)
+    def download_and_stage(self, subsystem):
+        """Put a verified extension in the archive, the only place activation takes it from.
+
+        The signed description comes first and names the image's size and SHA-256; nothing is
+        decompressed or replaced before both match. A failure leaves the archive as it was."""
+        subsystem = self.validate(subsystem)
+        base = artifacts_base()
         ARCHIVE.mkdir(parents=True, exist_ok=True)
-        staged, metadata = [], None
-        try:
-            for name, url, artifact_type in downloads:
-                fd, temporary = tempfile.mkstemp(prefix=f".{name}.", dir=ARCHIVE)
-                os.close(fd)
-                temporary_path = pathlib.Path(temporary)
-                staged.append(temporary_path)
-                download_resumable(url, temporary_path)
-                if artifact_type == "payload":
-                    metadata = json.loads(temporary_path.read_text())
-                    if (
-                        metadata.get("schemaVersion") != 1
-                        or metadata.get("subsystem") != subsystem
-                    ):
-                        raise ValueError(
-                            "Downloaded payload metadata does not match the requested subsystem."
-                        )
-                else:
-                    expected = (
-                        (metadata or {}).get("artifacts", {}).get(artifact_type, {})
-                    )
-                    if expected.get("file") != name or not expected.get("sha256"):
-                        raise ValueError(
-                            f"Payload metadata does not authenticate {name}."
-                        )
-                    if sha256_file(temporary_path) != expected["sha256"]:
-                        raise ValueError(f"SHA-256 verification failed for {name}.")
-                    subprocess.run(
-                        ["zstd", "-q", "-t", str(temporary_path)], check=True
-                    )
-            # Leave the working archive untouched on download or verification failure.
-            for item, (name, _, _) in zip(staged, downloads):
-                os.replace(item, ARCHIVE / name)
-        finally:
-            for item in staged:
-                item.unlink(missing_ok=True)
+        description, image = f"appmage-{subsystem}.payload.json", f"appmage-{subsystem}.raw.zst"
+        with tempfile.TemporaryDirectory(prefix=".staging.", dir=ARCHIVE) as staging:
+            staging = pathlib.Path(staging)
+            for name in (description, f"{description}.sig"):
+                download_resumable(f"{base}/{name}", staging / name)
+            signed = signed_artifacts.verify(
+                staging / description, staging / f"{description}.sig", "extension",
+                floor=self._accepted().get(subsystem, 0), subsystem=subsystem)
+            raw = signed["artifacts"].get("raw")
+            if (not isinstance(raw, dict) or raw.get("file") != image
+                    or not re.fullmatch(r"[0-9a-f]{64}", str(raw.get("sha256") or ""))):
+                raise signed_artifacts.SignedArtifactError("the signed description names no image")
+            download_resumable(f"{base}/{image}", staging / image)
+            if ((staging / image).stat().st_size != raw.get("size")
+                    or sha256_file(staging / image) != raw["sha256"]):
+                raise signed_artifacts.SignedArtifactError("the image is not the signed one")
+            subprocess.run(["zstd", "-q", "-t", str(staging / image)], check=True)
+            for name in (image, description, f"{description}.sig"):
+                os.replace(staging / name, ARCHIVE / name)
+        self._accept(subsystem, signed["releaseSequence"])
 
-    def install(self, subsystem, update_url, sender):
+    def _stage_and_enable(self, subsystem, error_name):
         subsystem = self.validate(subsystem)
-        if not valid_update_url(update_url):
-            raise dbus.exceptions.DBusException(
-                "Invalid update URL.", name="org.appmage.Root1.Error.InvalidArgument"
-            )
-        self.service.authorize(
-            sender, "org.appmage.subsystem.install", session_agent=True
-        )
         try:
-            self.download_and_stage(subsystem, update_url)
+            self.download_and_stage(subsystem)
             return self.service.run_helper("enable", subsystem, timeout=1800)
         except Exception as error:
+            self.service.log.exception("Extension %s was not installed or updated; nothing was changed", subsystem)
+            unverified = isinstance(error, signed_artifacts.SignedArtifactError)
             raise dbus.exceptions.DBusException(
-                str(error), name="org.appmage.Root1.Error.InstallFailed"
-            )
+                UNVERIFIED if unverified else str(error),
+                name="org.appmage.Root1.Error.NotVerified" if unverified else error_name)
 
-    def update(self, subsystem, update_url, sender):
-        subsystem = self.validate(subsystem)
-        if not valid_update_url(update_url):
-            raise dbus.exceptions.DBusException(
-                "Invalid update URL.", name="org.appmage.Root1.Error.InvalidArgument"
-            )
-        self.service.authorize(
-            sender, "org.appmage.subsystem.install", session_agent=True
-        )
-        # Updating an immutable extension must not take a working subsystem
-        # offline before the replacement is fully downloaded and verified.
-        # systemd-sysext refresh handles replacing mounted extension images;
-        # disabling first turns a transient download/verification failure into
-        # an avoidable service outage.
-        try:
-            self.download_and_stage(subsystem, update_url)
-            return self.service.run_helper("enable", subsystem, timeout=1800)
-        except Exception as error:
-            self.service.log.exception(
-                "Subsystem update failed for %s; existing activation was left unchanged",
-                subsystem,
-            )
-            raise dbus.exceptions.DBusException(
-                str(error), name="org.appmage.Root1.Error.UpdateFailed"
-            )
+    def install(self, subsystem, sender):
+        return self._stage_and_enable(subsystem, "org.appmage.Root1.Error.InstallFailed")
+
+    def update(self, subsystem, sender):
+        # Never disabled first: `systemd-sysext refresh` replaces a merged extension, and a failed
+        # download or check leaves the working one in place.
+        return self._stage_and_enable(subsystem, "org.appmage.Root1.Error.UpdateFailed")
 
     def uninstall(self, subsystem, sender):
         subsystem = self.validate(subsystem)
-        self.service.authorize(
-            sender, "org.appmage.subsystem.install", session_agent=True
-        )
         try:
             return self.service.run_helper("uninstall", subsystem, timeout=120)
         except Exception as error:

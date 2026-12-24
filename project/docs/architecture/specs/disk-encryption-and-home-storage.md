@@ -4,12 +4,12 @@ id: architecture/specs/disk-encryption-and-home-storage
 title: Disk Encryption and Home Storage
 description: Whole-var LUKS2 encryption on TPM2 machines with automatic unlock and one machine recovery key, homed subvolume homes in one shared space with optional admin limits, and removal of the per-home LUKS model.
 guide: architecture
-version: 0.1.0
+version: 0.1.1
 created: 2026-12-17T00:00:00.000Z
-updated: 2026-12-17T00:00:00.000Z
+updated: 2026-12-24T00:00:00.000Z
 tags: [security, encryption, luks, tpm2, homed, installer, storage, recovery-key]
 links: []
-last_updated: 2026-12-19
+last_updated: 2026-12-24
 maturity: preview
 ---
 # Disk Encryption and Home Storage
@@ -72,7 +72,7 @@ rules apply, and §9 answers its review checklist.
 | D5 | *Report lost* gets defined behaviour on this model. For example, the TPM keyslot is removed so the next boot needs the recovery key (§5.6). |
 | D6 | The per-user LUKS home model is removed completely (§10). 0.2 machines are not a concern: their homes are plain `directory` homes and stay that way. The OS upgrade must still work. |
 | D7 | Dev VMs (`scripts/run-vm.sh` and the remote VM launcher `scripts/remote-vm/`) get an optional virtual TPM (swtpm). The test matrix is in §11. |
-| D8 | **Secure Boot plays no part in 0.3** (2026-12-17, final). Encryption with automatic TPM unlock is offered, on by default, whether Secure Boot is on or off. The TPM2 slot never binds PCR 7, so turning Secure Boot on or off, or enrolling keys, never asks for the recovery key. Accepted known limitation: someone holding the whole machine who can boot their own kernel (Secure Boot off) could replay PCR 11/12 and unseal (§5.3). The installer shows no Secure Boot hint; the user guide [Secure Boot and AppMageOS](../../user/getting-started/secure-boot.md) explains how to set it up for those who want it. |
+| D8 | **Secure Boot plays no part in 0.3** (2026-12-17, final). Encryption with automatic TPM unlock is offered, on by default, whether Secure Boot is on or off. The TPM2 slot never binds PCR 7, so turning Secure Boot on or off, or enrolling keys, never asks for the recovery key. Accepted known limitation: the unlock doesn't depend on Secure Boot, so it promises less against someone who has the whole computer (§5.3). The installer shows no Secure Boot hint; the user guide [Secure Boot and AppMageOS](../../user/getting-started/secure-boot.md) explains how to set it up for those who want it. |
 | D9 | **Re-seal after a recovery-key startup stays automatic**: after any boot that needed the recovery key, the TPM2 slot is re-sealed to the PCR 12 measured then, unless the machine is reported lost. No "automatic unlock is off" notice for boot changes (§13). |
 
 ## 3. Terms
@@ -174,6 +174,9 @@ own layout code.
    - `/run/appmage/source-var` is the medium's pristine var partition,
      mounted read-only. It is the same source `dd` copies today, never the
      live tmpfs `/var`.
+   - `systemd-repart` gives the root folder of the new `/var` the mode of the
+     folder it copies from. The installer sets that to 0755 itself
+     (`repart_copy_view`), so it doesn't depend on the installer's umask.
    - The key file holds the plan's machine recovery key: exact bytes, no
      newline, mode 0600, in a 0700 directory under `/run/appmage`. It is
      removed in a `finally` block. LUKS keyslot 0 is then the recovery key
@@ -241,13 +244,13 @@ recovery key). The old key stops working, and the Review summary says so.
 
 ### 5.3 TPM policy: what the unlock is bound to
 
-What our build signs today (checked against the repo and the dev build log
-`.runtime/build-logs/20261216-135140-dev.log`, line 1172):
-- mkosi runs `systemd-measure sign … --pcrpkey=… --bank=sha256
-  --private-key=<SecureBoot key>` for every UKI. The `.pcrsig` and
-  `.pcrpkey` sections are signed with the Secure Boot key.
-- dev: mkosi's local `mkosi.key`. release: `appmage-secureboot.key` from
-  `$APPMAGE_KEYS_DIR` (`scripts/build-os.sh`).
+What the build signs:
+- Every UKI carries two signed PCR 11 policies, made by `scripts/mkosi-tools/ukify`
+  (§14, "Q2"): mkosi's own pair, valid in every boot phase (`.pcrpkey`), and
+  the disk-unlock pair, valid in `enter-initrd` only.
+- dev: mkosi's local `mkosi.key` and a local disk-unlock key. release: two
+  separate keys on AppMage's hardware key, never key files
+  ([Release Engineering](release-engineering.md) §7.1).
 - `SecureBoot=yes`, `SecureBootAutoEnroll=yes` in both profiles.
 - Update UKIs are the build's own signed UKIs (`scripts/package-os-update.sh`
   only reads `.cmdline`). Nothing on the device re-builds a UKI, so every
@@ -259,26 +262,39 @@ What our build signs today (checked against the repo and the dev build log
 |---|---|---|
 | 11 | **signed policy**, our pcrpkey | Kernel, initrd, cmdline, os-release of *any* UKI we signed. Updates and slot changes keep working. |
 | 7 | **not bound** (D8) | Secure Boot state and certificates. Binding it would ask for the recovery key every time someone turns Secure Boot on or off or enrolls a key, which people do while getting a new OS to boot. |
-| 12 | literal value (expected: only systemd's `os-separator`, measured by `systemd-pcrosseparator.service` in the initrd before the unlock) | systemd-stub measures loader-supplied cmdline overrides, credentials and addons here. With Secure Boot **off**, the stub accepts a cmdline from the boot loader (`loader.conf` has no `editor no` today), and PCR 11 alone would still unseal a boot with `rd.break` / `init=` injected. Binding PCR 12 to its normal value closes that. |
+| 12 | literal value (expected: only systemd's `os-separator`, measured by `systemd-pcrosseparator.service` in the initrd before the unlock) | systemd-stub measures everything the boot loader adds here: a changed command line, credentials and addons. A start with any of them asks for the recovery key. |
 
 **Phase restriction (required).** By default `systemd-measure` signs all four
-boot phases (`enter-initrd`, `…:leave-initrd`, `…:sysinit`, `…:ready`). With
-that signature:
-- A **booted** live session of our own public live medium (a signed UKI, PCR 7
-  and 12 equal) could unseal the TPM slot of an installed disk.
-- The live session hands out admin rights with a known password.
+boot phases (`enter-initrd`, `…:leave-initrd`, `…:sysinit`, `…:ready`). The
+policy the unlock is bound to is signed for **`enter-initrd` only**, with a key
+of its own, so a system that has finished its initrd can never open the slot.
+How the build makes it: §14, "Q2".
 
-The policy key used for unlock must therefore be signed for the
-**`enter-initrd` phase only**, so that unsealing fails after `leave-initrd`.
+**Fixed initrd order.** Decide how `var` is unlocked, extend PCR 11, then use
+`var`. Nothing from a writable partition is read or run before that extension.
+An install that was encrypted never continues with an unencrypted `var`; it
+stops with a message.
 
-Build work:
-- Check whether our mkosi version can restrict phases (`SignExpectedPcr*`).
-  If it can't, `scripts/build-os.sh` re-signs `.pcrsig` with
-  `systemd-measure sign --phase=enter-initrd` (or `ukify --phases=`).
-  Open question Q2.
-- A **separate** PCR-signing key for this initrd-only policy is recommended
-  (systemd's own guidance), so the Secure Boot key's signatures for later
-  phases can't be reused.
+- After the decision (the TPM unlocked it, the TPM didn't, or `var` isn't
+  LUKS) `appmage-initrd-var-unlock` extends PCR 11 with `var-decided`. The slot
+  is signed for `enter-initrd` only, so from then on it can't be unsealed.
+- The all-phase pair (`.pcrpkey`) is also signed for the paths that contain
+  `var-decided`, so `systemd-creds` works in the booted system, for credentials
+  sealed under an earlier release too.
+- "This install is encrypted" is recorded in a firmware variable
+  (`AppMageEncryptedInstall-<partition of the UKI>-<our GUID>`; the value is the prompt
+  language). `appmage-disk-protection boot` writes it at each start of a
+  protected install when it is missing, so earlier installs get it at their
+  first start after the update. The installer removes it when it puts an
+  unprotected install on that disk. A live stick or portable drive has another
+  boot partition and starts as before.
+- The record gives the clear stop. It isn't a barrier against someone who
+  can change the partition table or the firmware's variables: the extension is
+  what keeps the key closed in that case.
+- A computer without a TPM, with an unmeasured boot, or with a TPM that doesn't
+  answer within 20 s starts as before; the last case is logged.
+- `tests/test_initrd_phase_order.py` (`scripts/test-all.sh`) fails when a step
+  of the initrd uses `var` before the decision.
 
 **The live initrd must never unlock another disk.** The initrd unlock (§5.4)
 only considers the `var` partition on the **boot disk**: the disk of the
@@ -288,13 +304,11 @@ which restricts root to the same disk). This also settles the duplicate
 `partlabel=var` case when a live stick and an installed disk are both
 present.
 
-**Known limitation, accepted for 0.3 (D8).** Without PCR 7 the slot
-trusts any boot that reproduces PCR 11 (a UKI we signed, in the enter-initrd
-phase) and PCR 12 (nothing extra measured). With Secure Boot off, someone who
-holds the whole machine can boot a kernel of their own that extends those PCRs
-with the expected values and unseals the key. Turning Secure Boot on with
-AppMageOS's key makes that harder but is not required, and is not bound to the
-unlock in this release.
+**Known limitation, accepted for 0.3 (D8).** The unlock isn't bound to Secure
+Boot. The encryption protects a drive that is taken out of its computer. It
+doesn't promise the same against someone who has the whole computer and starts
+other software on it. Turning Secure Boot on with AppMageOS's key makes that
+harder, but is not required.
 
 **PCR 12 is bound at install and again at the first installed boot when needed.**
 - At install, the TPM slot is sealed to the signed PCR 11 policy and to PCR 12
@@ -310,6 +324,13 @@ unlock in this release.
   were just shown, and the same service re-seals. §6 covers this.
 
 ### 5.4 Early boot (initrd)
+
+**The initrd isn't finished before the unlock is.** `appmage-initrd-var-unlock.service` and
+`appmage-initrd-etc-setup.service` are ordered `Before=initrd-root-fs.target`. A target doesn't wait
+for a unit with `DefaultDependencies=no` by itself, even one it requires. Without that line
+`initrd-cleanup.service` starts during the unlock and stops `systemd-pcrphase-initrd.service`, which
+measures `leave-initrd` into PCR 11. The TPM2 slot is signed for `enter-initrd` only, so it no longer
+opens, and the computer asks for the recovery key. A slow TPM loses that race on most starts (0.3.0).
 
 Current order (initrd, `appmage-initrd-etc-setup.service`, `RequiredBy=initrd-root-fs.target`):
 
@@ -337,8 +358,9 @@ What it does:
    (else `LoaderDevicePartUUID`), then the parent disk, then the child partition with `PARTLABEL=var`. Fall
    back to the only `var` partition only when the boot partition is unknown or
    never appears; a known boot disk without a var never takes another disk's.
-2. `blkid -p -s TYPE`. If it isn't `crypto_LUKS`, exit 0 and touch nothing
-   (live, unprotected, portable and 0.2 machines are unchanged).
+2. `blkid -p -s TYPE`. If it isn't `crypto_LUKS`, extend PCR 11 (§5.3) and
+   exit 0 (live, unprotected, portable and 0.2 machines), unless this install is
+   recorded as encrypted: then stop with a translated message.
 3. `systemd-cryptsetup attach var <dev> - tpm2-device=auto,headless=no,discard,tries=0`
    with `tpm2-signature=` at its default path from the stub. Mark
    `var-unlocked` with `appmage-boot-mark`, plus `var-unlock-tpm` or
@@ -445,7 +467,9 @@ etc-setup unit. Nothing in the initrd reads `/var` earlier.
 `org.appmage.machine-lost.lock`) becomes, in order, each step running even if
 an earlier one fails:
 
-1. `loginctl lock-sessions`, as today.
+1. Lock the screen of everybody who is signed in (`lock_screens()`,
+   [lock-screen-app.md](../design/subsystems/web-runtime/apps/lock-screen-app.md)).
+   It counts as done only when every screen shows the lock.
 2. **Protected install only:** `systemd-cryptenroll --wipe-slot=tpm2 <var partition>`.
    Then write `/var/lib/appmage/security/disk/state.json`
    `lost: {at, by: "portal"}`. After this, the next boot needs the recovery
@@ -940,7 +964,7 @@ Also:
   protected disk. `systemd-cryptsetup attach` with the TPM from the live
   session must fail (phase restriction), and the live initrd must not touch
   the internal var.
-- **SB-off cmdline injection:** add `rd.break` through the loader → prompt
+- **Changed command line:** start with one changed in the boot loader → prompt
   (PCR 12).
 - **Key rotation:** Settings › Security › Make a new recovery key → the old
   key fails at the prompt and the new one works. Kill Root1 mid-rotation:
@@ -1037,23 +1061,20 @@ more precisely than, §5.5–§5.8 and §7, and why.
   `DiskRecoveryKeyRotate`, `DiskTpmReseal` and `UsersSetHomeLimit` are session
   agent verbs (`disk-recovery-key-show`, `disk-recovery-key-rotate`,
   `disk-tpm-reseal`, `user-home-limit`), never user-first. Rule 35 lists the
-  four new actions. `user-home-limit` needs the administrator window (Root1
-  `authorize_admin`).
+  four new actions. `user-home-limit` needs the administrator window (Root1's
+  authorization table).
 - **"Never `_keep`" in our chain: a one-time approval below the RPC.** The
   three key actions (show, make new, turn automatic unlock back on) never run
   on the administrator window, which the Assistant's `agent.run-privileged`
   also opens. Each needs its own approval, used once, at three levels:
   1. Settings asks for an elevation token for the scope `disk.recovery-key`
      (a new password prompt each time, 2-minute lifetime). That scope is
-     one-time: `OSElevationService.syncSessionAgentGrant` ignores it, so it
-     never opens the session agent's administrator window.
-  2. `DiskProtectionRpc` spends the token (`armOneTimeGrant`): it is deleted,
-     and the session agent gets `{"kind":"one-time-grant","scope":"disk.recovery-key","expires_at":<now+60 s>}`.
-     The agent tells Root1 (`SessionOneTimeGrantNotify(scope, expires_at)`,
-     known scopes only, at most 2 minutes ahead) and keeps its own copy.
+     one-time: Root1 checks the password and opens this one approval, which is
+     separate from the administrator window.
+  2. `DiskProtectionRpc` spends the token (`armOneTimeGrant`): it is deleted.
   3. The agent runs `disk-recovery-key-*` / `disk-tpm-reseal` only by taking
      (and so spending) its copy; the administrator window is not enough.
-     Root1's `authorize_one_time` pops its copy for the caller's UID before
+     Root1 takes its own copy for the caller's UID before
      the polkit check, whatever the outcome. Any other caller gets an
      ordinary interactive polkit check for the same action.
 - **One lock for the slot and state.json.** The boot re-seal
@@ -1122,11 +1143,18 @@ or more precisely than, §5.1–§5.4, §5.8, §8 and §12, and why.
   which puts `scripts/mkosi-tools/ukify` and the build's disk-unlock key pair
   in a private directory passed as `--extra-search-path`, so mkosi runs that
   wrapper as its `ukify`. For a signed `ukify build` the wrapper keeps mkosi's
-  pair (the Secure Boot key, all four phases, and still the `.pcrpkey`) and
+  pair (the Secure Boot key, every phase, with and without `var-decided`, and still the `.pcrpkey`) and
   adds the disk-unlock pair with `--phases=enter-initrd`.
+  - ukify accepts only the phases that systemd itself measures and has no option
+    for another one. `var-decided` is ours (§5.3), so the wrapper runs the real
+    ukify with that word added to its list. A ukify that keeps its list
+    elsewhere stops the build with a message naming the wrapper.
+  - `scripts/build-os.sh` asks this before the image is made
+    (`ukify check-phases`, in mkosi's own tools). In a fresh checkout those
+    tools don't exist yet; then a refusal shows only when the UKI is made.
   - The disk-unlock key is RSA 2048 (every TPM2 can verify that size).
-    Release: `$APPMAGE_KEYS_DIR/appmage-pcr-unlock.key/.crt`, made by
-    `scripts/gen-signing-keys.sh`; a release build without it is refused.
+    Release: the `pcr-signing` key on the hardware key; a release build
+    without it is refused.
     Dev: `.runtime/keys/appmage-pcr-unlock-dev.*`, made on first use and kept.
   - Only the public half enters the image, at
     `/usr/lib/appmage/tpm2-pcr-unlock-public-key.pem`.
@@ -1137,10 +1165,8 @@ or more precisely than, §5.1–§5.4, §5.8, §8 and §12, and why.
   drive's re-enrolment use `/usr/lib/appmage/tpm2-pcr-unlock-public-key.pem`
   only. Keeping `.pcrpkey` on the all-phase key also keeps `systemd-creds`
   (the keyring's sealed key file) working after boot.
-  - Pre-existing, not this change: the release Secure Boot key is RSA 4096,
-    which many TPMs can't use for a signed policy. `systemd-creds` falls back
-    when the public key can't be loaded only in some versions; check the
-    keyring's sealed key on a release image with a TPM.
+  - The release Secure Boot key is RSA 2048 since 0.3, so every TPM2 can check
+    this policy too.
 - **§5.3 re-seal check: the initrd's own result decides.** With an
   enter-initrd-only signature the booted system can't test-unseal the slot,
   so `appmage-disk-protection-firstboot.service` reseals when

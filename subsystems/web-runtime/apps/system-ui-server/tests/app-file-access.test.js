@@ -151,18 +151,22 @@ test("FileManagerRpc.pickFiles records exactly the picked, real paths for an ins
   t.after(() => permissionGate.remove(APP));
 
   const requests = [];
-  let answer = { paths: [w.at("Pictures", "docs-link", "picked.txt")], remember: false };
+  const real = w.at("Documents", "picked.txt");
+  let answer = { paths: [real], remember: false }; // the picker answers with real places
   const rpc = Object.create(FileManagerRpc.prototype);
   rpc.appServer = { getService: async (name) => (name === "OSIdentityService" ? { requireCurrentUser: () => ({ home: w.home, uid: 1000 }) } : {}) };
   rpc.filePicker = async (request) => { requests.push(request); return answer; };
 
   const result = await rpc.pickFiles({ mode: "open-file", multiSelect: false, filters: [], writable: false }, { identity: w.identity });
-  const real = w.at("Documents", "picked.txt");
   assert.deepEqual(result, { paths: [real], path: real, remembered: false });
   assert.deepEqual([requests[0].appName, requests[0].offerRemember], ["Viewer", true]);
   assert.deepEqual(permissionGate.describe(APP).files, [{ path: real, folder: false, writable: false, remembered: false }]);
   assert.equal((await permissionGate.authorize(w.identity, METHODS["FileManagerRpc.readFile"], { filePath: real })).ok, true);
   assert.equal((await permissionGate.authorize(w.identity, METHODS["FileManagerRpc.readFile"], { filePath: w.at("Documents", "secret.txt") })).ok, false);
+
+  answer = { paths: [w.at("Pictures", "docs-link", "picked.txt")], remember: false }; // it became a link after the person chose
+  await assert.rejects(rpc.pickFiles({ mode: "open-file", multiSelect: false, filters: [], writable: false }, { identity: w.identity }), { code: "PLACE_CHANGED" });
+  assert.equal(permissionGate.describe(APP).files.length, 1);
 
   answer = null; // cancelled: nothing more granted
   assert.equal(await rpc.pickFiles({ mode: "open-file", multiSelect: false, filters: [], writable: false }, { identity: w.identity }), null);
@@ -174,4 +178,65 @@ test("FileManagerRpc.pickFiles records exactly the picked, real paths for an ins
   const own = await rpc.pickFiles({ mode: "open-file", multiSelect: false, filters: [], writable: false }, { identity: builtIn });
   assert.equal(own.remembered, false);
   assert.equal(requests.at(-1).offerRemember, false);
+});
+
+const COPY = { metadata: { permission: "files.readwrite", paths: { sourcePath: "read", targetPath: "write" } } };
+const LIST = { metadata: { permission: "files.read", paths: { directoryPath: "read" } } };
+const READ = { metadata: { permission: "files.read", paths: { filePath: "read" } } };
+const WRITE = { metadata: { permission: "files.readwrite", paths: { filePath: "write" } } };
+
+test("no file permission covers secrets, other apps' files or what runs by itself", async (t) => {
+  const w = await world(t, { permissions: ["files.read", "files.readwrite", "file-picker"] });
+  await w.gate.grant(APP, "files.read");
+  await w.gate.grant(APP, "files.readwrite");
+  const ask = (descriptor, params) => w.gate.authorize(w.identity, descriptor, params);
+  assert.equal((await ask(WRITE, { filePath: w.at("Documents", "new.txt") })).ok, true, "an unscoped grant works for ordinary files");
+  assert.equal((await ask(LIST, { directoryPath: w.home })).ok, true, "listing the home folder names no secret's content");
+  const places = [[".ssh", "id_ed25519"], [".ssh", "config"], [".bashrc"], [".profile"], [".zshrc"], [".config", "autostart", "x.desktop"], [".config", "systemd", "user", "x.service"],
+    [".local", "share", "applications", "x.desktop"], [".local", "share", "appmage", "apps", "local.me.Other", "state.json"], [".local", "share", "appmage", "app-data", "local.me.Other", "notes.json"],
+    [".local", "share", "appmage", "app-permissions.json"]];
+  for (const place of places) {
+    for (const descriptor of [READ, WRITE]) {
+      const decision = await ask(descriptor, { filePath: w.at(...place) });
+      assert.deepEqual([decision.ok, decision.reason], [false, "PROTECTED_PLACE"], `${place.join("/")} ${descriptor.metadata.permission}`);
+    }
+  }
+  // Picking a protected file does not open it either.
+  await w.gate.allowPicked(APP, [w.at(".ssh", "id_ed25519")], { writable: true });
+  assert.equal((await ask(READ, { filePath: w.at(".ssh", "id_ed25519") })).ok, false);
+  // The app's own data folder stays its own.
+  const own = appDataFolder(APP, w.dataHome);
+  await mkdir(own, { recursive: true });
+  assert.equal((await ask(WRITE, { filePath: path.join(own, "notes.json") })).ok, true);
+  // A folder that holds protected places is not written or handed over as a whole.
+  assert.equal((await ask(COPY, { sourcePath: w.at("Documents"), targetPath: w.home })).reason, "PROTECTED_PLACE");
+  assert.equal((await ask({ metadata: { permission: "files.read" } }, { sourcePath: w.home })).reason, "PROTECTED_PLACE", "an input without a declared use counts as the whole folder");
+});
+
+test("protected places are refused by their real path too", async (t) => {
+  const w = await world(t, { permissions: ["files.read"] });
+  await w.gate.grant(APP, "files.read");
+  await mkdir(w.at(".ssh"));
+  await writeFile(w.at(".ssh", "id_ed25519"), "x");
+  await symlink(w.at(".ssh"), w.at("Documents", "notes"));
+  assert.equal((await w.gate.authorize(w.identity, READ, { filePath: w.at("Documents", "notes", "id_ed25519") })).ok, false, "a link to a protected place");
+  // The protected place itself is a link to an ordinary folder.
+  await mkdir(w.at("Documents", "gnupg"));
+  await writeFile(w.at("Documents", "gnupg", "key"), "x");
+  await symlink(w.at("Documents", "gnupg"), w.at(".gnupg"));
+  assert.equal((await w.gate.authorize(w.identity, READ, { filePath: w.at("Documents", "gnupg", "key") })).ok, false, "where a protected link points");
+  assert.equal((await w.gate.authorize(w.identity, READ, { filePath: w.at("Documents", "picked.txt") })).ok, true);
+});
+
+test("a second folder the app declared is asked for; one it did not declare is refused", async (t) => {
+  const asked = [];
+  const w = await world(t, { permissions: ["files.read:Pictures", "files.read:Music"], prompter: async (request) => { asked.push(request.permission); return "always"; } });
+  await w.gate.grant(APP, "files.read:Pictures");
+  await writeFile(w.at("Music", "a.txt"), "a");
+  const ask = (...p) => w.gate.authorize(w.identity, READ, { filePath: w.at(...p) });
+  assert.equal((await ask("Pictures", "cat.png")).ok, true);
+  assert.equal(asked.length, 0);
+  assert.equal((await ask("Music", "a.txt")).ok, true);
+  assert.equal(asked.length, 1);
+  assert.deepEqual([(await ask("Documents", "picked.txt")).reason, asked.length], ["OUT_OF_SCOPE", 1]);
 });

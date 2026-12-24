@@ -1,4 +1,4 @@
-import { DesktopComponentBase } from "@appmage/app-sdk";
+import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk";
 import { PdfRibbonBar } from "./PdfRibbonBar.js";
 
 export class PdfEngineAdapter extends DesktopComponentBase {
@@ -369,6 +369,8 @@ export class PdfEngineAdapter extends DesktopComponentBase {
     this.canvasWrapper.innerHTML = `<div style="color:var(--os-on-color);margin-top:40px;font-size:var(--os-text-base);">${this.t("No PDF loaded. Open a PDF document to begin reading.")}</div>`;
   }
 
+  async openFile({ base64 }) { return this.open(base64); }
+
   async open(serializedData) {
     if (!this.vendor || !this.canvasWrapper) return;
     const { pdfjsLib } = this.vendor;
@@ -418,7 +420,7 @@ export class PdfEngineAdapter extends DesktopComponentBase {
       }
     } catch (err) {
       this.log.error("PDF.js failed to open document:", err);
-      this.canvasWrapper.innerHTML = `<div style="color:var(--bs-danger, #ef4444);margin-top:40px;">Failed to render PDF: ${err.message}</div>`;
+      this.canvasWrapper.innerHTML = `<div style="color:var(--bs-danger, #ef4444);margin-top:40px;">Failed to render PDF: ${escapeHtml(err.message)}</div>`;
     }
   }
 

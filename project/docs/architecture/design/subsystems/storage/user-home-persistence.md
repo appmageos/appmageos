@@ -5,7 +5,7 @@ date: 2026-06-23
 description: Technical preview documentation for User Home and Storage Persistence Architecture.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-17
+last_updated: 2026-12-24
 maturity: concept
 ---
 
@@ -400,8 +400,23 @@ shipped code.
 | system | greeter, root, non-homed accounts | `/var/lib/appmage/users/<uid>/{config,data,state}` | `/var/cache/appmage/users/<uid>` |
 
 A person whose 0.2 data has not moved yet keeps the `var` layout. A home that is not active
-(signed out) never gets home paths: the resolver refuses (`HomeInactive`) and the gateway serves
-nothing from it.
+(signed out) never gets home paths: the resolver refuses (`HomeInactive`), its session
+server does not run, and nothing is served from it.
+
+The gateway runs as its own account and can open no person's files. It asks the account's session server
+for the ones a page shows (`session/OwnFiles.js`); a new kind of file is added there.
+
+A store that all accounts share (downloaded models, content-addressed assets) is one folder where each
+account may add entries and nobody can change, replace or remove another account's. Settings that act on
+everyone are changed through Root1.
+
+**A name in a shared place belongs to its account before the session starts.** Three places hold one entry per
+account beside the others: `lib/appmage/machines/users/<uid>`, `lib/appmage/cache/mesa/<uid>` (the graphics
+driver's cache) and `lib/appmage/linked-logins/<uid>.json`. At every login, root makes the entry, empty, when it is
+missing, and moves one that isn't the account's own aside into the root-only `.foreign` beside it
+(`appmage_machines_owner.py`, run by `appmage-home-data@<uid>`). The session uses a graphics cache only when it is a
+real folder of its account, and otherwise goes without. A new place of this kind needs an entry there and in
+`SHARED_FOLDERS` of `scripts/check-security-denylist.mjs`, with its reason.
 
 **Stays in `/var` for every class (scope A for 0.3):** the Flatpak user installation
 (`<store>/data/flatpak`), Waydroid's data and launchers (`<store>/data/waydroid`,
@@ -472,6 +487,41 @@ login (root, home not active); they move in at the first login.
 `permission-policy.json`, `skills/`), root-owned, written through Root1 `SetAiDevicePolicy`.
 Per-user approvals are in `$XDG_STATE_HOME/appmage/ai-agent/`, the TTS cache in
 `$XDG_CACHE_HOME/appmage/tts-cache`.
+
+## 1c. Account groups
+
+A person's account belongs to `users`, and to `wheel` when it is an administrator. Device access
+comes from the active session (logind and `uaccess`), not from a static group. A new default group
+needs a written reason in `appmage_dbus_server/account_groups.py`, the one list, and passes
+`scripts/check-account-groups.py` (build, `just sync`, `scripts/test-all.sh`). The check reads our own source only: it
+leaves out the folders mkosi makes in the checkout (`mkosi.tools`, `mkosi.cache` and the like), which hold the build
+tools' own system and are not in the image.
+
+- **Not in `input`.** Its members can read every key typed on the computer. The compositor gets
+  keyboards, pointers and touch devices from logind; remote input goes through the compositor's own
+  protocols; gamepads reach the active session, and the Boxes and games in it, through `uaccess`.
+- **Still given, each with its reason in the list:** `audio`, `render`, `video` and `kvm`, because a
+  remote desktop session has no seat and so gets no `uaccess` permission.
+- **Never given** (`REFUSED_GROUPS`): groups whose membership equals root. Settings and `os-cfg`
+  refuse them too.
+- **Accounts of an earlier release** leave a retired group (`RETIRED_GROUPS`) at the first start after
+  the update, before `systemd-homed` loads them (`appmage-account-identity-upgrade`), with a line in
+  the journal. Nothing else in the account changes.
+
+### Signed account records
+
+`systemd-homed` signs each record in `/var/lib/systemd/home/<name>.identity` and ignores one whose signature
+it can't confirm. The home folder then looks like one without a record, and the account gets a **new UID** at
+the next sign-in: files stay, but everything stored per UID is lost to it. So code of ours that changes a
+record signs exactly the text homed signs.
+
+- **One signer:** `appmage_dbus_server/homed_record.py`. The step after an update, Settings (name, shell,
+  groups, password) and the installer's check use it. `scripts/check-account-groups.py` (build, `just sync`,
+  `scripts/test-all.sh`) fails when other code signs a record.
+- **The text:** without `signature`, `binding`, `status` and `secret`; keys sorted; compact; UTF-8 as it is.
+  Lists of strings are sorted **in pairs**, because systemd sorts a list with the code for objects:
+  `["render", "users", "audio", "video"]` is signed as `["audio", "video", "render", "users"]`.
+- `tests/root1/test_homed_record.py` compares this text with the one the image's own `libsystemd` makes.
 
 ## 2. Persistent `/var` layout
 

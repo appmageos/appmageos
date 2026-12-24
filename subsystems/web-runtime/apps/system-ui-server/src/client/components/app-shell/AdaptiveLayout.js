@@ -189,7 +189,12 @@ export class AdaptiveLayout {
       entry.className = "os-list-row";
       entry.setAttribute("role", "menuitem");
       const icon = control.querySelector("i.bi, .bi");
-      entry.innerHTML = icon ? `<i class="${icon.className}" aria-hidden="true"></i>` : "";
+      if (icon) {
+        const copy = document.createElement("i");
+        copy.className = icon.className;
+        copy.setAttribute("aria-hidden", "true");
+        entry.append(copy);
+      }
       entry.append(document.createTextNode(label));
       entry.addEventListener("click", () => { menu.remove(); control.click(); });
       menu.append(entry);

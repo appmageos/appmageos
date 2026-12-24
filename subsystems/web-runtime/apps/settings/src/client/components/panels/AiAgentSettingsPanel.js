@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 /**
  * Settings → AI → Agent panel (admin-only).
  *
@@ -348,7 +349,7 @@ export default class AiAgentSettingsPanel {
     if (voices.length > 0) {
       const fallback = voices[0].id;
       const selected = voices.some(v => v.id === selectedVoice) ? selectedVoice : fallback;
-      return voices.map(v => `<option value="${v.id}" ${selected === v.id ? 'selected' : ''}>${this._escape(v.name || v.id)}</option>`).join('');
+      return voices.map(v => `<option value="${escapeHtml(v.id)}" ${selected === v.id ? 'selected' : ''}>${this._escape(v.name || v.id)}</option>`).join('');
     }
 
     if (providerId === 'gemini') {
@@ -677,7 +678,7 @@ export default class AiAgentSettingsPanel {
           </div>
           <div class="settings-accordion-actions">
             <span id="aia-provider-badge" class="pa-badge ${this._isProviderActive(activeProvider) ? 'pa-badge-connected' : 'pa-badge-disabled'}" style="font-size:calc(var(--os-text-base) * 0.714);">
-              <span></span>${activeProvider !== 'none' ? this._providerName(activeProvider) : this.t('None')}
+              <span></span>${escapeHtml(activeProvider !== 'none' ? this._providerName(activeProvider) : this.t('None'))}
             </span>
             <label class="settings-switch" title="${this.t('Enable/Disable Primary Assistant')}">
               <input type="checkbox" id="aia-enabled" ${isPrimaryEnabled ? 'checked' : ''} ${!canEnableChat ? 'disabled' : ''}>
@@ -887,7 +888,7 @@ export default class AiAgentSettingsPanel {
           </div>
           <div class="settings-accordion-actions">
             <span id="aia-avatar-provider-badge" class="pa-badge ${this._isProviderActive(activeAvatarProvider) ? 'pa-badge-connected' : 'pa-badge-disabled'}" style="font-size:calc(var(--os-text-base) * 0.714);">
-              <span></span>${activeAvatarProvider !== 'none' ? this._providerName(activeAvatarProvider) : this.t('None')}
+              <span></span>${escapeHtml(activeAvatarProvider !== 'none' ? this._providerName(activeAvatarProvider) : this.t('None'))}
             </span>
             <label class="settings-switch" title="${this.t('Enable/Disable Desktop Mascot')}">
               <input type="checkbox" id="aia-avatar-enabled" ${isAvatarEnabled ? 'checked' : ''} ${!canEnableAvatar ? 'disabled' : ''}>
@@ -1521,7 +1522,5 @@ export default class AiAgentSettingsPanel {
     }
   }
 
-  _escape(value) {
-    return String(value ?? '').replace(/[&<>"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char]);
-  }
+  _escape(value) { return escapeHtml(value); }
 }

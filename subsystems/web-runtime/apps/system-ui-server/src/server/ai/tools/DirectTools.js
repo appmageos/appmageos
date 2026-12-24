@@ -36,7 +36,7 @@ export const DIRECT_TOOLS = Object.freeze({ os: OS_TOOL });
 export const DIRECT_TOOL_NAMES = new Set(Object.keys(DIRECT_TOOLS));
 
 /**
- * Translates one `os` call. Returns `{ result }` (answered without an operation),
+ * Translates one `os` call. Returns `{ result }` (answered without an operation; `own`: only in our own words),
  * `{ ops: [{tool, args}], command, view }` (operations for the tool loop, in order), or
  * `{ run, ... }` from a native command.
  */
@@ -50,7 +50,7 @@ export async function resolveDirect(name, args = {}, { commands, grants, threadI
   }
   if (name !== "os") return { result: { ok: false, code: "UNKNOWN_TOOL", error: `Unknown tool ${name}; use os.` } };
   const out = await commands.resolve({ cmd: a.cmd, args: a.args, view: a.view }, { grants, threadId, readRpc, notGrantedHint, appTarget });
-  if (out.result) return { result: out.result, command: out.command };
+  if (out.result) return { result: out.result, command: out.command, ...(out.own ? { own: true } : {}) };
   if (out.run) return { run: out.run, args: out.args, command: out.command, view: a.view };
   return { ops: out.ops, command: out.command, view: a.view, ...(out.readBack ? { readBack: out.readBack } : {}), ...(out.note ? { note: out.note } : {}),
     ...(typeof out.shown === "boolean" ? { shown: out.shown, app: out.app } : {}) };

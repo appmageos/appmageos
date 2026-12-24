@@ -294,11 +294,15 @@ export default class UiControllerService extends BaseService {
     });
   }
 
-  /** A surface that holds secret values in its page: the Wallet (by app id or route surface). */
+  /**
+   * A surface that holds secret values in its page: the Wallet (by app id or route surface) and the lock
+   * screen, where the person types their password. The login screen stays open to raw steps on a
+   * development image: `just instance login` fills it (bin/ui-login.js).
+   */
   static sealed(target) {
     const appId = String(target?.appId || "");
     const surface = String(target?.surface || "");
-    return UiControllerService.SEALED_APPS.has(appId) || /^app:wallet(\b|$)/u.test(surface);
+    return UiControllerService.SEALED_APPS.has(appId) || surface === "lock" || /^app:wallet(\b|$)/u.test(surface);
   }
 
   /** True when the live command/control an operation names is marked human-only. */

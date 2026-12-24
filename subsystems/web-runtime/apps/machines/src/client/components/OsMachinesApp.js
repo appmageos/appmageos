@@ -1,5 +1,5 @@
 import { MachinesCreateBoxDialog } from "./dialogs/MachinesCreateBoxDialog.js";
-import { OsAppShellBase, command, state, contractError } from "@appmage/app-sdk";
+import { OsAppShellBase, command, state, contractError, escapeHtml } from "@appmage/app-sdk";
 import { MachinesHeader } from "./MachinesHeader.js";
 import { MachinesStatusStrip } from "./MachinesStatusStrip.js";
 import { MachinesEnvironmentView } from "./views/MachinesEnvironmentView.js";
@@ -414,7 +414,7 @@ export class OsMachinesApp extends OsAppShellBase {
     };
   });
   machinesEnvironmentCreate = command({
-    id: "machines.environment.create", risk: "local-write",
+    id: "machines.environment.create", destinations: { description: "none" }, risk: "local-write",
     description: "Create an environment and switch the current tab to it. Verified by reading the environment back from the owning service.",
     inputSchema: machinesEnvironmentCreateSchema,
     enabled: function () {
@@ -518,7 +518,7 @@ export class OsMachinesApp extends OsAppShellBase {
     };
   });
   machinesWorkloadCreate = command({
-    id: "machines.workload.create", risk: "local-write",
+    id: "machines.workload.create", destinations: { description: "none" }, risk: "local-write",
     description: "Create an empty workload in an environment by exact id. Verified by reading it back from the owning service.",
     inputSchema: machinesWorkloadCreateSchema,
     enabled: function () {
@@ -580,7 +580,7 @@ export class OsMachinesApp extends OsAppShellBase {
   });
   machinesWorkloadStop = command({
     id: "machines.workload.stop", risk: "local-write",
-    description: "Stop a workload's components in reverse dependency order (force kills). Verified that every component reports stopped.",
+    description: "Stop a workload's components in reverse dependency order (force kills). Refused while it holds a throwaway component, which stopping would erase. Verified that every component reports stopped.",
     inputSchema: machinesWorkloadStopSchema,
     enabled: function () {
       return this.machineReady;
@@ -676,8 +676,8 @@ export class OsMachinesApp extends OsAppShellBase {
     };
   });
   machinesComponentCreate = command({
-    id: "machines.component.create", risk: "local-write",
-    description: "Create a VM, system container or application container component. Omit workloadId to create it in a new '<name>-stack' workload (removed again if creation fails). Provisioning continues in the background: verified only that the component record exists and is not in error; read its health from machines.inventory.",
+    id: "machines.component.create", risk: "local-write", paths: { "source.isoPath": "read", "devices[].path": "none", "devices[].containerPath": "none" },
+    description: "Create a VM, system container or application container component. Omit workloadId to create it in a new '<name>-stack' workload (removed again if creation fails). Leave ephemeral out, so the VM keeps its disk: ephemeral:true makes a throwaway one, deleted with its disk when it stops or this computer restarts, only when the user asked for that. Provisioning continues in the background: verified only that the component record exists and is not in error; read its health from machines.inventory.",
     inputSchema: machinesComponentCreateSchema,
     enabled: function () {
       return this.machineReady;
@@ -758,7 +758,7 @@ export class OsMachinesApp extends OsAppShellBase {
   });
   machinesComponentStop = command({
     id: "machines.component.stop", risk: "local-write",
-    description: "Stop one component by exact id (force kills). Verified by the owning service reporting it stopped.",
+    description: "Stop one component by exact id (force kills). Its disk is kept. A throwaway one (throwaway:true in machines.inventory) is refused, because stopping would erase it: delete it instead, after the user approves. Verified by the owning service reporting it stopped.",
     inputSchema: machinesComponentStopSchema,
     enabled: function () {
       return this.machineReady;
@@ -819,7 +819,7 @@ export class OsMachinesApp extends OsAppShellBase {
   });
   machinesComponentReset = command({
     id: "machines.component.reset", risk: "destructive",
-    description: "DESTRUCTIVE: discard a component's runtime writes and return it to its clean baseline, then run it. Needs confirm:true after the user approves. Verified by the owning service reporting it running.",
+    description: "DESTRUCTIVE: make a throwaway component again from its image, deleting everything in it, then run it. A component that keeps its disk is refused. Needs confirm:true after the user approves. Verified by the owning service reporting it running.",
     inputSchema: machinesComponentResetSchema,
     enabled: function () {
       return this.machineReady;
@@ -1236,7 +1236,7 @@ export class OsMachinesApp extends OsAppShellBase {
     };
   });
   machinesResourceCreate = command({
-    id: "machines.resource.create", risk: "local-write",
+    id: "machines.resource.create", risk: "local-write", paths: { "config.hostPath": "write-tree", "config.containerPath": "none" },
     description: "Create a shared volume, mount or network resource in an environment (optionally owned by one workload). Verified by reading it back from the owning service.",
     inputSchema: machinesResourceCreateSchema,
     enabled: function () {
@@ -1610,7 +1610,7 @@ export class OsMachinesApp extends OsAppShellBase {
       runtimeType: text(component.runtimeType, 32),
       health: text(this.machineHealthOf(component), 24),
       providerStatus: text(component.live?.providerStatus || "", 32),
-      ephemeral: component.ephemeral === true
+      throwaway: component.throwaway === true
     };
   }
 
@@ -3115,7 +3115,7 @@ export class OsMachinesApp extends OsAppShellBase {
     await super.initialize();
   }
   handleStartupIntent() {
-    const target = new URLSearchParams(globalThis.location?.search).get("tab");
+    const target = this.launchParameter("tab");
     if (target === "boxes" || target?.startsWith("boxes/")) {
       return this.openBoxes(true, target.split("/")[1]);
     }
@@ -3804,7 +3804,7 @@ export class OsMachinesApp extends OsAppShellBase {
         cursor: pointer;
         color: ${item.textClass === "text-danger" ? "#ef4444" : "var(--os-text-primary, #f8fafc)"};
       `;
-      row.innerHTML = `<i class="bi ${item.icon}"></i> <span>${escapeHtml(item.label)}</span>`;
+      row.innerHTML = `<i class="bi ${escapeHtml(item.icon)}"></i> <span>${escapeHtml(item.label)}</span>`;
       row.addEventListener("mouseenter", () => {
         row.style.background = "rgba(99,102,241,0.15)";
       });
@@ -3991,7 +3991,7 @@ export class OsMachinesApp extends OsAppShellBase {
         code: error.code,
         message: error.message
       });
-      await this.alertDialog(error.message, {
+      await this.alertDialog(this.diskRefusal(error) || error.message, {
         title: this.t("Machines"),
         severity: "error",
         icon: "error"
@@ -4000,11 +4000,18 @@ export class OsMachinesApp extends OsAppShellBase {
     }
   }
 
+  /** The words for a stop that was refused to protect a disk (ComponentManager, IncusProvider.keepDisk). */
+  diskRefusal(error) {
+    if (error.code === "KEEP_DISK_FAILED") return this.t("The VM was not stopped, because its disk would have been deleted and that couldn't be changed. Nothing was deleted. Try again.");
+    if (error.code === "THROWAWAY_STOP") return this.t("Stopping would delete a throwaway VM, so nothing was stopped. Open the VM and choose Stop there.");
+    return null;
+  }
+
   /** The one destructive-confirmation prompt the views and header use (a native, human-only dialog). */
   confirmDestructive(message, options = {}) {
     return this.destructiveDialog(message, {
       title: this.t(options.title || "Confirm"),
-      confirmLabel: this.t("Delete")
+      confirmLabel: this.t(options.confirmLabel || "Delete")
     });
   }
 
@@ -4078,7 +4085,15 @@ export class OsMachinesApp extends OsAppShellBase {
       id
     })) !== null;
   }
+  /** Stopping a throwaway VM erases it, so it is asked about and done as a deletion. True once all of COMPS are gone. */
+  async stopThrowaways(comps, message) {
+    if (!await this.confirmDestructive(message, { title: "Stop and delete", confirmLabel: "Stop and delete" })) return false;
+    for (const comp of comps) if (!await this.deleteComponent(comp.id)) return false;
+    return true;
+  }
   async stopWorkload(id) {
+    const throwaways = (this.components || []).filter(comp => comp.workloadId === id && comp.throwaway);
+    if (throwaways.length && !await this.stopThrowaways(throwaways, this.t("Stopping this workload deletes these throwaway VMs and everything in them: {names}. This can't be undone.", { names: throwaways.map(comp => comp.name).join(", ") }))) return false;
     return (await this.runCommand("machines.workload.stop", {
       id
     })) !== null;
@@ -4089,6 +4104,8 @@ export class OsMachinesApp extends OsAppShellBase {
     })) !== null;
   }
   async stopComponent(id) {
+    const comp = (this.components || []).find(item => item.id === id);
+    if (comp?.throwaway) return this.stopThrowaways([comp], this.t("{name} is a throwaway VM. Stopping it deletes it and everything in it. This can't be undone.", { name: comp.name }));
     return (await this.runCommand("machines.component.stop", {
       id
     })) !== null;

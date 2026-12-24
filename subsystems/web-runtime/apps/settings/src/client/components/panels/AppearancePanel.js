@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { OS_FONT_SUGGESTIONS, OS_TYPOGRAPHY_DEFAULTS } from "@appmage/app-sdk/appearance";
 
 export default class AppearancePanel {
@@ -46,10 +47,10 @@ export default class AppearancePanel {
           <span>${this.t("Theme Selector")}</span>
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
             <select id="theme-id-select" class="theme-select settings-select" style="min-width: 180px;">
-              ${themes.map(t => `<option value="${t.id}" ${t.id === currentThemeId ? "selected" : ""}>${shell.escapeHtml(t.name)}</option>`).join("")}
+              ${themes.map(t => `<option value="${escapeHtml(t.id)}" ${t.id === currentThemeId ? "selected" : ""}>${shell.escapeHtml(t.name)}</option>`).join("")}
             </select>
             ${activeTheme && !activeTheme.readOnly ? `
-              <button class="theme-btn theme-btn-secondary btn-theme-delete" data-id="${currentThemeId}" title="${this.t("Delete Theme")}" style="padding: 6px 12px; display: inline-flex; align-items: center; gap: 4px; color: var(--bs-danger); border-color: var(--bs-border-color); background: transparent; cursor: pointer; font-size: var(--os-text-sm);">
+              <button class="theme-btn theme-btn-secondary btn-theme-delete" data-id="${escapeHtml(currentThemeId)}" title="${this.t("Delete Theme")}" style="padding: 6px 12px; display: inline-flex; align-items: center; gap: 4px; color: var(--bs-danger); border-color: var(--bs-border-color); background: transparent; cursor: pointer; font-size: var(--os-text-sm);">
                 <i class="bi bi-trash"></i> ${this.t("Delete")}
               </button>
             ` : ""}

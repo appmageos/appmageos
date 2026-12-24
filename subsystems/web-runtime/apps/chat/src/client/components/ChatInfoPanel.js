@@ -97,11 +97,11 @@ export class ChatInfoPanel {
         <div class="info-tab-content">
           ${this.activeTab === 'media' ? `
             <div class="info-media-grid">
-              ${mediaParts.length ? mediaParts.map(part => `<a class="media-grid-item" href="${part.blobId ? `/api/blobs/${part.blobId}` : '#'}" target="_blank" rel="noopener"><i class="bi bi-${part.kind === 'video' ? 'play-btn' : 'image'}"></i></a>`).join("") : `<div class="info-empty" data-i18n="No shared media loaded">No shared media loaded</div>`}
+              ${mediaParts.length ? mediaParts.map(part => `<a class="media-grid-item" ${part.blobId ? `href="/api/blobs/${escapeHtml(part.blobId)}" download` : `href="#"`}><i class="bi bi-${part.kind === 'video' ? 'play-btn' : 'image'}"></i></a>`).join("") : `<div class="info-empty" data-i18n="No shared media loaded">No shared media loaded</div>`}
             </div>
           ` : `
             <div class="info-files-list">
-              ${fileParts.length ? fileParts.map(part => `<a class="info-file-item" href="${part.blobId ? `/api/blobs/${part.blobId}` : '#'}" target="_blank" rel="noopener"><i class="bi bi-file-earmark-fill"></i><div class="file-item-info"><div class="file-item-title">${part.metadata?.filename || part.kind}</div><div class="file-item-size">${part.metadata?.size ? `${Math.ceil(part.metadata.size / 1024)} KB` : ''}</div></div></a>`).join("") : `<div class="info-empty" data-i18n="No shared files loaded">No shared files loaded</div>`}
+              ${fileParts.length ? fileParts.map(part => `<a class="info-file-item" ${part.blobId ? `href="/api/blobs/${escapeHtml(part.blobId)}" download` : `href="#"`}><i class="bi bi-file-earmark-fill"></i><div class="file-item-info"><div class="file-item-title">${escapeHtml(part.metadata?.filename || part.kind)}</div><div class="file-item-size">${part.metadata?.size ? `${Math.ceil(part.metadata.size / 1024)} KB` : ''}</div></div></a>`).join("") : `<div class="info-empty" data-i18n="No shared files loaded">No shared files loaded</div>`}
             </div>
           `}
         </div>

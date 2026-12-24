@@ -5,7 +5,7 @@ date: 2026-06-29
 description: Technical preview documentation for Hardware Enablement and Device Management.
 guide: architecture
 version: 0.2.0
-last_updated: 2026-09-16
+last_updated: 2026-12-23
 maturity: concept
 ---
 
@@ -263,6 +263,14 @@ option-shaped leading `-` targets and whitespace/slash/hash before invoking
 `cancel`, `lp -i`, `cupsdisable`, or `cupsenable` with `execFile` arguments.
 This avoids an input such as `-a` being interpreted as `cancel`'s all-jobs
 option; it does not replace CUPS' own user/administrator operation policy.
+
+The printers of a computer are everyone's. Adding, removing, pausing or resuming one, and
+changing someone else's job, goes through Root1 `PrinterManage` with an administrator's
+approval (polkit `org.appmage.printers.manage`); `appmage_dbus_server/printers.py` fixes the
+programs, their options and the kinds of address. `PrinterDiscover` lists what is there and
+changes nothing. CUPS' `SystemGroup` holds only root (`mkosi.postinst`), so a program of an
+administrator can't change a printer unasked, and CUPS' own web administration can't either.
+Printing, one's own jobs and one's own default (`lpoptions -d`) need no approval.
 See the [cancel manual](https://www.cups.org/doc/man-cancel.html) and
 [lp manual](https://www.cups.org/doc/man-lp.html).
 

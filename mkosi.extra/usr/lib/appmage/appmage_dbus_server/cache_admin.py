@@ -16,7 +16,6 @@ import pwd
 import sys
 
 LIB = "/usr/lib/appmage"
-ACTION = "org.appmage.disk.manage"
 
 
 def _policy():
@@ -63,7 +62,6 @@ class CacheAdminOperations:
         uid = int(uid)
         if not person(uid) or self._name(uid) is None:
             raise ValueError("Unknown account")
-        self.service.authorize_admin(sender, ACTION)
         policy = self.policy
         if policy.account_active(uid):
             raise PermissionError("The account is signed in: its cache is cleared from its own session")

@@ -2,6 +2,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { STANDARD_USER_DIRS, readUserDirectories, standardUserDirectories } from "./user-dirs.js";
+import { childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 /**
  * Files the capture tools (screenshots, recordings, OCR) may touch: a real file inside the person's home, after
@@ -54,7 +55,7 @@ export function captureFileName(pattern, { now = new Date(), app = "", n = 1, ex
 }
 
 /** Runs a tool with arguments (never a shell), returning stdout; the error carries the tool's last words. */
-export function runTool(command, args, { execFileImpl = execFile, timeoutMs = 120000, env = process.env, maxBuffer = 32 * 1024 * 1024 } = {}) {
+export function runTool(command, args, { execFileImpl = execFile, timeoutMs = 120000, env = childEnvironment(), maxBuffer = 32 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => execFileImpl(command, args, { timeout: timeoutMs, env, maxBuffer }, (error, stdout, stderr) => {
     if (error) {
       const missing = error.code === "ENOENT";

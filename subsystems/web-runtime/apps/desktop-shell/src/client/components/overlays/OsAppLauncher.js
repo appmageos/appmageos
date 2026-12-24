@@ -1,5 +1,6 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
-import { contractError } from "@appmage/app-sdk/component";
+import { contractError, fieldOwnsKey } from "@appmage/app-sdk/component";
 import { command, state } from "@appmage/app-sdk/component";
 
 export class OsAppLauncher extends DesktopComponentBase {
@@ -556,14 +557,15 @@ export class OsAppLauncher extends DesktopComponentBase {
           }
           return;
         }
-        if (e.key === "ArrowRight" && (!searchInput.value || searchInput.selectionStart === searchInput.value.length)) {
+        const choosesCategory = !fieldOwnsKey(e) || (!searchInput.value && !e.ctrlKey && !e.shiftKey);
+        if (choosesCategory && e.key === "ArrowRight" && (!searchInput.value || searchInput.selectionStart === searchInput.value.length)) {
           if (!this.searchQuery && catBtns.length > 0) {
             e.preventDefault();
             selectCategoryByOffset(1);
             return;
           }
         }
-        if (e.key === "ArrowLeft" && (!searchInput.value || searchInput.selectionStart === 0)) {
+        if (choosesCategory && e.key === "ArrowLeft" && (!searchInput.value || searchInput.selectionStart === 0)) {
           if (!this.searchQuery && catBtns.length > 0) {
             e.preventDefault();
             selectCategoryByOffset(-1);
@@ -870,6 +872,7 @@ export class OsAppLauncher extends DesktopComponentBase {
       item.setAttribute("role", "listitem");
       item.dataset.filePath = file.path;
       item.title = `${file.name}\n${file.folder || ""}`;
+      // not-a-text-field: a file row
       item.addEventListener("keydown", (event) => {
         const items = [...list.querySelectorAll(".os-launcher-file")];
         const at = items.indexOf(item);
@@ -1026,7 +1029,7 @@ export class OsAppLauncher extends DesktopComponentBase {
       button.type = "button";
       button.setAttribute("role", "menuitem");
       button.dataset.i18n = entry.label;
-      button.innerHTML = `<i class="${entry.icon}" aria-hidden="true"></i><span>${this.escapeHtml(this.t(entry.label))}</span>`;
+      button.innerHTML = `<i class="${escapeHtml(entry.icon)}" aria-hidden="true"></i><span>${this.escapeHtml(this.t(entry.label))}</span>`;
       button.addEventListener("click", async (event) => {
         event.stopPropagation();
         this.closeAppMenu();
@@ -1460,7 +1463,7 @@ export class OsAppLauncher extends DesktopComponentBase {
 
   renderResultIcon(item) {
     if (item.iconType === "url") {
-      return `<img src="${this.escapeHtml(item.icon)}" alt="" class="omni-icon-img" onerror="this.onerror=null; this.src='/assets/icons?name=application-x-executable'">`;
+      return `<img src="${this.escapeHtml(item.icon)}" alt="" class="omni-icon-img" data-img-fallback="icon">`;
     }
     const iconClass = item.icon?.startsWith("bi ") ? item.icon : `bi ${item.icon || "bi-search"}`;
     return `<i class="${this.escapeHtml(iconClass)} omni-icon-glyph"></i>`;
@@ -1646,7 +1649,7 @@ export class OsAppLauncher extends DesktopComponentBase {
     const icon = app.icon || "app";
     const src = `/assets/icons?name=${encodeURIComponent(icon)}`;
     const safeSrc = String(src).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-    return `<img class="app-icon-image" src="${safeSrc}" alt="" style="width:${size}px;height:${size}px;object-fit:contain" onerror="this.onerror=null; this.src='/assets/icons?name=application-x-executable'">`;
+    return `<img class="app-icon-image" src="${safeSrc}" alt="" style="width:${size}px;height:${size}px;object-fit:contain" data-img-fallback="icon">`;
   }
 
   destroy() {

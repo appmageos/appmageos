@@ -82,15 +82,23 @@ export function didWork(activity) {
     && !(step?.toolName === "os_discover" || LOOKUP.test(String(step?.command || "").trim())));
 }
 
+/** The person's words a sub-agent works for: the newest are kept, nothing twice. */
+function saidWords(before, more = "") {
+  const old = String(before || "");
+  const next = String(more || "").trim();
+  return (!next || old.includes(next) ? old : [old, next].filter(Boolean).join("\n")).slice(-4000);
+}
+
 export class SubAgentManager extends BaseClass {
   /**
    * @param {{ userConfigDir?: string, file?: string, host: object, now?: () => number }} options
-   * host: startChildTurn(agent, text) -> Promise, steer(threadId, text, source) -> bool,
+   * host: startChildTurn(agent, text, words) -> Promise, steer(threadId, text, source, words) -> bool,
    *       isRunning(threadId) -> bool, stopTurn(threadId), interruptTool(threadId),
    *       wakeParent(parentThreadId), emit(event, payload), userIsWaiting(threadId) -> bool
    */
   constructor({ userConfigDir, file, host, now = Date.now } = {}, appServer = null) {
     super(appServer);
+    // protected-place: the registered "assistant-store" of the settings folder it is given
     this.file = file || path.join(userConfigDir, "ai-agent", "subagents.json");
     this.host = host;
     this.now = now;
@@ -375,6 +383,7 @@ export class SubAgentManager extends BaseClass {
   /** Starts a child turn, prefixed with any parent messages it has not seen. */
   async _startTurn(agentId, text) {
     let turnText = text;
+    let words = "";
     const agent = await this._mutate((agents) => {
       const a = agents.find((x) => x.id === agentId);
       if (!a) return null;
@@ -384,11 +393,12 @@ export class SubAgentManager extends BaseClass {
       a.stopRequested = false;
       a.openQuestion = null;
       a.updatedAt = this.now();
+      words = a.words || "";
       turnText = [...queued.map((m) => `[Message from your parent agent]\n${m.text}`), text].filter(Boolean).join("\n\n");
       return a;
     });
     this._changed(agent);
-    Promise.resolve(this.host.startChildTurn(agent, turnText)).catch(async (error) => {
+    Promise.resolve(this.host.startChildTurn(agent, turnText, words)).catch(async (error) => {
       await this._setStatus(agentId, "failed");
       await this.addEvent(agentId, "failed", `The sub-agent could not run: ${error?.message || error}`);
     });
@@ -405,7 +415,7 @@ export class SubAgentManager extends BaseClass {
     return agent;
   }
 
-  async spawn(parentThreadId, args = {}) {
+  async spawn(parentThreadId, args = {}, { words = "" } = {}) {
     const task = String(args.task || "").trim();
     if (!task) throw new Error("task is required: what the sub-agent should do, with everything it needs to know.");
     const parent = await this.byChildThread(parentThreadId);
@@ -444,7 +454,7 @@ export class SubAgentManager extends BaseClass {
       const record = {
         id, name, parentThreadId, rootThreadId, childThreadId: `${CHILD_PREFIX}${id}`, depth, task,
         model: args.model || null, backendId: args.backendId || null, thinkingLevel: args.thinkingLevel || null,
-        mode: args.mode || "inherit", narrow, tools, status: "starting", createdAt: this.now(), updatedAt: this.now(),
+        mode: args.mode || "inherit", narrow, tools, words: saidWords(words), status: "starting", createdAt: this.now(), updatedAt: this.now(),
         lastEventSeq: 0, ackedSeq: 0, inflightSeq: 0, events: [], inbox: [], openQuestion: null, result: null,
       };
       agents.push(record);
@@ -466,7 +476,7 @@ export class SubAgentManager extends BaseClass {
     return this.summary(await this.get(agent.id));
   }
 
-  async sendMessage(parentThreadId, agentId, text, { followup = false, from = "parent" } = {}) {
+  async sendMessage(parentThreadId, agentId, text, { followup = false, from = "parent", words = "" } = {}) {
     const agent = await this._owned(parentThreadId, agentId);
     // The user can write to a sub-agent from its row; it is told who wrote.
     const label = from === "user" ? "[Message from the user]" : "[Message from your parent agent]";
@@ -484,6 +494,9 @@ export class SubAgentManager extends BaseClass {
       error.code = "SUBAGENT_CLOSED";
       throw error;
     }
+    // What the person said travels beside the task and the messages: it may do what they asked for, no more.
+    const said = saidWords(agent.words, from === "user" ? body : words);
+    if (said !== (agent.words || "")) await this._mutate((agents) => { agents.find((x) => x.id === agentId).words = said; });
     // The user writing while it waits on an approval withdraws the request and
     // continues its turn with the message, as in the main conversation.
     if (from === "user" && agent.status === "waiting-approval" && this.host.messageDuringApproval) {
@@ -496,7 +509,7 @@ export class SubAgentManager extends BaseClass {
       });
       return { delivered: "approval-withdrawn", agent: this.summary(updated) };
     }
-    if (agent.status === "running" && this.host.steer?.(agent.childThreadId, `${label}\n${body}`, from)) {
+    if (agent.status === "running" && this.host.steer?.(agent.childThreadId, `${label}\n${body}`, from, from === "user" ? null : said)) {
       return { delivered: "next-step", agent: this.summary(agent) };
     }
     const startsTurn = followup || ["stopped", "waiting-answer"].includes(agent.status) || agent.openQuestion;
@@ -683,11 +696,11 @@ export class SubAgentManager extends BaseClass {
   }
 
   /** Dispatches a parent tool call made from `threadId`. */
-  async tool(name, args = {}, threadId) {
+  async tool(name, args = {}, threadId, { personWords: words = "" } = {}) {
     switch (name) {
-      case "spawn_agent": return { ok: true, agent: await this.spawn(threadId, args) };
-      case "send_message": return { ok: true, ...(await this.sendMessage(threadId, args.agentId, args.text)) };
-      case "followup_task": return { ok: true, ...(await this.sendMessage(threadId, args.agentId, args.text, { followup: true })) };
+      case "spawn_agent": return { ok: true, agent: await this.spawn(threadId, args, { words }) };
+      case "send_message": return { ok: true, ...(await this.sendMessage(threadId, args.agentId, args.text, { words })) };
+      case "followup_task": return { ok: true, ...(await this.sendMessage(threadId, args.agentId, args.text, { followup: true, words })) };
       case "wait_agents": return { ok: true, ...(await this.wait(threadId, { agentIds: args.agentIds, timeoutSeconds: args.timeoutSeconds })) };
       case "list_agents": return { ok: true, agents: (await this.list({ parentThreadId: threadId, includeClosed: Boolean(args.includeClosed) })).map((a) => this.summary(a)) };
       case "interrupt_agent": return { ok: true, ...(await this.interrupt(threadId, args.agentId, args.text)) };

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pathlib
+import re
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -16,7 +17,9 @@ class PlatformCapabilityContractTests(unittest.TestCase):
         self.assertIn("TimeoutStartSec=3s", unit)
         self.assertIn("RestrictAddressFamilies=AF_UNIX", unit)
         self.assertNotIn("http", source.lower())
-        self.assertNotIn("Command::", source)
+        # Two local programs, each only when it is there; the unit's time limit ends one that hangs.
+        self.assertEqual(set(re.findall(r'Command::new\("([^"]+)"', source)), {"/usr/bin/nvidia-smi", "/usr/bin/modinfo"})
+        self.assertEqual(source.count("Command::new("), 2)
         self.assertIn("if let Err(error) = write_atomic", source)
 
     def test_build_and_live_sync_compile_the_baseline_binary(self):

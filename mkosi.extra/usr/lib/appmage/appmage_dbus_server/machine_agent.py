@@ -5,10 +5,13 @@ import os
 import pathlib
 import pwd
 import logging
+import subprocess
 import tempfile
 
 import dbus
 import appmage_user_dirs
+
+from .people_sessions import lock_screens, people_sessions
 
 LOG = logging.getLogger("appmage-dbus-server.machine-agent")
 
@@ -21,6 +24,9 @@ MARKER = pathlib.Path("/run/appmage/machine-agent/enrolled")
 # The machine-wide enrolment every person's session reads (one computer, one account):
 # which account, never a token. STATE itself stays 0700 appmage-agent.
 PUBLIC = pathlib.Path("/var/lib/appmage/machine-enrollment.json")
+# The machine id this computer last gave up, for every session to read: a person's own copy of that
+# enrolment, in a home that was closed at the time, is dropped at their next login. Gone at a join.
+REMOVED = pathlib.Path("/var/lib/appmage/machine-removed.json")
 # The installer's one-time approval for the installed system's first join:
 # the administrator the install created approved joining the account on the installer's Review
 # (a sign-in that allowed "join the computer you install"). Written root-owned 0600 by
@@ -127,6 +133,16 @@ def _current_subscription():
         return ""
 
 
+def enrolled_manager():
+    """The address of the server this computer enrolled with, or "" when it is in no account."""
+    try:
+        config = json.loads((STATE / "agent-config.json").read_text())
+    except (FileNotFoundError, ValueError, OSError):
+        return ""
+    address = config.get("agentManagerUrl") if isinstance(config, dict) else None
+    return address if isinstance(address, str) and address.startswith(("http://", "https://")) else ""
+
+
 def _public_summary(config):
     summary = {
         "machineId": str(config["machineId"]),
@@ -203,6 +219,7 @@ class MachineAgentOperations:
                 if os.path.exists(temporary):
                     os.unlink(temporary)
         PUBLIC.parent.mkdir(parents=True, exist_ok=True)
+        REMOVED.unlink(missing_ok=True)
         _write_atomic(PUBLIC, json.dumps(_public_summary(config), indent=2) + "\n", 0o644)
         MARKER.parent.mkdir(parents=True, exist_ok=True)
         MARKER.write_text("enrolled\n")
@@ -217,25 +234,15 @@ class MachineAgentOperations:
         """Joining an account turns the mesh on (no further step), leaving turns it off,
         unless an administrator chose otherwise (MeshOperations.desired)."""
         mesh = getattr(self.service, "mesh", None)
-        if mesh is not None:
-            mesh.reconcile(reason)
+        return mesh.reconcile(reason) if mesh is not None else {"ok": True}
 
-    def authorize_change(self, sender):
-        """From the desktop (the trusted session agent): an administrator's recent approval of
-        the account action. Otherwise the machine agent's own remote-session.control path."""
-        if self.service.is_session_agent(sender):
-            self.service.authorize_admin(sender, ACCOUNT_ACTION)
-        else:
-            self.service.authorize(sender, "org.appmage.remote-session.control")
-
-    def authorize_account_change(self, sender):
-        """Checked before any machine-level account change the portal carries out (release,
-        remote-login entries): an administrator of this computer approved it recently."""
-        self.service.authorize_admin(sender, ACCOUNT_ACTION)
+    def authorize_account_change(self, _sender):
+        """Asked before any machine-level account change the portal carries out (release,
+        remote-login entries): an administrator of this computer approved it recently. The
+        authorization table has checked that when this runs."""
         return json.dumps({"ok": True, "action": ACCOUNT_ACTION})
 
     def enroll(self, config_json, token, sender):
-        self.authorize_change(sender)
         config = self._config(config_json)
         result = self.write_enrollment(config, token)
         # A join by an administrator also ends any first-join approval left from the install.
@@ -246,9 +253,6 @@ class MachineAgentOperations:
         """The installed system's first join (RemoteAgentEnrollInstall): only from the session
         agent of the person the install created, only with the installer's approval for this
         account and portal. The approval is spent before anything else is checked."""
-        if not self.service.is_session_agent(sender):
-            raise _not_authorized("Only this computer's desktop session may finish the join made while installing.")
-        self.service.authorize(sender, ACCOUNT_ACTION, session_agent=True)
         approval = take_install_join_approval()
         config = self._config(config_json)
         uid = self.service.sender_uid(sender)
@@ -273,7 +277,6 @@ class MachineAgentOperations:
         return config
 
     def migrate(self, sender):
-        self.service.authorize(sender, "org.appmage.remote-session.control")
         uid = self.service.sender_uid(sender)
         if uid < 1000:
             raise dbus.exceptions.DBusException(
@@ -295,17 +298,50 @@ class MachineAgentOperations:
         return json.dumps(self.write_enrollment(config, token))
 
     def clear(self, sender):
-        self.authorize_change(sender)
         self.service.run_command(
             ["systemctl", "stop", "appmage-machine-agent.service"], timeout=30
         )
-        for path in (STATE / "agent-config.json", STATE / "agent-token", MARKER, PUBLIC, INSTALL_JOIN_APPROVAL):
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+        self._forget_enrollment(need_record=False)
         self._mesh_reconcile("left-account")
         return json.dumps({"ok": True})
+
+    @staticmethod
+    def _forget_enrollment(need_record=True):
+        """Everything Root1 keeps of the enrolment. Repeating it after a failure finishes it.
+        Without ``need_record`` a full disk doesn't stop a person from leaving."""
+        try:
+            machine = str(json.loads(PUBLIC.read_text()).get("machineId") or "")
+        except (OSError, ValueError, AttributeError):
+            machine = ""  # already gone: what an earlier try recorded stays
+        if machine:
+            try:
+                _write_atomic(REMOVED, json.dumps({"machineId": machine}) + "\n", 0o644)
+            except OSError as error:
+                if need_record:
+                    raise
+                LOG.warning("the enrolment given up could not be recorded: %s", error)
+        for path in (STATE / "agent-config.json", STATE / "agent-token", MARKER, PUBLIC, INSTALL_JOIN_APPROVAL):
+            path.unlink(missing_ok=True)
+
+    def removed(self, _sender):
+        """The account removed this computer (agent-connection-protocol.md, de-enroll-machine).
+        Called by the machine agent on the portal's command; gated by its own action
+        org.appmage.machine-removed.clear, which only appmage-agent has. Takes no input. The same as
+        ``clear``, but the agent's service keeps running: it still has to answer the portal, and then
+        waits without a connection. ``failed`` names the steps that are not done; repeating the call
+        finishes them."""
+        failed = []
+        try:
+            self._forget_enrollment()
+        except OSError as error:
+            LOG.error("the enrolment could not be removed: %s", error)
+            failed.append("enrolment")
+        else:  # the mesh follows the enrolment: with it still there, it would stay on
+            mesh = getattr(self.service, "mesh", None)
+            if not self._mesh_reconcile("removed-by-account").get("ok") or not (mesh is None or mesh.is_off()):
+                failed.append("mesh")
+        LOG.warning("the account removed this computer: %s", f"not done: {', '.join(failed)}" if failed else "done")
+        return json.dumps({"ok": not failed, "failed": failed})
 
     def lost_lock(self, sender):
         """The account reported this computer lost (disk-encryption-and-home-storage.md §5.6,
@@ -313,19 +349,18 @@ class MachineAgentOperations:
         "machine-lost" verdict; gated by its own action org.appmage.machine-lost.lock (only
         appmage-agent without a prompt; an active local administrator authenticates). Takes no
         input. In order, each step running even if an earlier one failed:
-        1. lock every login session;
+        1. lock the screen of everybody who is signed in;
         2. on a protected install, wipe the drive's TPM2 slot (the next startup needs the recovery
            key) and record it;
         3. on a protected install, power off after a one-minute notice: the only way the drive's
            key leaves memory.
         The result names each step's outcome, never a tool's output."""
-        self.service.authorize_admin(sender, "org.appmage.machine-lost.lock")
         try:
-            self.service.run_command(["loginctl", "lock-sessions"], timeout=60)
-            sessions = "locked"
-        except dbus.exceptions.DBusException:
-            LOG.error("machine-lost lock step sessions failed")
+            sessions = "locked" if lock_screens(people_sessions()) else "failed"
+        except (OSError, subprocess.SubprocessError, ValueError):
             sessions = "failed"
+        if sessions == "failed":
+            LOG.error("machine-lost lock step sessions failed")
         disk = getattr(self.service, "disk_protection", None)
         if disk is None:
             tpm, poweroff = "failed", "skipped"

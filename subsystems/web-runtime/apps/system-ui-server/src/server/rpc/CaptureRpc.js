@@ -65,7 +65,7 @@ export default class CaptureRpc extends BaseRpc {
     return readCaptureSettings(this.appServer);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { saveDir: "write", recordingDir: "write" }, permission: "system-only",
     risk: "local-write", everyday: true, check: "CaptureRpc.getSettings",
     description: "Change screenshot and recording settings. Folders are inside your home folder (e.g. \"Pictures/Screenshots\"); name patterns use {date} {time} {app} {n}. Reads them back.",
     intents: ["save screenshots to", "change the screenshot folder", "screenshot timer 5 seconds", "always show the pointer in screenshots", "record with microphone",
@@ -96,7 +96,7 @@ export default class CaptureRpc extends BaseRpc {
     }
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { path: "read" }, permission: "system-only",
     risk: "local-write",
     description: "Save an edited screenshot (PNG as base64): over the original, or as a new copy next to it. The PNG is checked before it replaces anything.",
     schema: z.object({
@@ -125,7 +125,7 @@ export default class CaptureRpc extends BaseRpc {
     }
   }
 
-  @rpcMethod({ permission: "system-only", evidence: "result",
+  @rpcMethod({ paths: { path: "write" }, permission: "system-only", evidence: "result",
     risk: "destructive",
     description: "Move a screenshot or recording the capture tools saved to the Trash (only files in their own folders). Name the exact file: the one just captured in this conversation, or ask which.",
     intents: ["delete that screenshot", "discard the recording"],
@@ -150,7 +150,7 @@ export default class CaptureRpc extends BaseRpc {
     }
   }
 
-  @rpcMethod({ permission: "system-only", evidence: "result",
+  @rpcMethod({ paths: { path: "read" }, permission: "system-only", evidence: "result",
     risk: "local-write", everyday: true,
     description: "Make a GIF or WebM from a screen recording (MP4), saved next to it. GIFs are for short clips: the first `maxSeconds` (default 30), 15 fps, at most 960 px wide.",
     intents: ["make a gif of the recording", "save the recording as gif", "convert recording to webm"],
@@ -190,8 +190,8 @@ export default class CaptureRpc extends BaseRpc {
     }
   }
 
-  @rpcMethod({ permission: "system-only", evidence: "result",
-    risk: "local-write", everyday: true,
+  @rpcMethod({ paths: { path: "read" }, permission: "system-only", evidence: "result",
+    risk: "destructive",
     description: "Trim a recording to the part between startSeconds and endSeconds (exact frames, re-encoded), saved as a new file next to it unless replace is true.",
     intents: ["trim the recording", "cut the first seconds of the video", "shorten the screencast"],
     example: { path: "/home/me/Videos/Screencasts/Screencast.mp4", startSeconds: 2, endSeconds: 20 },

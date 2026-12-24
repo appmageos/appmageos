@@ -1,3 +1,7 @@
+import { machineLock, machineLockHtml } from "./helpers/machineAccountAdmin.js";
+
+// Adding or removing a printer changes it for everyone on this computer: an administrator is asked. The default
+// printer and printing are each person's own.
 export default class PrintersPanel {
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("PrintersPanel") : (window.Logger ? new window.Logger("PrintersPanel") : console));
@@ -19,11 +23,14 @@ export default class PrintersPanel {
 
   async render(shell, container) {
     this.shell = shell;
-    const [printers, devices] = await Promise.all([
+    const [administrator, printers, devices] = await Promise.all([
+      // Whether this person can approve the change at all; someone who can't reads who can.
+      shell.rpc("OSElevationRpc.getStatus").then((r) => r?.canAttemptElevation !== false).catch(() => true),
       shell.rpc("SystemRpc.getPrinters").catch(() => []),
       shell.rpc("SystemRpc.discoverPrinters").catch(() => [])
     ]);
 
+    const mayChange = administrator || Boolean(shell.elevationToken);
     container.innerHTML = `
       <section class="settings-device-panel" data-testid="printers-settings-panel">
         <header class="settings-device-header">
@@ -48,7 +55,7 @@ export default class PrintersPanel {
               <div style="display: flex; gap: 6px; align-items: center;">
                 ${p.isDefault ? "" : `<button class="settings-btn" data-default-printer="${shell.escapeHtml(p.name)}" data-i18n="Make default" style="height: 28px; font-size: var(--os-text-xs);">${shell.t("Make default")}</button>`}
                 <button class="settings-btn" data-test-printer="${shell.escapeHtml(p.name)}" data-i18n="Test page" style="height: 28px; font-size: var(--os-text-xs);">${shell.t("Test page")}</button>
-                ${p.name === "Print_to_PDF" ? "" : `<button class="settings-btn settings-btn-danger" data-remove-printer="${shell.escapeHtml(p.name)}" title="${shell.t("Remove")}" style="height: 28px; padding: 0 8px;"><i class="bi bi-trash"></i></button>`}
+                ${p.name === "Print_to_PDF" || !mayChange ? "" : `<button class="settings-btn settings-btn-danger" data-remove-printer="${shell.escapeHtml(p.name)}" title="${shell.t("Remove")}" style="height: 28px; padding: 0 8px;"><i class="bi bi-trash"></i></button>`}
               </div>
             </div>
           `).join("") || `<p class="settings-empty" data-i18n="No printer destinations available">${shell.t("No printer destinations available")}</p>`}
@@ -56,7 +63,9 @@ export default class PrintersPanel {
 
         <div class="settings-group glass" style="margin-top: 16px;">
           <h3 class="group-title" data-i18n="Add printer">${shell.t("Add printer")}</h3>
-          <form data-add-printer style="display: flex; flex-direction: column; gap: 12px;">
+          <p class="settings-help" data-i18n="Adding or removing a printer changes it for everyone on this computer. The default printer is your own choice.">${shell.t("Adding or removing a printer changes it for everyone on this computer. The default printer is your own choice.")}</p>
+          ${mayChange ? "" : machineLockHtml(shell, machineLock(shell, { administrator: false }))}
+          <form data-add-printer style="display: ${mayChange ? "flex" : "none"}; flex-direction: column; gap: 12px;">
             <label class="settings-field">
               <span class="settings-field-label" data-i18n="Name">${shell.t("Name")}</span>
               <input class="settings-input" name="name" required pattern="[A-Za-z0-9_.-]{1,64}" data-i18n-placeholder="Office_Printer" placeholder="${shell.t("Office_Printer")}">
@@ -84,6 +93,19 @@ export default class PrintersPanel {
 
   async bindEvents(shell, container) {
     const reload = () => this.render(shell, container).then(() => this.bindEvents(shell, container));
+    /** Asks an administrator, then changes the printers; says in words when it didn't work. */
+    const change = async (method, params, failed) => {
+      const elevationToken = await shell.ensureElevated().catch(() => null); // the prompt itself says why not
+      if (!elevationToken) return;
+      try {
+        await shell.rpc(method, params, { elevationToken });
+        await reload();
+      } catch (error) {
+        this.log.warn("printers.change.failed", { method, error: error.message });
+        const status = container.querySelector("[data-printer-status]");
+        if (status) status.textContent = failed;
+      }
+    };
     container.querySelector("[data-refresh-printers]")?.addEventListener("click", reload);
     container.querySelector("[data-print-queue]")?.addEventListener("click", () => {
       shell.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.PrintQueue" });
@@ -101,24 +123,17 @@ export default class PrintersPanel {
     });
     container.querySelectorAll("[data-remove-printer]").forEach(b => {
       b.addEventListener("click", async () => {
-        await shell.rpc("SystemRpc.removePrinter", { name: b.dataset.removePrinter });
-        await reload();
+        await change("SystemRpc.removePrinter", { name: b.dataset.removePrinter }, shell.t("The printer couldn't be removed. Try again."));
       });
     });
     container.querySelector("[data-add-printer]")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const form = new FormData(e.currentTarget);
-      const status = container.querySelector("[data-printer-status]");
-      try {
-        await shell.rpc("SystemRpc.addPrinter", {
-          name: String(form.get("name")),
-          uri: String(form.get("discovered") || form.get("uri")),
-          makeDefault: form.get("makeDefault") === "on"
-        });
-        await reload();
-      } catch (error) {
-        if (status) status.textContent = error.message;
-      }
+      await change("SystemRpc.addPrinter", {
+        name: String(form.get("name")),
+        uri: String(form.get("discovered") || form.get("uri")),
+        makeDefault: form.get("makeDefault") === "on"
+      }, shell.t("The printer couldn't be added. Check that it is on and that its address is right, then try again."));
     });
   }
 

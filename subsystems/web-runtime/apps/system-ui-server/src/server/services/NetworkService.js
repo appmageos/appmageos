@@ -1,5 +1,6 @@
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import dbus from "../helpers/dbus.js";
+import { holdBus, systemBus } from "../helpers/system-bus.js";
 import WifiReconnect from "../helpers/wifi-reconnect.js";
 import { WIFI_CONNECT_DEADLINE_MS, classifyWifiFailure, validPassphrase, wifiJoinError } from "../helpers/wifi-problems.js";
 
@@ -68,6 +69,8 @@ export default class NetworkService extends BaseService {
     // Settings rows and the installer show "Connecting to <name>…" and "Wrong password for <name>."
     this.attempt = null;
     this.lastFailure = null;
+    this.held = null;
+    this.retryMs = config.retryMs;
     this.joinDeadlineMs = config.joinDeadlineMs ?? WIFI_CONNECT_DEADLINE_MS;
     this.reconnect = new WifiReconnect({ log: this.log, iwd: {
       status: () => this.getWifiStatus(),
@@ -79,11 +82,26 @@ export default class NetworkService extends BaseService {
 
   async initialize() {
     this.log.info("NetworkService: Initializing iwd D-Bus backend");
-    this.bus = dbus.systemBus();
-    await this.initIwdConnection();
-    await this.registerCredentialAgent();
-    await this.subscribeConnectivityEvents();
-    await this.watchSystemSignals();
+    let again = false;
+    this.held = holdBus(systemBus, async (bus) => {
+      this.bus = bus;
+      await this.initIwdConnection();
+      await this.registerCredentialAgent();
+      await this.subscribeConnectivityEvents();
+      await this.watchSystemSignals();
+      if (again) await this._emitLink();
+      again = true;
+    }, { name: "network", retryMs: this.retryMs, onLost: () => this._busLost() });
+    await this.held.ready;
+  }
+
+  /** Everything tied to the lost connection; the next one registers the agent and reads the paths again. */
+  _busLost() {
+    this.bus = null;
+    this._agent = null;
+    this.agentRegistered = false;
+    this._stationProperties = this._onStationPropertiesChanged = this._onSystemSignal = null;
+    this.wifiStationPath = this.wifiDevicePath = null;
   }
 
   async destroy() {
@@ -98,7 +116,7 @@ export default class NetworkService extends BaseService {
         await managerObject.getInterface("net.connman.iwd.AgentManager").UnregisterAgent(this.agentPath);
       } catch {}
     }
-    try { this.bus?.disconnect?.(); } catch {}
+    this.held?.close();
   }
 
   async subscribeConnectivityEvents() {
@@ -341,16 +359,17 @@ export default class NetworkService extends BaseService {
 
   async scanWifiNetworks() { return this.getOrderedNetworks(true); }
 
-  async _findNetwork(ssid) {
-    return (await this.getOrderedNetworks(false)).find(network => network.ssid === ssid);
+  /** `security` (iwd's type) names the kind of network meant: another one with the same name is not it. */
+  async _findNetwork(ssid, security = null) {
+    return (await this.getOrderedNetworks(false)).find(network => network.ssid === ssid && (!security || network.type === security));
   }
 
   /**
    * Joins a visible network. Fails with a code from helpers/wifi-problems.js (WIFI_WRONG_PASSWORD,
    * WIFI_PASSWORD_NEEDED, WIFI_TIMEOUT, ...) and the sentence the screens show, never iwd's text.
    */
-  async connectWifi({ ssid, password }) {
-    const target = await this._findNetwork(ssid);
+  async connectWifi({ ssid, password, security = null }) {
+    const target = await this._findNetwork(ssid, security);
     if (!target) throw wifiJoinError("WIFI_NOT_FOUND", ssid);
     const secured = target.type === "psk";
     if (target.secured && !target.known && !password) throw wifiJoinError("WIFI_PASSWORD_NEEDED", ssid);

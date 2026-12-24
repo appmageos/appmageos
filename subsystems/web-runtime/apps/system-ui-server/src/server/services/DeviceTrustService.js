@@ -4,7 +4,11 @@ import { appmageStateDir } from "../helpers/user-data-paths.js";
 import { readFile } from "node:fs/promises";
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { DeviceTrust } from "../devices/trust/DeviceTrust.js";
+import { unrecognisedDefault } from "../devices/trust/unrecognised-default.js";
 import { createDeviceConsentPrompter } from "../devices/trust/DeviceConsentPrompt.js";
+import { currentActor, humanOnlyError } from "../helpers/agent-actor.js";
+import { serverText } from "../desktop/serverText.js";
+import { readLinkedLogins } from "../helpers/linked-login.js";
 
 const getUid = () => (typeof process.getuid === "function" ? process.getuid() : 1000);
 const SYNC_FIRST_MS = 30_000;
@@ -20,17 +24,22 @@ const SYNC_EVERY_MS = 15 * 60_000;
  *     payload = { notice }  (the portal-signed revocation envelope); returns { ok, deviceId, closed }
  *   - the device channel and connector before opening anything for a device:
  *       const { challengeId, challenge } = svc.challenge();
- *       const who = await svc.admit({ ticket, challengeId, signature, capability });
+ *       const who = await svc.admit({ ticket, challengeId, signature, capability, onWaiting });
  *       const detach = svc.attach(who.deviceId, { kind: "assistant-channel", close: (reason) => ... });
  *   - the approval router, for an approval signed on the device:
  *       await svc.verifyApproval(envelope, { deviceId, requestId, requestDigest })
- *   - DeviceTrustRpc (Settings › Connected devices): list, rename, revoke, setPolicy.
+ *   - the machine agent, before a remote desktop opens or goes on (ai/remote/DeviceDesktops.js):
+ *       admitDesktop({ ticket, at, signedInBy, openFor, machine, signal }), desktopMayStay({ deviceId, signedIn })
+ *   - the phone camera's consent (helpers/os-config/RemoteCamera.js): desktopIsAllowed(sessionId)
+ *   - DeviceTrustRpc (Settings › Paired devices): list, rename, revoke, setPolicy, setPermission, setUnrecognised.
  */
 export default class DeviceTrustService extends BaseService {
   constructor(appServer, config) {
     super(appServer, config);
     this.file = config?.file || path.join(appmageStateDir(), "trusted-devices.json");
     this.agentTokenPath = config?.tokenPath || path.join(appmageStateDir(), "agent-token");
+    this.linkedLoginsDir = config?.linkedLoginsDir;
+    this.adminFile = config?.adminFile;
     this._timers = [];
   }
 
@@ -54,7 +63,12 @@ export default class DeviceTrustService extends BaseService {
         return get(`${await portalUrl()}/public/devices/revocations`, { authorization: `Bearer ${token}` });
       },
       ask: createDeviceConsentPrompter(this.appServer),
-      myLogins: async () => ((await (await account()).logins()) || []).map((l) => ({ email: l.attributes?.email, subscriptionId: l.attributes?.subscriptionId })),
+      myLogins: async () => {
+        const userId = (await readLinkedLogins(this.linkedLoginsDir)).find((l) => l.uid === getUid())?.portalUserId || null;
+        return ((await (await account()).logins()) || []).map((l) => ({ email: l.attributes?.email, subscriptionId: l.attributes?.subscriptionId, userId }));
+      },
+      unrecognisedDefault: () => unrecognisedDefault(this.adminFile),
+      say: async (text) => (await serverText(this.appServer))(text),
       portalRevoke: async (deviceId) => (await account()).portalRpc("DeviceRpc.revoke", { deviceId, reason: "removed" }),
       emit: (event, data) => {
         this.log.info(`DeviceTrust: ${event} ${data?.deviceId || ""}`);
@@ -81,5 +95,24 @@ export default class DeviceTrustService extends BaseService {
   list() { return this.trust.list(); }
   rename(deviceId, name) { return this.trust.rename(deviceId, name); }
   revoke(deviceId) { return this.trust.revoke(deviceId); }
-  setPolicy(policy) { return this.trust.setPolicy(policy); }
+  allows(deviceId, use) { return this.trust.allows(deviceId, use); }
+  admitDesktop(request) { return this.trust.admitDesktop(request); }
+  desktopMayStay(desktop) { return this.trust.desktopMayStay(desktop); }
+  desktopIsAllowed(sessionId) { return this.trust.desktopIsAllowed(sessionId); }
+
+  /** Only ever a person's own click in Settings: not the Assistant, a job, the portal or a command line. */
+  setPolicy(policy, { byPerson = false } = {}) {
+    if (!byPerson || currentActor()) throw humanOnlyError("DeviceTrustRpc.setPolicy");
+    return this.trust.setPolicy(policy);
+  }
+
+  setPermission(deviceId, use, setting, { byPerson = false } = {}) {
+    if (!byPerson || currentActor()) throw humanOnlyError("DeviceTrustRpc.setPermission");
+    return this.trust.setPermission(deviceId, use, setting);
+  }
+
+  setUnrecognised(setting, { byPerson = false } = {}) {
+    if (!byPerson || currentActor()) throw humanOnlyError("DeviceTrustRpc.setUnrecognised");
+    return this.trust.setUnrecognised(setting);
+  }
 }

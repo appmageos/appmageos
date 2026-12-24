@@ -37,6 +37,8 @@ export const CONNECTION_TEST_WORDS = Object.freeze({
   "network-sign-in": "This network needs you to sign in first. Then test the account again.",
   "portal-unreachable": "The account's server didn't answer. The account is unchanged; try again later.",
   action_required: "This account needs you to sign in again.",
+  "certificate-not-trusted": "The server's certificate can't be verified, so your password was not sent.",
+  "not-encrypted": "The server doesn't offer an encrypted connection, so your password was not sent.",
   other: "Connection issue detected.",
 });
 

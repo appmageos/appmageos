@@ -5,13 +5,13 @@ export default class SecurityRpc extends BaseRpc {
   constructor(req, appServer) { super(req, appServer); this.appId = "org.appmage.Settings"; }
   async service() { return this.appServer.getService("SecurityService"); }
   
-  @rpcMethod({ permission: "system-only", description: "Get endpoint security and signature health status.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get endpoint security and signature health status.", schema: z.object({}).optional() })
   async getStatus() { return (await this.service()).getStatus(); }
 
-  @rpcMethod({ permission: "system-only", description: "List endpoint-security events visible to the authenticated administrator.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List endpoint-security events visible to the authenticated administrator.", schema: z.object({}).optional() })
   async listEvents() { return (await this.service()).list(); }
 
-  @rpcMethod({ permission: "system-only", description: "Get one endpoint-security event.", schema: z.object({ eventId: id }) })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get one endpoint-security event.", schema: z.object({ eventId: id }) })
   async getEvent({ eventId }) { return (await this.service()).get(eventId); }
 
   @rpcMethod({ permission: "system-only", description: "Permanently delete an endpoint-security quarantine event and threat object.", schema: z.object({ eventId: id }) })
@@ -46,7 +46,7 @@ export default class SecurityRpc extends BaseRpc {
     return (await this.service()).updateSignatures();
   }
 
-  @rpcMethod({ permission: "system-only", description: "Scan a specified path or directory for malware threats.", schema: z.object({ targetPath: z.string().optional(), scanType: z.enum(["quick", "home", "system", "custom"]).optional() }) })
+  @rpcMethod({ paths: { targetPath: "read" }, permission: "system-only", description: "Scan a specified path or directory for malware threats.", schema: z.object({ targetPath: z.string().optional(), scanType: z.enum(["quick", "home", "system", "custom"]).optional() }) })
   async scanTarget(payload, context) {
     const elevation = await this.appServer.getService("OSElevationService");
     if (!elevation.verifyElevationToken(context?.elevationToken, { appId: this.appId, scopes: ["security.manage"] })) {
@@ -55,7 +55,7 @@ export default class SecurityRpc extends BaseRpc {
     return (await this.service()).scanTarget(payload || {});
   }
 
-  @rpcMethod({ permission: "system-only", description: "Get protected ingress points configuration.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get protected ingress points configuration.", schema: z.object({}).optional() })
   async getIngressConfig() { return (await this.service()).getIngressConfig(); }
 
   @rpcMethod({ permission: "system-only", description: "Set protected ingress points configuration.", schema: z.object({

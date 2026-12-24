@@ -97,6 +97,23 @@ export class OsBrowserHistoryStore {
     this._save([]);
   }
 
+  /** Start of a "Delete browsing data" range, in ms; null for all time (the shell uses the same spans). */
+  static rangeStart(timeRange, now = Date.now()) {
+    const hours = { hour: 1, day: 24, week: 7 * 24 }[timeRange];
+    return hours ? now - hours * 3_600_000 : null;
+  }
+
+  /**
+   * Removes the addresses visited since `since` and returns them. Only the last visit of an address is
+   * kept, so one visited both before and in the range goes completely: nothing from the range stays.
+   */
+  clearSince(since) {
+    const entries = this.get();
+    const inRange = entry => !(entry.lastVisitTime < since);
+    this._save(entries.filter(entry => !inRange(entry)));
+    return entries.filter(inRange).map(entry => entry.url);
+  }
+
   // Case-insensitive substring match over title/url, most-recent first,
   // capped -- used by both the History page's own search box and the
   // omnibox's suggestion dropdown.

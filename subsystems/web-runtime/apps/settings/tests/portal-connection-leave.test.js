@@ -43,7 +43,7 @@ test("joined and signed out: the locked portal says how to unlock it, with Leave
   const container = make();
   await panel.render(shell, container);
   const root = container.children[0];
-  assert.match(root.innerHTML, /This computer is joined to Omnix; you're signed out\./);
+  assert.match(root.innerHTML, /This computer is joined to Omnix; you&#39;re signed out\./);
   assert.match(root.innerHTML, /Leave the account first to change the portal\./);
   assert.doesNotMatch(root.innerHTML, /Log out in AppMage Account/);
   assert.match(root.innerHTML, /id="pc-portal-url"[^>]*disabled/);
@@ -54,7 +54,7 @@ test("joined and signed out: the locked portal says how to unlock it, with Leave
   assert.deepEqual(calls.find(([m]) => m === "AppMageAccountRpc.releaseMachine"), ["AppMageAccountRpc.releaseMachine", {}, "ELEV"]);
   const after = container.children.at(-1);
   assert.doesNotMatch(after.innerHTML, /id="pc-portal-url"[^>]*disabled/, "the portal can change now");
-  assert.match(after.innerHTML, /isn't joined to an AppMage Account/);
+  assert.match(after.innerHTML, /isn(?:'|&#39;)t joined to an AppMage Account/);
 });
 
 test("a refused leave shows why", async () => {

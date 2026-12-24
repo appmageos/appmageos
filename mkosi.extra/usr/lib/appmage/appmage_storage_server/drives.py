@@ -82,6 +82,8 @@ class DriveStore:
     def references(self, account_id): return [item for item in self.list() if item["accountId"]==account_id]
 
 
+from .accounts import use_account
+from .store import shown
 from appmage_dbus_server.auth import Subject, Resource, Context, authorize, enforce_authorization
 
 class DriveOperations:
@@ -109,7 +111,7 @@ class DriveOperations:
         for item in self.store.list():
             decision = authorize(subject, "read", self._resource(item))
             if decision.is_allowed():
-                result.append(self.public(item))
+                result.append(self.public(shown(self.service.storage_accounts.store, item)))
         return json.dumps(result)
 
     def get(self, drive_id, sender):
@@ -118,7 +120,7 @@ class DriveOperations:
         decision = authorize(subject, "read", self._resource(record))
         if not decision.is_allowed():
             raise dbus.exceptions.DBusException("Drive not found.", name="org.appmage.Root1.Error.InvalidArgument")
-        return json.dumps(self.public(record))
+        return json.dumps(self.public(shown(self.service.storage_accounts.store, record)))
 
     def _systemctl(self, action, drive_id, uid):
         completed=subprocess.run(["/usr/bin/systemctl",*action.split(),f"appmage-storage-drive@{drive_id}:{uid}.service"],text=True,capture_output=True,timeout=90,check=False)
@@ -140,7 +142,7 @@ class DriveOperations:
             raw.pop("ownerId", None)
             data = drive_request(raw)
             for uid in data["assignedUids"]: pwd.getpwuid(uid)
-            account = self.service.storage_accounts.store.get(data["accountId"])
+            account = use_account(self.service.storage_accounts.store, data["accountId"], subject)
         except (ValueError, OSError, json.JSONDecodeError, TypeError):
             raise dbus.exceptions.DBusException("Invalid Cloud Drive configuration.", name="org.appmage.Root1.Error.InvalidArgument")
         if account.get("health") not in {"usable", "degraded", "validating"}:

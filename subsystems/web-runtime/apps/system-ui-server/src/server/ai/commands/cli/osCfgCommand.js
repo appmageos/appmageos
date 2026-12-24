@@ -3,7 +3,7 @@
 // parser (commander) for every command of every group.
 import { basename } from "node:path";
 import { CLI_GROUPS } from "./groups.js";
-import { absolutePath, cliInputsOf, commandPath, onCli } from "./CliGroup.js";
+import { absolutePath, classOf, cliInputsOf, commandPath, onCli, rpcMethodsOf } from "./CliGroup.js";
 
 const HELP = new Set(["-h", "--help"]);
 let index = null;
@@ -27,7 +27,7 @@ function spellings() {
         ways = ways.flatMap((way) => [word, ...(aliases || [])].map((last) => `${way} ${last}`));
       });
       for (const way of ways) {
-        index.commands.set(way, { path: commandPath(group, name).split(" "), risk: spec.risk || null, spec });
+        index.commands.set(way, { path: commandPath(group, name).split(" "), risk: spec.risk || null, spec, group });
         const parts = way.split(" ");
         for (let n = 1; n < parts.length; n += 1) index.categories.add(parts.slice(0, n).join(" "));
       }
@@ -64,8 +64,47 @@ export function osCfgCommand(argv) {
   if (leading.length === 1 && leading[0] === "help") return { path: leading, risk: "read", help: true };
   const command = longest(leading);
   if (!command || longest(args.filter((word) => !word.startsWith("-"))) !== command) return null;
-  if (command.path.join(" ") !== "rpc call") return { path: command.path, risk: command.risk };
+  if (command.path.join(" ") !== "rpc call") return { path: command.path, risk: command.risk, ...(command.spec.private ? { private: command.spec.private } : {}) };
   return leading.length > 2 ? { path: ["rpc", "call", leading[2]], risk: null } : null;
+}
+
+/** The RPC methods an os-cfg line can call, as its command's spec names them. */
+export function osCfgMethods(argv) {
+  const found = longestWay(argv.slice(1).map(String));
+  return found ? rpcMethodsOf(found.spec).map((method) => (method.includes(".") ? method : `${classOf(found.group, found.spec)}.${method}`)) : [];
+}
+
+/** os-cfg's own options of `rpc call` that take a value. */
+const CALL_OPTIONS = new Set(["--uid", "--timeout", "--context", "--app-id", "--elevation-token", "--elevate", "--elevation-reason", "--params-base64"]);
+
+/**
+ * The method and parameters of an `os-cfg rpc call` line, as os-cfg itself takes them, or null for any other
+ * line. `unreadable`: the parameters are not in the line, or not JSON, so nobody can say what they are.
+ */
+export function rpcCallOf(argv) {
+  const command = osCfgCommand(argv);
+  if (!command || command.help || command.path[0] !== "rpc" || command.path[1] !== "call") return null;
+  const method = command.path[2];
+  const words = argv.slice(1).map(String);
+  const given = [];
+  let unreadable = false;
+  let onlyPositional = false;
+  for (let i = words.indexOf(method) + 1; i < words.length; i += 1) {
+    const word = words[i];
+    if (onlyPositional || !word.startsWith("-")) { given.push(word); continue; }
+    if (word === "--") { onlyPositional = true; continue; }
+    const at = word.indexOf("=");
+    const name = at < 0 ? word : word.slice(0, at);
+    if (word === "--password-stdin") continue;
+    if (!CALL_OPTIONS.has(name)) { unreadable = true; continue; }
+    const value = at < 0 ? words[i += 1] : word.slice(at + 1);
+    if (name === "--params-base64") given.push(Buffer.from(String(value ?? ""), "base64url").toString("utf8"));
+  }
+  if (given.length > 1) unreadable = true;
+  let params = {};
+  if (given.length) try { params = JSON.parse(given[0]); } catch { unreadable = true; }
+  if (!params || typeof params !== "object" || Array.isArray(params)) { params = {}; unreadable = true; }
+  return { method, params, ...(unreadable ? { unreadable: true } : {}) };
 }
 
 const FLAG = /--?[A-Za-z][\w-]*/gu;
@@ -116,7 +155,7 @@ function longestWay(words) {
   const { commands } = spellings();
   for (let n = Math.min(words.length, MOST_WORDS); n > 0; n -= 1) {
     const command = commands.get(words.slice(0, n).join(" "));
-    if (command) return { spec: command.spec, length: n };
+    if (command) return { spec: command.spec, group: command.group, length: n };
   }
   return null;
 }

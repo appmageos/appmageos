@@ -82,7 +82,7 @@ test("offline: Check declares network.internet, so the shell greys it with the r
   const root = { querySelectorAll: (sel) => (sel.includes("data-requires") ? [button] : []) };
   assert.equal(applyAvailability(root, { "network.internet": offlineAnswer }), 1);
   assert.equal(button.disabled, true);
-  assert.match(button.added.innerHTML, /You're offline\. This needs the internet\..*Open Wi-Fi settings/su, "the resolver's words and next step");
+  assert.match(button.added.innerHTML, /You&#39;re offline\. This needs the internet\..*Open Wi-Fi settings/su, "the resolver's words and next step");
   assert.equal(applyAvailability(root, { "network.internet": { id: "network.internet", available: true } }), 0);
   assert.equal(button.disabled, false, "back online the button is on again");
 });

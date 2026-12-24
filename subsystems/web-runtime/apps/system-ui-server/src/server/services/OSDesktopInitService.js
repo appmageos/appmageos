@@ -5,9 +5,12 @@ import os from "os";
 import { execFile } from "child_process";
 import { APPLICATION_PACKAGES } from "../../client/core/application-packages.generated.js";
 import { installPackageAssetHandlers } from "../helpers/app-package-assets.js";
+import { extensionFrameHandler, FRAME_PATH } from "../desktop/UserExtensions.js";
+import { repairStartupEntries } from "../desktop/StartupEntries.js";
 import { retireLegacyApplets } from "../desktop/LegacyApplets.js";
 import { ensureUserDirectories, readUserDirectories } from "../helpers/user-dirs.js";
 import { bundledWallpaperFile, DEFAULT_WALLPAPER_URL, fileExists, sendPicture } from "../helpers/default-wallpaper.js";
+import { LOGIN_SCREEN_DIR } from "../helpers/login-screen.js";
 import { themeAssetHandler } from "../helpers/theme-thumbnails.js";
 
 // Boot-timing instrumentation, common API: the same
@@ -51,6 +54,15 @@ export default class OSDesktopInitService extends BaseService {
         await readUserDirectories(runtimeHome);
       } catch (error) {
         this.log.warn("OSDesktopInitService: standard user folders could not be checked", { message: error?.message, code: error?.code });
+      }
+
+      // Start-at-login entries of 0.3.0 and before held the environment they were written in.
+      try {
+        const { rewritten, failed } = await repairStartupEntries(path.join(runtimeHome, ".config", "autostart"));
+        if (rewritten.length) this.log.info("Startup entries made plain", { files: rewritten });
+        if (failed.length) this.log.warn("Startup entries could not be checked", { failed });
+      } catch (error) {
+        this.log.warn("The startup entries could not be read", { code: error?.code });
       }
 
       // appmage-userctl (run at account-creation time, or by
@@ -201,7 +213,7 @@ export default class OSDesktopInitService extends BaseService {
       ["/terminal-assets/addon-webgl.mjs", "node_modules/@xterm/addon-webgl/lib/addon-webgl.mjs"]
     ]);
     for (const [route, relativePath] of terminalAssets) {
-      fileServer.registerHandler(route, async (req, res) => {
+      fileServer.registerHandler(route, { access: "session", bytes: "system" }, async (req, res) => {
         const appRoot = path.dirname(this.appServer.getAppCodeRoot());
         const assetPath = path.join(appRoot, relativePath);
         if (!(await fileExists(assetPath))) return res.status(404).send("Terminal asset unavailable");
@@ -210,10 +222,18 @@ export default class OSDesktopInitService extends BaseService {
       });
     }
 
+    // The frame of a widget or applet the person installed.
+    fileServer.registerHandler(FRAME_PATH, { access: "session", bytes: "user" }, extensionFrameHandler({
+      // This process is the person's; a request over HTTP carries no socket session to ask.
+      home: async () => (await this.appServer.getService("OSIdentityService")).getDaemonUser().home,
+      packages: async () => (await this.appServer.getService("CreationService")).packages(),
+      log: this.log,
+    }));
+
     // 1b. Brand logo -- so the HTML boot splash in index.html can show the
     // same AppMageOS logo the native login/desktop loaders use (they load it
     // via file:///; an http:// page can't).
-    fileServer.registerHandler("/brand/logo.png", async (req, res) => {
+    fileServer.registerHandler("/brand/logo.png", { access: "login", bytes: "system" }, async (req, res) => {
       const logoPath = "/usr/share/appmage/logo.png";
       if (!(await fileExists(logoPath))) return res.status(404).send("logo unavailable");
       res.set("Cache-Control", "public, max-age=86400");
@@ -222,7 +242,7 @@ export default class OSDesktopInitService extends BaseService {
     });
 
     // 2. Wallpaper & components headers
-    fileServer.registerHandler("/components", (req, res, next) => {
+    fileServer.registerHandler("/components", { access: "login", bytes: "system" }, (req, res, next) => {
       res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
       res.set("Pragma", "no-cache");
       res.set("Expires", "0");
@@ -259,12 +279,12 @@ export default class OSDesktopInitService extends BaseService {
       res.status(404).send("Wallpaper not found");
     };
 
-    fileServer.registerHandler("/assets/current-desktop-wallpaper.jpg", (req, res) => resolveWallpaperFile(req, res, true));
-    fileServer.registerHandler("/assets/current-wallpaper.jpg", (req, res) => resolveWallpaperFile(req, res, true));
+    fileServer.registerHandler("/assets/current-desktop-wallpaper.jpg", { access: "session", bytes: "user" }, (req, res) => resolveWallpaperFile(req, res, true));
+    fileServer.registerHandler("/assets/current-wallpaper.jpg", { access: "login", bytes: "user" }, (req, res) => resolveWallpaperFile(req, res, true));
 
-    fileServer.registerHandler("/assets/current-login-wallpaper.jpg", async (req, res) => {
+    fileServer.registerHandler("/assets/current-login-wallpaper.jpg", { access: "login", bytes: "user" }, async (req, res) => {
       res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
-      const cachedPath = "/var/lib/appmage/wallpaper/current-login-wallpaper.jpg";
+      const cachedPath = path.join(LOGIN_SCREEN_DIR, "wallpaper", "current-login-wallpaper.jpg");
       if (await fileExists(cachedPath)) return sendPicture(res, cachedPath);
 
       const bundled = await bundledWallpaperFile(path.dirname(this.appServer.getAppCodeRoot()));
@@ -273,14 +293,14 @@ export default class OSDesktopInitService extends BaseService {
     });
 
     // The default wallpaper: always the bundled picture, never a remote one (default-wallpaper.js).
-    fileServer.registerHandler(DEFAULT_WALLPAPER_URL, async (req, res) => {
+    fileServer.registerHandler(DEFAULT_WALLPAPER_URL, { access: "login", bytes: "system" }, async (req, res) => {
       const bundled = await bundledWallpaperFile(path.dirname(this.appServer.getAppCodeRoot()));
       if (bundled) return sendPicture(res, bundled);
       res.status(404).send("Wallpaper not found");
     });
 
     // A theme's own files (wallpapers, sounds): only paths its manifest names (themes spec §3).
-    fileServer.registerHandler("/assets/themes/:id/:rel(*)", themeAssetHandler(() => this.appServer.getService("ThemeService")));
+    fileServer.registerHandler("/assets/themes/:id/:rel(*)", { access: "login", bytes: "user" }, themeAssetHandler(() => this.appServer.getService("ThemeService")));
 
     // 3. Hot-reload listener for component changes
     this.appServer.getEventManager().local.on("fileChanged:component", async (filePath) => {

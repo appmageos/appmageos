@@ -45,7 +45,7 @@ export const PLAN_MAX_ITEMS = 12;
 /** Tools a plan may list: the ones whose calls can need an answer. */
 export const PLANNABLE_TOOLS = new Set([
   "run_shell_command", "run_privileged", "read_file", "list_directory", "search_files", "write_file", "edit_file", "delete_file", "grant_file_scope",
-  "request_sandbox_access", "os_rpc_call", "os_cfg_call_rpc", "os_semantic_ui", "web_fetch", "secret_type", "secret_generate",
+  "request_sandbox_access", "os_rpc_call", "os_semantic_ui", "web_fetch", "secret_type", "secret_generate",
 ]);
 
 // Spaces between the words of a plain line are incidental; any other line is the same one byte for byte.
@@ -164,19 +164,20 @@ export class PlanApprovals {
       const key = actionKey(tool, args);
       if (!key) continue;
       const prior = map.get(key);
-      map.set(key, { lifetime: longer(prior?.lifetime, lifetime), byUser: byUser || prior?.byUser === true, ...(runsOutside(tool, args) ? { outside: true } : {}) });
+      const secret = tool.startsWith("secret_") || Object.keys(args?.secret_env || {}).length > 0; // never longer than the task, whatever the plan asked for
+      map.set(key, { lifetime: secret ? { type: "task" } : longer(prior?.lifetime, lifetime), byUser: byUser || prior?.byUser === true, ...(secret ? { secret } : {}), ...(runsOutside(tool, args) ? { outside: true } : {}) });
     }
     this.byThread.set(threadId, map);
     return lifetime;
   }
 
   /** The task is done: its task-long approvals end. */
-  endTask(threadId) {
-    const scoped = this.resources.get(threadId);
+  endTask(threadId, { secretsOnly = false } = {}) {
+    const scoped = secretsOnly ? null : this.resources.get(threadId);
     if (scoped) { for (const [key, entry] of scoped) if (entry.lifetime.type === "task") scoped.delete(key); if (!scoped.size) this.resources.delete(threadId); }
     const map = this.byThread.get(threadId);
     if (!map) return;
-    for (const [key, entry] of map) if (entry.lifetime.type === "task") map.delete(key);
+    for (const [key, entry] of map) if (entry.lifetime.type === "task" && (!secretsOnly || entry.secret)) map.delete(key);
     if (!map.size) this.byThread.delete(threadId);
   }
 

@@ -36,10 +36,10 @@ export default class StudioRpc extends BaseRpc {
     }
   }
 
-  @rpcMethod({ permission: "system-only", description: "Report what the Studio engine implements today (executors, exporters, AI, gaps).", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Report what the Studio engine implements today (executors, exporters, AI, gaps).", schema: z.object({}).optional() })
   capabilities() { return this.envelope("studio.capabilities", s => s.capabilities()); }
 
-  @rpcMethod({ permission: "system-only", description: "List Studio Documents in the library (~/Videos/Studio), last edited first: id, title, kind, updatedAt, path, renders (count), duration (seconds, of the newest finished render; null before one), lastRender ({key, format, duration, draft, renderedAt}) and poster (a small JPEG: a frame of the newest render, else of the first scene; null when there is none).", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List Studio Documents in the library (~/Videos/Studio), last edited first: id, title, kind, updatedAt, path, renders (count), duration (seconds, of the newest finished render; null before one), lastRender ({key, format, duration, draft, renderedAt}) and poster (a small JPEG: a frame of the newest render, else of the first scene; null when there is none).", schema: z.object({}).optional() })
   libraryList() { return this.envelope("studio.library.list", s => s.libraryList()); }
 
   @rpcMethod({ permission: "system-only", check: "StudioRpc.projectState",
@@ -56,7 +56,7 @@ export default class StudioRpc extends BaseRpc {
   @rpcMethod({ permission: "system-only", risk: "read", description: "Read a Studio Document: all layers, revision, validation errors and warnings.", schema: z.object({ project: Project }).strict() })
   projectState(params) { return this.envelope("studio.project.state", s => s.projectState(params)); }
 
-  @rpcMethod({ permission: "system-only", check: "StudioRpc.projectState",
+  @rpcMethod({ destinations: { "ops[].value": "fetch" }, paths: { "ops[].path": "none" }, permission: "system-only", check: "StudioRpc.projectState",
     risk: "local-write",
     description: "Apply an RFC 6902 JSON Patch to {document, assets, structure, presentation}; all-or-nothing, validated, recorded in history. Tracks are video, audio or composition; a title or end card is a template clip on a composition track. A clip names its media as \"asset:<id>\" and follows another with after: {clip: \"<id>\"} (a bare asset id or clip id is read that way). A clip's asset may name a sound from Studio's sound library as \"library:<id>\" (ids from soundLibrary); it is imported into the document with its licence (librarySounds in the result).",
     schema: z.object({ project: Project, ops: z.array(PatchOp).min(1).max(500), ifRevision: z.string().max(80).optional(), note: z.string().max(500).optional(), actor: Actor }).strict(),
@@ -83,10 +83,10 @@ export default class StudioRpc extends BaseRpc {
     }).strict() })
   clipEdit(params) { return this.envelope("studio.clip.edit", s => s.clipEdit(params)); }
 
-  @rpcMethod({ permission: "system-only", description: "List a Studio Document's change history (who, what, when).", schema: z.object({ project: Project, limit: z.number().int().min(1).max(500).optional() }).strict() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List a Studio Document's change history (who, what, when).", schema: z.object({ project: Project, limit: z.number().int().min(1).max(500).optional() }).strict() })
   projectHistory(params) { return this.envelope("studio.project.history", s => s.projectHistory(params)); }
 
-  @rpcMethod({ permission: "system-only", evidence: "result",
+  @rpcMethod({ paths: { file: "read", "license.source": "none" }, permission: "system-only", evidence: "result",
     description: "Import a media file (video, audio, image) into a document: copied by content hash, probed, registered with its license.",
     schema: z.object({ project: Project, file: z.string().min(1).max(2000), id: z.string().min(1).max(128).optional(), license: License, actor: Actor }).strict(),
   })
@@ -95,16 +95,16 @@ export default class StudioRpc extends BaseRpc {
   @rpcMethod({ permission: "system-only", risk: "read", description: "Explain where an asset came from: its generator, model, inputs and source assets, recursively.", schema: z.object({ project: Project, asset: z.string().min(1).max(128) }).strict() })
   assetsWhy(params) { return this.envelope("studio.assets.why", s => s.assetsWhy(params)); }
 
-  @rpcMethod({ permission: "system-only", description: "List Studio plugins (templates, effects, transitions, audio, exporters…).", schema: z.object({ kind: z.string().max(40).optional() }).strict().optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List Studio plugins (templates, effects, transitions, audio, exporters…).", schema: z.object({ kind: z.string().max(40).optional() }).strict().optional() })
   pluginsList(params) { return this.envelope("studio.plugins.list", s => s.pluginsList(params ?? {})); }
 
-  @rpcMethod({ permission: "system-only", description: "Describe one plugin, including its parameters, defaults and limits.", schema: z.object({ id: z.string().min(1).max(100) }).strict() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Describe one plugin, including its parameters, defaults and limits.", schema: z.object({ id: z.string().min(1).max(100) }).strict() })
   pluginsDescribe(params) { return this.envelope("studio.plugins.describe", s => s.pluginsDescribe(params)); }
 
   @rpcMethod({ permission: "system-only", risk: "read", description: "Check a document: validation errors, unsourced claims, and whether each format compiles (duration, layers, captions).", schema: z.object({ project: Project }).strict() })
   lint(params) { return this.envelope("studio.lint", s => s.lint(params)); }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { exporter: "none" }, permission: "system-only",
     description: "Queue an offline render of one format to MP4 (+ SRT captions). Returns a job; poll render.status or listen for studio:render. Scenes whose content is unchanged are reused from the scene cache (the result reports scenesRendered/scenesReused). draft renders 540p from cached proxies with a DRAFT label, to check timing fast; scene renders one timeline scene alone (with its transitions).",
     schema: z.object({ project: Project, format: z.string().max(64).optional(), exporter: z.record(z.unknown()).optional(), force: z.boolean().optional().describe("Re-encode everything, ignoring cached overlays, scenes and renders"),
       draft: z.boolean().optional().describe("Fast 540p draft from low-resolution proxies of the takes, watermarked DRAFT; same timeline and audio as the final"),
@@ -116,7 +116,7 @@ export default class StudioRpc extends BaseRpc {
   })
   renderStart(params) { return this.envelope("studio.render.start", s => s.renderStart(params)); }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", evidence: "result",
+  @rpcMethod({ destinations: { "expect.looks": "none", "expect.catalogue": "none", "expect.options": "none" }, permission: "system-only", risk: "local-write", evidence: "result",
     description: "Run the QA gate on a document format (engine spec §10.3): captions against heard speech, narration voiced, replies shown whole, highlights from the take's recorded targets, camera cap/continuity/framing, takes in the scene's look, engine version, black/frozen frames, sound (own music, clipping, loudness) and privacy OCR over the latest render. Returns a job (type qa; poll renderStatus); its result is the report {pass, summary, checks: [{id, status pass|warn|fail|skip|error, reason?, findings: [{severity, message, at, clip, scene}]}], ai}. A final render is refused while the gate fails. ai runs the optional vision review (off by default; capped per run and per chapter, cached by input hash).",
     schema: z.object({ project: Project, format: z.string().max(64).optional(), render: z.string().max(300).optional().describe("Render key or file to measure (default the latest of the format)"),
       only: z.array(z.string().max(30)).max(12).optional(), skip: z.array(z.string().max(30)).max(12).optional(),
@@ -163,17 +163,17 @@ export default class StudioRpc extends BaseRpc {
   })
   parityCheck(params) { return this.envelope("studio.render.parity", s => s.parityCheck(params)); }
 
-  @rpcMethod({ permission: "system-only", description: "Status of a render job: phase, progress fraction, result or error. A done job's result.path is the written video; a render whose file is gone has no path (missing: true).", schema: z.object({ job: z.string().uuid().optional().describe("The job's id (renderStart's id)"), id: z.string().uuid().optional().describe("Same as job"), jobId: z.string().uuid().optional().describe("Same as job") }).strict().refine(p => p.job || p.id || p.jobId, { message: "job is required" }) })
+  @rpcMethod({ permission: "system-only", risk: "read", description: "Status of a render job: phase, progress fraction, result or error. A done job's result.path is the written video; a render whose file is gone has no path (missing: true).", schema: z.object({ job: z.string().uuid().optional().describe("The job's id (renderStart's id)"), id: z.string().uuid().optional().describe("Same as job"), jobId: z.string().uuid().optional().describe("Same as job") }).strict().refine(p => p.job || p.id || p.jobId, { message: "job is required" }) })
   // id and jobId: renderStart answers {id}, and a sub-agent polling it wrote jobId twice (showcase s09d 2026-12-11)
   renderStatus(params) { return this.envelope("studio.render.status", s => s.renderStatusChecked({ job: params.job ?? params.id ?? params.jobId })); }
 
-  @rpcMethod({ permission: "system-only", description: "Render jobs in this session, optionally for one project.", schema: z.object({ project: Project.optional() }).strict().optional() })
+  @rpcMethod({ permission: "system-only", risk: "read", description: "Render jobs in this session, optionally for one project.", schema: z.object({ project: Project.optional() }).strict().optional() })
   renderJobs(params) { return this.envelope("studio.render.jobs", s => s.renderJobsChecked(params ?? {})); }
 
   @rpcMethod({ permission: "system-only", description: "Cancel a queued or running render job.", schema: z.object({ job: z.string().uuid() }).strict() })
   renderCancel(params) { return this.envelope("studio.render.cancel", s => s.renderCancel(params)); }
 
-  @rpcMethod({ permission: "system-only", description: "Finished renders of a document, newest first, with file paths and timings.", schema: z.object({ project: Project }).strict() })
+  @rpcMethod({ permission: "system-only", risk: "read", description: "Finished renders of a document, newest first, with file paths and timings.", schema: z.object({ project: Project }).strict() })
   renderList(params) { return this.envelope("studio.render.list", s => s.renderList(params)); }
 
   @rpcMethod({ permission: "system-only",
@@ -225,7 +225,7 @@ export default class StudioRpc extends BaseRpc {
   })
   captureStart(params) { return this.envelope("studio.capture.start", s => s.captureStart(params)); }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { data: "none" }, permission: "system-only",
     description: "Add a director mark to the running take at this moment: scene, beat, caption, zoom-hint, note, sync, say (a line spoken to the OS, data.text), spark (a line Spark says as itself, data.text; captioned the same way), reply (the Assistant's spoken answer: data.text, and where it starts: data.mark, the label of a mark at its start, else this moment; captioned from where it is heard) or cursor (a scripted click/type target: data.rect and data.viewport of the surface, or data.screen), with a label.",
     schema: z.object({ kind: z.enum(["scene", "beat", "caption", "zoom-hint", "note", "sync", "say", "spark", "reply", "cursor", "attempt", "retry"]).optional(), label: z.string().max(500).optional(), data: z.record(z.unknown()).optional() }).strict(),
   })
@@ -250,7 +250,7 @@ export default class StudioRpc extends BaseRpc {
   })
   captureIndex(params) { return this.envelope("studio.capture.index", s => s.captureIndex(params)); }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Propose camera keys for a clip of a capture take from what it recorded: follow a window (match its title or app id; default the focused one), optionally only part of it (within, fractions of the window), re-framing when it moves or maximizes; zoom-hint marks with data.rect take over while they hold. Returns keys plus each shot's reason; apply writes them (to a format override with format).",
     schema: z.object({ project: Project, clip: z.string().min(1).max(128), match: z.string().min(1).max(200).optional(),
       within: z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), width: z.number().min(0.01).max(1), height: z.number().min(0.01).max(1) }).strict().optional(),
@@ -261,7 +261,7 @@ export default class StudioRpc extends BaseRpc {
   })
   cameraPlan(params) { return this.envelope("studio.camera.plan", s => s.cameraPlan(params)); }
 
-  @rpcMethod({ permission: "system-only", check: "StudioRpc.projectState",
+  @rpcMethod({ destinations: { "marks[].data": "none", "marks[].source": "none" }, permission: "system-only", check: "StudioRpc.projectState",
     description: "Synthetic cursor for a clip of a capture take: a smooth, spring-eased cursor drawn from the take's pointer and click log (or, for shot-list takes, from the cursor marks of each UI click/type), at a chosen size, with click ripples and motion blur, through the clip's camera. Proposes (mode, clicks, problems); apply adds composition asset and clip '<clip>-cursor' on the 'cursor' track; remove takes it out. Record takes with the cursor hidden (shot lists do) so only the smooth cursor shows.",
     schema: z.object({ project: Project, clip: z.string().min(1).max(128),
       style: z.object({ size: z.number().min(0.5).max(4).optional().describe("Multiple of the native cursor size (default 1.6)"),
@@ -293,7 +293,7 @@ export default class StudioRpc extends BaseRpc {
   })
   autoZoom(params) { return this.envelope("studio.camera.autozoom", s => s.autoZoom(params)); }
 
-  @rpcMethod({ permission: "system-only", check: "StudioRpc.projectState",
+  @rpcMethod({ destinations: { stage: "fetch" }, permission: "system-only", check: "StudioRpc.projectState",
     description: "Stage a video or image clip: the recording as a window with rounded corners and a soft shadow on a backdrop (mesh glows, gradient, its own blur, an image asset or a solid colour), optionally in a laptop, phone or TV frame, with a resting 3D tilt and a motion preset (drift, tilt-in, hero, float, push-in) or explicit keys (tiltX, tiltY, rotate, scale, x, y over time). The clip's camera still zooms inside the screen. stage is merged over the clip's current stage; proposes the validated stage and its geometry per format; apply writes clip.stage; remove takes it off.",
     schema: z.object({ project: Project, clip: z.string().min(1).max(128), stage: z.record(z.any()).optional().describe("Partial stage (see engine/StageSchema.js): backdrop {kind, palette, colors, image, blur, angle, drift, vignette}, padding, device, deviceColor, notch, radius, shadow, tilt {x,y,z}, motion, perspective, keys"),
       apply: z.boolean().optional(), remove: z.boolean().optional(), actor: Actor }).strict(),
@@ -322,12 +322,12 @@ export default class StudioRpc extends BaseRpc {
     schema: z.object({ project: Project }).strict() })
   regionList(params) { return this.envelope("studio.region.list", s => s.regionList(params)); }
 
-  @rpcMethod({ permission: "system-only", check: "StudioRpc.regionList", risk: "local-write",
+  @rpcMethod({ destinations: { region: "fetch" }, permission: "system-only", check: "StudioRpc.regionList", risk: "local-write",
     description: "Add a track region: {id, kind or track, from, to, off or set}. from/to are {at: seconds}, {scene: id} (its start; as to, its end) or {clip: id, edge?, offset?}. Off hides a visual track or silences a sound track there; set overrides the kind's parameters (regionList lists them). Returns the regions resolved per format.",
     schema: z.object({ project: Project, region: z.record(z.unknown()), ifRevision: z.string().max(80).optional(), actor: Actor }).strict() })
   regionAdd(params) { return this.envelope("studio.region.add", s => s.regionAdd(params)); }
 
-  @rpcMethod({ permission: "system-only", check: "StudioRpc.regionList", risk: "local-write",
+  @rpcMethod({ destinations: { change: "fetch" }, permission: "system-only", check: "StudioRpc.regionList", risk: "local-write",
     description: "Change a track region: the fields given (kind, track, from, to, off, set, note) replace its own; set is replaced whole; off: false turns it back on.",
     schema: z.object({ project: Project, id: z.string().min(1).max(128), change: z.record(z.unknown()), ifRevision: z.string().max(80).optional(), actor: Actor }).strict() })
   regionChange(params) { return this.envelope("studio.region.change", s => s.regionChange(params)); }
@@ -347,7 +347,7 @@ export default class StudioRpc extends BaseRpc {
     schema: z.object({ project: Project, from: z.enum(["narration", "takes", "all", "none"]).optional(), burnIn: z.boolean().optional(), ifRevision: z.string().max(80).optional(), actor: Actor }).strict() })
   captionsSet(params) { return this.envelope("studio.captions.set", s => s.captionsSet(params)); }
 
-  @rpcMethod({ permission: "system-only", check: "StudioRpc.projectState", risk: "local-write",
+  @rpcMethod({ destinations: { params: "none" }, permission: "system-only", check: "StudioRpc.projectState", risk: "local-write",
     description: "Put a transition on the join into a video clip from the clip before it on its track: crossfade, push, slide, zoom-through or match-cut (plugin 'none' removes it), with its parameters (duration, direction, ease, zoom, from/to points). Clips that meet at a cut transition around the cut using the media beyond their in/out points; neither clip is re-encoded, only the span. Returns where it runs in each format.",
     schema: z.object({ project: Project, clip: z.string().min(1).max(128), plugin: z.string().min(1).max(64), params: z.record(z.unknown()).optional(),
       ifRevision: z.string().max(80).optional(), actor: Actor }).strict() })
@@ -384,7 +384,7 @@ export default class StudioRpc extends BaseRpc {
       apply: z.boolean().optional(), ifRevision: z.string().max(80).optional(), actor: Actor }).strict() })
   soundMusic(params) { return this.envelope("studio.sound.music", s => s.soundMusic(params)); }
 
-  @rpcMethod({ permission: "system-only", check: "StudioRpc.projectState", risk: "local-write",
+  @rpcMethod({ destinations: { sounds: "fetch" }, permission: "system-only", check: "StudioRpc.projectState", risk: "local-write",
     description: "Sound effects placed from what happens on screen: a click for every button press in the take event logs (or the shot list's click/type cursor marks), a whoosh peaking on every transition's cut and a pop on every chapter card and graphic, at tasteful levels, anchored to their clips so they follow edits. Replaces the whole sfx-auto track (safe to re-run after an edit). Without apply only proposes.",
     schema: z.object({ project: Project, clicks: z.boolean().optional(), transitions: z.boolean().optional(), cards: z.boolean().optional(),
       clips: z.array(z.string().min(1).max(128)).max(200).optional().describe("Only these take clips get clicks (default all)"),
@@ -426,7 +426,7 @@ export default class StudioRpc extends BaseRpc {
   previewLive(params) { return this.envelope("studio.preview.live", s => s.previewLive(params)); }
 
   @rpcMethod({ permission: "system-only", risk: "outward", evidence: "result",
-    description: "Share a document's live preview as a link: a new random token scoped to this one document, read-only (it plays the preview, nothing else), expiring after `days` (default 7, at most 30) and revocable (previewRevoke). url opens it in this session; with lan it is also served on this machine's LAN address (lanUrl) for another computer on the same network, by a listener that serves preview files of live links only and stops when no LAN link is left. The token is shown once.",
+    description: "Share a document's live preview as a link: a new random token scoped to this one document, read-only (it plays the preview, nothing else), expiring after `days` (default 7, at most 30) and revocable (previewRevoke). url plays it in this session's own windows (a Browser tab does not open it); to watch it in a browser, share it with lan: it is then also served on this machine's LAN address (lanUrl) for another computer on the same network, by a listener that serves preview files of live links only and stops when no LAN link is left. The token is shown once.",
     schema: z.object({ project: Project, format: z.string().max(64).optional(), tier: z.enum(["final", "draft"]).optional(),
       days: z.number().min(0.05).max(30).optional(), lan: z.boolean().optional().describe("Also serve it on the LAN (off by default)"),
       label: z.string().max(120).optional().describe("Who or what the link is for"),

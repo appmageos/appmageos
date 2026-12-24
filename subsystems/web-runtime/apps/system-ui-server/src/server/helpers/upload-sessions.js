@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import fs from "node:fs";
-import { link, mkdir, open, realpath, rename, statfs as fsStatfs, unlink } from "node:fs/promises";
+import { link, lstat, open, realpath, rename, statfs as fsStatfs, unlink } from "node:fs/promises";
 import { freeSpaceAt } from "./storage-space.js";
+import { approvedPlace } from "../permissions/ApprovedPlaces.js";
+import { OpenPlaces, openFile } from "./open-places.js";
 import path from "node:path";
-import { Logger } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { keepMode, Logger } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 /**
  * Chunked, ordered file writes for content too large to send in one RPC (Camera recordings were capped at
@@ -74,16 +75,17 @@ export class UploadSessions {
   }
 
   /** An absolute destination inside the user's home, with its real parent folder also inside the real home. */
-  async confine(home, resolved) {
+  async confine(home, resolved, places) {
     const root = path.resolve(home);
     if (!path.isAbsolute(resolved) || !inside(root, resolved) || resolved === root) throw fail("PATH_OUTSIDE_HOME", "The destination must be a file inside your home folder");
     const name = path.basename(resolved);
     if (!name || name === "." || name === ".." || /[\x00-\x1f\x7f]/u.test(name) || Buffer.byteLength(name) > 255) throw typedPublishError("NAME_TOO_LONG");
-    const directory = path.dirname(resolved);
-    try { await mkdir(directory, { recursive: true, mode: 0o700 }); } catch (error) { throw publishStageError(error, "parent"); }
-    const [realRoot, realDirectory] = await Promise.all([realpath(root), realpath(directory)]);
-    if (!inside(realRoot, realDirectory)) throw fail("PATH_OUTSIDE_HOME", "The destination must be a file inside your home folder");
-    return { directory: realDirectory, filePath: path.join(realDirectory, name) };
+    const real = await approvedPlace(resolved, "target").catch((error) => { throw error.code === "PLACE_NOT_APPROVED" ? error : publishStageError(error, "parent"); });
+    if (!inside(await realpath(root), path.dirname(real))) throw fail("PATH_OUTSIDE_HOME", "The destination must be a file inside your home folder");
+    try {
+      const place = await places.target(resolved, { make: { mode: 0o700 } });
+      return { directory: `${place.folder}/.`, filePath: place.at, shown: place.real };
+    } catch (error) { throw ["PLACE_CHANGED", "PLACE_NOT_APPROVED"].includes(error.code) ? error : publishStageError(error, "parent"); }
   }
 
   async freeBytes(directory) {
@@ -117,18 +119,22 @@ export class UploadSessions {
     clearTimeout(session.timer);
     if (session.handle) { try { await session.handle.close(); } catch { /* already failing */ } session.handle = null; }
     try { await unlink(session.temporary); } catch { /* absent */ }
+    await session.places.close();
   }
 
   async begin({ home, resolved, appId = "", maxBytes = UPLOAD_MAX_BYTES, expectedBytes = 0, createOnly = true }) {
     if (this.sessions.size >= this.maxSessions) throw fail("TOO_MANY_UPLOADS", "Too many uploads are in progress");
     const limit = Math.min(Math.max(1, Math.trunc(Number(maxBytes) || UPLOAD_MAX_BYTES)), UPLOAD_MAX_BYTES);
-    const { directory, filePath } = await this.confine(home, resolved);
-    await this.requireSpace(directory, Math.max(0, Number(expectedBytes) || 0));
+    const places = new OpenPlaces(); // the folder stays open until the upload has ended
     const id = randomUUID();
-    const temporary = path.join(directory, `.appmage-upload-${id}.part`);
-    let handle;
-    try { handle = await open(temporary, "wx", 0o600); } catch (error) { throw publishStageError(error, "create"); }
-    const session = { id, appId, home, directory, filePath, temporary, handle, hash: createHash("sha256"), bytes: 0, next: 0, maxBytes: limit, createOnly, busy: false, complete: false, timer: null };
+    let where, temporary, handle;
+    try {
+      where = await this.confine(home, resolved, places);
+      await this.requireSpace(where.directory, Math.max(0, Number(expectedBytes) || 0));
+      temporary = `${path.dirname(where.filePath)}/.appmage-upload-${id}.part`;
+      try { handle = await open(temporary, "wx", 0o600); } catch (error) { throw publishStageError(error, "create"); }
+    } catch (error) { await places.close(); throw error; }
+    const session = { id, appId, home, ...where, places, temporary, handle, hash: createHash("sha256"), bytes: 0, next: 0, maxBytes: limit, createOnly, busy: false, complete: false, timer: null };
     this.sessions.set(id, session);
     this.touch(session);
     log.info("Upload opened", { uploadId: id, maxBytes: limit });
@@ -168,8 +174,26 @@ export class UploadSessions {
   async readBack(filePath) {
     const checksum = createHash("sha256");
     let size = 0;
-    for await (const chunk of fs.createReadStream(filePath)) { checksum.update(chunk); size += chunk.length; }
+    const handle = await openFile(filePath);
+    try {
+      const buffer = Buffer.allocUnsafe(1024 * 1024);
+      for (;;) {
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+        if (!bytesRead) break;
+        checksum.update(buffer.subarray(0, bytesRead)); size += bytesRead;
+      }
+    } finally { await handle.close(); }
     return { sha256: `sha256:${checksum.digest("hex")}`, size };
+  }
+
+  /** A replacing save keeps the permission bits of the file it replaces. `target` is that file: a link was followed to it. */
+  async keepMode(session, target) {
+    try {
+      const before = await lstat(target).catch((error) => { if (error?.code === "ENOENT") return null; throw error; });
+      if (!before?.isFile()) return;
+      const handle = await open(session.temporary, "r");
+      try { await keepMode(handle, before.mode & 0o777); } finally { await handle.close(); }
+    } catch (error) { await this.discard(session); throw publishStageError(error, "write"); }
   }
 
   /**
@@ -180,6 +204,7 @@ export class UploadSessions {
     const session = this.owned(uploadId, appId);
     if (session.busy) throw fail("UPLOAD_BUSY", "The previous piece is still being written");
     session.busy = true;
+    let published = false;
     try {
       if (!session.complete) {
         try { await session.handle.sync(); await session.handle.close(); session.handle = null; }
@@ -190,7 +215,8 @@ export class UploadSessions {
       if (!session.bytes) { await this.discard(session); throw fail("UPLOAD_EMPTY", "Nothing was uploaded"); }
       if (expectedBytes != null && expectedBytes !== session.bytes) { await this.discard(session); throw fail("SIZE_MISMATCH", "The uploaded size differs from the expected size"); }
       if (expectedSha256 != null && expectedSha256 !== session.sha256) { await this.discard(session); throw fail("DIGEST_MISMATCH", "The uploaded content differs from the expected digest"); }
-      const target = resolved ? (await this.confine(session.home, resolved)).filePath : session.filePath;
+      const { filePath: target, shown } = resolved ? await this.confine(session.home, resolved, session.places) : session;
+      if (!session.createOnly) await this.keepMode(session, target);
       try {
         if (session.createOnly) await link(session.temporary, target);   // atomic no-replace; EEXIST also refuses a symlink
         else await rename(session.temporary, target);
@@ -202,11 +228,12 @@ export class UploadSessions {
       }
       this.sessions.delete(session.id);
       clearTimeout(session.timer);
+      published = true;
       if (session.createOnly) {
         try { await unlink(session.temporary); } catch (error) { if (error?.code !== "ENOENT") throw Object.assign(typedPublishError("PUBLISHED_CLEANUP_FAILED"), { published: true }); }
       }
       try {
-        const parent = await open(path.dirname(target), "r");
+        const parent = await open(`${path.dirname(target)}/.`, "r");
         try { await parent.sync(); } finally { await parent.close(); }
       } catch { throw Object.assign(typedPublishError("PUBLISHED_NOT_DURABLE"), { published: true }); }
       const observed = await this.readBack(target);
@@ -214,8 +241,8 @@ export class UploadSessions {
         throw fail("DURABLE_VERIFY_FAILED", "On-disk file digest differs from the uploaded bytes", { published: true });
       }
       log.info("Upload published", { uploadId, bytes: session.bytes });
-      return { success: true, filePath: target, sha256: observed.sha256, bytes: observed.size, atomic: true };
-    } finally { session.busy = false; }
+      return { success: true, filePath: shown, sha256: observed.sha256, bytes: observed.size, atomic: true };
+    } finally { session.busy = false; if (published) await session.places.close(); }
   }
 
   async abort({ uploadId, appId = "" }) {

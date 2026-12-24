@@ -121,7 +121,7 @@ export class CalendarSidebar {
     return `
       <label class="calendar-list-item" data-cal-id="${esc(cal.id)}">
         <input type="checkbox" class="calendar-visibility-checkbox" data-cal-id="${esc(cal.id)}" ${isChecked ? "checked" : ""}>
-        <span class="calendar-color-badge" style="background-color: ${color};"></span>
+        <span class="calendar-color-badge" style="background-color: ${esc(color)};"></span>
         <span class="calendar-name-label" title="${esc(cal.name)}">${esc(cal.name)}</span>
         ${cal.providerType === "google" ? `<i class="bi bi-cloud-check" style="font-size:var(--os-text-xs); color:var(--os-text-muted, #94a3b8); margin-inline-start:auto;" title="Google Calendar Sync" data-i18n-title="Google Calendar Sync"></i>` : ""}
       </label>

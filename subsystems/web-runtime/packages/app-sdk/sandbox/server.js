@@ -7,12 +7,16 @@
 //
 //   import { app } from "@appmage/app-sdk/server";
 //   app.command("add-water", async ({ ml }, ctx) => { ...; return { total }; });
-//   app.on("appearance", (settings) => { ... });         // only subscribed topics are delivered
+//   app.on("appearance", (settings) => { ... });         // needs "settings.read:appearance"
 //   app.on("lifecycle", ({ phase }) => { ... });         // start | migrate-data | stop
 //   await app.os.notify({ title: "Drink water" });       // needs the "notifications" permission
 //   await app.secrets.set("api-key", value);             // this app's own keyring scope
 //   const work = await app.session.busy({ label: "Saving the log" }); ... await work.release();
-//   app.dataDir                                           // the only writable folder ("/srv/data")
+//   app.dataDir                                           // the only lasting writable folder ("/srv/data")
+//   const res = await app.fetch("https://api.example.org/x"); // needs "network:api.example.org"
+//
+// The sandbox holds this app's package, its data folder, the SDK and the system libraries; the
+// person's files, other programs and processes, devices and the network are not in it.
 //
 // Command input arrives already checked against the schema in app.json; the result must be
 // JSON (at most 256 KB). Throw an Error with a `code` (e.g. "NOT_FOUND") for a clean failure.
@@ -85,9 +89,10 @@ export class AppBackend {
   }
 
   /**
-   * Fetches a URL (permission "network:<host>"). With granted sites only, the backend has no
-   * network of its own: the OS fetches the granted https site for it and refuses any other.
-   * Returns a standard Response. `fetch` itself is routed here in that case (APPMAGE_NETWORK=broker).
+   * Fetches an https URL. A backend has no network of its own: the OS fetches for it, only from
+   * the sites app.json names (permission "network:<host>", one per site), and asks the person the
+   * first time. Throws with code PERMISSION_DENIED or NETWORK_NOT_ALLOWED otherwise. Returns a
+   * standard Response. `fetch` itself is routed here when the app names a site.
    */
   async fetch(input, init = {}) {
     const url = typeof input === "string" ? input : input?.url ?? String(input);
@@ -114,7 +119,10 @@ export class AppBackend {
     return this;
   }
 
-  /** Subscribes to an OS event topic (appearance, locale, accessibility) or "lifecycle". */
+  /**
+   * Subscribes to "lifecycle", or to changes of a settings group (appearance, locale, accessibility),
+   * delivered while the person allows "settings.read:<group>".
+   */
   on(topic, handler) {
     if (!this._listeners.has(topic)) this._listeners.set(topic, new Set());
     this._listeners.get(topic).add(handler);

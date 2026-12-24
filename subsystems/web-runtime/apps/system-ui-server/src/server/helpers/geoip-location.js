@@ -40,6 +40,7 @@ export function parseGeoipXml(text) {
 /** The runtime-directory file that keeps the answer for the boot ($XDG_RUNTIME_DIR is a tmpfs). */
 export function defaultCacheFile(env = process.env) {
   const dir = env.XDG_RUNTIME_DIR;
+  // protected-place: in the runtime folder, gone at sign-out
   return dir ? path.join(dir, "appmage", "location-guess.json") : null;
 }
 

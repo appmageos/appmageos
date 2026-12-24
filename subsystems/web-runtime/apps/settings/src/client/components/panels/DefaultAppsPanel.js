@@ -1,5 +1,5 @@
 import { positionOptions } from "./windowPositions.js";
-import { fileTypes } from "@appmage/app-sdk";
+import { fileTypes, escapeHtml } from "@appmage/app-sdk";
 
 const DEFAULT_CATEGORIES = [
   { label: "Web Browser", mime: "text/html", icon: "globe", defaultApp: "org.appmage.Browser", schemes: ["x-scheme-handler/http", "x-scheme-handler/https"] },
@@ -80,7 +80,7 @@ function savedChoicesSection(shell) {
 /** The apps that declare themselves resident (kept ready in the background), each with
  * a switch, and one switch for the whole feature. Generic: listed from the app registry. */
 export function readyAppsSection(shell) {
-  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const esc = escapeHtml;
   const apps = (shell.settings.allApps || []).filter((a) => a?.window?.resident);
   if (!apps.length) return "";
   const behavior = shell.settings.behavior || {};

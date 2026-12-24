@@ -1,4 +1,4 @@
-import { DesktopComponentBase } from "@appmage/app-sdk";
+import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk";
 import { OfficeTabItem } from "./OfficeTabItem.js";
 import { OfficeTabContextMenu } from "./OfficeTabContextMenu.js";
 
@@ -166,7 +166,7 @@ export class OfficeTabStrip extends DesktopComponentBase {
         continue;
       }
       const row = this.el("button", "ots-picker-item");
-      row.innerHTML = `<i class="bi ${item.icon}"></i><span>${item.label}</span>`;
+      row.innerHTML = `<i class="bi ${escapeHtml(item.icon)}"></i><span>${escapeHtml(item.label)}</span>`;
       row.onclick = () => {
         this.hideNewDocumentPicker();
         item.action();

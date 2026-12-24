@@ -193,8 +193,8 @@ echo "FAILED=$(systemctl --failed --no-legend --plain 2>/dev/null | awk "{print 
 #        SSH banner (user-mode networking accepts the TCP handshake on the KVM host and the
 #        guest's refusal closes it at once) and a connect inside the guest is refused;
 #     2. on: sshd started and enabled, and still running after a power cycle;
-#     3. a release-style sshd (no dev permit-root drop-in) refuses root password login, with a
-#        positive control: the same temporary root password logs in with the drop-in present;
+#     3. sshd refuses root password login, with and without the dev drop-in, with a positive
+#        control: the same temporary root password logs in while a drop-in of the test allows it;
 #     4. the user logs in over SSH with the password from outside, runs `id`, and their
 #        (inactive after the power cycle) homed home is activated and mounted.
 #   Remote KVM instances only (the SSH checks go to the instance's forwarded port).
@@ -292,23 +292,27 @@ it_assert_remote_login() {
   [[ "$banner" == SSH-* ]] || it_fail "[$name] remote login on but no SSH banner on the forwarded port"
 
   # 3. Release-style sshd: no permit-root drop-in -> root password login refused.
-  local rootpw drop=/etc/ssh/sshd_config.d/permit-root.conf
+  local rootpw drop=/etc/ssh/sshd_config.d/permit-root.conf control=/etc/ssh/sshd_config.d/00-it-control.conf
   if [[ "$(it_sh "$name" "test -f $drop && echo yes || true" 2>/dev/null)" == yes ]]; then
     rootpw="e2e$(od -An -tx1 -N12 /dev/urandom | tr -d ' \n')"
     it_sh "$name" 'umask 077; getent shadow root | cut -d: -f2 > /root/.it-root-hash' >/dev/null || it_fail "[$name] could not save root's password hash"
     printf 'root:%s\n' "$rootpw" | ( cd "$IT_ROOT_DIR" && QGA_STDIN=1 ./scripts/just/run.sh --instance "$name" -- "chpasswd" ) >/dev/null \
       || it_fail "[$name] could not set a temporary root password"
+    rc=0; printf '%s\n' "$rootpw" | _it_rl_ssh_password "$name" root 'id -u' >/dev/null || rc=$?
+    [[ $rc -ne 0 ]] || it_fail "[$name] the development image accepted a root password login (its drop-in allows the key only)"
+    it_sh "$name" "printf 'PermitRootLogin yes\\nPasswordAuthentication yes\\n' > $control && systemctl reload sshd.service && sleep 2" >/dev/null \
+      || it_fail "[$name] could not allow root password login for the positive control"
     rc=0; out="$(printf '%s\n' "$rootpw" | _it_rl_ssh_password "$name" root 'id -u')" || rc=$?
     local dev_ok=$([[ $rc -eq 0 && "$out" == *0* ]] && echo yes || echo no)
-    it_sh "$name" "mv -f $drop /root/.it-permit-root.conf && systemctl reload sshd.service && sleep 2" >/dev/null \
+    it_sh "$name" "rm -f $control && mv -f $drop /root/.it-permit-root.conf && systemctl reload sshd.service && sleep 2" >/dev/null \
       || it_fail "[$name] could not remove the dev permit-root drop-in for the release-style check"
     out="$(it_sh "$name" "sshd -T 2>/dev/null | grep -iE '^(permitrootlogin|passwordauthentication) '" 2>/dev/null || true)"
     rc=0; printf '%s\n' "$rootpw" | _it_rl_ssh_password "$name" root 'id -u' >/dev/null || rc=$?
     rootpw=""
-    it_sh "$name" "mv -f /root/.it-permit-root.conf $drop && systemctl reload sshd.service; h=\$(cat /root/.it-root-hash); if [ -n \"\$h\" ]; then printf 'root:%s\n' \"\$h\" | chpasswd -e; else passwd -d root >/dev/null; fi; rm -f /root/.it-root-hash" >/dev/null \
+    it_sh "$name" "rm -f $control; mv -f /root/.it-permit-root.conf $drop && systemctl reload sshd.service; h=\$(cat /root/.it-root-hash); if [ -n \"\$h\" ]; then printf 'root:%s\n' \"\$h\" | chpasswd -e; else passwd -d root >/dev/null; fi; rm -f /root/.it-root-hash" >/dev/null \
       || it_warn "[$name] could not fully restore the dev permit-root drop-in / root password"
-    it_log "[$name] release-style sshd: $(tr '\n' ' ' <<<"$out")root password ssh rc=$rc (dev drop-in present: login=$dev_ok)"
-    [[ "$dev_ok" == yes ]] || it_fail "[$name] positive control failed: root password login did not work even with the dev drop-in"
+    it_log "[$name] release-style sshd: $(tr '\n' ' ' <<<"$out")root password ssh rc=$rc (with the test's drop-in: login=$dev_ok)"
+    [[ "$dev_ok" == yes ]] || it_fail "[$name] positive control failed: root password login did not work even with the drop-in that allows it"
     if [[ $rc -eq 0 ]]; then
       grep -qiE '^\s*PermitRootLogin\s+yes' <<<"$(it_sh "$name" 'cat /etc/ssh/sshd_config' 2>/dev/null || true)" \
         && it_fail "[$name] release-style sshd accepted a root password login: the image's own /etc/ssh/sshd_config says PermitRootLogin yes (mkosi.postinst before 2026-12-17 appended it on every profile; rebuild the image)"

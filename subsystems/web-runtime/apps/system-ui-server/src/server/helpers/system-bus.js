@@ -1,15 +1,16 @@
-// The session server's one shared connection to the system bus.
+// Every D-Bus connection of the session server is opened here (tests/system-bus-connections.test.js fails on another
+// place). A connection without an "error" listener ends the whole server when the bus goes away, and one that nobody
+// opens again stays silent for ever: openBus() always listens, holdBus() also connects again.
+//
+// The first choice is the one shared connection to the system bus.
 //
 // Every open connection counts against the account's allowance on the bus (dbus-broker: 4,096 for the whole account,
 // shared with the compositor and everything else the person runs). Opening one per call and leaving it open used that
 // up in about 17 hours (test laptop, 2026-12-17: 4,077 connections held by this process). The bus then refused new calls and
 // cut off the compositor. So a service that asks the system bus something goes through systemInterface() here.
 // A signal is watched over the same connection with watchSystemSignal(), which also survives a lost bus.
-// Only the older services that watch signals for their whole life hold a connection of their own;
-// tests/system-bus-connections.test.js lists those and fails on any other dbus.systemBus() call.
-//
-// Known gap (0.3): those watchers (time zone, power, network, Bluetooth, presence) don't start again after their
-// connection is lost. They report nothing new until the session server restarts.
+// A service that exports an object or watches many signals for its whole life holds a connection of its own with
+// holdBus(); the session bus is always held or opened that way.
 import { Logger } from "../../../../user-session-server/src/runtime-kit/index.js";
 import dbus from "./dbus.js";
 
@@ -29,6 +30,94 @@ export function closeBus(bus) {
   if (connection && !connection.stream) connection.once?.("connect", () => connection.end?.());
 }
 
+/** Opens the system bus. */
+export const systemBus = () => dbus.systemBus();
+
+/** Opens the person's session bus, at `address` or where the session has it. */
+export function sessionBus(address = null) {
+  const runtimeDir = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`;
+  return dbus.sessionBus({ busAddress: address || process.env.DBUS_SESSION_BUS_ADDRESS || `unix:path=${runtimeDir}/bus` });
+}
+
+/**
+ * Before every open. The library listens to its socket only two promise steps after it made it, and an absent bus is
+ * reported before that when the open comes straight from a timer or an event: an uncaught error, which ends the
+ * server. After an `await` the promise steps come first (measured with Bun 1.4.5, 2026-12-23).
+ */
+const beforeOpening = () => Promise.resolve();
+
+/**
+ * Opens a connection with `open` (systemBus, sessionBus, a test's) and listens for its end: `onLost(error)` runs once,
+ * after the connection is closed. For a caller that opens again at its next use; others take holdBus().
+ */
+export async function openBus(open, onLost = null) {
+  await beforeOpening();
+  return listen(open(), onLost);
+}
+
+function listen(bus, onLost) {
+  let lost = false;
+  const end = (error) => {
+    if (lost) return;
+    lost = true;
+    closeBus(bus);
+    onLost?.(error);
+  };
+  bus.on?.("error", (error) => {
+    // An error reply to a match rule also arrives here; the connection itself is fine then.
+    if (error instanceof dbus.DBusError || (bus._connection && usable(bus))) return;
+    end(error);
+  });
+  bus._connection?.on?.("end", () => end(new Error("closed by the bus")));
+  return bus;
+}
+
+/**
+ * Holds a connection for a service's whole life. `setup(bus)` runs on every new connection (export objects, add match
+ * rules, read the current state: signals sent in between are gone). When the bus is lost or `setup` fails, `onLost()`
+ * runs and it connects again after `retryMs`, doubling up to `maxRetryMs`.
+ * `ready` settles after the first attempt, true when it worked. `close()` ends it for good.
+ */
+export function holdBus(open, setup, { name = "bus", onLost = null, retryMs = 1_000, maxRetryMs = 60_000 } = {}) {
+  let closed = false, timer = null, delay = retryMs, current = null;
+  async function connect() {
+    let failed = false, ended;
+    const end = new Promise((_resolve, reject) => { ended = reject; });
+    end.catch(() => {}); // it may be lost long after setup
+    const fail = (error) => {
+      if (failed || closed) return;
+      failed = true;
+      closeBus(current);
+      current = null;
+      log.warn("bus.lost", { name, error: error?.message });
+      try { onLost?.(); } catch (problem) { log.warn("bus.lost-handler-failed", { name, error: problem?.message }); }
+      timer = setTimeout(() => { timer = null; void connect(); }, delay);
+      timer.unref?.();
+      delay = Math.min(delay * 2, maxRetryMs);
+    };
+    try {
+      const bus = await openBus(open, (error) => { fail(error); ended(disconnected(error)); });
+      if (closed) { closeBus(bus); return false; }
+      current = bus;
+      // The library never settles a call whose connection ended.
+      await Promise.race([setup(current), end]);
+      if (!failed) delay = retryMs;
+    } catch (error) {
+      fail(error);
+    }
+    return !failed && !closed;
+  }
+  return {
+    ready: connect(),
+    close() {
+      closed = true;
+      clearTimeout(timer);
+      closeBus(current);
+      current = null;
+    },
+  };
+}
+
 function drop(entry, error) {
   if (entry.lost) return;
   entry.lost = true;
@@ -46,21 +135,17 @@ function usable(bus) {
   return !connection || (connection.state === "connected" && Boolean(connection.stream?.writable));
 }
 
-function connection() {
+async function connection() {
+  if (shared && shared.open === dbus.systemBus) return shared;
+  await beforeOpening(); // another caller may have opened it meanwhile
   // A swapped library (tests) must not answer from the previous one's connection.
   const open = dbus.systemBus;
   if (shared && shared.open === open) return shared;
   if (shared) drop(shared);
-  const entry = { bus: open(), open, lost: false, waiting: new Set(), onLost: new Set() };
-  entry.bus.on?.("error", (error) => {
-    // An error reply to a match rule also arrives here; the connection itself is fine then.
-    if (error instanceof dbus.DBusError || (entry.bus._connection && usable(entry.bus))) return;
+  const entry = { bus: null, open, lost: false, waiting: new Set(), onLost: new Set() };
+  entry.bus = listen(open(), (error) => {
     if (!entry.lost) log.warn("system-bus.lost", { error: error?.message });
     drop(entry, error);
-  });
-  entry.bus._connection?.on?.("end", () => {
-    if (!entry.lost) log.warn("system-bus.lost", { error: "closed by the bus" });
-    drop(entry);
   });
   // Waiting for nothing, the open connection must not keep a command-line tool running; a call's timer does.
   entry.bus._connection?.once?.("connect", () => entry.bus._connection.stream?.unref?.());
@@ -96,7 +181,7 @@ async function settled(entry, promise, what, timeoutMs) {
  * keeping it: a kept one stays tied to the connection it came from.
  */
 export async function systemInterface(service, objectPath, interfaceName, { timeoutMs = DEFAULT_CALL_TIMEOUT_MS } = {}) {
-  const entry = connection();
+  const entry = await connection();
   const object = await settled(entry, entry.bus.getProxyObject(service, objectPath), service, timeoutMs);
   const iface = object.getInterface(interfaceName);
   return new Proxy(iface, {
@@ -128,7 +213,7 @@ export function watchSystemSignal(service, objectPath, interfaceName, signal, li
   async function watch() {
     let entry;
     try {
-      entry = connection();
+      entry = await connection();
       const object = await settled(entry, entry.bus.getProxyObject(service, objectPath), service, DEFAULT_CALL_TIMEOUT_MS);
       if (stopped) return;
       if (entry.lost) throw disconnected();

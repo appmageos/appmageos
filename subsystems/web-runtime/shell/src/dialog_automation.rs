@@ -31,7 +31,7 @@ use std::sync::Once;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const DEV_MARKER: &str = "/usr/lib/appmage/development-mode";
+use crate::view_profile::DEV_MARKER;
 const MAX_RECORDS: usize = 32;
 const MAX_REQUEST_BYTES: u64 = 8192;
 const TYPE_DELAY_MS: u32 = 55;
@@ -155,7 +155,7 @@ pub fn answerable(record: &DialogRecord) -> Result<(), &'static str> {
 /// password field (masked: the reveal toggle is reset first) and clicks its
 /// own Continue button, exactly what a person does. Pure, so it is tested.
 pub fn fill_script(secret: &str) -> String {
-    let secret = serde_json::to_string(secret).unwrap_or_else(|_| "\"\"".to_string());
+    let secret = crate::page_text::js(secret);
     format!(r#"(() => {{
   const input = document.getElementById('dialog-input');
   const ok = document.getElementById('ok');

@@ -65,7 +65,7 @@ export default class WeatherRpc extends BaseRpc {
     return { ok: true, sources: WEATHER_SOURCES, ...(await (await this.weatherSource()).resolve()) };
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write",
+  @rpcMethod({ paths: { file: "read" }, permission: "system-only", risk: "local-write",
     description: "Choose where the weather comes from: open-meteo (the default; \"default\" also puts it back) or fixture, a fixed forecast from a JSON file (development images only; for showcase takes and tests).",
     schema: z.object({ source: z.enum([...WEATHER_SOURCES, "default"]), file: z.string().max(4096).optional() })
   })

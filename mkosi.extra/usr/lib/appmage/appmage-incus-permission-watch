@@ -1,33 +1,33 @@
 #!/usr/bin/env bash
+# Opens the display sockets of virtual machines to the accounts that manage machines, and to nobody
+# else. Incus makes each machine's directory for root only, which also switches off the access list
+# tmpfiles.d/appmage-incus.conf gives it; this sets both again whenever Incus makes a directory or a
+# socket. Everybody else stays out: a display socket is the machine's screen, keyboard and mouse.
 set -euo pipefail
 
-# Ensure base directory permissions
-mkdir -p /run/incus
-chmod 0775 /run/incus 2>/dev/null || true
+root="${1:-/run/incus}"
+groups=(incus-admin incus)
 
-# Function to fix permissions on any directory or socket under /run/incus
-fix_permissions() {
-    local target="${1:-/run/incus}"
-    if [[ -d "$target" ]]; then
-        find "$target" -mindepth 1 -maxdepth 1 -type d -exec chmod 0755 {} + 2>/dev/null || true
-        find "$target" -name "*.spice" -exec chmod 0666 {} + 2>/dev/null || true
+grant() { # <mode> <rights> <path>
+    local group
+    for group in "${groups[@]}"; do setfacl -m "g:$group:$2" -- "$3" 2>/dev/null || true; done
+    chmod "$1" -- "$3" 2>/dev/null || true
+}
+
+open_to_managers() {
+    local item="$1" mode
+    mode="$(stat -c '%a' -- "$item" 2>/dev/null || true)"
+    if [[ -d "$item" && ! -L "$item" ]]; then
+        [[ "$mode" == 750 ]] || grant 0750 rx "$item"
+    elif [[ -S "$item" && "$item" == *.spice ]]; then
+        [[ "$mode" == 660 ]] || grant 0660 rw "$item"
     fi
 }
 
-# Run initial fix on existing items
-fix_permissions /run/incus
+mkdir -p "$root"
+chmod 0775 "$root" 2>/dev/null || true
+while IFS= read -r -d '' item; do open_to_managers "$item"; done \
+    < <(find "$root" -mindepth 1 -maxdepth 2 \( -type d -o -name '*.spice' \) -print0 2>/dev/null)
 
-# Monitor /run/incus for creation and attribute changes of subdirectories and sockets
-exec inotifywait -m -r -e create,attrib --format '%w%f' /run/incus 2>/dev/null | while read -r item; do
-    if [[ -d "$item" && "$item" != "/run/incus" ]]; then
-        mode="$(stat -c '%a' "$item" 2>/dev/null || true)"
-        if [[ "$mode" != "755" ]]; then
-            chmod 0755 "$item" 2>/dev/null || true
-        fi
-    elif [[ -S "$item" && "$item" == *.spice ]]; then
-        mode="$(stat -c '%a' "$item" 2>/dev/null || true)"
-        if [[ "$mode" != "666" ]]; then
-            chmod 0666 "$item" 2>/dev/null || true
-        fi
-    fi
-done
+inotifywait -m -r -e create,attrib --format '%w%f' "$root" 2>/dev/null \
+    | while IFS= read -r item; do [[ "$item" == "$root" || "$item" == "$root/" ]] || open_to_managers "$item"; done

@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { calendarMonthModel, calendarWorldClocks, validCalendarTimezone } from "../../DesktopCalendarModel.js";
 
@@ -205,7 +206,7 @@ export class OsCalendarPanel extends DesktopComponentBase {
       const key = `${model.date}:${firstDayOfWeek}:${currentLang}`;
       if (grid !== this._calendarGrid || key !== this._calendarGridKey) {
         const numbers = new Intl.NumberFormat(currentLang);
-        grid.innerHTML = model.cells.map(cell => cell ? `<span data-calendar-date="${cell.date}" class="${cell.today ? "today" : ""}">${numbers.format(cell.day)}</span>` : '<span aria-hidden="true"></span>').join("");
+        grid.innerHTML = model.cells.map(cell => cell ? `<span data-calendar-date="${escapeHtml(cell.date)}" class="${cell.today ? "today" : ""}">${escapeHtml(numbers.format(cell.day))}</span>` : '<span aria-hidden="true"></span>').join("");
         this._calendarGridKey = key;
         this._calendarGrid = grid;
         this.applyMonthMarkers();
@@ -250,7 +251,7 @@ export class OsCalendarPanel extends DesktopComponentBase {
       return `
         <div class="clock-item">
           <span data-i18n="${this.escapeHtml(rawLabel)}">${this.escapeHtml(this.t(rawLabel))}</span>
-          <strong id="${id}">00:00:00</strong>
+          <strong id="${escapeHtml(id)}">00:00:00</strong>
         </div>
       `;
     }).join("");

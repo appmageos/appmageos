@@ -22,6 +22,7 @@ export default {
       "WorkflowRpc.*",
       "MediaPlaybackRpc.*",
       "WeatherRpc.*",
+      "HelpRpc.*",
       "TerminalRpc.*",
       "StorageRpc.*",
       "SecurityRpc.*",

@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { DEFAULT_LIMITS, eventEnvelope, encodedByteLength } from "../shared/protocol.js";
+import { mayReceive } from "../shared/audience.js";
+import { permissionGate } from "../../../system-ui-server/src/server/permissions/PermissionGate.js";
+
+const holds = (identity, permission) => permissionGate.decide(identity, { metadata: { permission } }).ok;
 
 const UNHANDLED_MAX_TOPICS = 32;
 const UNHANDLED_MAX_AGE_MS = 60_000;
@@ -35,10 +39,18 @@ export class EventTransport {
 
   subscribe(state, topic) {
     if (typeof topic !== "string" || !topic || topic.length > 200) throw Object.assign(new Error("Invalid topic"), { code: "INVALID_TOPIC", expose: true });
+    if (!mayReceive(state.identity, topic, { direct: true, holds })) return false;
     if (!state.subscriptions.has(topic) && state.subscriptions.size >= this.limits.maxSubscriptions) {
       throw Object.assign(new Error("Subscription limit reached"), { code: "SUBSCRIPTION_LIMIT", expose: true });
     }
     state.subscriptions.add(topic);
+    return true;
+  }
+
+  /** The one way an event reaches a connection: only when its audience includes the caller (shared/audience.js). */
+  #deliver(state, envelope, { direct = false } = {}) {
+    if (!mayReceive(state.identity, envelope.topic, { direct, holds })) return false;
+    return this.send(state, envelope);
   }
 
   unsubscribe(state, topic) { state.subscriptions.delete(topic); }
@@ -51,7 +63,7 @@ export class EventTransport {
     this.#topicSequence.set(topic, sequence);
     const envelope = eventEnvelope(topic, sequence, data);
     for (const state of this.#connections.values()) {
-      if (state.subscriptions.has(topic) && (!predicate || predicate(state.identity))) this.send(state, envelope);
+      if (state.subscriptions.has(topic) && (!predicate || predicate(state.identity))) this.#deliver(state, envelope);
     }
     return sequence;
   }
@@ -61,7 +73,7 @@ export class EventTransport {
     this.#topicSequence.set(topic, sequence);
     const envelope = eventEnvelope(topic, sequence, data);
     for (const state of this.#connections.values()) {
-      if (state.rooms.has(room)) this.send(state, envelope);
+      if (state.rooms.has(room)) this.#deliver(state, envelope, { direct: room === state.id });
     }
     return sequence;
   }
@@ -99,7 +111,7 @@ export class EventTransport {
       emit: (topic, data) => {
         const sequence = (this.#topicSequence.get(topic) || 0) + 1;
         this.#topicSequence.set(topic, sequence);
-        return this.send(state, eventEnvelope(topic, sequence, data));
+        return this.#deliver(state, eventEnvelope(topic, sequence, data), { direct: true });
       },
       join: (room) => this.join(state, room),
       leave: (room) => this.leave(state, room),

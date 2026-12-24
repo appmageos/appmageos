@@ -11,15 +11,26 @@ dbus = users.dbus  # the one the module raises with, real or another test module
 
 
 class FakeService:
-    def __init__(self):
-        self.calls = []
-    def authorize(self, sender, action, session_agent=False):
-        self.calls.append((sender, action, session_agent))
+    def sender_uid(self, _sender):
+        return 1000
 
 
 class UserPasswordTests(unittest.TestCase):
     def ops(self):
         return users.UserOperations(FakeService())
+
+    def test_a_persons_name_holds_no_markup(self):
+        # The sign-in screen and other accounts show it.
+        for name in ("<b>Ravi</b>", 'Ravi" x="', "Ravi\nroot", "R" * 257):
+            ops = self.ops()
+            with mock.patch.object(ops, "inspect_record", return_value={"userName": "ravi"}), \
+                    mock.patch.object(ops, "run") as run, mock.patch.object(ops, "update_record") as update:
+                with self.assertRaisesRegex(dbus.exceptions.DBusException, "name can't contain"):
+                    ops.update_profile("ravi", {"realName": name})
+            run.assert_not_called()
+            update.assert_not_called()
+        self.assertEqual(users.display_name("Zoë O'Neill-Ravi, மகேஷ்"), "Zoë O'Neill-Ravi, மகேஷ்")
+        self.assertEqual(users.display_name(None), "")
 
     def test_there_is_no_sync_action(self):
         ops = self.ops()
@@ -44,6 +55,48 @@ class UserPasswordTests(unittest.TestCase):
             ops.manage("password", "ravi", json.dumps({"password": "typed here"}), ":1.5")
         gen.assert_called_once_with("typed here")
         self.assertEqual(["usermod", "-p", "$y$local", "ravi"], run.call_args.args[0])
+
+    def own(self, payload, verdict=None):
+        """Someone changes the password of the account they are signed in to (not a homed one)."""
+        ops = self.ops()
+        with mock.patch.object(users.authorization.pwd, "getpwnam", return_value=mock.Mock(pw_uid=1000)), \
+                mock.patch.object(ops, "inspect_record", side_effect=Exception("not homed")), \
+                mock.patch.object(users, "generate_password_hash", return_value="$y$new"), \
+                mock.patch.object(users.password_check, "verify", return_value=verdict) as verify, \
+                mock.patch.object(ops, "run") as run:
+            try:
+                ops.manage("password", "ravi", json.dumps(payload), ":1.5")
+                return run, verify, None
+            except dbus.exceptions.DBusException as error:
+                return run, verify, error.get_dbus_name()
+
+    def test_ones_own_password_needs_the_current_one(self):
+        run, verify, error = self.own({"password": "new"})
+        self.assertEqual(error, "org.appmage.Root1.Error.InvalidArgument")
+        verify.assert_not_called()
+        run.assert_not_called()
+        run, verify, error = self.own({"password": "new", "currentPassword": "guess"}, users.password_check.WRONG)
+        self.assertEqual(error, "org.appmage.Root1.Error.BadSecret")
+        run.assert_not_called()
+        run, _verify, error = self.own({"password": "new", "currentPassword": "old"}, users.password_check.UNAVAILABLE)
+        self.assertEqual(error, "org.appmage.Root1.Error.OperationFailed")
+        run.assert_not_called()
+        run, verify, error = self.own({"password": "new", "currentPassword": "old"}, users.password_check.CORRECT)
+        self.assertIsNone(error)
+        verify.assert_called_once_with("ravi", "old")
+        self.assertEqual(["usermod", "-p", "$y$new", "ravi"], run.call_args.args[0])
+
+    def test_the_password_reaches_the_verifier_on_standard_input_only(self):
+        seen = {}
+        def run(argv, secret):
+            seen.update(argv=argv, input=secret)
+            return 0
+        self.assertEqual(users.password_check.verify("ravi", "s3cret", run=run), users.password_check.CORRECT)
+        self.assertEqual((seen["argv"], seen["input"]), (["/usr/bin/appmage-pam-auth", "ravi"], b"s3cret"))
+        for code, verdict in ((1, "wrong"), (2, "unavailable"), (127, "unavailable")):
+            self.assertEqual(users.password_check.verify("ravi", "x", run=lambda *_: code), verdict)
+        for empty in ("", "a\0b", "x" * 5000):
+            self.assertEqual(users.password_check.verify("ravi", empty, run=self.fail), "wrong")
 
     def test_an_administrator_cannot_reset_an_old_encrypted_homes_password(self):
         # A LUKS/fscrypt home made before 0.3 is still encrypted with its password: a new

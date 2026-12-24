@@ -106,16 +106,16 @@ test("an Android Box never records until allowed, through its own audio server",
   expect(androidMedia({ id })).toEqual({ sound: true, microphone: false, camera: false });
   expect(androidMedia({ id, microphone: true })).toEqual({ sound: true, microphone: true, camera: false });
   expect(androidMedia({ id, sound: false, microphone: true })).toEqual({ sound: false, microphone: false, camera: false });
-  const command = waydroidSessionCommand("/run/user/1000/appmage-box-" + id, value => `'${value}'`, "/var/lib/appmage/users/1000/data");
-  expect(command).toBe(`XDG_DATA_HOME='/var/lib/appmage/users/1000/data' PULSE_RUNTIME_PATH='/run/user/1000/appmage-box-${id}/pulse' waydroid session start`);
+  const command = waydroidSessionCommand("/run/user/1000/appmage-box-" + id, "/var/lib/appmage/users/1000/data");
+  expect(command).toEqual(["env", "XDG_DATA_HOME=/var/lib/appmage/users/1000/data", `PULSE_RUNTIME_PATH=/run/user/1000/appmage-box-${id}/pulse`, "waydroid", "session", "start"]);
 });
 
 // 0.3.0 test laptop, 2026-12-19: the account's files lived in its home, so the user manager's XDG_DATA_HOME was
 // ~/.local/share; Waydroid mounted that as /data and Root1 refused the session. The data folder is named.
 test("Android's session starts on the account's Android data folder, never the user manager's default", () => {
-  expect(() => waydroidSessionCommand("/run/x", value => value)).toThrow(/data folder/);
-  expect(waydroidSessionCommand("/run/x", value => `'${value}'`, "/var/lib/appmage/users/1000/data"))
-    .toMatch(/^XDG_DATA_HOME='\/var\/lib\/appmage\/users\/1000\/data' /);
+  expect(() => waydroidSessionCommand("/run/x")).toThrow(/data folder/);
+  expect(waydroidSessionCommand("/run/x", "/var/lib/appmage/users/1000/data").slice(0, 2))
+    .toEqual(["env", "XDG_DATA_HOME=/var/lib/appmage/users/1000/data"]);
 });
 
 // Waydroid bound the host camera into every Android Box whatever the Box said (test laptop, 2026-12-16).
@@ -170,10 +170,9 @@ test("an Android Box's microphone setting applies to its running audio server at
 // 0.3.0 test laptop, 2026-12-19: `waydroid app install` copied the APK into ~/.local/share/waydroid/data while Android's
 // /data was the account's store, so Android installed nothing and the command still exited 0.
 test("an Android app installs through the data folder the session mounted", async () => {
-  expect(() => waydroidInstallCommand("/tmp/a.apk", value => value)).toThrow(/data folder/);
+  expect(() => waydroidInstallCommand("/tmp/a.apk")).toThrow(/data folder/);
   const ran = [];
   const service = {
-    shellQuote: value => `'${value}'`,
     buildUserEnvironment: () => ({ APPMAGE_USER_STORE: "/var/lib/appmage/users/1000", XDG_DATA_HOME: "/home/k/.local/share" }),
     runUserCommand: async command => { ran.push(command); return { success: true, stdout: "packageName: example.app\nversionCode: 7\n" }; }
   };
@@ -182,5 +181,5 @@ test("an Android app installs through the data folder the session mounted", asyn
   box.pollForAndroidPackageState = async () => true;
   box.packageVersion = async () => 7;
   await box.install({ id: "android" }, "example.app", "/tmp/a.apk", 7);
-  expect(ran[0]).toBe("XDG_DATA_HOME='/var/lib/appmage/users/1000/data' waydroid app install '/tmp/a.apk'");
+  expect(ran[0]).toEqual(["env", "XDG_DATA_HOME=/var/lib/appmage/users/1000/data", "waydroid", "app", "install", "/tmp/a.apk"]);
 });

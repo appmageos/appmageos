@@ -114,6 +114,7 @@ export class WorkloadManager {
 
     const childComponents = await this._lifecycleChildren(id, scope, uid);
     if (!childComponents.length) return true;
+    this.componentManager.assertStopKeepsDisk(childComponents);   // before anything is stopped
 
     this.log.info(`Stopping Workload '${workload.name}' in reverse dependency order`);
     const waves = WorkloadDagResolver.resolveWaves(childComponents);

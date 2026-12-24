@@ -21,6 +21,16 @@ export function formatStorageTime(value,never="Never"){
   const date=new Date(value);return Number.isNaN(date.getTime())?never:date.toLocaleString();
 }
 
+// Root1 (store.py OTHER_OWNER): the record names a storage account of another person.
+export const isOtherOwner=record=>record?.reason==="account-other-owner";
+/** What a card says about its last result, as safe markup; the known case in words. */
+export function storageReason(record,panel){
+  if(isOtherOwner(record))return `<strong class="sd-bad" data-testid="storage-other-owner">${panel.esc(panel.t("This can't run: its storage account belongs to another person. Remove it, then create it again with your own account."))}</strong>`;
+  // Root1 (worker_handlers.py): restic could not read everything as the person whose files they are.
+  if(record?.reason==="backup-complete-unreadable")return `<strong class="sd-bad" data-testid="backup-unreadable">${panel.esc(panel.t("Backed up, but some files could not be read and are not in the backup."))}</strong>`;
+  return panel.esc(record?.reason);
+}
+
 export function parseIgnoreRules(value){
   return String(value||"").split(/\r?\n/).map(rule=>rule.trim()).filter(Boolean);
 }
@@ -126,7 +136,7 @@ export const defaultHomeIgnoreRules=[
 ];
 
 export async function openStorageDialog({title,description="",body,submitLabel="Save",onSubmit,shell}){
-  shell ||= {appClient:window.appClient||window.__AB_SESSION__?.appClient,rpc(method,params){const token=window.AIOS_OS_TOKEN||localStorage.getItem("appmage.osSessionToken")||null;return this.appClient.rpcClient.call(method,params,token?{osSessionToken:token}:{});}};
+  shell ||= {appClient:window.appClient||window.__AB_SESSION__?.appClient,rpc(method,params){return this.appClient.rpcClient.call(method,params,{});}};
   const requestId=crypto.randomUUID(),socket=shell.appClient?.rpcClient?.socket||shell.appClient?.socket;
   window.__appmageAcquireModalBlocker?.("Waiting for your response…");
   const result=new Promise((resolve,reject)=>{const timeout=setTimeout(()=>{socket.off("transient-surface-result",onResult);window.__appmageReleaseModalBlocker?.();reject(new Error("The storage editor timed out."));},300000);const onResult=event=>{if(event?.requestId!==requestId)return;clearTimeout(timeout);socket.off("transient-surface-result",onResult);window.__appmageReleaseModalBlocker?.();resolve(event.action==="confirm"?event.payload:null);};socket.on("transient-surface-result",onResult);});

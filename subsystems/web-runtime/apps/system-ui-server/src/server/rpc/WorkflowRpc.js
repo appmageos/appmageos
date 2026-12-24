@@ -1,6 +1,8 @@
 // Workflows -- JSON files of OS-command steps that run with nobody watching. The same
 // methods back `os-cfg workflow ...` and the Assistant's `os workflow ...` commands.
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { actorFrom, currentActor } from "../helpers/agent-actor.js";
+import { currentThread } from "../helpers/settings-history.js";
 
 const Id = z.string().min(1).max(64).describe("Workflow id (workflow list)");
 const RunId = z.string().min(4).max(90).describe("Run id (workflow runs)");
@@ -12,7 +14,7 @@ export default class WorkflowRpc extends BaseRpc {
     return this.appServer.getService("OsWorkflowService");
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { workflow: "none" }, permission: "system-only",
     risk: "read",
     description: "Check a workflow without saving it: its shape, every command and its arguments, template references, conditions, bounded loops and waits, unique ids and unreachable steps. Lists the approvals it needs. Each error names the step (at), the field and what was expected.",
     intents: ["check the workflow", "validate the workflow"],
@@ -22,7 +24,7 @@ export default class WorkflowRpc extends BaseRpc {
     return (await this.service()).validate(workflow ?? id);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { workflow: "none", event: "none", context: "none", mocks: "none" }, permission: "system-only",
     risk: "read",
     description: "Run a workflow on a sample event with every command mocked: nothing is done or saved. Returns the path taken and the resolved input of each step. mocks: results by step id or command; answers: ask/agent answers by step id.",
     intents: ["try the workflow", "dry run the workflow"],
@@ -32,7 +34,7 @@ export default class WorkflowRpc extends BaseRpc {
     return (await this.service()).dryRun(workflow ?? id, { event, context, mocks, answers });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { workflow: "fetch" }, permission: "system-only",
     risk: "local-write", check: "WorkflowRpc.show", checkInput: ["id"],
     description: "Save a workflow once it validates (nothing is saved when it does not). A schedule in it ({every, on, at}) makes it a standing job. A new or changed workflow's changes and schedule run only after the person approves it.",
     intents: ["create a workflow", "save the workflow", "automate this"],
@@ -67,7 +69,7 @@ export default class WorkflowRpc extends BaseRpc {
     return (await this.service()).remove(id);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { event: "fetch", context: "fetch" }, permission: "system-only",
     risk: "local-write", evidence: "result",
     description: "Run a saved, approved workflow with an event and context. Waits up to waitMs (default 4000) and returns the run's status; workflow run show <runId> follows it.",
     intents: ["run the workflow", "start the workflow"],
@@ -102,7 +104,7 @@ export default class WorkflowRpc extends BaseRpc {
     return (await this.service()).runShow(runId, { full: full === true });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { data: "none" }, permission: "system-only",
     risk: "local-write", evidence: "result",
     description: "Send a message (and data) into an Assistant conversation, named by threadId or by its exact title; it is queued and handled like any wake-up. For workflow steps and for \"send this to my <title> conversation\".",
     intents: ["tell the conversation", "send to the thread", "send this to my assistant conversation called", "add a note to my conversation"],
@@ -112,13 +114,14 @@ export default class WorkflowRpc extends BaseRpc {
     return (await this.service()).sendToThread({ threadId, title, text, data });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { data: "none" }, permission: "system-only",
     risk: "local-write", evidence: "result",
     description: "Start a new Assistant conversation with a title, an agenda and data; the Assistant starts on it at once. Returns its threadId.",
     intents: ["start a conversation about", "open a new thread"],
     schema: z.object({ title: z.string().min(1).max(120), agenda: z.string().min(1).max(8000), data: z.unknown().optional() }).strict(),
   })
-  async newThread({ title, agenda, data }) {
-    return (await this.service()).newThread({ title, agenda, data });
+  async newThread({ title, agenda, data }, context = {}) {
+    const byAssistant = Boolean(currentThread() || currentActor() || actorFrom(context?.actor));
+    return (await this.service()).newThread({ title, agenda, data, byAssistant, from: currentThread() || (byAssistant && context?.thread) || null });
   }
 }

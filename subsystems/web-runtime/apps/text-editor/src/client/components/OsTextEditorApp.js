@@ -30,6 +30,12 @@ const HUMAN_COMMAND_WAIT_MS = 25_000;
 // Auto-save delay after the last keystroke (VS Code's afterDelay default), so the file -- what the Assistant reads -- is the
 // person's latest text within about a second.
 const AUTO_SAVE_MS = 1000;
+/** Whether the bytes (base64) are UTF-8 text. */
+function isUtf8(base64) {
+  try { new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))); return true; }
+  catch { return false; }
+}
+
 const AUTO_SAVE_KEY = "appmage.textEditor.autoSave";
 const EDIT_TEXT_MAX = 20000;
 const empty = { type: "object", additionalProperties: false };
@@ -85,7 +91,7 @@ export class OsTextEditorApp extends OsAppShellBase {
   }, () => this.model.newDocument());
 
   textEditorDocumentOpen = command({
-    id: "text-editor.document.open", risk: "local-write",
+    id: "text-editor.document.open", risk: "local-write", paths: { path: "read" },
     description: "Open an existing supported text or source file (absolute path, at most 5 MB) in a tab, or activate its tab if already open. Never writes.",
     inputSchema: { type: "object", properties: { path: { type: "string", maxLength: 4096 } }, required: ["path"], additionalProperties: false },
     enabled: () => this.model.alive,
@@ -97,7 +103,7 @@ export class OsTextEditorApp extends OsAppShellBase {
   }, input => this.model.openDocument(input));
 
   documentSave = command({
-    id: "document.save", risk: "local-write",
+    id: "document.save", risk: "local-write", paths: { filePath: "write" },
     description: "Save the active, already path-bound tab. filePath must equal the active tab's exact path; the write is verified by reading the file back.",
     inputSchema: { type: "object", properties: { filePath: { type: "string", maxLength: 4096 } }, required: ["filePath"], additionalProperties: false },
     enabled: () => this.editorEditable() && Boolean(this.model.active?.path),
@@ -106,7 +112,7 @@ export class OsTextEditorApp extends OsAppShellBase {
   }, ({ filePath }) => this.editorContractApp().saveAgentActiveDocument(filePath));
 
   textEditorDocumentSaveAs = command({
-    id: "text-editor.document.save-as", risk: "local-write",
+    id: "text-editor.document.save-as", risk: "local-write", paths: { filePath: "write" },
     description: "Save the active document under a NEW absolute path with a supported extension and bind the tab to it. Create-only: an existing destination is refused and nothing is replaced (replacing needs the human Save As picker). The saved bytes are read back and compared.",
     inputSchema: { type: "object", properties: { filePath: { type: "string", maxLength: 4096 } }, required: ["filePath"], additionalProperties: false },
     enabled: () => this.editorEditable(),
@@ -159,7 +165,7 @@ export class OsTextEditorApp extends OsAppShellBase {
   }, input => this.model.setMode(input));
 
   textEditorAppendPlainText = command({
-    id: "text-editor.append-plain-text", risk: "outward",
+    id: "text-editor.append-plain-text", destinations: { text: "none" }, risk: "outward",
     description: "Append 1-8192 literal characters to the end of the active buffer (CodeMirror or TipTap). The tab becomes dirty; nothing is saved.",
     inputSchema: { type: "object", properties: { text: { type: "string", maxLength: 8192 } }, required: ["text"], additionalProperties: false },
     enabled: () => this.editorEditable(),
@@ -189,7 +195,7 @@ export class OsTextEditorApp extends OsAppShellBase {
   }, input => this.model.setTerminalOpen(input));
 
   textEditorTerminalSendInput = command({
-    id: "text-editor.terminal.send-input", risk: "outward",
+    id: "text-editor.terminal.send-input", risk: "outward", runsCode: true,
     description: "RUNS TEXT IN THE DRAWER'S SHELL AS THE USER (arbitrary execution, no elevation): send printable text, optionally followed by Enter, to one session this window's open drawer owns (ids come from text-editor.terminal.set-open). Needs confirm:true after the user approves; at most 1024 characters, no control characters. Admission is not success: the result only says the shell accepted the bytes; read the effect with text-editor.terminal.read-output.",
     inputSchema: { type: "object", properties: { sessionId: { type: "string", maxLength: 64 }, text: { type: "string", maxLength: 1024 }, enter: { type: "boolean" }, confirm: { type: "boolean" } }, required: ["sessionId", "text", "confirm"], additionalProperties: false },
     enabled: () => this.model.alive,
@@ -201,7 +207,7 @@ export class OsTextEditorApp extends OsAppShellBase {
   }, input => this.model.sendTerminalInput(input));
 
   textEditorTerminalReadOutput = command({
-    id: "text-editor.terminal.read-output", risk: "read",
+    id: "text-editor.terminal.read-output", risk: "read", private: "terminal",
     description: "Read the bounded recent output (256-8192 bytes, default 2048) of one session this window's open drawer owns. The text is the raw tail and may contain ANSI escapes and private data; it is returned only to you and is never part of state, events or evidence. Opt-in and separate from every default read.",
     inputSchema: { type: "object", properties: { sessionId: { type: "string", maxLength: 64 }, maxBytes: { type: "integer", minimum: 256, maximum: 8192 } }, required: ["sessionId"], additionalProperties: false },
     enabled: () => this.model.alive,
@@ -302,7 +308,7 @@ export class OsTextEditorApp extends OsAppShellBase {
   }, input => this.model.formatToggle(input));
 
   textEditorDocumentReplaceText = command({
-    id: "text-editor.document.replace-text", risk: "local-write",
+    id: "text-editor.document.replace-text", risk: "local-write", paths: { path: "write" },
     description: "Edit an OPEN document live: replace one exact, unique piece of its text in the editor buffer (source text; Markdown for .md). The person sees the change at once, briefly highlighted, and one Ctrl+Z undoes it; their own unsaved edits stay. Prefer this to editing the file when the file is open here. With Auto Save on (the default) it is saved about a second later. Target the tab by path or tabId (default: the active tab); find must occur exactly once (FIND_NOT_FOUND / FIND_NOT_UNIQUE otherwise). Verified by reading the live buffer back.",
     inputSchema: { type: "object", properties: { tabId, path: { type: "string", maxLength: 4096 }, find: { type: "string", maxLength: EDIT_TEXT_MAX }, replace: { type: "string", maxLength: EDIT_TEXT_MAX } }, required: ["find", "replace"], additionalProperties: false },
     enabled: () => this.editorEditable(),
@@ -838,6 +844,7 @@ export class OsTextEditorApp extends OsAppShellBase {
 
   async saveAgentDocumentAs(filePath, { replace = false } = {}) {
     const tab = this.currentTab;
+    if (this._readOnlyReason(tab)) throw Object.assign(new Error(this._readOnlyReason(tab)), { code: "ENCODING_NOT_SUPPORTED" });
     if (!tab || this._renderingTabId !== tab.id) {
       throw Object.assign(new Error("Text Editor Save As requires one loaded tab"), { code: "TARGET_NOT_READY" });
     }
@@ -1040,6 +1047,33 @@ export class OsTextEditorApp extends OsAppShellBase {
     }
   }
 
+  /** Text Editor writes UTF-8 only. A file with other bytes is shown but never written: a save would replace them. */
+  async readDocumentFile(filePath, encoding = "utf8") {
+    const text = await super.readDocumentFile(filePath, encoding);
+    if (encoding !== "utf8") return text;
+    this._notUtf8 ||= new Set();
+    // The replacement character stands for bytes that are not UTF-8, unless the file holds that character itself.
+    // Until that is known, and when it can't be found out, the file counts as not UTF-8: nothing is saved over it.
+    if (text.includes("\uFFFD")) {
+      this._notUtf8.add(filePath);
+      if (!isUtf8(await super.readDocumentFile(filePath, "base64"))) return text;
+    }
+    this._notUtf8.delete(filePath);
+    return text;
+  }
+
+  _readOnlyReason(tab) {
+    if (!tab?.path || !this._notUtf8?.has(tab.path)) return null;
+    return this.t("“{name}” isn't stored as UTF-8. You can read it here, but not change it. The file stays as it is.", { name: tab.title });
+  }
+
+  async saveFile(tab, options = {}) {
+    const reason = this._readOnlyReason(tab);
+    if (!reason) return super.saveFile(tab, options);
+    if (options.notifyOnError !== false) await this._alert(reason);
+    return false;
+  }
+
   // Path-bound Save runs the same verified command an agent uses; an untitled tab still needs the human Save As picker.
   async saveActiveFile() {
     const tab = this.currentTab;
@@ -1155,7 +1189,8 @@ export class OsTextEditorApp extends OsAppShellBase {
     const ext = this._ext(tab.path || "");
     const supportsRich = RICH_EXTS.has(ext);
 
-    if (tab.mode === "wysiwyg" && !supportsRich) {
+    const readOnlyReason = this._readOnlyReason(tab);
+    if (tab.mode === "wysiwyg" && (!supportsRich || readOnlyReason)) {
       tab.mode = "code";
     }
 
@@ -1173,6 +1208,8 @@ export class OsTextEditorApp extends OsAppShellBase {
         delete tab.modeFallbackFrom;
         this._hideRichNotice();
       }
+    } else if (readOnlyReason) {
+      this._showNotice(readOnlyReason);
     } else {
       this._hideRichNotice();
     }
@@ -1246,6 +1283,7 @@ export class OsTextEditorApp extends OsAppShellBase {
     if (isDark) {
       exts.push(oneDark);
     }
+    if (this._readOnlyReason(tab)) exts.push(EditorState.readOnly.of(true));
 
     if      (ext === ".js" || ext === ".mjs" || ext === ".ts") exts.push(languages.javascript());
     else if (ext === ".html" || ext === ".htm")                exts.push(languages.html());
@@ -1305,6 +1343,7 @@ export class OsTextEditorApp extends OsAppShellBase {
       onUpdate: ({ editor }) => this._onRichChanged(editor.getHTML()),
     });
 
+    // not-a-text-field: the editor's own handler (Up, Down and Enter choose in its open "/" list)
     this.ttEditor.view.dom.addEventListener("keydown", (e) => this._onTipTapKeydown(e));
     // The vendored TipTap bundle has no TextAlign extension: show that instead of offering buttons that silently do nothing.
     const canAlign = typeof this.ttEditor.commands?.setTextAlign === "function";
@@ -1486,7 +1525,9 @@ export class OsTextEditorApp extends OsAppShellBase {
     return "Rich text cannot be used for this Markdown because it could not be checked; it stays in source-code mode";
   }
 
-  _showRichNotice(check) {
+  _showRichNotice(check) { this._showNotice(this.richRefusalMessage(check)); }
+
+  _showNotice(text) {
     if (!this.richNotice) {
       this.richNotice = this.el("div", "ote-rich-notice");
       this.richNotice.setAttribute("role", "status");
@@ -1495,7 +1536,7 @@ export class OsTextEditorApp extends OsAppShellBase {
       const area = this.cmWrapper.parentElement;
       area?.parentElement?.insertBefore(this.richNotice, area);
     }
-    this.richNotice.textContent = this.richRefusalMessage(check);
+    this.richNotice.textContent = text;
     this.richNotice.hidden = false;
   }
 

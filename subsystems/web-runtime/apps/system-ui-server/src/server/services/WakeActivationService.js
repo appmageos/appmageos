@@ -1,7 +1,7 @@
 import net from "node:net";
 import { systemSentencePlayer } from "../core/voice/SystemSentencePlayer.js";
 import path from "node:path";
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 /**
  * WakeActivationService coordinates with the standalone appmage-wakeword-server daemon
@@ -171,7 +171,7 @@ export default class WakeActivationService extends BaseService {
         const child = spawn("/usr/bin/appmage-wakeword-server", [], {
           detached: true,
           stdio: "ignore",
-          env: process.env,
+          env: childEnvironment(),
         });
         child.on("error", (error) => {
           this.log.debug("WakeActivationService: Standalone fallback could not start", { error: error?.message });

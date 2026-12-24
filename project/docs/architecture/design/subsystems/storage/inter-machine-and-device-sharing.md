@@ -62,7 +62,7 @@ Requirements taken as fixed (2026-12-08):
 | Typed firewall with a `supernet` zone | `appmage_dbus_server/firewall.py` | Opening the share port on the mesh interface only, from this account's peers only |
 | Share sheet (`ShareService`, `ShareRpc`, "Send to my machine") | Spec `project/docs/architecture/design/subsystems/web-runtime/apps/share-sheet.md` | "Send to <device>" targets |
 | Reverse connector capabilities `device.clipboard.*`, `device.files.*`, `device.share.*` | `magelink-connector-app.md` §8 (717, 718, 719) | The phone side of clipboard and files. This spec does not redefine them |
-| Settings › Connected devices | `settings/.../panels/ConnectedDevicesPanel.js` | The device page grows a Share section |
+| Settings › Paired devices | `settings/.../panels/ConnectedDevicesPanel.js` | The device page grows a Share section |
 | Approval router, risk classes, generated catalogue | `rpcMethod({risk, permission})`, `project/agent-contracts/generated/catalogue.json`, app commands per the app specification | Assistant commands |
 
 ### 1.2 New
@@ -458,7 +458,7 @@ Add folder
   protective, §9), but lifting a block is `data-human-only`.
 - **Activity** is the audit view (§13), filterable by share, peer and action.
 
-### 7.4 Device page (Settings › Connected devices › <device>)
+### 7.4 Device page (Settings › Paired devices › <device>)
 
 ```
 ┌ Pixel 8 ─────────────────────────────────────────────┐

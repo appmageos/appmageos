@@ -8,6 +8,7 @@ import path from "node:path";
 import os from "node:os";
 import AIAgentService from "../src/server/services/AIAgentService.js";
 import { AgentToolLoop } from "../src/server/ai/tools/AgentToolLoop.js";
+import { PlanApprovals } from "../src/server/ai/permissions/PlanApprovals.js";
 import { createCommandRegistry } from "../src/server/ai/commands/index.js";
 
 function service() {
@@ -25,6 +26,7 @@ test("the turn's system prompt is exactly the profile prompt: no agents.md, no p
     assert.match(systemPrompt, /## Commands you can run \(generated/u);
     const loop = Object.create(AgentToolLoop.prototype);
     loop.policyByThread = new Map();
+    loop.planApprovals = new PlanApprovals();
     loop._scopeFor = () => ({});
     loop._runLoop = async (state) => state.messages[0].content;
     let guideReads = 0;

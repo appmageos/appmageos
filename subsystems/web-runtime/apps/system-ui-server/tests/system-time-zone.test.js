@@ -35,7 +35,7 @@ test("allowance reset times and approval cards use the system zone by default", 
   keepTz(t);
   followSystemTimeZone("Asia/Kolkata");
   assert.equal(formatReset("5h", AT, { now: AT - 60_000 }), "2:30 PM");
-  assert.equal(whenOf("2026-12-16T09:00:00Z"), "Wed 16 Dec, 2:30 pm");
+  assert.equal(whenOf("2026-12-16T09:00:00Z", { now: new Date("2026-12-20T12:00:00Z") }), "Wed 16 Dec, 2:30 pm");
   assert.equal(formatReset("5h", AT, { now: AT - 60_000, timeZone: "UTC" }), "9:00 AM", "an explicit zone still wins");
 });
 

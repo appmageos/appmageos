@@ -5,6 +5,7 @@
 // Focus modes (which one is on, and each mode's allowed apps and people, schedule and
 // automatic rules) and each app's priority (urgent, normal, quiet). All through NotificationRpc,
 // the same calls the Assistant and the Quick Settings tile use.
+import { escapeHtml as esc } from "@appmage/app-sdk";
 const STYLE_ID = "settings-notifications-style";
 const STYLES = `
   .ntp { display: flex; flex-direction: column; gap: 14px; }
@@ -38,9 +39,6 @@ export const GROUP_CHOICES = Object.freeze(["theme", "on", "off"]);
 export const PRIORITY_CHOICES = Object.freeze(["urgent", "normal", "quiet"]);
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-function esc(value) {
-  return String(value ?? "").replace(/[&<>"']/gu, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[c]);
-}
 
 export default class NotificationsPanel {
   static id = "notifications";
@@ -90,7 +88,7 @@ export default class NotificationsPanel {
               <span class="ntp-desc">${this.t("Show one heading per app in the notification centre, newest app first. Each group folds and clears on its own.")}</span>
             </div>
             <select class="settings-select form-select ntp-select" id="notifications-group-by-app" aria-label="${this.t("Group by app")}">
-              ${GROUP_CHOICES.map((value) => `<option value="${value}" ${value === current ? "selected" : ""}>${names[value]}</option>`).join("")}
+              ${GROUP_CHOICES.map((value) => `<option value="${esc(value)}" ${value === current ? "selected" : ""}>${names[value]}</option>`).join("")}
             </select>
           </div>
         </section>
@@ -200,7 +198,7 @@ export default class NotificationsPanel {
       const value = PRIORITY_CHOICES.includes(prio[a.id]) ? prio[a.id] : "normal";
       return `<span class="ntp-check"><span>${esc(a.name || a.id)}</span></span>
         <select class="settings-select form-select form-select-sm" data-app-priority="${esc(a.id)}" aria-label="${esc(a.name || a.id)}">
-          ${PRIORITY_CHOICES.map((v) => `<option value="${v}" ${v === value ? "selected" : ""}>${names[v]}</option>`).join("")}
+          ${PRIORITY_CHOICES.map((v) => `<option value="${esc(v)}" ${v === value ? "selected" : ""}>${names[v]}</option>`).join("")}
         </select>`;
     }).join("");
     return `

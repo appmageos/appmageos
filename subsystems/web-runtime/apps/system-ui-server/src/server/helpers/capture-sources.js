@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { childEnvironment } from "../../../../user-session-server/src/runtime-kit/ChildEnvironment.js";
 
 /**
  * Every source the capture backend can record, in one shape, so the Screenshot recorder, Studio and
@@ -11,7 +12,7 @@ import path from "node:path";
  */
 
 const run = (command, args, { execFileImpl = execFile, timeout = 3000 } = {}) => new Promise(resolve => {
-  execFileImpl(command, args, { timeout, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => resolve(error ? null : String(stdout)));
+  execFileImpl(command, args, { env: childEnvironment(), timeout, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => resolve(error ? null : String(stdout)));
 });
 
 export function screenSources(compositorState) {

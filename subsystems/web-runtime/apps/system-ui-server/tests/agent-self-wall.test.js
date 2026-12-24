@@ -9,21 +9,31 @@ test("assistant services are walled off by prefix", () => {
   for (const s of ["SystemRpc", "WallpaperRpc", "CalendarRpc", "MediaRpc"]) assert.equal(isAssistantSelfService(s), false, s);
 });
 
-test("the service-level path refuses any Assistant method, not only the old named five", async () => {
-  const registry = Object.create(AgentToolRegistry.prototype);
-  let called = false;
-  registry.appServer = { getService: async () => ({ converse: () => { called = true; return "ran"; }, createTrigger: () => { called = true; } }) };
-  for (const method of ["AIAgentService.converse", "AIAgentService.createTrigger", "AIAgentService.setThreadModel"]) {
-    const out = await registry._osCfgCallRpc({ method, params: {} });
-    assert.match(String(out.error || ""), /cannot be called/u, method);
-  }
-  assert.equal(called, false);
-});
-
 test("the RPC path refuses Assistant RPC classes, including future ones", async () => {
   const registry = Object.create(AgentToolRegistry.prototype);
   for (const method of ["AiAgentRpc.chat", "AgentShortcutRpc.submit", "OSElevationRpc.grant"]) {
     const out = await registry._osRpcCall({ method, params: {} });
     assert.equal(out.code, "SELF_AUTHORIZATION_BLOCKED", method);
+  }
+});
+
+test("a refused command stays refused however it is quoted and spaced", () => {
+  const registry = Object.create(AgentToolRegistry.prototype);
+  let seed = 7;
+  const next = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const quoted = (word) => {
+    let out = "";
+    for (let i = 0; i < word.length;) {
+      const part = word.slice(i, i += 1 + next(6));
+      out += [part, `'${part}'`, `"${part}"`, `\\${part}`, `""${part}`][next(5)];
+    }
+    return out;
+  };
+  const spaces = () => [" ", "  ", "\t", " \\\n "][next(4)];
+  for (const words of [["os-cfg", "rpc", "call", "AiAgentRpc.answerApproval"], ["os-cfg", "rpc", "call", "OSElevationRpc.grant"], ["/usr/bin/os-cfg", "rpc", "call", "AiAgentRpc.setThreadMode"]]) {
+    for (let i = 0; i < 300; i += 1) {
+      const line = ["", "true;", "cd / &&", "env"][next(4)] + " " + words.map(quoted).reduce((a, b) => a + spaces() + b);
+      assert.equal(registry.checkExclusion("run_shell_command", { command: line }, "/home/u").excluded, true, line);
+    }
   }
 });

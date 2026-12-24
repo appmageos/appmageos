@@ -43,11 +43,12 @@ mkdir -p /etc/sudoers.d
 echo "%wheel ALL=(ALL:ALL) ALL" > /etc/sudoers.d/wheel
 chmod 440 /etc/sudoers.d/wheel
 
-# CUPS authorizes local printer administration through SystemGroup. AppMageOS
-# administrative users already belong to wheel, so use the same system group
-# for driverless discovery, queue creation, defaults, and removal.
+# CUPS lets the members of its SystemGroup change the printers of this computer without a
+# question. Only root is in it: Root1 changes a printer for an administrator who approved it
+# (appmage_dbus_server/printers.py). CUPS' own list includes the administrators' group.
 if [ -f /etc/cups/cups-files.conf ]; then
-    sed -i 's/^SystemGroup .*/SystemGroup sys root wheel/' /etc/cups/cups-files.conf
+    sed -i '/^[[:space:]]*SystemGroup[[:space:]]/d' /etc/cups/cups-files.conf
+    echo 'SystemGroup root' >> /etc/cups/cups-files.conf
 fi
 
 # Initialize system users and groups if they don't exist yet
@@ -164,9 +165,10 @@ if command -v dconf > /dev/null 2>&1; then
     dconf update || true
 fi
 
-# Pre-create appmage log directory in /var/log
-mkdir -p /var/log/appmage
-chmod 777 /var/log/appmage
+# The login screen's log. Only its account writes here (start-login-shell, and its appmage-log-keeper);
+# every other session logs in its own home. appmage-subsystems.conf (tmpfiles.d) gives the folder to that
+# account at every boot, on computers installed earlier too.
+install -d -m 0750 /var/log/appmage
 
 
 # ── Web-Native Runtime Setup ───────────────────────────────────────────────
@@ -193,7 +195,7 @@ if [ -f /etc/sudoers ]; then
     sed -i 's/# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/g' /etc/sudoers
 fi
 
-# Root + password SSH login is a development-image convenience only (just sync / run over SSH).
+# Root login over SSH, with the checkout's key and no password, is for development images only (just sync / run).
 # The dev profile ships it as a drop-in, /etc/ssh/sshd_config.d/permit-root.conf
 # (mkosi.profiles/dev/mkosi.extra). The stock /etc/ssh/sshd_config is never edited: this block
 # used to append "PermitRootLogin yes" + "PasswordAuthentication yes" to it on EVERY profile,
@@ -201,7 +203,7 @@ fi
 # erase e2e remote-login check, 2026-12-17; tests/test_sshd_release_config.py).
 if [[ "${IMAGE_ID:-}" =~ ^appmageos-dev(-container)?$ ]] && [ -d /etc/ssh/sshd_config.d ] \
         && [ ! -e /etc/ssh/sshd_config.d/permit-root.conf ]; then
-    printf 'PermitRootLogin yes\nPasswordAuthentication yes\n' > /etc/ssh/sshd_config.d/permit-root.conf
+    printf 'PermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/permit-root.conf
 fi
 
 # Set appmage as the default Plymouth theme on the main OS filesystem.
@@ -217,6 +219,11 @@ fi
 for app in avahi-discover bssh bvnc io.elementary.granite-7.demo lstopo qv4l2 qvidcap org.gnupg.pinentry-qt org.gnupg.pinentry-qt5 xfce4-about uuctl vkcube vkcubepp com.github.baresip; do
     rm -f "/usr/share/applications/${app}.desktop" || true
 done
+
+# GTK programs find the app for a link or a file only in this table. It is made here, once every entry is in its place;
+# a table without the Browser would leave them unable to open a link, so the build stops.
+update-desktop-database /usr/share/applications
+grep -q '^x-scheme-handler/https=.*org\.appmage\.Browser\.desktop' /usr/share/applications/mimeinfo.cache
 
 # mkosi's ExtraTrees copy (mkosi.extra/etc/...) preserves the *source*
 # file ownership from the host checkout rather than normalizing to root --

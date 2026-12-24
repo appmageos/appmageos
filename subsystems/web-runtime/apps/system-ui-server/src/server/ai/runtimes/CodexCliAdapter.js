@@ -29,13 +29,14 @@ export class CodexCliAdapter extends BaseCliAdapter {
 
   async executeTurn({ threadId, prompt, cwd, signal, runtimeSessionId = null, onTextDelta, onToolActivity }) {
     const validatedCwd = await this.validateProjectCwd(cwd);
+    await this.assertMayStart(threadId, validatedCwd);
 
     // Codex non-interactive streaming agent loop with sandbox
     const args = [
       "exec",
       "--input-format", "stream-json",
       "--output-format", "stream-json",
-      "-s", "workspace-write",
+      "-s", "workspace-write", // asks nobody inside it: assertMayStart
       "-C", "."
     ];
 
@@ -94,51 +95,9 @@ export class CodexCliAdapter extends BaseCliAdapter {
           const toolArgs = event.command ? { command: event.command } : { path: event.path, content: event.diff };
           const callId = event.id || `call_${Date.now()}`;
 
-          if (this.permissionService) {
-            const evalResult = await this.permissionService.evaluatePermissionRequest({
-              threadId,
-              toolName,
-              args: toolArgs,
-              scope: { homeDir: validatedCwd, threadId }
-            });
-
-            if (evalResult.decision === "approval") {
-              await new Promise((resolveApproval) => {
-                this.permissionService.createPendingApproval({
-                  threadId,
-                  toolName,
-                  args: toolArgs,
-                  description: event.description || `Codex requested to run ${toolName}`,
-                  formattedInput: JSON.stringify(toolArgs, null, 2),
-                  callId,
-                  resumeCallback: (approved) => {
-                    const responseMsg = JSON.stringify({
-                      type: "approval_response",
-                      id: callId,
-                      decision: approved ? "allow" : "deny"
-                    }) + "\n";
-                    try { proc.stdin.write(responseMsg); } catch {}
-                    resolveApproval(approved);
-                  }
-                });
-              });
-            } else if (evalResult.decision === "deny") {
-              const responseMsg = JSON.stringify({
-                type: "approval_response",
-                id: callId,
-                decision: "deny"
-              }) + "\n";
-              try { proc.stdin.write(responseMsg); } catch {}
-            } else {
-              // Auto-approved
-              const responseMsg = JSON.stringify({
-                type: "approval_response",
-                id: callId,
-                decision: "allow"
-              }) + "\n";
-              try { proc.stdin.write(responseMsg); } catch {}
-            }
-          }
+          await this.answerCall({ threadId, toolName, args: toolArgs, callId, cwd: validatedCwd, description: event.description || `Codex requested to run ${toolName}` }, (approved) => {
+            try { proc.stdin.write(`${JSON.stringify({ type: "approval_response", id: callId, decision: approved ? "allow" : "deny" })}\n`); } catch {}
+          });
         }
       } catch (err) {}
     }

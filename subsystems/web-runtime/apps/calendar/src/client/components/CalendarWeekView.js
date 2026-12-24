@@ -106,7 +106,7 @@ export class CalendarWeekView {
                     const cal = calMap.get(e.calendarId);
                     const color = safeColor(cal?.color);
                     return `
-                      <div class="allday-event-chip" data-event-id="${esc(e.occurrenceId || e.id)}" style="background-color: ${color};">
+                      <div class="allday-event-chip" data-event-id="${esc(e.occurrenceId || e.id)}" style="background-color: ${esc(color)};">
                         ${esc(e.title || "(Untitled)")}
                       </div>
                     `;
@@ -124,7 +124,7 @@ export class CalendarWeekView {
             <div class="time-grid-gutter">
               ${hours.map(h => {
                 const label = use24h ? `${String(h).padStart(2, '0')}:00` : (h === 0 ? "12 AM" : h < 12 ? `${h} AM` : h === 12 ? "12 PM" : `${h - 12} PM`);
-                return `<div class="hour-slot-label"><span>${label}</span></div>`;
+                return `<div class="hour-slot-label"><span>${esc(label)}</span></div>`;
               }).join("")}
             </div>
 
@@ -138,7 +138,7 @@ export class CalendarWeekView {
 
                 return `
                   <div class="time-grid-day-column ${isToday ? 'today' : ''}" data-date="${dateStr}">
-                    ${hours.map(h => `<div class="hour-grid-line" data-hour="${h}"></div>`).join("")}
+                    ${hours.map(h => `<div class="hour-grid-line" data-hour="${esc(h)}"></div>`).join("")}
                     ${isToday ? `<div class="current-time-line" style="top: ${nowTopPercent}%;"></div>` : ''}
 
                     <!-- Event Cards -->
@@ -151,7 +151,7 @@ export class CalendarWeekView {
                       return `
                         <div class="time-grid-event-card ${isSelected ? 'selected' : ''}" 
                              data-event-id="${esc(evt.occurrenceId || evt.id)}"
-                             style="top: ${evt.topPercent}%; height: ${evt.heightPercent}%; left: ${evt.leftPercent}%; width: ${evt.widthPercent}%; border-left-color: ${color};"
+                             style="top: ${esc(evt.topPercent)}%; height: ${esc(evt.heightPercent)}%; left: ${esc(evt.leftPercent)}%; width: ${esc(evt.widthPercent)}%; border-left-color: ${esc(color)};"
                              draggable="true">
                           <div class="event-card-time">${esc(timeStr)}${cal ? ` · <span style="opacity:0.75; font-size:calc(var(--os-text-base) * 0.714); font-weight:500;">${esc(cal.name)}</span>` : ''}</div>
                           <div class="event-card-title">${esc(evt.title || "(Untitled)")}${evt.conference?.joinUrl ? ` <i class="bi bi-camera-video-fill" style="font-size:calc(var(--os-text-base) * 0.714); color:var(--os-accent); margin-inline-start:3px;"></i>` : ''}</div>

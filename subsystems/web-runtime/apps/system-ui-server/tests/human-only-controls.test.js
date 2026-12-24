@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { runAsAgent, currentActor } from "../src/server/helpers/agent-actor.js";
-import { humanOnlyProblems } from "./helpers/human-only-scan.js";
+import { approvalAnswerProblems, humanOnlyProblems } from "./helpers/human-only-scan.js";
 import { restoreGlobalsAfter } from "./helpers/restore-globals.js";
 restoreGlobalsAfter(["document", "getComputedStyle"], after);
 
@@ -29,7 +29,7 @@ const HUMAN_GATES = new Set([
   "AccountSyncRpc.startOver", "AccountSyncRpc.syncCode", "AccountSyncRpc.useSyncCode", "AccountSyncRpc.joinSyncedWifi", "AccountSyncRpc.removeComputer", "AccountSyncRpc.acknowledgeRecoveryCode", "AccountSyncRpc.setWifiAutoJoin",
   "AppPermissionsRpc.grant", "AppPermissionsRpc.revoke", "AppPermissionsRpc.forgetFile", "SitePermissionsRpc.forget",
   "AppStoreRpc.signIn", "AccountRpc.completeOAuthFlow", "AccountRpc.completeCliOnboarding", "AccountRpc.setAgentAccess",
-  "SessionEndRpc.decide", "SupernetRpc.setPortalUrl",
+  "SessionEndRpc.decide", "SupernetRpc.setPortalUrl", "CreationRpc.installUnsigned",
   // Recovery keys are seen, stored and typed by the person only (disk-encryption-and-home-storage.md D3).
   "RecoveryKeyRpc.take", "RecoveryKeyRpc.prepare", "RecoveryKeyRpc.discard",
   "DiskProtectionRpc.showRecoveryKey", "DiskProtectionRpc.makeNewRecoveryKey", "DiskProtectionRpc.turnAutomaticUnlockBackOn",
@@ -62,13 +62,17 @@ const NOT_A_PERSONS_CONTROL = new Map([
   ...["closeTransientSurface", "dismissTransientSurface", "interactTransientSurface", "registerTransientSurfaceHost", "reportTransientGeometry", "performAction",
     "setPreviewMirror", "clearPreviewMirrors", "reportWindowResponsiveness", "welcomeTourStep", "endWelcomeTour"].map((m) => [`DesktopWindowRpc.${m}`, SHELL_PLUMBING]),
   ["OsBrowserRpc.downloadSpace", "Browser and the desktop read the free space before a download starts; nobody presses it"],
+  ...["answerApproval", "resumeToolApproval"].map((m) => [`AiAgentRpc.${m}`, "a person's approval: each place that draws one is checked by APPROVAL_CONTROLS below"]),
+  ["AiAgentRpc.approvalDetails", "a read of what a waiting request does, shown before the person can approve it"],
   ["AiAgentRpc.reportViewing", "the Assistant window reporting what it shows"],
   ["DesktopWindowRpc.setPinnedAppIds", "the dock saving its whole pinned list after a pin, unpin or drag; approves nothing (hidden since 9e333fb6 so the Assistant pins one app with DesktopWindowRpc.setAppPinned)"],
   ["AiAgentRpc.listThreadPage", "a read of the person's own threads, hidden only to keep the Assistant out of its own history"],
   ["AppStoreRpc.fixWithAssistant", "hands a store review to the Assistant; approves nothing"],
   ["DesktopWindowRpc.welcomeTourAsk", "the welcome tour's chip asks the Assistant one fixed question; approves nothing"],
+  ["DesktopWindowRpc.reportTransientShown", "the overlay says that a question reached the screen; it carries no answer"],
   ["AccountSyncRpc.reconcile", "background sync step"], ["AccountSyncRpc.checkKeyGrant", "polls for a grant the other computer's person gave"],
   ...["beginUpload", "appendUpload", "finishUpload", "abortUpload"].map((m) => [`FileManagerRpc.${m}`, "chunked upload plumbing: the Camera writing a recording the person made to disk; approves nothing"]),
+  ["RemoteSignRpc.getLoginSign", "a read: the login page's line saying that a remote session shows it; the line takes no press"],
   ["AccountSyncRpc.keyRequests", "a read of pending requests"], ["AppPermissionsRpc.listApps", "a read of the permissions list"],
   ["SitePermissionsRpc.list", "a read of the site permissions list"], ["SitePermissionsRpc.location", "a read of the approximate place given to allowed pages"],
   ["AppWindowOptionsRpc.reportWindow", SHELL_PLUMBING], ["AppWindowOptionsRpc.trayItems", "a read of the tray icons"],
@@ -86,6 +90,8 @@ const NOT_A_PERSONS_CONTROL = new Map([
   ["AiAgentRpc.saySystemSentence", "the voice session speaking a fixed system sentence; approves nothing"],
   ["SystemRpc.setUserPassword", "needs the new password typed by the person"],
   ["DiskRpc.format", "elevated: the person's polkit authentication is the gate"], ["DiskRpc.btrfs", "elevated: polkit is the gate"],
+  ["OSConfigurationRpc.displaysChanged", "the desktop page noticing that monitors changed; puts back the arrangement the person kept, approves nothing"],
+  ["DesktopAppRegistryRpc.redeemLaunchTicket", "a page collecting what it was opened with, once, at its start; approves nothing"],
   ["DiskRpc.removable", "mount or eject removable media: reversible, approves nothing"],
 ]);
 
@@ -114,6 +120,38 @@ test("the lint catches an unmarked approval button and an unexplained hidden RPC
   assert.equal(humanOnlyProblems("Card.js", unmarked, rules).length, 1);
   assert.deepEqual(humanOnlyProblems("Card.js", unmarked.replace('data-req="allow"', 'data-req="allow" data-human-only'), rules), []);
   assert.match(humanOnlyProblems("Other.js", 'shell.rpc("NewRpc.secretThing")', rules)[0], /NOT_A_PERSONS_CONTROL/);
+});
+
+// Every client file that answers an Assistant approval, and how its controls are written. A new one fails the test
+// below until it is named here with its mark (approvalAnswerProblems).
+const AGENT = "subsystems/web-runtime/apps/agent/src/client/components";
+const OVERLAYS = "subsystems/web-runtime/apps/desktop-shell/src/client/components/overlays";
+const APPROVAL_CONTROLS = {
+  // A notification's buttons: which of them is an approval is known only when it arrives, so all are the person's.
+  [`${OVERLAYS}/OsNotificationCenter.js`]: [{ control: /<button[^>]*data-notification-action[^>]*>/ }],
+  [`${OVERLAYS}/OsSystemOverlay.js`]: [{ control: /<button[^>]*data-notification-action[^>]*>/ }],
+  [`${AGENT}/OsAgentApp.js`]: [{ control: /<button[^>]*class="aga-(?:approve|deny)[^>]*>/, group: /<section class="aga-approval-banner[^>]*>/ }],
+  [`${AGENT}/AssistantIsland.js`]: [{ control: /<button[^>]*data-voice-action="(?:approve|deny)"[^>]*>/, group: /<div class="aga-vc-approval-actions"[^>]*>/ }],
+  [`${AGENT}/AgentMessageTimeline.js`]: [{ control: /\w+\.addEventListener\("click", \(\) => this\.callbacks\.on(?:Approve|Deny)/, group: /actions\.className = "aga-approval-actions";\n[^\n]*/ }],
+  [`${AGENT}/AgentSubAgentsPanel.js`]: [{ control: /\w+\.dataset\.answer = "\w+"/, group: /li\.className = "aga-subagent-approval";\n[^\n]*/ }],
+  [`${AGENT}/AssistantVoiceOverlay.js`]: "its buttons are the voice pill's, drawn by AssistantIsland.js",
+};
+
+test("every control that answers an Assistant approval is marked human-only, wherever it is drawn", () => {
+  const problems = clientFiles().flatMap((file) => approvalAnswerProblems(file, fs.readFileSync(path.join(REPO_ROOT, file), "utf8"), APPROVAL_CONTROLS[file]));
+  assert.deepEqual(problems, []);
+  for (const file of Object.keys(APPROVAL_CONTROLS)) assert.ok(fs.existsSync(path.join(REPO_ROOT, file)), file);
+});
+
+test("the approval check catches a new place, an unmarked control and a control that moved", () => {
+  const source = `el.innerHTML = '<button data-answer="yes">Yes</button>'; press(() => this.rpc("AiAgentRpc.answerApproval", {}));`;
+  const places = [{ control: /<button[^>]*data-answer[^>]*>/ }];
+  assert.match(approvalAnswerProblems("New.js", source)[0], /add them to APPROVAL_CONTROLS/);
+  assert.match(approvalAnswerProblems("New.js", source, places)[0], /without data-human-only/);
+  assert.deepEqual(approvalAnswerProblems("New.js", source.replace("<button", "<button data-human-only"), places), []);
+  assert.match(approvalAnswerProblems("New.js", source, [{ control: /<a data-answer/ }])[0], /has no control/);
+  assert.match(approvalAnswerProblems("New.js", "let a;", places)[0], /answers no approval/);
+  assert.deepEqual(approvalAnswerProblems("New.js", "// this.resolveApproval(x)\nlet a;"), []);
 });
 
 test("the Assistant's tool calls run as the Assistant; a developer's do not", async () => {

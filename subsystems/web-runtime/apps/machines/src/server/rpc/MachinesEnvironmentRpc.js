@@ -11,13 +11,13 @@ export default class MachinesEnvironmentRpc extends BaseRpc {
     return await this.appServer.getService("MachinesService");
   }
 
-  @rpcMethod({ permission: "system-only", description: "List all environments for the current user", schema: z.object({ scope: MachineScope.optional() }).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List all environments for the current user", schema: z.object({ scope: MachineScope.optional() }).optional() })
   async list(params = {}) {
     const s = await this.service();
     return await s.environmentManager.listEnvironments(params.scope || "user", this.context?.uid);
   }
 
-  @rpcMethod({ permission: "system-only", description: "Get single environment by ID", schema: z.object({ id: machineId, scope: MachineScope.optional() }) })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get single environment by ID", schema: z.object({ id: machineId, scope: MachineScope.optional() }) })
   async get(params) {
     const s = await this.service();
     return await s.environmentManager.getEnvironment(params.id, params.scope || "user", this.context?.uid);
@@ -36,7 +36,7 @@ export default class MachinesEnvironmentRpc extends BaseRpc {
     return await s.environmentManager.createEnvironment(params, params.scope || "user", this.context?.uid);
   }
 
-  @rpcMethod({ permission: "system-only", description: "Plan deletion of an environment", schema: z.object({ id: machineId, scope: MachineScope.optional() }) })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Plan deletion of an environment", schema: z.object({ id: machineId, scope: MachineScope.optional() }) })
   async planDelete(params) {
     const s = await this.service();
     return await s.environmentManager.planDeleteEnvironment(params.id, params.scope || "user", this.context?.uid);
@@ -48,7 +48,7 @@ export default class MachinesEnvironmentRpc extends BaseRpc {
     return await s.environmentManager.deleteEnvironment(params.id, params.scope || "user", this.context?.uid);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { policies: "none" }, permission: "system-only",
     description: "Update environment policies (lifecycle defaults, resource quotas)",
     schema: z.object({
       id: machineId,
@@ -61,7 +61,7 @@ export default class MachinesEnvironmentRpc extends BaseRpc {
     return await s.environmentManager.updateEnvironmentPolicies(params.id, params.policies, params.scope || "user", this.context?.uid);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get aggregate resource usage for an environment",
     schema: z.object({
       id: machineId,

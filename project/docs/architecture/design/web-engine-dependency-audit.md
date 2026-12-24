@@ -61,7 +61,7 @@ popups and drag-and-drop.
 |---|---|---|
 | Shell crate, all files | 28 | 14,669 |
 | Shell files that use WebKit types | 20 | 12,581 |
-| Engine-agnostic shell files (`app_scope`, `app_window_options`, `browser_profile`, `camera_portal`, `greetd`, `listener_bind`, `toplevel`, `web_process_oom`) | 8 | 2,088 |
+| Engine-agnostic shell files (`app_scope`, `app_window_options`, `browser_profile`, `camera_portal`, `greetd`, `toplevel`, `web_process_oom`) | 8 | 2,088 |
 | `experience-host` (separate binary, webkit6) | 4 | 576 |
 | Python PyGObject WebKit renderers (Studio `overlay-render.py`, `parity-capture.py`, `creation-render.py`) | 3 | 876 |
 | Lines that name an engine API directly (lower bound, by pattern) | | ~724 |

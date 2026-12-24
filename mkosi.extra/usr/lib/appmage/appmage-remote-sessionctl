@@ -1,24 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The desktop session's compositor is the first wayland socket in the user's runtime dir
-# (wayland-1). Later sockets belong to private headless compositors (Studio overlays, creation
-# renders); picking the newest one once streamed a hidden overlay screen (2026-12-08).
-# A glob, not find: find exits 1 on the unreadable xdg-document-portal mount (<runtime>/doc), and
-# under `set -euo pipefail` that failed the assignment and ended every media worker silently
-# with status 1, so MageLink waited for a remote worker forever (2026-12-08).
-session_wayland_socket() {
-  local candidate best="" best_n=-1 n
-  for candidate in "$1"/wayland-[0-9]*; do
-    [[ -S "$candidate" ]] || continue
-    n="${candidate##*/wayland-}"
-    [[ "$n" =~ ^[0-9]+$ ]] || continue
-    if (( best_n < 0 || n < best_n )); then best="$candidate"; best_n="$n"; fi
-  done
-  printf '%s' "$best"
-  return 0
-}
-
 CALLER_ENGINE="${REMOTE_STREAM_ENGINE:-}"
 if [[ -f /etc/default/appmage-streamd ]]; then
   # shellcheck source=/dev/null
@@ -38,6 +20,10 @@ user_prefix() {
 mode="${1:?usage: appmage-remote-sessionctl <session|media|input> <session-id>}"
 session_id="${2:?usage: appmage-remote-sessionctl <session|media|input> <session-id>}"
 descriptor="/run/appmage/remote-sessions/${session_id}/descriptor.json"
+# Root's own reader and writer of the session's state (appmage_dbus_server/remote_state.py): it refuses a
+# descriptor anyone but root could have written, and a session id that is not a plain name.
+remote_state() { python3 -I /usr/lib/appmage/appmage_dbus_server/remote_state.py "$@"; }
+[[ "$session_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || { echo "Invalid remote session id" >&2; exit 2; }
 
 if [[ ! -f "$descriptor" ]]; then
   echo "Remote session descriptor not found: $descriptor" >&2
@@ -49,64 +35,57 @@ if [[ "$mode" == "session" ]]; then
   exec /usr/lib/appmage/appmage-remote-login-session.py "$session_id"
 fi
 
-username="$(jq -r '.username // empty' "$descriptor")"
-uid="$(jq -r '.uid // empty' "$descriptor")"
-gid="$(jq -r '.gid // empty' "$descriptor")"
-login_state="$(jq -r '.loginState // empty' "$descriptor")"
-descriptor_display="$(jq -r '.waylandDisplay // empty' "$descriptor")"
-session_mode="$(jq -r '.mode // "shadow"' "$descriptor")"
+state="$(remote_state show "$session_id")" || { echo "Remote session state was refused" >&2; exit 2; }
 
-# For shadow mode, dynamically detect if a logged-in user (uid >= 1000) has taken over seat0
-if [[ "$session_mode" == "shadow" ]]; then
-  for udir in /run/user/*; do
-    if [[ -d "$udir" ]]; then
-      u_id="$(basename "$udir")"
-      if [[ "$u_id" =~ ^[0-9]+$ && "$u_id" -ge 1000 ]]; then
-        comp_sock="$(session_wayland_socket "$udir")"
-        if [[ -n "$comp_sock" && -S "$udir/bus" ]]; then
-          u_name="$(id -nu "$u_id" 2>/dev/null || true)"
-          if [[ -n "$u_name" ]]; then
-            uid="$u_id"
-            username="$u_name"
-            gid="$(id -g "$u_id" 2>/dev/null || id -u "$u_id")"
-            descriptor_display="$(basename "$comp_sock")"
-            python3 -c '
-import sys, json
-path = sys.argv[1]
-try:
-    with open(path, "r") as f:
-        d = json.load(f)
-    d.update({
-        "uid": int(sys.argv[2]),
-        "gid": int(sys.argv[3]),
-        "username": sys.argv[4],
-        "waylandDisplay": sys.argv[5],
-        "consoleState": "active_desktop"
-    })
-    with open(path, "w") as f:
-        json.dump(d, f, indent=2)
-except Exception:
-    pass
-' "$descriptor" "$uid" "$gid" "$username" "$descriptor_display" || true
-            break
-          fi
-        fi
-      fi
-    fi
-  done
+# The session is over: nothing of it comes back (the media unit does not restart on 2).
+end_session() {
+  echo "Remote session $session_id ended: $1" >&2
+  systemctl stop --no-block "appmage-remote-input@${session_id}.service" || true
+  remote_state end "$session_id" || true
+  /usr/lib/appmage/appmage-remote-wifi-powersave release "$session_id" --final || true
+  exit 2
+}
+
+# A shared screen: what it may show is decided again at every start, by the same rule Root1 used
+# (remote_state.py shared_screen): the named user's desktop, or the login screen when that was allowed.
+# An input-only session follows the same rule and never has the login screen.
+session_mode="$(jq -r '.mode // "shadow"' <<<"$state")"
+if [[ "$session_mode" == "shadow" || "$session_mode" == "input" ]]; then
+  # Nobody has watched for ten minutes (appmage-streamd, session/viewer.rs). Asked at every start too: a worker that
+  # keeps failing, or finds nothing it may show, never runs long enough to end the session itself. Only our own worker notes its viewers.
+  if [[ "$REMOTE_STREAM_ENGINE:$mode:$session_mode" == rust:media:shadow && -z "$(find "${descriptor%/*}" -maxdepth 1 \( -name descriptor.json -o -name viewer-seen \) -newermt '-600 seconds')" ]]; then
+    echo "Remote session $session_id is over: no viewer" >&2
+    exit 2
+  fi
+  shared=0
+  state="$(remote_state share "$session_id")" || shared=$?
+  if [[ "$shared" == 5 ]]; then
+    # Somebody signed in at the login screen this session showed. Nothing is shown or controlled until the machine
+    # agent has their yes; then it goes on as after the sign-in. Without one the agent closes the session.
+    [[ "$mode" == "media" ]] || { echo "Input broker waits for the yes of the person who signed in"; exit 0; }
+    APPMAGE_REMOTE_HANDOVER=1
+    for _ in {1..150}; do
+      sleep 0.4
+      shared=0
+      state="$(remote_state share "$session_id" 2>/dev/null)" || shared=$?
+      [[ "$shared" == 5 ]] || break
+    done
+  fi
+  if [[ "$shared" == 4 && "$mode" == "media" ]]; then end_session "someone else is signed in at the screen"; fi
+  if [[ "$shared" != 0 && "$mode$session_mode" == "mediainput" ]]; then end_session "its desktop is gone"; fi
+  [[ "$shared" == 0 ]] || exit 1
 fi
+username="$(jq -r '.username // empty' <<<"$state")"
+uid="$(jq -r '.uid // empty' <<<"$state")"
+gid="$(jq -r '.gid // empty' <<<"$state")"
+login_state="$(jq -r '.loginState // empty' <<<"$state")"
+descriptor_display="$(jq -r '.waylandDisplay // empty' <<<"$state")"
+
+console_state="$(jq -r '.consoleState // empty' <<<"$state")"
 
 target_user="${username:-$(id -nu "$uid" 2>/dev/null || true)}"
 runtime_dir="/run/user/${uid:-0}"
-wayland_display="${descriptor_display:-$(basename "$(session_wayland_socket "$runtime_dir")" 2>/dev/null || true)}"
-wayland_display="${wayland_display:-wayland-1}"
-
-if [[ -n "$uid" && -n "$gid" && "$uid" != "0" ]]; then
-  chown -R "${uid}:${gid}" "/run/appmage/remote-sessions/${session_id}" 2>/dev/null || true
-  chmod 0755 "/run/appmage/remote-sessions/${session_id}" 2>/dev/null || true
-  chmod 0644 "$descriptor" 2>/dev/null || true
-fi
-
+wayland_display="${descriptor_display:-wayland-1}"
 
 case "$mode" in
   session)
@@ -121,127 +100,50 @@ case "$mode" in
         /usr/bin/appmage-remote-sessiond --session-id "$session_id"
     fi
 
-    # In shadow mode on greeter, supervise seat0 so when the user submits credentials on the login
-    # screen and their desktop starts on seat0, we seamlessly re-attach streamd to the desktop user.
-    if [[ "$session_mode" == "shadow" && ("$target_user" == "greeter" || "$target_user" == "appmage-agent" || -z "$target_user") ]]; then
-      while true; do
-        [[ -f "$descriptor" ]] || exit 0
+    # The login screen: share it until the named user's desktop is there, then go on with that desktop.
+    # Anyone else signing in ends the session.
+    if [[ "$session_mode" == "shadow" && "$console_state" == "login_screen" ]]; then
+      user_prefix "$target_user"
+      "${prefix[@]}" \
+        HOME="$runtime_dir" \
+        XDG_CACHE_HOME="${runtime_dir}/cache" \
+        XDG_RUNTIME_DIR="$runtime_dir" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=${runtime_dir}/bus" \
+        WAYLAND_DISPLAY="$wayland_display" \
+        APPMAGE_REMOTE_SESSION_ID="$session_id" \
+        REMOTE_STREAM_ENGINE="${REMOTE_STREAM_ENGINE:-rust}" \
+        /usr/bin/appmage-remote-sessiond --session-id "$session_id" &
+      streamd_pid=$!
+      remote_state watch "$session_id" &
+      watch_pid=$!
+      ended="" status=0
+      wait -n -p ended "$streamd_pid" "$watch_pid" || status=$?
+      kill "$watch_pid" 2>/dev/null || true
+      kill "$streamd_pid" 2>/dev/null || true
+      for _ in {1..20}; do kill -0 "$streamd_pid" 2>/dev/null || break; sleep 0.1; done
+      kill -KILL "$streamd_pid" 2>/dev/null || true
+      [[ -f "$descriptor" ]] || exit 2
+      # Nobody has watched for too long (appmage-streamd, session/viewer.rs): not started again.
+      [[ "$ended" != "$streamd_pid" || "$status" != 2 ]] || exit 2
+      if [[ "$ended" == "$watch_pid" ]]; then
+        [[ "$status" != 4 ]] || end_session "someone else signed in at the screen"
+        [[ "$status" == 0 ]] || exit 1
+        APPMAGE_REMOTE_HANDOVER=1 exec "$0" media "$session_id"
+      fi
+      sleep 1
+      exec "$0" media "$session_id"
+    fi
 
-        # Check if an authenticated user (uid >= 1000) has taken over seat0
-        active_user=""
-        active_uid=""
-        active_gid=""
-        active_sock=""
-        for udir in /run/user/*; do
-          if [[ -d "$udir" ]]; then
-            u_id="$(basename "$udir")"
-            if [[ "$u_id" =~ ^[0-9]+$ && "$u_id" -ge 1000 ]]; then
-              comp_sock="$(session_wayland_socket "$udir")"
-              if [[ -n "$comp_sock" && -S "$udir/bus" ]]; then
-                u_name="$(id -nu "$u_id" 2>/dev/null || true)"
-                if [[ -n "$u_name" ]]; then
-                  active_user="$u_name"
-                  active_uid="$u_id"
-                  active_gid="$(id -g "$u_id" 2>/dev/null || id -u "$u_id")"
-                  active_sock="$(basename "$comp_sock")"
-                  break
-                fi
-              fi
-            fi
-          fi
-        done
-
-        if [[ -n "$active_user" ]]; then
-          python3 -c '
-import sys, json
-path = sys.argv[1]
-try:
-    with open(path, "r") as f:
-        d = json.load(f)
-    d.update({
-        "uid": int(sys.argv[2]),
-        "gid": int(sys.argv[3]),
-        "username": sys.argv[4],
-        "waylandDisplay": sys.argv[5],
-        "consoleState": "active_desktop"
-    })
-    with open(path, "w") as f:
-        json.dump(d, f, indent=2)
-except Exception:
-    pass
-' "$descriptor" "$active_uid" "$active_gid" "$active_user" "$active_sock" || true
-
-          # Grant authenticated desktop user full access to session runtime directory
-          chown -R "${active_uid}:${active_gid}" "/run/appmage/remote-sessions/${session_id}" || true
-          chmod 0755 "/run/appmage/remote-sessions/${session_id}" || true
-          chmod 0644 "$descriptor" || true
-          rm -f "/run/appmage/remote-sessions/${session_id}/input.sock" || true
-
-          user_prefix "$active_user"
-          "${prefix[@]}" \
-            XDG_RUNTIME_DIR="/run/user/${active_uid}" \
-            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${active_uid}/bus" \
-            WAYLAND_DISPLAY="$active_sock" \
-            XDG_CURRENT_DESKTOP="AppMageOS" \
-            XDG_SESSION_TYPE="wayland" \
-            systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE || true
-
-          # Start, never restart: a restart ends every capture in progress (2026-12-04).
-          user_prefix "$active_user"
-          "${prefix[@]}" \
-            XDG_RUNTIME_DIR="/run/user/${active_uid}" \
-            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${active_uid}/bus" \
-            systemctl --user start xdg-desktop-portal-wlr.service xdg-desktop-portal.service || true
-
-          systemctl restart "appmage-remote-input@${session_id}.service" || true
-
-          user_home="$(getent passwd "$active_user" | cut -d: -f6 || echo "/run/user/${active_uid}")"
-          user_prefix "$active_user"
-          exec "${prefix[@]}" \
-            HOME="$user_home" \
-            XDG_CACHE_HOME="/run/user/${active_uid}/cache" \
-            XDG_RUNTIME_DIR="/run/user/${active_uid}" \
-            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${active_uid}/bus" \
-            WAYLAND_DISPLAY="$active_sock" \
-            APPMAGE_REMOTE_SESSION_ID="$session_id" \
-            REMOTE_STREAM_ENGINE="${REMOTE_STREAM_ENGINE:-rust}" \
-            /usr/bin/appmage-remote-sessiond --session-id "$session_id"
-        fi
-
-        # Still on greeter: launch streamd in background and monitor
-        target_greeter="${target_user:-greeter}"
-        user_prefix "$target_greeter"
-        "${prefix[@]}" \
-          HOME="$runtime_dir" \
-          XDG_CACHE_HOME="${runtime_dir}/cache" \
-          XDG_RUNTIME_DIR="$runtime_dir" \
-          DBUS_SESSION_BUS_ADDRESS="unix:path=${runtime_dir}/bus" \
-          WAYLAND_DISPLAY="$wayland_display" \
-          APPMAGE_REMOTE_SESSION_ID="$session_id" \
-          REMOTE_STREAM_ENGINE="${REMOTE_STREAM_ENGINE:-rust}" \
-          /usr/bin/appmage-remote-sessiond --session-id "$session_id" &
-        streamd_pid=$!
-
-        while kill -0 "$streamd_pid" 2>/dev/null; do
-          for udir in /run/user/*; do
-            if [[ -d "$udir" ]]; then
-              u_id="$(basename "$udir")"
-              if [[ "$u_id" =~ ^[0-9]+$ && "$u_id" -ge 1000 ]]; then
-                comp_sock="$(session_wayland_socket "$udir")"
-                if [[ -n "$comp_sock" && -S "$udir/bus" ]]; then
-                  kill "$streamd_pid" 2>/dev/null || true
-                  wait "$streamd_pid" 2>/dev/null || true
-                  break 2
-                fi
-              fi
-            fi
-          done
-          sleep 0.5
-        done
-        wait "$streamd_pid" 2>/dev/null || true
-        [[ -f "$descriptor" ]] || exit 0
-        sleep 1
-      done
+    # From the login screen to the named user's desktop: their portal and the input broker follow.
+    if [[ "${APPMAGE_REMOTE_HANDOVER:-}" == 1 ]]; then
+      unset APPMAGE_REMOTE_HANDOVER
+      user_prefix "$target_user"
+      session_env=(XDG_RUNTIME_DIR="$runtime_dir" DBUS_SESSION_BUS_ADDRESS="unix:path=${runtime_dir}/bus")
+      "${prefix[@]}" "${session_env[@]}" WAYLAND_DISPLAY="$wayland_display" XDG_CURRENT_DESKTOP="AppMageOS" XDG_SESSION_TYPE="wayland" \
+        systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE || true
+      # Start, never restart: a restart ends every capture in progress (2026-12-04).
+      "${prefix[@]}" "${session_env[@]}" systemctl --user start xdg-desktop-portal-wlr.service xdg-desktop-portal.service || true
+      systemctl restart "appmage-remote-input@${session_id}.service" || true
     fi
 
     [[ -n "$target_user" && -n "$uid" ]] || { echo "Remote session has no valid target user or uid" >&2; exit 3; }

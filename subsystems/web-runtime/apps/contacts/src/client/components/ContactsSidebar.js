@@ -42,12 +42,12 @@ export class ContactsSidebar {
         <button class="os-sidebar-item nav-item-btn ${activeFilter.sourceId === 'all' && activeFilter.listId === 'all' && !activeFilter.starred ? 'active' : ''}" data-nav="all">
           <i class="bi bi-person-lines-fill"></i>
           <span>${this.t("All Contacts")}</span>
-          <span class="os-sidebar-badge nav-badge">${allCount}</span>
+          <span class="os-sidebar-badge nav-badge">${esc(allCount)}</span>
         </button>
         <button class="os-sidebar-item nav-item-btn ${activeFilter.starred ? 'active' : ''}" data-nav="starred">
           <i class="bi bi-star-fill" style="color:var(--os-warning);"></i>
           <span>${this.t("Favorites")}</span>
-          ${starredCount > 0 ? `<span class="os-sidebar-badge nav-badge">${starredCount}</span>` : ''}
+          ${starredCount > 0 ? `<span class="os-sidebar-badge nav-badge">${esc(starredCount)}</span>` : ''}
         </button>
       </div>
 
@@ -116,7 +116,7 @@ export class ContactsSidebar {
 
       <!-- Footer Sync Status -->
       <div style="padding-top:8px; border-top:1px solid var(--os-border-color, rgba(255,255,255,0.08)); display:flex; align-items:center; justify-content:space-between; font-size:var(--os-text-2xs); color:var(--os-text-secondary, #adb5bd);">
-        <span>${isSyncing ? this.t("Syncing contacts...") : `${allCount} ${this.t("contacts ready")}`}</span>
+        <span>${esc(isSyncing ? this.t("Syncing contacts...") : `${allCount} ${this.t("contacts ready")}`)}</span>
         <button id="btn-sidebar-sync-footer" style="background:none; border:none; color:var(--os-accent, #6366f1); cursor:pointer; font-size:var(--os-text-sm); padding:2px 4px;" title="${this.t("Sync Now")}">
           <i class="bi bi-arrow-clockwise ${isSyncing ? 'spin-animation' : ''}"></i>
         </button>

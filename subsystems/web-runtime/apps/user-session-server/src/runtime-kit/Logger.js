@@ -18,16 +18,34 @@ const SENSITIVE = /(secret|password|token|credential|authorization|cookie|conten
 // A recovery key (homed's dashed modhex form) is redacted wherever it appears in text.
 const RECOVERY_KEY = /[cbdefghijklnrtuv]{8}(?:-[cbdefghijklnrtuv]{8}){7}/gi;
 
+// A secret inside text: an address's query or user part, an authorization value, NAME=value, a signed token.
+// The same table is in appmage_logging.py; tests/logger-canaries.json holds the cases both must pass.
+const TEXT_SECRETS = [
+  [/([?&#;][\w.-]*(?:token|secret|password|passwd|signature|credential|api_?key|access_?key|code|state|sig|auth)[\w.-]*=)[^&\s"'#]+/gi, "$1[REDACTED]"],
+  [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@"']*:)[^\s/@"']+@/gi, "$1[REDACTED]@"],
+  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [REDACTED]"],
+  [/(\b[\w-]*(?:token|secret|password|passwd|passphrase|credential|api_?key|access_?key|private_?key)[\w-]*["']?\s*[=:]\s*)(?:"[^"]*"|'[^']*'|(?!\[REDACTED\])[^\s"',;&})]+)/gi, "$1[REDACTED]"],
+  [/\beyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?/g, "[REDACTED]"],
+  [RECOVERY_KEY, "[REDACTED]"],
+];
+
+/** `text` with every secret shape replaced. Applied to messages and to every text field. */
+export function redactText(text) {
+  let out = String(text);
+  for (const [shape, by] of TEXT_SECRETS) out = out.replace(shape, by);
+  return out;
+}
+
 function safeValue(value, key = "") {
   if (SENSITIVE.test(key)) return "[REDACTED]";
   if (value === null || typeof value === "boolean" || typeof value === "number") return value;
   // Redact before cutting, so a key split by the cut cannot slip through half-matched.
-  if (typeof value === "string") return value.replace(RECOVERY_KEY, "[REDACTED]").slice(0, 2048);
+  if (typeof value === "string") return redactText(value).slice(0, 2048);
   if (value instanceof Error) {
     return {
       causalClass: value.constructor.name,
-      message: String(value.message).replace(RECOVERY_KEY, "[REDACTED]").slice(0, 512),
-      stack: value.stack ? String(value.stack).replace(RECOVERY_KEY, "[REDACTED]").slice(0, 2048) : undefined
+      message: redactText(value.message).slice(0, 512),
+      stack: value.stack ? redactText(value.stack).slice(0, 2048) : undefined
     };
   }
   if (Array.isArray(value)) return value.slice(0, 32).map(item => safeValue(item));
@@ -119,8 +137,8 @@ export class Logger {
 
       const record = {
         timestamp: new Date().toISOString(),
-        MESSAGE: `${prefix} ${String(message).replace(RECOVERY_KEY, "[REDACTED]")}`.slice(0, 2048),
-        message: String(message).replace(RECOVERY_KEY, "[REDACTED]").slice(0, 2048),
+        MESSAGE: `${prefix} ${redactText(message)}`.slice(0, 2048),
+        message: redactText(message).slice(0, 2048),
         PRIORITY: PRIORITIES[level] ?? 6,
         APPMAGE_COMPONENT: componentTag,
         component: componentTag,

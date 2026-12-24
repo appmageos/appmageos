@@ -59,7 +59,7 @@ class StorageAccountTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             store=AccountStore(directory); secrets=MemorySecrets(); jobs=[]
             service=types.SimpleNamespace(
-                authorize=lambda *a,**k: None, sender_uid=lambda s:1000,
+                require=lambda *a,**k: None, sender_uid=lambda s:1000,
                 platform=types.SimpleNamespace(refresh=lambda emit=False:{"operational":{"storage.objectAccounts":{"state":"available"}}}),
                 jobs=types.SimpleNamespace(start=lambda **kw:(jobs.append(kw) or {"jobId":"job-1"}),public=lambda x:x),
                 log=types.SimpleNamespace(event=lambda *a,**k:None))
@@ -71,7 +71,7 @@ class StorageAccountTests(unittest.TestCase):
             self.assertEqual("storage.account.validate",jobs[0]["kind"])
 
     def test_platform_unavailability_blocks_before_secret_storage(self):
-        service=types.SimpleNamespace(authorize=lambda *a,**k:None,sender_uid=lambda s:1000,
+        service=types.SimpleNamespace(require=lambda *a,**k:None,sender_uid=lambda s:1000,
             platform=types.SimpleNamespace(refresh=lambda emit=False:{"operational":{"storage.objectAccounts":{"state":"unknown"}}}))
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaises(Exception): AccountOperations(service,AccountStore(directory),MemorySecrets()).add(json.dumps(VALID),":1.2")
@@ -98,7 +98,7 @@ class StorageAccountTests(unittest.TestCase):
             import_id="00000000-0000-0000-0000-000000000003"; staged=imports/f"{import_id}.json"
             staged.write_text(json.dumps(VALID)); staged.chmod(0o600)
             store=AccountStore(root/"state"); secrets=MemorySecrets()
-            service=types.SimpleNamespace(authorize=lambda *a,**k:None,sender_uid=lambda s:1000,
+            service=types.SimpleNamespace(require=lambda *a,**k:None,sender_uid=lambda s:1000,
                 platform=types.SimpleNamespace(refresh=lambda emit=False:{"operational":{"storage.objectAccounts":{"state":"available"}}}),
                 jobs=types.SimpleNamespace(start=lambda **kw:{"jobId":"job-1"},public=lambda x:x),log=types.SimpleNamespace(event=lambda *a,**k:None))
             result=AccountOperations(service,store,secrets,imports,os.getuid()).import_staged(import_id,":1.2")
@@ -106,6 +106,130 @@ class StorageAccountTests(unittest.TestCase):
             staged.write_text(json.dumps(VALID)); staged.chmod(0o644)
             with self.assertRaises(Exception): AccountOperations(service,store,secrets,imports,os.getuid()).import_staged(import_id,":1.2")
             self.assertFalse(staged.exists())
+
+
+class TwoAccountsTests(unittest.TestCase):
+    """A person's storage records are theirs alone, also when a request names them by reference
+    (privilege-elevation-and-root-execution.md, "D-Bus server structure and rules")."""
+    A, B = 1000, 1001
+
+    def setUp(self):
+        directory=tempfile.TemporaryDirectory(); self.addCleanup(directory.cleanup)
+        self.root=pathlib.Path(directory.name); self.uid=self.A; self.transitions=[]
+        self.secrets=MemorySecrets()
+        self.service=types.SimpleNamespace(
+            sender_uid=lambda _sender:self.uid, require=mock.Mock(side_effect=AssertionError("no administrator is asked")),
+            platform=types.SimpleNamespace(refresh=lambda emit=False:{"operational":{"storage.objectAccounts":{"state":"available"}}}),
+            jobs=types.SimpleNamespace(start=lambda **kw:{"jobId":"job-1"},public=lambda x:x),
+            storage_drives=types.SimpleNamespace(_transition=lambda action,drive:self.transitions.append((action,drive["driveId"]))),
+            log=types.SimpleNamespace(event=lambda *a,**k:None))
+        self.accounts=AccountOperations(self.service,AccountStore(self.root),self.secrets,root=self.root)
+        self.service.storage_accounts=self.accounts
+
+    def add(self,uid,**more):
+        self.uid=uid
+        return json.loads(self.accounts.add(json.dumps({**VALID,**more}),":1.2"))["account"]["accountId"]
+
+    def state(self,uid,account_id,action):
+        self.uid=uid
+        return json.loads(self.accounts.sync_state(json.dumps({"accountId":account_id,"action":action}),":1.2"))
+
+    def refused(self,call,name):
+        with self.assertRaises(Exception) as caught: call()
+        self.assertIn(name,getattr(caught.exception,"get_dbus_name",lambda:repr(caught.exception))())
+
+    def records(self):
+        return {str(path.relative_to(self.root)):path.read_bytes() for path in self.root.rglob("*.json")}
+
+    def references(self,account_id,owner,**drive):
+        from appmage_storage_server.drives import DriveStore
+        from appmage_storage_server.sync import SyncPolicyStore
+        from appmage_storage_server.schemas import drive_request, sync_policy_request
+        made=DriveStore(self.root).create(drive_request({"label":"D","accountId":account_id,"assignedUid":owner,**drive}),owner)
+        policy=SyncPolicyStore(self.root).create(sync_policy_request({"label":"P","accountId":account_id,"sourceKind":"shared-data",
+            "relativePath":"x","remotePrefix":"x","mode":"upload-replica"}),owner)
+        return made,policy
+
+    def test_someone_elses_account_state_is_refused_and_nothing_changes(self):
+        mine=self.add(self.A); self.references(mine,self.A); before=self.records()
+        for action in ("paused","resumed","removed"):
+            self.refused(lambda:self.state(self.B,mine,action),"NotAuthorized")
+        self.assertEqual((before,[]),(self.records(),self.transitions))
+
+    def test_an_online_account_without_a_record_here_touches_only_the_callers_own(self):
+        self.references("acc_online",self.A); before=self.records()
+        self.assertEqual({"drives":0,"sync":0,"backups":0},self.state(self.B,"acc_online","paused")["affected"])
+        self.assertEqual((before,[]),(self.records(),self.transitions))
+        self.assertEqual({"drives":1,"sync":1,"backups":0},self.state(self.A,"acc_online","paused")["affected"])
+
+    def test_ones_own_account_still_pauses_resumes_and_removes_what_uses_it(self):
+        from appmage_storage_server.drives import DriveStore
+        from appmage_storage_server.sync import SyncPolicyStore
+        mine=self.add(self.A); drive,policy=self.references(mine,self.A)
+        store,policies=DriveStore(self.root),SyncPolicyStore(self.root)
+        for action,service,state,step in (("paused","inactive","suspended","stop"),("resumed","active","idle","start"),
+                                          ("removed","inactive","suspended","stop")):
+            self.state(self.A,mine,action)
+            self.assertEqual((service,state),(store.get(drive["driveId"])["serviceState"],policies.get(policy["policyId"])["state"]))
+            self.assertEqual((step,drive["driveId"]),self.transitions[-1])
+
+    def test_an_identifier_in_use_is_never_taken_over(self):
+        self.assertEqual("work",self.add(self.A,accountId="work")); before=self.records(); sealed=dict(self.secrets.values)
+        self.refused(lambda:self.add(self.B,accountId="work",secretAccessKey="another-secret"),"InvalidArgument")
+        self.assertEqual((before,sealed),(self.records(),self.secrets.values))
+        self.add(self.A,accountId="work",secretAccessKey="renewed-secret")
+        self.assertEqual("renewed-secret",self.secrets.values["work"]["secretAccessKey"])
+        minted=self.add(self.A); self.assertRegex(minted,r"^[0-9a-f-]{36}$")
+
+    def test_a_record_runs_only_with_an_account_of_its_own_owner(self):
+        from appmage_storage_server.scheduler import dependency_reason
+        from appmage_storage_server.store import account_for
+        theirs=self.add(self.B); _drive,policy=self.references(theirs,self.A)
+        self.refused(lambda:account_for(self.accounts.store,policy),"someone else")
+        self.accounts.store.update(theirs,health="usable")
+        self.assertEqual("account-other-owner",dependency_reason(policy,self.service))
+        self.assertEqual(theirs,account_for(self.accounts.store,{**policy,"ownerUid":self.B})["accountId"])
+        self.refused(lambda:account_for(self.accounts.store,{**policy,"ownerUid":self.B,"ownerUuid":"u"}),"someone else")
+
+    def test_a_record_that_names_anothers_account_says_so_in_every_list(self):
+        from appmage_storage_server.backup import BackupOperations, BackupStore
+        from appmage_storage_server.drives import DriveOperations, DriveStore
+        from appmage_storage_server.schemas import backup_policy_request
+        from appmage_storage_server.sync import SyncOperations, SyncPolicyStore
+        for owner,reason in ((self.B,True),(self.A,False)):
+            account=self.add(owner); self.references(account,self.A)
+            BackupStore(self.root).create(backup_policy_request({"label":"B","accountId":account,"sources":[{"classId":"user-home","assignedUid":self.A}]}),self.A)
+            self.uid=self.A
+            for operations,key in ((DriveOperations(self.service,DriveStore(self.root)),"driveId"),
+                                   (SyncOperations(self.service,SyncPolicyStore(self.root)),"policyId"),
+                                   (BackupOperations(self.service,BackupStore(self.root),self.secrets,self.secrets),"backupId")):
+                [record]=[item for item in json.loads(operations.list(":1.2")) if item["accountId"]==account]
+                self.assertEqual(reason,record["reason"]=="account-other-owner",key)
+                self.assertEqual(record["reason"],json.loads(operations.get(record[key],":1.2"))["reason"])
+
+    def test_a_step_for_a_person_never_runs_as_root_instead(self):
+        from appmage_storage_server import worker_handlers
+        with mock.patch("pwd.getpwuid",side_effect=KeyError("no such account")), \
+                mock.patch.object(worker_handlers.subprocess,"Popen",side_effect=AssertionError("it ran")):
+            with self.assertRaises(KeyError):worker_handlers._run(["true"],lambda:False,as_uid=1000,place=worker_handlers.Place())
+
+    def test_a_sync_of_one_person_never_runs_with_anothers_credentials(self):
+        from appmage_storage_server import secrets, store, sync, worker_handlers
+        theirs=self.add(self.B); self.accounts.store.update(theirs,health="usable"); _drive,policy=self.references(theirs,self.A)
+        job={"metadata":{"policyId":policy["policyId"],"policyRevision":policy["revision"]}}
+        with mock.patch.object(store,"AccountStore",return_value=self.accounts.store), \
+                mock.patch.object(sync,"SyncPolicyStore",return_value=sync.SyncPolicyStore(self.root)), \
+                mock.patch.object(sync,"resolve_source",return_value=self.root), \
+                mock.patch.object(secrets,"SecretStore",side_effect=AssertionError("credentials were opened")), \
+                mock.patch.object(worker_handlers,"_run",side_effect=AssertionError("it ran")):
+            self.refused(lambda:worker_handlers.sync_policy(job,lambda **_:None,lambda:False),"someone else")
+
+    def test_a_new_drive_or_sync_names_only_the_callers_own_account(self):
+        from appmage_storage_server.accounts import use_account
+        from appmage_dbus_server.auth import Subject
+        mine=self.add(self.A)
+        self.assertEqual(mine,use_account(self.accounts.store,mine,Subject(self.A))["accountId"])
+        with self.assertRaises(ValueError): use_account(self.accounts.store,mine,Subject(self.B))
 
 
 if __name__=="__main__": unittest.main()

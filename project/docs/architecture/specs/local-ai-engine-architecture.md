@@ -3,7 +3,7 @@ title: AppMageOS Local AI Engine Architecture
 description: Frozen local inference architecture and phased hardware-aware integration requirements, with implementation gaps tracked separately.
 guide: architecture
 version: 0.2.0
-last_updated: 2026-12-19
+last_updated: 2026-12-24
 maturity: preview
 document_stage: frozen-specification
 ---
@@ -153,14 +153,11 @@ them is per-user, which is exactly the required split.
 Per-user vs. shared split (a requirement, **corrected in §5** against the real
 `DownloadManager`'s actual polkit policy rather than an assumed admin gate):
 - **Model *files*** live once, shared, root-owned, read-only to users:
-  `/var/lib/appmage/ai-models/{llm,embed,stt,tts,image}/...` (mirrors the existing
+  `/var/lib/appmage/ai-models/{llm,embed,stt,tts}/...` (mirrors the existing
   `/var/lib/appmage/ai-agent/` convention already used by `UserAiSettingsStore`).
-- **Model *download/delete/enable-disable*** goes through the real `DownloadManager`
-  (`org.appmage.Root1`, §5) under a new `org.appmage.ai.model.manage` polkit action set to
-  `allow_active: yes` — **no admin auth**, matching `org.appmage.download.create`/`.cancel`'s
-  actual policy and how App Center already treats app installs. Any signed-in user can trigger a
-  model download/delete/toggle; it's a revocable, re-downloadable shared cache artifact, not a
-  system-security-relevant change.
+- **Adding a model** goes through the real `DownloadManager` (`org.appmage.Root1`, §5) under
+  `org.appmage.download.create`: any signed-in person, no password. **Removing** one is for the
+  account that added it or an administrator (`SharedModelRemove`), because everyone uses it.
 - **Model *instantiation/inference*** (spawning/using an already-downloaded model) needs no
   elevation either — it's orchestrated from the user's own already-running, unprivileged
   `user-session-server@%i` (§2), which only ever reads the shared read-only model directory.
@@ -195,7 +192,7 @@ when installed for a more precise number. RAM via `/proc/meminfo` `MemAvailable`
 **Sub-1B viability for OS/desktop control (added after review):** Qwen3 ships a published **0.6B**
 variant — same Apache-2.0 family as every other tier, so T0 doesn't need a different license/
 prompt-template story. Sub-1B models are genuinely weak at *open-ended* tool-calling, but
-AppMageOS's agent has a **bounded, known tool schema** (`run_shell_command`, `os_cfg_call_rpc`,
+AppMageOS's agent has a **bounded, known tool schema** (`run_shell_command`, `os_rpc_call`,
 `avatar_control`, file ops, etc. — see `tools-and-permissions.md`), not general-purpose tool
 discovery. The concrete technique that makes a tiny model viable here: **grammar-constrained
 decoding** — llama-server already supports GBNF/JSON-schema-forced output (the existing
@@ -353,6 +350,7 @@ What it already gives us for free, verified by reading the source:
   `internal-update-target` is reachable only in-process by `UpdateEngine`. **New work for this
   spec: add an `ai-model-artifact` destination class** (base dir e.g.
   `/var/cache/appmage/downloads/ai-models/`), D-Bus-callable, alongside the existing four.
+  The finished job's `path` names the file, in the account's own folder of the class.
 
 Flow:
 1. `LocalModelCatalogService` resolves which files a model needs (single GGUF for llm/embed,
@@ -368,24 +366,31 @@ Flow:
    Center and the OS-update UI will need the exact same bridge and neither has it wired yet either
    (its own commit message names the Settings UI as a remaining piece). This is
    an opportunity to build shared infrastructure, not a per-feature hack.
-3. On every file's `succeeded` state, `LocalModelCatalogService` verifies the hash again (defense
-   in depth) and **moves** (not copies) the file from the cache destination into the shared
-   read-only `/var/lib/appmage/ai-models/{kind}/...` location — mirroring the same
-   cache-then-commit two-phase pattern `AppCenterService` already uses for app installs
-   (`downloadDest` → verify → install).
+3. On every file's `succeeded` state, `LocalModelDownloadService` asks Root1 (`SharedModelAdd`) to put
+   the file into `/var/lib/appmage/ai-models/{kind}/{id}/`, which only root writes ("Every file is
+   proven" below).
 4. **Registry reconciliation** at orchestrator boot: disk truth wins over persisted state
    (crash-safe), same design intent as Appbuilder's `ModelRegistry._reconcileAllModels()`, applied
    on top of the real `JobStore`/final-location truth instead of a bespoke state file.
-5. **Authorization — corrected from the first draft.** The real `org.appmage.download.create` and
-   `.cancel` polkit actions are **`allow_active: yes`** (no admin auth, just an active local
-   session — verified in `org.appmage.subsystem.policy`), the same bar App Center installs already
-   clear. The first draft's assumption that model install/delete needs `OSElevationRpc`-style admin
-   gating was **too conservative** and inconsistent with how this OS already treats shared,
-   revocable, re-downloadable artifacts. Propose a matching `org.appmage.ai.model.manage` action
-   (`allow_active: yes`) covering download-trigger, enable/disable, and delete of shared AI model
-   files — any signed-in user can manage the shared model set, exactly like installing/removing an
-   app, with no elevation prompt. (Only truly destructive/system things — like the update engine's
-   `internal-update-target` — stay behind stronger gates; AI model files are neither.)
+5. **Authorization.** Adding a model needs no password (`org.appmage.download.create`, an active
+   local session). Removing a shared model file is for the account that added it or an
+   administrator. There is no polkit action of its own for models.
+
+**Every file is proven.** Everyone on the computer uses a downloaded model, so the catalogue lists the SHA-256 of
+each file and the repository revision it comes from. A file without a listed hash is not downloaded.
+
+- Only root writes `/var/lib/appmage/ai-models`. A caller names a file of the catalogue and says where its copy is.
+  Root reads that copy with the caller's rights, hashes it while copying, and gives it its name only when the hash
+  is the listed one. It unpacks archives itself (`appmage_storage_server/shared_store.py`).
+- Root takes the hashes from `/usr/lib/appmage/ai-models.json`, made from `LocalModelCatalog.js` by
+  `scripts/generate-ai-model-list.mjs`. The security deny-list check fails when the two differ.
+- The account that added a model, or an administrator, may delete it.
+- Models and assets from an older version are read once after the update, at idle priority
+  (`appmage-shared-store-check.service`). One that isn't what its name says is removed and can be downloaded again.
+- Until root has read an entry, it is not there for anyone: programs ask `SharedStores` (runtime kit), which counts
+  only root's own regular files with mode 0644, in folders only root changes. No other code reads these folders; the
+  security deny-list check fails when some does. The same holds for the shared assets of Experiences.
+- One shared asset has at most 5 minutes to be copied, so one account can't hold up the others.
 
 ### 5.1 Provisioning timing is a separate concern from the download mechanism (corrected)
 
@@ -821,16 +826,14 @@ explain itself to a curious user.
 - `LocalModelCatalogService`: schema per §4, osPortal sync + bundled offline fallback,
   `computeEligibility()`, `computeDefaultSet(tier)`.
 - **Download integration (corrected, §5): use the real `DownloadManager`, don't build one.** Add
-  `ai-model-artifact` to `download_manager.py`'s `DESTINATION_CLASSES`; add the
-  `org.appmage.ai.model.manage` polkit action (`allow_active: yes`, no admin gate — §5); have
+  `ai-model-artifact` to `download_manager.py`'s `DESTINATION_CLASSES` (authorization: §5); have
   `LocalModelCatalogService` call `DownloadManager.create()` over D-Bus per file, verify hash on
-  completion, and move the result into `/var/lib/appmage/ai-models/{llm,stt,tts,embed}/...`.
+  completion, and have root put the result into `/var/lib/appmage/ai-models/{llm,stt,tts,embed}/...` (§5).
   Build (or extend) **one reusable system-jobs progress bridge** for Settings/App-Center/Update UI
   to share, rather than a one-off poller (§12 open question 2).
 - Shared storage layout under `/var/lib/appmage/ai-models/`; disk-reconciliation at orchestrator
   boot (port `ModelRegistry`'s reconciliation logic against real files, not a bespoke state file).
-- Install/download/enable/disable/delete all go through the same non-admin-gated path (§5) — no
-  `OSElevationRpc` involved for AI models.
+- Who may add and who may remove a model: §5.
 - Tests: reconciliation (crashed download, manually-deleted file, manually-placed file), hash
   verification on the moved file, eligibility blocking, destination-class enforcement (a
   D-Bus caller cannot escape `ai-model-artifact` into an arbitrary path).
@@ -924,8 +927,7 @@ Merged (both are thin, UI/bootstrap-facing, and depend on everything above alrea
    base dir (`/var/cache/appmage/downloads/ai-models/` vs. a dedicated cache root) and whether the
    move-into-`/var/lib/appmage/ai-models/` commit step lives in `LocalModelCatalogService`
    (Node, system-ui-server) or as a small addition to `download_manager.py` itself analogous to
-   how `system_update.py` owns its own post-transfer commit logic. Also add the corresponding
-   `org.appmage.ai.model.manage` polkit action (§5).
+   how `system_update.py` owns its own post-transfer commit logic.
 2. **Progress bridge**: no D-Bus signal exists for job progress today (poll-only `get`/`list`) and
    neither App Center nor the OS-update UI has built a polling bridge yet (confirmed: the download manager's
    own commit notes the Settings UI as "remaining pieces"). Building one **reusable** system-jobs
@@ -998,9 +1000,8 @@ unit-tested; DownloadManager destination class + polkit action landed.**
   T2's GPU-vs-CPU LLM ambiguity resolved from the real `profile.gpu` presence, not the tier name
   alone — the same discipline §6 point 8 already required for `n_gpu_layers`).
 - `ai-model-artifact` destination class added to `download_manager.py`'s `DESTINATION_CLASSES`
-  (base dir `/var/cache/appmage/downloads/ai-models`) and the corresponding
-  `org.appmage.ai.model.manage` polkit action added at `allow_active: yes` (no admin gate),
-  resolving open item 1.
+  (base dir `/var/cache/appmage/downloads/ai-models`),
+  resolving open item 1 (authorization: §5).
 - `LocalModelDownloadService.js`: the actual `DownloadManager.create()` call site (§5 flow,
   D-Bus method names confirmed from `appmage-dbus-server.py`: `DownloadCreate`/`DownloadGet`/
   `DownloadCancel`) plus the poll-to-terminal-state loop and the cache→verify→move-into-

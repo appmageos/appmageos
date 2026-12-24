@@ -9,7 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, SharedStores } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { AssetIndexDatabase } from "../assets/AssetIndexDatabase.js";
 import { BuiltInSeedProvider } from "../assets/providers/BuiltInSeedProvider.js";
 import { AppMageAssetProvider } from "../assets/providers/AppMageAssetProvider.js";
@@ -18,8 +18,7 @@ import { assertInternetForDownload } from "../assets/NetworkGate.js";
 import { createDefaultRoot1Client } from "../ai/LocalModelDownloadService.js";
 import { pollUntilTerminal, failureCode, DownloadFailedError, NETWORK_UNAVAILABLE } from "../helpers/download-job.js";
 
-const CACHE_ROOT = "/var/lib/appmage/assets";
-const OBJECTS_ROOT = path.join(CACHE_ROOT, "objects", "sha256");
+const sharedStores = new SharedStores();
 const DOWNLOAD_STAGING = "/var/cache/appmage/downloads/assets";
 
 /**
@@ -43,17 +42,6 @@ function splitAssetId(assetId) {
 function indexDbPath() {
   const home = process.env.HOME || os.homedir();
   return path.join(process.env.XDG_DATA_HOME || path.join(home, ".local", "share"), "appmage", "assets", "index.db");
-}
-
-async function moveFile(src, dest) {
-  await fs.mkdir(path.dirname(dest), { recursive: true });
-  try {
-    await fs.rename(src, dest);
-  } catch (error) {
-    if (error.code !== "EXDEV") throw error;
-    await fs.copyFile(src, dest);
-    await fs.unlink(src).catch(() => {});
-  }
 }
 
 async function hashFile(filePath) {
@@ -186,7 +174,8 @@ export default class AssetEngineService extends BaseService {
     const asset = await this.index.getById(assetId);
     if (!asset) return { ok: false, reason: "not_indexed" };
     if (asset.localStatus !== "cached" || !asset.localObjectId) return { ok: false, reason: "not_cached" };
-    const objectPath = path.join(OBJECTS_ROOT, asset.localObjectId);
+    if (!await sharedStores.hasAsset(asset.localObjectId)) return { ok: false, reason: "object_missing" };
+    const objectPath = sharedStores.assetPath(asset.localObjectId);
     try {
       const actualHash = await hashFile(objectPath);
       return { ok: actualHash === asset.localObjectId, reason: actualHash === asset.localObjectId ? null : "hash_mismatch" };
@@ -199,7 +188,7 @@ export default class AssetEngineService extends BaseService {
   async prepare(assetId) {
     const asset = await this.index.getById(assetId);
     if (!asset) { const e = new Error(`Unknown asset: ${assetId}`); e.code = "ASSET_NOT_FOUND"; throw e; }
-    return { assetId, prepared: true, objectPath: asset.localObjectId ? path.join(OBJECTS_ROOT, asset.localObjectId) : null };
+    return { assetId, prepared: true, objectPath: await sharedStores.hasAsset(asset.localObjectId ?? "") ? sharedStores.assetPath(asset.localObjectId) : null };
   }
 
   // ---- download / cache --------------------------------------------------
@@ -238,8 +227,9 @@ export default class AssetEngineService extends BaseService {
       await this.index.upsert({ ...described, localStatus: "not_cached" });
       asset = await this.index.getById(assetId);
     }
-    if (asset.localStatus === "cached" && asset.localObjectId) {
-      return { assetId, contentHash: asset.localObjectId, localPath: path.join(OBJECTS_ROOT, asset.localObjectId), alreadyCached: true };
+    // Something else may stand in the index than in the store: an entry that was not what its name says was removed.
+    if (asset.localStatus === "cached" && asset.localObjectId && await sharedStores.hasAsset(asset.localObjectId)) {
+      return { assetId, contentHash: asset.localObjectId, localPath: sharedStores.assetPath(asset.localObjectId), alreadyCached: true };
     }
 
     // Stop BEFORE touching the index or the Download Manager when the machine definitely has no
@@ -260,17 +250,14 @@ export default class AssetEngineService extends BaseService {
         : await this._downloadViaDownloadManager(assetId, resolved);
 
       const contentHash = await hashFile(stagedPath);
-      const objectPath = path.join(OBJECTS_ROOT, contentHash);
-      const alreadyHadThisObject = await fs.access(objectPath).then(() => true).catch(() => false);
-      if (alreadyHadThisObject) {
-        await fs.unlink(stagedPath).catch(() => {});
-      } else {
-        await moveFile(stagedPath, objectPath);
-      }
+      const objectPath = sharedStores.assetPath(contentHash);
+      // Every account and the gateway read it, so root stores it, under the hash it reads itself.
+      const { alreadyThere } = await (await this._root1()).addSharedAsset(contentHash, stagedPath);
+      await fs.unlink(stagedPath).catch(() => {}); // the Download Manager's own copy stays with it
 
       await this.index.upsert({ ...asset, localStatus: "cached", localObjectId: contentHash, contentHash, downloadSize: resolved.downloadSize ?? asset.downloadSize ?? null });
       this._downloadStatus.set(assetId, { state: "succeeded", percent: 100 });
-      return { assetId, contentHash, localPath: objectPath, alreadyCached: alreadyHadThisObject };
+      return { assetId, contentHash, localPath: objectPath, alreadyCached: alreadyThere };
     } catch (err) {
       await this.index.upsert({ ...asset, localStatus: "failed" });
       this._downloadStatus.set(assetId, { state: "failed", error: err.message });
@@ -322,7 +309,7 @@ export default class AssetEngineService extends BaseService {
     }
     if (finalRecord.state !== "succeeded") throw asAssetError(new DownloadFailedError(failureCode(finalRecord), finalRecord.reason ?? null));
 
-    return path.join(DOWNLOAD_STAGING, `${assetId.replace(":", "/")}/${resolved.suggestedFileName || "asset"}`);
+    return finalRecord.path || path.join(DOWNLOAD_STAGING, `${assetId.replace(":", "/")}/${resolved.suggestedFileName || "asset"}`);
   }
 
   // ---- the asset.requested -> asset.notifyReady round trip --------------

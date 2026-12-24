@@ -2,7 +2,6 @@ import { readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import AppRpc from "../../../system-ui-server/src/server/rpc/AppRpc.js.transpiled.mjs";
 import {APPLICATION_BACKENDS} from "../../../system-ui-server/src/server/application-backends.generated.js";
 import {registerApplicationBackends} from "./ApplicationBackends.js";
 import AuthRpc from "../../../system-ui-server/src/server/rpc/AuthRpc.js.transpiled.mjs";
@@ -40,7 +39,9 @@ import WeatherRpc from "../../../system-ui-server/src/server/rpc/WeatherRpc.js.t
 import TaskRunnerRpc from "../../../system-ui-server/src/server/rpc/TaskRunnerRpc.js.transpiled.mjs";
 import PlatformRpc from "../../../system-ui-server/src/server/rpc/PlatformRpc.js.transpiled.mjs";
 import MachinePolicyRpc from "../../../system-ui-server/src/server/rpc/MachinePolicyRpc.js.transpiled.mjs";
+import RemoteSignRpc from "../../../system-ui-server/src/server/rpc/RemoteSignRpc.js.transpiled.mjs";
 import AvailabilityRpc from "../../../system-ui-server/src/server/rpc/AvailabilityRpc.js.transpiled.mjs";
+import HelpRpc from "../../../system-ui-server/src/server/rpc/HelpRpc.js.transpiled.mjs";
 import StorageRpc from "../../../system-ui-server/src/server/rpc/StorageRpc.js.transpiled.mjs";
 import SecurityRpc from "../../../system-ui-server/src/server/rpc/SecurityRpc.js.transpiled.mjs";
 import FirewallRpc from "../../../system-ui-server/src/server/rpc/FirewallRpc.js.transpiled.mjs";
@@ -173,7 +174,6 @@ export async function registerAllServices(registry) {
   }
 
   // Register core RPCs
-  registry.registerRpc(AppRpc);
   registry.registerRpc(AuthRpc);
   registry.registerRpc(OSConfigurationRpc);
   registry.registerRpc(OSElevationRpc);
@@ -200,7 +200,7 @@ export async function registerAllServices(registry) {
   registry.registerRpc(CreationRpc);
   registry.registerRpc(AppStoreRpc); // The AppMageOS store (account, publish, install, reviews, kill list)
   registry.registerRpc(AppMageAccountRpc); // The AppMage Account (OAuth sign-in, join without a key)
-  registry.registerRpc(DeviceTrustRpc); // Settings › Connected devices (MageLink devices this machine trusts)
+  registry.registerRpc(DeviceTrustRpc); // Settings › Paired devices (MageLink devices this machine trusts)
   registry.registerRpc(ConnectedDevicesRpc); // The person's phone for the Assistant: status, send a message, ask a question
   registry.registerRpc(AccountSyncRpc); // Browser sync across the account's computers
   registry.registerRpc(CaptureRpc); // Capture settings, save/convert/trim
@@ -212,7 +212,9 @@ export async function registerAllServices(registry) {
   registry.registerRpc(TaskRunnerRpc);
   registry.registerRpc(PlatformRpc);
   registry.registerRpc(MachinePolicyRpc);
+  registry.registerRpc(RemoteSignRpc); // the sign that a remote session shows this desktop
   registry.registerRpc(AvailabilityRpc); // The one availability resolver (what applies here, and why not)
+  registry.registerRpc(HelpRpc); // Help for people: installed guides offline, the online docs address from the portal
   registry.registerRpc(StorageRpc);
   registry.registerRpc(SecurityRpc);
   registry.registerRpc(FirewallRpc);

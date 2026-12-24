@@ -85,7 +85,7 @@ test("a refusal is shown in words, not as a raw error", async () => {
 
 test("Clean Storage Now asks for the administrator instead of sending the panel's empty token", async () => {
   const calls = [];
-  const shell = shellFor(calls);
+  const shell = Object.assign(shellFor(calls), { destructiveDialog: async () => true });
   const panel = new StorageAnalyzerPanel();
   panel.render = async () => {};
   const container = fakeContainer();

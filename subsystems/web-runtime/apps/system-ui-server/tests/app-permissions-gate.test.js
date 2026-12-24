@@ -1,11 +1,11 @@
 // The permission vocabulary, the gate, the grants store and the router hook.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, readFile } from "node:fs/promises";
+import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PermissionGate, trustOf } from "../src/server/permissions/PermissionGate.js";
-import { APP_PERMISSIONS, PERMISSION_TAGS, parseGrant, effectiveCommandRisk, grantablePermissions } from "../src/server/permissions/AppPermissions.js";
+import { APP_PERMISSIONS, PERMISSION_TAGS, describePermissions, normalizeRequested, parseGrant, effectiveCommandRisk, grantablePermissions } from "../src/server/permissions/AppPermissions.js";
 import { permissionProblems } from "../../../../../scripts/lib/agent-catalogue.mjs";
 import { agentSource } from "../../../../../scripts/lib/agent-catalogue-sources.mjs";
 import { ServiceRegistry } from "../../user-session-server/src/session/ServiceRegistry.js";
@@ -51,6 +51,43 @@ test("vocabulary: every tag has a label, a known risk and a prompt flag; system-
   assert.throws(() => parseGrant("files.read:Documents/../.ssh"), { code: "PERMISSION_INVALID" });
   assert.throws(() => parseGrant("camera:front"), { code: "PERMISSION_INVALID" });
   assert.deepEqual(parseGrant("files.read:Documents"), { permission: "files.read", scope: "Documents" });
+});
+
+test("what an app gets without a question is only the reviewed five; the rest is off until allowed", async (t) => {
+  const silent = PERMISSION_TAGS.filter((tag) => !APP_PERMISSIONS[tag].prompt && APP_PERMISSIONS[tag].grantable !== false);
+  assert.deepEqual(silent.sort(), ["clipboard.write", "file-picker", "notifications", "own-data", "system-basics"]);
+  const { gate } = await gateWith(t);
+  const every = ["network:api.example.org", "media.read", "media.write", "media.control", "apps.launch", "settings.read:appearance"];
+  assert.deepEqual((await gate.install({ appId: "local.me.Notes", trust: "store", permissions: every })).granted, []);
+  assert.equal(gate.decide(app(), { metadata: { permission: "system-basics" } }, {}).ok, true, "the look and the online state need no permission");
+  assert.deepEqual(describePermissions(["network:api.example.org", "notifications"]), [
+    { value: "network:api.example.org", label: "reach the internet", scope: "api.example.org", asks: true },
+    { value: "notifications", label: "show notifications", scope: null, asks: false }]);
+});
+
+test("network names each site, settings name an app's group; the system's own groups are never granted", () => {
+  for (const bad of ["network", "network:*.example.org", "network:127.0.0.1", "network:localhost", "network:example.org/x", "settings.write", "settings.write:developer", "settings.read:ai", "settings.write:greeter"]) {
+    assert.throws(() => parseGrant(bad), { code: "PERMISSION_INVALID" }, bad);
+  }
+  assert.deepEqual(parseGrant("network:API.Example.org"), { permission: "network", scope: "api.example.org" });
+  assert.deepEqual(normalizeRequested(["settings.read"]).map((g) => g.scope), ["appearance", "locale", "accessibility"]);
+});
+
+test("grants stored by an earlier version: what is ask-first now is asked again, once; everything else stays", async (t) => {
+  const { dir } = await gateWith(t);
+  const file = path.join(dir, "earlier.json");
+  await writeFile(file, JSON.stringify({ version: 1, apps: { "local.me.Notes": { name: "Notes", trust: "local",
+    requested: ["network", "network:api.example.org", "media.read", "contacts.read", "notifications"],
+    granted: ["network", "network:api.example.org", "media.read", "contacts.read", "notifications"] } } }));
+  const open = async () => { const gate = new PermissionGate({ file }); await gate.load(); return gate; };
+  const gate = await open();
+  assert.deepEqual(gate.grantedOf("local.me.Notes"), ["contacts.read", "notifications"]);
+  assert.deepEqual(gate.describe("local.me.Notes").permissions.map((p) => p.key), ["network:api.example.org", "media.read", "contacts.read", "notifications"]);
+  await gate.grant("local.me.Notes", "media.read");
+  assert.deepEqual((await open()).grantedOf("local.me.Notes"), ["contacts.read", "notifications", "media.read"], "a choice made since is kept");
+  // Back to a package from before: it runs without what is no longer accepted.
+  await gate.update({ appId: "local.me.Notes", trust: "local", permissions: ["network", "notifications"] });
+  assert.deepEqual(gate.grantedOf("local.me.Notes"), ["notifications"]);
 });
 
 test("generator: a missing, unknown or non-system-only privileged tag is a problem; the real RPCs have none", async () => {
@@ -135,11 +172,13 @@ test("scoped grants: a folder grant covers that folder only; a settings grant th
   const d = { metadata: { permission: "files.read" } };
   assert.equal(gate.decide(app(), d, { path: `${HOME}/Documents/a.txt` }).ok, true);
   assert.equal(gate.decide(app(), d, { path: "~/Documents/sub/b.md" }).ok, true);
-  assert.equal(gate.decide(app(), d, { path: `${HOME}/Documents/../.ssh/id_ed25519` }).reason, "OUT_OF_SCOPE");
+  assert.equal(gate.decide(app(), d, { path: `${HOME}/Documents/../.ssh/id_ed25519` }).reason, "PROTECTED_PLACE");
   assert.equal(gate.decide(app(), d, { path: `${HOME}/DocumentsOther/x` }).reason, "OUT_OF_SCOPE");
   assert.equal(gate.decide(app(), d, { sourcePaths: [`${HOME}/Documents/a`, "/etc/passwd"] }).reason, "OUT_OF_SCOPE");
   assert.equal(gate.decide(app(), d, {}).reason, "OUT_OF_SCOPE", "nothing to check against the folder: refused");
   const s = { metadata: { permission: "settings.read" } };
+  assert.equal(gate.decide(app(), s, { name: "appearance" }).reason, "NEEDS_CONSENT", "settings are off until allowed");
+  await gate.grant("local.me.Notes", "settings.read:appearance");
   assert.equal(gate.decide(app(), s, { name: "appearance" }).ok, true);
   assert.equal(gate.decide(app(), s, { name: "network" }).reason, "OUT_OF_SCOPE");
   // Declared but not yet granted: inside the folder asks, outside is out of scope (never a dialog).
@@ -154,11 +193,23 @@ test("a file named in a non-files call needs a files grant covering it (clipboar
   await gate.install({ appId: "local.me.Notes", trust: "local", permissions: ["clipboard.write", "files.read:Pictures"] });
   const write = { metadata: { permission: "clipboard.write" } };
   assert.equal(gate.decide(app(), write, { text: "hi" }).ok, true);
-  assert.equal(gate.decide(app(), write, { imagePath: `${HOME}/.ssh/id_ed25519` }).reason, "FILE_NOT_GRANTED");
+  assert.equal(gate.decide(app(), write, { imagePath: `${HOME}/.ssh/id_ed25519` }).reason, "PROTECTED_PLACE");
+  assert.equal(gate.decide(app(), write, { imagePath: `${HOME}/Documents/a.png` }).reason, "FILE_NOT_GRANTED");
   assert.equal(gate.decide(app(), write, { imagePath: `${HOME}/Pictures/a.png` }).reason, "FILE_NOT_GRANTED", "asked, not yet granted");
   await gate.grant("local.me.Notes", "files.read:Pictures");
   assert.equal(gate.decide(app(), write, { imagePath: `${HOME}/Pictures/a.png` }).ok, true);
   assert.equal(gate.decide(app(), write, { filePaths: [`${HOME}/Pictures/a.png`, "/etc/shadow"] }).reason, "FILE_NOT_GRANTED");
+});
+
+test("a file named inside a list or an object needs the files grant as well (mail and chat attachments)", async (t) => {
+  const { gate } = await gateWith(t);
+  const send = { metadata: { permission: "mail.send", paths: { "attachments[].path": "read", "to[]": "none" } } };
+  await gate.install({ appId: "local.me.Notes", trust: "local", permissions: ["mail.send"] });
+  await gate.grant("local.me.Notes", "mail.send");
+  const mail = (file) => ({ to: ["a@example.org"], attachments: [{ name: "a", path: file }] });
+  const decide = (params) => gate.decide(app(), send, params).reason;
+  assert.equal(decide(mail(`${HOME}/Pictures/a.png`)), "FILE_NOT_GRANTED");
+  assert.notEqual(decide({ to: ["a@example.org"], attachments: [] }), "FILE_NOT_GRANTED");
 });
 
 test("built-in apps pass as system: Wallet's secret copy reaches ClipboardRpc.write (never falls back to a plain copy)", async () => {
@@ -199,6 +250,26 @@ test("first use asks once per app and permission: Allow once is not kept, Always
   assert.equal((await gate.authorize(app(), calendar, {})).reason, "DECLINED");
   assert.equal((await gate.authorize(app(), calendar, {})).reason, "DECLINED");
   assert.deepEqual(asked, ["contacts.read", "contacts.read", "calendar.read"]);
+});
+
+test("a question that could not be shown is no refusal: the app is told so, and it is asked again next time", async (t) => {
+  let shown = false;
+  const { gate } = await gateWith(t, async () => { if (!shown) throw new Error("not shown"); return "once"; });
+  await gate.install({ appId: "local.me.Notes", name: "Notes", trust: "local", permissions: ["contacts.read"] });
+  const contacts = METHODS["ContactsRpc.listContacts"];
+  const first = await gate.authorize(app(), contacts, {});
+  assert.deepEqual([first.ok, first.reason], [false, "COULD_NOT_ASK"]);
+  shown = true;
+  assert.equal((await gate.authorize(app(), contacts, {})).ok, true);
+});
+
+test("a site question that could not be shown opens no site, and is asked again for the next request", async (t) => {
+  let shown = false;
+  const { gate } = await gateWith(t, async () => { if (!shown) throw new Error("not shown"); return "once"; });
+  await gate.install({ appId: "local.me.Notes", name: "Notes", trust: "local", permissions: ["network:api.example.com"] });
+  assert.deepEqual(await gate.authorizeSite("local.me.Notes", "api.example.com"), { ok: false, reason: "COULD_NOT_ASK", sites: [] });
+  shown = true;
+  assert.deepEqual(await gate.authorizeSite("local.me.Notes", "api.example.com"), { ok: true, reason: "allowed once", sites: ["api.example.com"] });
 });
 
 test("update: dropped permissions go, added sensitive ones ask again, earlier choices stay", async (t) => {
@@ -276,7 +347,7 @@ test("the login screen (greeter) cannot reach the AI-agent call bridge: system-o
     return ws.sent[0];
   };
   // The greeter's identity: a system id with its fixed list of methods, no "*".
-  const greeter = await call({ appId: "os-core", permissions: ["AuthRpc.authenticate", "WallpaperRpc.getWallpapers"] });
+  const greeter = await call({ appId: "os-core", permissions: ["AuthRpc.isLoggedIn", "WallpaperRpc.getWallpapers"] });
   assert.equal(greeter.error?.code, "PERMISSION_DENIED");
   assert.equal((await call({ userId: "unix:1000", appId: "user-session-server", permissions: ["*"] })).result?.attached, true);
 });

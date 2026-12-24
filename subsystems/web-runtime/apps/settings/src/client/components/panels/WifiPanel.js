@@ -4,9 +4,8 @@
 // sentence. The page follows NetworkService's state live ("system-controls-changed", type
 // "wifi-link"): the row being joined says "Connecting…", the header says what is happening, and a
 // connection made from the panel or lost on its own redraws the page without leaving it.
-import { joinWifi, wifiLinkState, wifiLinkWords } from "@appmage/app-sdk/component";
+import { joinWifi, wifiLinkState, wifiLinkWords, escapeHtml } from "@appmage/app-sdk/component";
 
-const escapeHtml = value => String(value ?? "").replace(/[&<>"]/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]);
 const signalIcon = signal => signal >= 70 ? "bi-wifi" : signal >= 35 ? "bi-wifi-2" : "bi-wifi-1";
 // A burst of link events (connecting, connected, the address) is one redraw.
 const LINK_REDRAW_MS = 400;

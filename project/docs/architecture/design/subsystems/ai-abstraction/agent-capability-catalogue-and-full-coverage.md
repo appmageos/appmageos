@@ -113,6 +113,8 @@ App commands (`command({...})`) take the same `intents`, `evidence`, `everyday` 
 `just agent-catalogue --check` runs in `scripts/build-os.sh` and in `just sync`. It fails when, for any visible entry:
 - the description is missing or under 12 characters;
 - the risk class is missing;
+- a read is not written as one: `risk: "read"` always comes from the author (`@rpcMethod({ risk: "read" })`, a command's `risk`), because a read runs without asking. The verb in a name (`get`, `check`, `resolve`) never makes an operation a read, only something stricter;
+- an operation marked as a read writes a file or a database in its own code or in the service method it calls (`writesIn` in `agent-risk.js`);
 - a change has no way to show it worked: `verifies`, a `check`, or `evidence`;
 - a control in an app's own screens calls an RPC method that does not exist (§6).
 

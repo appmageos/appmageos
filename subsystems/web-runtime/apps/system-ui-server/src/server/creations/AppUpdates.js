@@ -15,26 +15,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAGIC, MAX_IMAGE, SMALL_IMAGE, verifyPackage, chunkBoundariesFor, chunkingOf, readEnvelope, verifyBody } from "./AppImage.js";
 import { Logger } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { compareVersions } from "./PackageVersions.js";
 import { APP_ID_PATTERN, installedUpdateSource, installedPackageBody, installPackageFile } from "./AppPackages.js";
 
 const problem = (code, error, extra = {}) => Object.assign(new Error(error), { code, ...extra });
 const HEX = /^[0-9a-f]{64}$/u;
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/u;
 
-/** "1.10.0" > "1.9.2": numeric parts compared as numbers. */
-export function compareVersions(a, b) {
-  const pa = String(a).split(/[.+-]/u);
-  const pb = String(b).split(/[.+-]/u);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
-    const x = pa[i] ?? "0";
-    const y = pb[i] ?? "0";
-    const nx = Number(x);
-    const ny = Number(y);
-    const diff = Number.isFinite(nx) && Number.isFinite(ny) ? nx - ny : x < y ? -1 : x > y ? 1 : 0;
-    if (diff) return Math.sign(diff);
-  }
-  return 0;
-}
+export { compareVersions };
 
 /** A repository location: a folder or a file:// URL (https comes with the store). */
 export function repoPath(repo) {

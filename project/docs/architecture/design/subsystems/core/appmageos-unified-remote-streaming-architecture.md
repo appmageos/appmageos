@@ -6,7 +6,7 @@ author: architecture-team
 date: 2026-09-04
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-15
+last_updated: 2026-12-23
 maturity: concept
 ---
 
@@ -623,6 +623,70 @@ Preserve existing:
 Protocol changes MUST be versioned and backward compatible.
 
 ---
+
+The worker sends a WebSocket ping every 20 seconds. The relay's public address is behind a proxy that cuts a connection
+after about 125 seconds of silence, and a session says nothing on this connection while its video runs directly between
+the two computers.
+
+### A shared screen that nobody watches
+
+The computer closes a shared screen that nobody has watched for ten minutes, by itself and also without a connection to
+the portal. A phone that is gone cannot close its session, and a screen must not stay shared because of that.
+
+- **Watching** means that a viewer's connection is up, however quiet the screen is. The relay's word that a browser went
+  only casts doubt on it, because the picture may take another way than the browser's line to the relay. A doubted
+  viewer is there while something comes from it, and the ten minutes run from its last sign. Coming back within the ten minutes
+  continues the session; a reconnect request starts them anew.
+- **The time counts across restarts of the worker.** It is kept in the session's folder (`viewer-seen`, or the
+  descriptor before the first viewer). `appmage-remote-sessionctl` asks at every start, so a worker that keeps failing
+  does not keep a session open either.
+- **Setting the clock changes nothing** for a running worker: it counts by the time since the computer started and
+  corrects the note. After the computer slept, a viewer has at least one minute to come back.
+- **The end is Root1's normal close** (`RemoteSessionClose`), so that the units, the folder, the entry in the list and
+  the sign go together. The worker ends with status 2, and its unit's `ExecStopPost` has the session closed. If that
+  fails six times, the session stays listed with its sign.
+- **A private desktop never ends for this:** it holds a person's open programs. A touchpad session ends after two minutes
+  ([Remote Desktop Architecture](supernet/remote-desktop-architecture.md)).
+
+### The sign on the computer
+
+While a remote session shows a person's desktop, that desktop's panel shows it, whoever opened the session: an eye while
+somebody watches, a cast icon otherwise. When it is not known whether somebody watches, the words say that the session
+is open, never that nobody is watching. The button opens a question with the time the session started and ends it.
+Root1 decides which sessions these are (`RemoteSessionsHere`: the account that the root-owned descriptor names) and lets
+that person end them without a password. The lock screen shows the same words without a button.
+The login screen may read, before anybody has signed in, only that a session shows it and whether that session can also
+control it (`RemoteSignRpc.getLoginSign`, `remote-login-sign-changed`: `{showing, kind}`). A person must be able to see
+that somebody may be watching before they type a password; no id, link, name, account or address goes out, and there is
+no button. When the answer is not known, the page keeps what it showed and asks again every 5 seconds.
+The session server looks every 5 seconds whether the sessions' folder has an entry, and asks Root1 only then.
+
+The sign appears within seconds after a session opens (the session server looks every 5 seconds) and comes back by itself
+after the shell was restarted. It does not depend on a panel. When no panel certainly shows it (no panel, no status area,
+a panel that hides itself, a full-screen window or an Experience over the whole monitor), every monitor shows the same
+sign in a small surface of its own at the top edge, above every window (`RemoteSignSurfaces.js` decides, `RemoteSessionSign.js` is the panel's applet with a
+label). It closes when the panel shows the sign again. In doubt it is shown.
+Each of these surfaces stays with its own monitor through a new scale, a replug and another main monitor
+(`outputs.rs`, `moves_to`). The compositor keeps them above every other surface, also after a click on an Experience, and
+below the lock screen (`wayfire-remote`, `sign-layer.hpp`). It does this only for a layer surface of the shell's own
+process, whatever a program calls its window. While the session is locked these surfaces take no input,
+also when the lock program is away for a moment (`under-lock.hpp`). `scripts/test/multi-monitor/signs.py` checks all of it.
+
+A session's folder is what keeps the sign, so Root1 removes it only when the session's programs have really ended: it
+asks them to stop, ends them by force after 8 seconds (a private desktop after 30), and reads from systemd and the
+control groups that nothing is left. If even force fails, the session stays listed, its sign stays, and the log says so. The same holds while logind
+gives no clear answer about the session's login; that logind does not know it is a clear answer. The portal is told that
+such a session could not be closed.
+A folder whose programs have all ended by themselves shows no sign; a reconnect starts them, and the sign, again.
+
+**Limit:** the sign is not protected against other programs of the same account. An ordinary program that runs in the
+person's own session could draw over the sign or imitate it. An installed app cannot cover it with its windows. Later
+the compositor will give only the system's own shell the right to place surfaces above windows; until then the sign tells
+about remote sessions, but it is no proof against a harmful program that already runs in the account.
+
+Whether somebody watches comes from the status line of the worker's unit (`link=connected|retrying|refused viewer=yes|no`),
+which Root1 reads. It accepts exactly these words; without them it is not known. Any process of the unit can write the
+line, so it is for showing only and never decides anything.
 
 ## 16. STUN / TURN
 

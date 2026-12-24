@@ -10,6 +10,7 @@ import { readFile, stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import zlib from "node:zlib";
 import { contentType, CONTENT_TYPES, sseFrame } from "./PreviewLive.js";
+import { refuseOtherHosts } from "../../../../user-session-server/src/shared/own-host.js";
 
 const CSP = "default-src 'self' 'unsafe-inline' blob: data:; connect-src 'self' blob: data:; img-src 'self' blob: data:; media-src 'self' blob:; frame-src 'self'";
 const MISSES_PER_MINUTE = 30;
@@ -118,7 +119,7 @@ export class PreviewLan {
 
   start(address, port) {
     return new Promise((resolve, reject) => {
-      const server = http.createServer((req, res) => { this.handle(req, res).catch(err => { this.log?.warn?.("preview LAN request failed", { error: err.message }); if (!res.headersSent) res.writeHead(500).end(); else res.destroy(); }); });
+      const server = http.createServer((req, res) => { if (refuseOtherHosts(req, res, [address])) return; this.handle(req, res).catch(err => { this.log?.warn?.("preview LAN request failed", { error: err.message }); if (!res.headersSent) res.writeHead(500).end(); else res.destroy(); }); });
       server.requestTimeout = 30_000;
       server.headersTimeout = 10_000;
       server.once("error", reject);

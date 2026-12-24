@@ -208,3 +208,29 @@ test("no Bluetooth controller: org.bluez is never asked (no D-Bus activation) an
   await svc.initBluetoothAdapter();
   assert.deepEqual(asked, ["org.bluez"], "a controller appeared: BlueZ is asked");
 });
+
+test("a missing adapter holds back the service that looked, and only until its bus is a new one", async (t) => {
+  const sys = await fs.mkdtemp(path.join(os.tmpdir(), "bt-wait-"));
+  t.after(() => fs.rm(sys, { recursive: true, force: true }));
+  await fs.mkdir(path.join(sys, "hci0"));
+  const make = () => {
+    const svc = new BluetoothService({}, {});
+    let asked = 0;
+    svc.log = { warn() {}, debug() {}, info() {} };
+    svc.sysClassBluetooth = sys;
+    svc.bus = { getProxyObject: async () => { asked += 1; throw new Error("not reachable"); } };
+    return { svc, asked: () => asked };
+  };
+  const first = make(), second = make();
+  await first.svc.initBluetoothAdapter();
+  await first.svc.initBluetoothAdapter();
+  assert.equal(first.asked(), 1, "the same bus is not asked again within the minute");
+  await second.svc.initBluetoothAdapter();
+  assert.equal(second.asked(), 1, "another service looks for itself");
+
+  const { bus } = first.svc;
+  first.svc._busLost();
+  first.svc.bus = bus;
+  await first.svc.initBluetoothAdapter();
+  assert.equal(first.asked(), 2, "after a lost bus the adapter is looked for at once");
+});

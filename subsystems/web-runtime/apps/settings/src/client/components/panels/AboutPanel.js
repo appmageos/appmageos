@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 export default class AboutPanel {
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("AboutPanel") : (window.Logger ? new window.Logger("AboutPanel") : console));
@@ -39,7 +40,7 @@ export default class AboutPanel {
           </div>
           <div class="settings-row"><span data-i18n="Device Hostname">${shell.t("Device Hostname")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.hostname || "localhost")}</span></div>
           <div class="settings-row"><span data-i18n="Host Model">${shell.t("Host Model")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.hostModel || "Generic Computer")}</span></div>
-          <div class="settings-row"><span data-i18n="Processor">${shell.t("Processor")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.cpuModel || "Processor")}${sysInfo.cpuCores ? ` (${sysInfo.cpuCores} cores)` : ''}</span></div>
+          <div class="settings-row"><span data-i18n="Processor">${shell.t("Processor")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.cpuModel || "Processor")}${escapeHtml(sysInfo.cpuCores ? ` (${sysInfo.cpuCores} cores)` : '')}</span></div>
           <div class="settings-row"><span data-i18n="System Memory">${shell.t("System Memory")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.totalRam || "RAM")}</span></div>
           <div class="settings-row"><span data-i18n="Graphics Renderer">${shell.t("Graphics Renderer")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.renderer || "Hardware Renderer")}</span></div>
           <div class="settings-row"><span data-i18n="Kernel Version">${shell.t("Kernel Version")}</span><span style="font-weight: 600;">Linux ${shell.escapeHtml(sysInfo.kernelVersion || "6.x")}</span></div>

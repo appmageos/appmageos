@@ -7,7 +7,8 @@ import { cp, mkdir, mkdtemp, readFile, stat, symlink, writeFile } from "node:fs/
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AppBackendHost, SANDBOX_SDK_ROOT, sandboxArgs, unitName } from "../src/server/app-runtime/AppBackendHost.js";
+import { AppBackendHost } from "../src/server/app-runtime/AppBackendHost.js";
+import { SANDBOX_SDK_ROOT, sandboxArgs, unitName } from "../src/server/app-runtime/AppSandbox.js";
 import { catalogueFor, checkCommands, effectiveRisk, validateInput } from "../src/server/app-runtime/AppCommands.js";
 import { AppSecrets } from "../src/server/app-runtime/AppSecrets.js";
 import { AgentCatalogue, mergeInstalled } from "../src/server/ai/catalogue/AgentCatalogue.js";
@@ -97,25 +98,35 @@ test("do on a windowless command runs it through AppBackendRpc.runCommand withou
 const installed = (extra = {}) => ({ id: "local.sample.Water", version: "1", trust: "local", grants: [], root: "/home/u/.local/share/appmage/apps/local.sample.Water/versions/1",
   dataFolder: "/home/u/.local/share/appmage/app-data/local.sample.Water", manifest, ...extra });
 
-test("the sandbox profile: own data only, home and session sockets hidden, no network unless granted", () => {
-  const args = sandboxArgs(installed(), { socketPath: "/run/user/1000/appmage-app-backends/local.sample.Water.sock", description: "d" });
+test("the sandbox starts from an empty root and holds only the named list, whatever the app holds", () => {
+  const args = sandboxArgs(installed(), { socketPath: "/run/user/1000/appmage-app-backends/local.sample.Water.sock", runtime: "/usr/lib/appmage/runtime/bun", description: "d" });
   const props = args.filter((a) => a.startsWith("--property=")).map((a) => a.slice(11));
-  for (const want of ["ProtectSystem=strict", "ProtectHome=tmpfs", "PrivateTmp=yes", "PrivateDevices=yes", "NoNewPrivileges=yes", "CapabilityBoundingSet=",
-    "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX", "MemoryMax=256M", "TasksMax=64", "KillMode=control-group", "TemporaryFileSystem=/srv:ro"]) {
+  const list = (name) => props.filter((p) => p.startsWith(`${name}=`)).flatMap((p) => p.slice(name.length + 1).split(" "));
+  for (const want of ["PrivateTmp=yes", "PrivateDevices=yes", "PrivatePIDs=yes", "PrivateIPC=yes", "NoNewPrivileges=yes", "CapabilityBoundingSet=",
+    "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX", "SystemCallFilter=@system-service", "MemoryMax=256M", "TasksMax=64", "KillMode=control-group"]) {
     assert.ok(props.includes(want), want);
   }
-  assert.ok(props.some((p) => p.startsWith("InaccessiblePaths=") && /\/run\/user\b/u.test(p) && /\/run\/appmage\b/u.test(p) && /\/var\/lib\/appmage\b/u.test(p)));
-  assert.ok(props.includes(`BindPaths=${installed().dataFolder}:/srv/data`), "only the data folder is writable");
-  assert.ok(props.includes(`BindReadOnlyPaths=${installed().root}:/srv/app ${SANDBOX_SDK_ROOT}:/srv/node_modules/@appmage/app-sdk`));
-  assert.ok(props.some((p) => p.startsWith("NoExecPaths=") && /\/usr\/bin\/systemctl/u.test(p) && /\/usr\/bin\/sudo/u.test(p) && /\/usr\/bin\/ssh\b/u.test(p)));
+  assert.ok(list("TemporaryFileSystem").includes("/:ro"), "the root is empty");
+  // systemd keeps one setting per path: another one for "/" would bring the real root back.
+  assert.ok(!props.some((p) => p.startsWith("ProtectSystem=")) && !list("NoExecPaths").includes("/"));
+  assert.deepEqual(list("BindPaths"), [`${installed().dataFolder}:/srv/data`], "only the data folder is writable");
+  const visible = list("BindReadOnlyPaths").map((entry) => entry.replace(/^-/u, "").split(":")[0]);
+  assert.deepEqual(visible, ["/usr/lib", "/lib", "/lib64", "/usr/lib64", "/usr/share/zoneinfo", "/etc/ld.so.cache", "/etc/localtime", "/usr/bin/env",
+    "/usr/lib/appmage/runtime/bun", installed().root, SANDBOX_SDK_ROOT]);
+  assert.ok(!visible.some((entry) => /^\/(?:run|var|dev|proc|sys)(?:\/|$)/u.test(entry)), "no socket, device or state folder");
   assert.ok(args.includes(`--unit=${unitName("local.sample.Water")}`));
   assert.ok(args.includes("--socket-property=ListenStream=/run/user/1000/appmage-app-backends/local.sample.Water.sock"));
-  assert.deepEqual(args.slice(-3), ["--", "/usr/bin/bun", "/srv/app/src/server/main.js"]);
-  const withNet = sandboxArgs(installed({ manifest: { ...manifest, permissions: ["network"] }, grants: ["network"] }), { socketPath: "/s", description: "d" });
-  assert.ok(withNet.includes("--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6") && !withNet.includes("--property=PrivateNetwork=yes"));
-  const declaredOnly = sandboxArgs(installed({ manifest: { ...manifest, permissions: ["network"] }, grants: [] }), { socketPath: "/s", description: "d" });
-  assert.ok(declaredOnly.includes("--property=PrivateNetwork=yes"), "declared but not granted: no network");
+  assert.deepEqual(args.slice(-2), ["/usr/lib/appmage/runtime/bun", "/srv/app/src/server/main.js"]);
   assert.throws(() => sandboxArgs(installed({ manifest: { ...manifest, backend: { mode: "proxy", entry: "/etc/passwd.js" } } }), { socketPath: "/s", description: "d" }), /backend\.entry/u);
+  assert.throws(() => sandboxArgs(installed({ dataFolder: "/d /home" }), { socketPath: "/s", description: "d" }), { code: "INVALID_PACKAGE" }, "a path can't add another one");
+});
+
+test("the backend gets a named environment, not the session's", () => {
+  const args = sandboxArgs(installed(), { socketPath: "/s", runtime: "/r", description: "d" });
+  const command = args.slice(args.indexOf("--") + 1);
+  assert.deepEqual(command.slice(0, 2), ["/usr/bin/env", "-i"]);
+  assert.deepEqual(command.slice(2, -2).map((entry) => entry.split("=")[0]), ["HOME", "TMPDIR", "LANG", "LISTEN_FDS",
+    "APPMAGE_APP_DATA", "APPMAGE_APP_ID", "APPMAGE_APP_VERSION", "APPMAGE_IDLE_MS", "APPMAGE_NETWORK"]);
 });
 
 // ---- the host and the SDK over the real socket protocol --------------------------------------
@@ -253,4 +264,78 @@ test("secrets: each app sees only its own scope; clear removes only that app's",
   assert.deepEqual(await secrets.clear("local.a.App"), { removed: 1 });
   assert.equal(await secrets.get("local.b.App", "token"), "B");
   assert.ok(db.items.some((i) => i.id === "w1"));
+});
+
+/** A host over an in-memory backend: `frames` is what it was sent, `reply` answers as the backend. */
+async function memoryHost(options = {}) {
+  const { EventEmitter } = await import("node:events");
+  const { encodeFrame } = await import("../../../packages/app-sdk/sandbox/protocol.js");
+  const frames = [];
+  const sockets = [];
+  const connect = () => {
+    const socket = new EventEmitter();
+    Object.assign(socket, { destroyed: false, end() {}, destroy() { if (this.destroyed) return; this.destroyed = true; setImmediate(() => socket.emit("close")); },
+      write(chunk) {
+        const frame = JSON.parse(chunk.subarray(4).toString("utf8"));
+        frames.push(frame);
+        if (frame.t === "hello") setImmediate(() => socket.emit("data", encodeFrame({ t: "ready", v: frame.v })));
+        return true;
+      } });
+    socket.reply = (id, result) => socket.emit("data", encodeFrame({ t: "reply", id, ok: true, result }));
+    sockets.push(socket);
+    setImmediate(() => socket.emit("connect"));
+    return socket;
+  };
+  const dir = await mkdtemp(path.join(os.tmpdir(), "app-host-"));
+  let state = null;
+  const exec = async (file, args) => {
+    if (file === "systemd-run") state = args.find((a) => a.startsWith("--description=")).slice(14);
+    return { code: 0, stdout: file === "systemctl" && args[1] === "show" ? (state ? `${state}\nactive\n` : "\ninactive\n") : "", stderr: "" };
+  };
+  const host = new AppBackendHost({ resolveApp: async () => installed({ dataFolder: path.join(dir, "data") }), runtimeDir: dir, stateDir: path.join(dir, "state"), exec, connect, ...options });
+  const sent = async (t, n = 1) => { for (let i = 0; i < 300; i++) { const found = frames.filter((f) => f.t === t); if (found.length >= n) return found[n - 1]; await wait(5); } throw new Error(`no ${t}`); };
+  return { host, frames, sockets, sent };
+}
+
+test("a backend is greeted with its own id and version only, not the person's settings", async () => {
+  const m = await memoryHost({ context: () => ({ appearance: { scheme: "dark" } }) });
+  const call = m.host.call("local.sample.Water", "today");
+  const { id } = await m.sent("call");
+  m.sockets[0].reply(id, 1);
+  await call;
+  assert.deepEqual(Object.keys(await m.sent("hello")).sort(), ["appId", "t", "v", "version"]);
+});
+
+test("a command's time stands still while the person is asked, also for one that starts meanwhile", async () => {
+  const m = await memoryHost({ callTimeoutMs: 120 });
+  const first = m.host.call("local.sample.Water", "today").catch((error) => error);
+  const id = (await m.sent("call")).id;
+  m.host.question?.("local.sample.Water", true);
+  const second = m.host.call("local.sample.Water", "today").catch((error) => error);
+  const other = (await m.sent("call", 2)).id;
+  await wait(300);
+  m.sockets[0].reply(id, 7);
+  assert.equal((await first).result, 7);
+  m.host.question("local.sample.Water", false);
+  assert.equal((await second).code, "REQUEST_TIMEOUT", "the time goes on after the answer");
+  assert.ok(other);
+});
+
+test("the host says when a backend stopped: at once if it ended, after its idle time if the host let go", async () => {
+  const stopped = [];
+  const m = await memoryHost({ onBackendStopped: (id) => stopped.push(id), idleMs: 80, keepWarmMs: 10 });
+  const run = async (n) => { const call = m.host.call("local.sample.Water", "today"); const { id } = await m.sent("call", n); m.sockets.at(-1).reply(id, 1); await call; };
+  await run(1);
+  stopped.length = 0; // setting the unit up counts as a stop of what ran before
+  m.host.connections.get("local.sample.Water").close();
+  await wait(20);
+  assert.deepEqual(stopped, [], "still running, idle");
+  await run(2);
+  m.host.connections.get("local.sample.Water")?.close();
+  await wait(200);
+  assert.deepEqual(stopped, ["local.sample.Water"]);
+  await run(3);
+  m.sockets.at(-1).destroy();
+  await wait(20);
+  assert.equal(stopped.length, 2, "it ended by itself");
 });

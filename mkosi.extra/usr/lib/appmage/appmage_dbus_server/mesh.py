@@ -21,11 +21,13 @@ root-only) when there is one, otherwise "on while this computer is joined to an
 account" (``JOINED_FILE``, the machine agent's enrollment). A preset reset, an
 image update or a hand edit therefore can't leave the mesh on after the
 administrator turned it off, or off on a joined computer nobody turned off.
+A computer in no account has no mesh: a choice "on" counts only while joined.
 """
 from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import os
 import pathlib
 import pwd
@@ -33,8 +35,11 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 
 import dbus
+
+LOG = logging.getLogger("appmage-dbus-server.mesh")
 
 
 TABLE = "appmage_mesh"
@@ -46,7 +51,6 @@ MESHD_UNIT = "appmage-meshd.service"
 MESHD_USER = "appmage-mesh"
 CONTROL_SOCKET = "/run/appmage/mesh/control.sock"
 SYSTEMCTL = "/usr/bin/systemctl"
-ACTION = "org.appmage.mesh.manage"
 INTENT_FILE = pathlib.Path("/var/lib/appmage/mesh-admin/intent.json")
 # The administrator's on/off choice alone, world-readable: Root1 stops meshd when the mesh is
 # turned off, and sessions read this to show "Off" instead of "Not running" (MeshInspector).
@@ -167,7 +171,6 @@ class MeshOperations:
 
     def set_acl(self, payload_json, sender):
         self._require_meshd(sender)
-        self.service.authorize(sender, ACTION)
         try:
             tuples = validate_acl(json.loads(str(payload_json)))
         except Exception as e:
@@ -206,7 +209,6 @@ class MeshOperations:
                 raise dbus.exceptions.DBusException("appmage-meshd cannot change its own state.", name="org.appmage.Root1.Error.NotAuthorized")
         except KeyError:
             pass
-        self.service.authorize_admin(sender, ACTION)
         return self.service.sender_uid(sender)
 
     @staticmethod
@@ -220,7 +222,14 @@ class MeshOperations:
             post = GLib.idle_add
 
         def answer(fn, value):
-            post(lambda: fn(value) and False)
+            def run():
+                try:
+                    fn(value)
+                except Exception as problem:  # noqa: BLE001 - a request always ends
+                    LOG.error("a request ended without its answer: %s", problem)
+                    error(dbus.exceptions.DBusException("The request failed.", name="org.appmage.Root1.Error.OperationFailed"))
+                return False
+            post(run)
 
         def worker():
             try:
@@ -288,14 +297,27 @@ class MeshOperations:
 
     @staticmethod
     def desired():
-        """(enabled, source): the administrator's choice, else whether this computer is joined."""
+        """(enabled, source): the administrator's choice, else whether this computer is joined.
+        A choice "on" counts only while joined: without an account there is no mesh to be in."""
+        joined = JOINED_FILE.exists()
         try:
             choice = json.loads(INTENT_FILE.read_text())
-            if isinstance(choice, dict) and isinstance(choice.get("enabled"), bool):
+            if isinstance(choice, dict) and isinstance(choice.get("enabled"), bool) and (joined or not choice["enabled"]):
                 return choice["enabled"], "administrator"
         except (OSError, ValueError):
             pass
-        return JOINED_FILE.exists(), "joined"
+        return joined, "joined"
+
+    def is_off(self, wait=15):
+        """Whether the mesh service is off for good: not enabled, and stopped within WAIT seconds.
+        Not for the main loop: the service asks Root1 for its empty inbound set while it stops."""
+        until = time.monotonic() + wait
+        while True:
+            if self._systemctl("is-active").stdout.strip() in ("inactive", "failed"):
+                return self._systemctl("is-enabled").returncode != 0
+            if time.monotonic() >= until:
+                return False
+            time.sleep(0.25)
 
     def reconcile(self, reason="boot"):
         """Make the unit match the desired state. Never raises: Root1 must start regardless."""
@@ -309,8 +331,10 @@ class MeshOperations:
                 self._systemctl("enable", "--now", "--no-block")
                 changed = True
             elif not want and (enabled or active):
-                self._systemctl("disable", "--now", "--no-block")
+                off = self._systemctl("disable", "--now", "--no-block")
                 self.apply([])
+                if off.returncode != 0:
+                    raise RuntimeError(f"the mesh service could not be turned off (exit {off.returncode})")
                 changed = True
             if changed:
                 self.service.log.event("info", "mesh.reconciled", f"Mesh unit turned {'on' if want else 'off'} ({source}, {reason}).")

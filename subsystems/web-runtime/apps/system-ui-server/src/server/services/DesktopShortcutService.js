@@ -1,5 +1,5 @@
-import { exec } from "node:child_process";
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { execFile } from "node:child_process";
+import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { openAssistantVoice } from "../desktop/AssistantVoiceSurface.js";
 import { allowedWhileLocked } from "../desktop/SessionLock.js";
 
@@ -102,17 +102,17 @@ export default class DesktopShortcutService extends BaseService {
       case "files":
         return (await apps()).launchApp("org.appmage.Files", { startupIntent: "default" });
       case "volume_up":
-        exec("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+", () => this._volumeTick());
+        execFile("wpctl", ["set-volume", "@DEFAULT_AUDIO_SINK@", "5%+"], { env: childEnvironment() }, () => this._volumeTick());
         this.appServer.io?.emit("trigger-desktop-shortcut", { action });
         this.appServer.io?.emit("system-controls-changed", { type: "volume" });
         return { action, success: true };
       case "volume_down":
-        exec("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-", () => this._volumeTick());
+        execFile("wpctl", ["set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"], { env: childEnvironment() }, () => this._volumeTick());
         this.appServer.io?.emit("trigger-desktop-shortcut", { action });
         this.appServer.io?.emit("system-controls-changed", { type: "volume" });
         return { action, success: true };
       case "volume_mute":
-        exec("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle");
+        execFile("wpctl", ["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], { env: childEnvironment() });
         this.appServer.io?.emit("trigger-desktop-shortcut", { action });
         this.appServer.io?.emit("system-controls-changed", { type: "mute" });
         return { action, success: true };

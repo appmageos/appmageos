@@ -15,7 +15,9 @@
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { BaseService, writeJsonAtomic, readJsonSafe } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, writeJsonAtomic, readJsonSafe, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
+import dbus from "../helpers/dbus.js";
+import { holdBus, systemBus } from "../helpers/system-bus.js";
 import { ActivityRegistry, EndScheduler, ShutdownInhibitor, normalizeAction } from "../desktop/SessionEnd.js";
 import { serverText } from "../desktop/serverText.js";
 
@@ -33,7 +35,7 @@ export default class SessionEndService extends BaseService {
     this.prepareHooks = new Set();
     this.inhibitor = new ShutdownInhibitor({
       // Not in unit tests: no logind there.
-      spawn: process.env.APPMAGE_TEST_ENV === "1" ? null : (argv) => spawn(argv[0], argv.slice(1), { stdio: ["pipe", "ignore", "ignore"] }),
+      spawn: process.env.APPMAGE_TEST_ENV === "1" ? null : (argv) => spawn(argv[0], argv.slice(1), { env: childEnvironment(), stdio: ["pipe", "ignore", "ignore"] }),
       log: this.log,
     });
     this.registry.onChange((event) => this._activitiesChanged(event));
@@ -224,11 +226,7 @@ export default class SessionEndService extends BaseService {
   /** PrepareForShutdown(true): let owners save, then release the delay lock. */
   async _watchPrepare() {
     if (this._prepareWatch) return;
-    this._prepareWatch = true;
-    let bus = null;
-    try {
-      const { default: dbus } = await import("../helpers/dbus.js");
-      bus = dbus.systemBus();
+    this._prepareWatch = holdBus(systemBus, async (bus) => {
       bus.on("message", (msg) => {
         if (msg.interface !== "org.freedesktop.login1.Manager" || msg.member !== "PrepareForShutdown" || msg.body?.[0] !== true) return;
         this._prepare().catch((error) => this.log.warn("SessionEnd: preparing for shutdown failed", { error: error?.message }));
@@ -237,13 +235,8 @@ export default class SessionEndService extends BaseService {
         destination: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "AddMatch", signature: "s",
         body: ["type='signal',sender='org.freedesktop.login1',interface='org.freedesktop.login1.Manager',member='PrepareForShutdown'"],
       }));
-    } catch (error) {
-      this._prepareWatch = false;
-      // Tried again at the next save: a connection left open here would add up.
-      const { closeBus } = await import("../helpers/system-bus.js");
-      closeBus(bus);
-      this.log.warn("SessionEnd: cannot watch for shutdown", { error: error?.message });
-    }
+    }, { name: "session end" });
+    await this._prepareWatch.ready;
   }
 
   async _prepare() {

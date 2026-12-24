@@ -5,7 +5,7 @@ status: active
 date: 2026-06-17
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-17
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -56,6 +56,10 @@ applets, the desktop widget, Resources (Task Manager), the remote-desktop heartb
 (`AgentConnectionService`, OSPortal machine view), Settings › Storage (`DiskService.getStorageCategories`),
 the low-space notification and the Assistant (`SystemRpc.getSystemPerformance`). No consumer keeps
 its own `/proc` or `statfs` reader.
+
+The machine agent has no session and holds its own instance with `summaryOnly`: a heartbeat or `get-status`
+reads the summary and the data pool, and nothing runs between two questions (no timers, no `udevadm`
+monitor, no sensors, no other volumes, no process list).
 
 **Storage model** (`helpers/storage-space.js`, `StorageMonitor`, owned by the service):
 

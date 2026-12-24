@@ -4,15 +4,15 @@ import { DEFAULT_THEME_ID } from "../../client/core/ThemeUx.js";
 import { loadSettingsSchema, settingSpec, checkSettingValue, settingWaitsFor, readSettingValue, writeSettingValue } from "../helpers/os-config/SettingsSchema.js";
 import { available } from "../helpers/availability.js";
 import { changePanel, describePanels } from "../helpers/os-config/PanelLayout.js";
-import { BaseService, withFileLock, writeJsonAtomic } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, withFileLock, writeJsonAtomic, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { readSettingsObjectStrict } from "../helpers/strict-settings-read.js";
-import { posixLocaleFor, languageCodeOf, formatsLocaleFor, systemFormatsFrom, FORMAT_CATEGORIES } from "../helpers/os-config/PosixLocale.js";
+import { posixLocaleFor, languageCodeOf, formatsLocaleFor, systemFormatsFrom, systemLanguageFrom, FORMAT_CATEGORIES } from "../helpers/os-config/PosixLocale.js";
 import { execFile } from "node:child_process";
 import { HISTORY_FILE, addEntry, currentActor, currentThread, describeEntry, diffSettings, historyNote, plainNamesOf, recordableGroup, undoPatch, unrecordedKeys } from "../helpers/settings-history.js";
 import { isDeepStrictEqual } from "node:util";
 import { APPLIED_FILE, CHANGED_DEFAULTS, dropFrozenDefaults, storedSettings } from "../helpers/settings-defaults.js";
 import { mergeSettingsByKey, settingsConflict, settingsRevision } from "../helpers/settings-revision.js";
-import { exec } from "child_process";
+import { sessionCommand } from "../helpers/session-command.js";
 import fs from "node:fs";
 import { access, readdir, readFile, writeFile, mkdir, chown } from "node:fs/promises";
 
@@ -38,6 +38,12 @@ import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { followSystemTimeZone } from "../helpers/system-time-zone.js";
 import { rememberSignInScale } from "../helpers/sign-in-scale.js";
+import { LoginScreenStore } from "../helpers/login-screen.js";
+import { monitorsFromDisplays } from "../desktop/DisplayLayouts.js";
+import { rescueWindows } from "../desktop/WindowRescue.js";
+
+/** The panels take their place on a changed monitor before windows are fitted beside them. */
+const RESCUE_AFTER_MS = 600;
 
 
 const CONFIG_DIR_NAME = "desktop-config";
@@ -48,13 +54,6 @@ const DEFAULT_CONFIG_DIR = path.resolve(path.dirname(CURRENT_FILE), "..", "defau
 function liveScale(displays) {
   const on = (displays || []).find((d) => d?.enabled !== false) || null;
   return on ? Number(on.scale) || 1 : null;
-}
-
-/** Display settings' screens from the live list, for a group that has none saved yet. */
-export function monitorsFromDisplays(displays) {
-  return (displays || []).filter((d) => d?.name).map((d) => ({ name: d.name, enabled: d.enabled !== false, // The mode it runs now, with its rate: a screen saved without one is set to a default resolution.
-    mode: d.currentMode ? `${d.currentMode}${d.currentRefresh ? `@${d.currentRefresh}` : ""}` : undefined,
-    position: d.position || "0,0", transform: d.transform || "normal", scale: Number(d.scale) || 1 }));
 }
 
 export default class OSConfigurationService extends BaseService {
@@ -195,7 +194,7 @@ export default class OSConfigurationService extends BaseService {
         if (userSettings) {
           const merged = { ...defaults, ...userSettings };
           this.settingsCache.set(`${user?.username || 'default'}:${safeName}`, merged);
-        return safeName === "locale" ? this.withSystemTimeSettings(merged) : merged;
+        return safeName === "locale" ? this.withSystemTimeSettings(merged, userSettings) : merged;
         }
       } catch (err) {
         this.log.warn(`Failed to parse user settings file ${userPath}:`, err);
@@ -208,18 +207,24 @@ export default class OSConfigurationService extends BaseService {
     // still notices when another process creates the file.
     if (Object.keys(defaults).length > 0) {
       this.watchSettingsFile(safeName, userPath, user);
-      return safeName === "locale" ? this.withSystemTimeSettings(defaults) : defaults;
+      return safeName === "locale" ? this.withSystemTimeSettings(defaults, {}) : defaults;
     }
 
     return {};
   }
 
-  async withSystemTimeSettings(settings) {
-    // The installer writes the chosen formats for the whole system (LC_TIME in /etc/locale.conf);
-    // until the person picks other formats here, that is what this group reads.
-    if (!settings?.formats) {
-      const system = systemFormatsFrom(await readFile("/etc/locale.conf", "utf8").catch(() => ""));
-      if (system) settings = { ...settings, formats: system };
+  /** OWN is what the person's file keeps (null: unknown, then the language is left as it is). */
+  async withSystemTimeSettings(settings, own = null) {
+    // The installer writes the chosen language and formats for the whole system (LANG and LC_TIME in
+    // /etc/locale.conf); until the person picks others here, that is what this group reads. The
+    // login screen reads the same, so it is in the language chosen at install (TASK-897).
+    const needsLanguage = own !== null && !own?.language;
+    if (!settings?.formats || needsLanguage) {
+      const conf = await readFile(this.systemLocaleConf || "/etc/locale.conf", "utf8").catch(() => "");
+      const system = systemFormatsFrom(conf);
+      if (system && !settings?.formats) settings = { ...settings, formats: system };
+      const language = needsLanguage ? systemLanguageFrom(conf) : "";
+      if (language) settings = { ...settings, language };
     }
     try {
       const service = await this.appServer.getService("SystemBusSettingsService");
@@ -279,8 +284,13 @@ export default class OSConfigurationService extends BaseService {
     }
   }
 
+  /** Where the login screen's settings and picture are saved (helpers/login-screen.js). */
+  get loginScreen() {
+    return this._loginScreen || (this._loginScreen = new LoginScreenStore({ root1: () => this.appServer.getService("Root1ClientService") }));
+  }
+
   async getGreeterSettings() {
-    const writablePath = "/var/lib/appmage/greeter.json";
+    const writablePath = this.loginScreen.settingsFile;
     const systemPath = path.join(this.systemConfigDir, "greeter.json");
     let settings = null;
 
@@ -291,11 +301,7 @@ export default class OSConfigurationService extends BaseService {
     if (!settings && (await fileExistsSafe(systemPath))) {
       try {
         const defaults = await readJsonSafe(systemPath);
-        if (defaults) {
-          await mkdir(path.dirname(writablePath), { recursive: true });
-          await writeFile(writablePath, JSON.stringify(defaults, null, 2), "utf8");
-          settings = defaults;
-        }
+        if (defaults) settings = defaults;
       } catch (err) {
         this.log.warn(`Failed to parse system defaults greeter settings:`, err);
       }
@@ -327,32 +333,25 @@ export default class OSConfigurationService extends BaseService {
   async recordLastLoginUser(username) {
     if (!username || typeof username !== "string") return false;
     const safeUser = username.trim();
+    // The login screen's own note; a person's session has nothing to add to it.
+    if (!this.loginScreen.own) return false;
     const greeter = await this.getGreeterSettings();
     if (greeter.lastUser === safeUser && greeter.defaultUser === safeUser) {
       return true;
     }
-    greeter.lastUser = safeUser;
-    greeter.defaultUser = safeUser;
-    await this.saveGreeterSettings(greeter);
+    await this.saveGreeterSettings({ lastUser: safeUser, defaultUser: safeUser });
     return true;
   }
 
   async saveGreeterSettings(settings) {
-    const writablePath = "/var/lib/appmage/greeter.json";
-    try {
-      await mkdir(path.dirname(writablePath), { recursive: true });
-      await writeFile(writablePath, JSON.stringify(settings, null, 2), "utf8");
-      this.log.info("OSConfigurationService: Saved system greeter settings to writable path");
-      this.dispatchSettingsChanged("greeter", settings);
-      return true;
-    } catch (err) {
-      this.log.error("Failed to save system greeter settings to writable path:", err);
-      return false;
-    }
+    await this.loginScreen.saveSettings(settings);
+    this.log.info("OSConfigurationService: Saved the login screen's settings");
+    this.dispatchSettingsChanged("greeter", settings);
+    return true;
   }
 
   async getSystemWallpaperState() {
-    const filePath = "/var/lib/appmage/wallpaper/wallpaper-state.json";
+    const filePath = this.loginScreen.stateFile;
     if (await fileExistsSafe(filePath)) {
       return (await readJsonSafe(filePath)) || {};
     }
@@ -360,16 +359,9 @@ export default class OSConfigurationService extends BaseService {
   }
 
   async saveSystemWallpaperState(state) {
-    const filePath = "/var/lib/appmage/wallpaper/wallpaper-state.json";
-    try {
-      await mkdir(path.dirname(filePath), { recursive: true });
-      await writeFile(filePath, JSON.stringify(state, null, 2), "utf8");
-      this.log.info("OSConfigurationService: Saved system wallpaper state to /var");
-      return true;
-    } catch (err) {
-      this.log.error(`Failed to save system wallpaper state:`, err);
-      return false;
-    }
+    await this.loginScreen.saveBackground(state);
+    this.log.info("OSConfigurationService: Saved the login screen's background");
+    return true;
   }
 
   async getSettingsStrict(name, user = this.identity.requireCurrentUser()) {
@@ -597,7 +589,7 @@ export default class OSConfigurationService extends BaseService {
     const userPath = path.join(this.getCurrentUserConfigDir(user), `${safeName}.json`);
     const stored = await withFileLock(userPath, () => this._readStoredSettingsUnlocked(safeName, user));
     // Like getSettings, locale shows the system's own time zone and network time.
-    return { settings: safeName === "locale" ? await this.withSystemTimeSettings(stored.settings) : stored.settings, revision: stored.revision };
+    return { settings: safeName === "locale" ? await this.withSystemTimeSettings(stored.settings, stored.own) : stored.settings, revision: stored.revision };
   }
 
   /** The stored file for a group (defaults applied) and its revision. Call with the group's lock held. */
@@ -613,7 +605,7 @@ export default class OSConfigurationService extends BaseService {
     }
     const defaults = (await readJsonSafe(path.join(this.systemConfigDir, `${safeName}.json`))) || {};
     const settings = { ...defaults, ...(file || {}) };
-    return { settings, revision: settingsRevision(text) };
+    return { settings, own: file || {}, revision: settingsRevision(text) };
   }
 
   async _saveSettingsUnlocked(name, settings, user) {
@@ -643,8 +635,7 @@ export default class OSConfigurationService extends BaseService {
       try {
         const greeter = await this.getGreeterSettings();
         if (greeter && greeter.theme !== settings.theme) {
-          greeter.theme = settings.theme;
-          await this.saveGreeterSettings(greeter);
+          await this.saveGreeterSettings({ theme: settings.theme });
         }
       } catch (err) {
         this.log.warn("Failed to auto-sync appearance theme to greeter settings:", err);
@@ -961,12 +952,8 @@ export default class OSConfigurationService extends BaseService {
   async getDisplays() {
     return new Promise((resolve) => {
       const user = this.identity.requireCurrentUser();
-      const isRoot = process.getuid?.() === 0;
-      const cmd = isRoot
-        ? `runuser -u ${user.username} -- env WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/${user.uid} wlr-randr`
-        : `env WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/${user.uid} wlr-randr`;
-
-      exec(cmd, (err, stdout, stderr) => {
+      const [file, args] = sessionCommand(user, ["wlr-randr"]);
+      execFile(file, args, { env: childEnvironment() }, (err, stdout, stderr) => {
         if (err) {
           this.log.error(`wlr-randr command failed: ${stderr || err.message}`);
           return resolve([]);
@@ -980,6 +967,20 @@ export default class OSConfigurationService extends BaseService {
         }
       });
     });
+  }
+
+  /** Monitors were plugged in, removed or resized: their remembered arrangement, then windows back in reach. */
+  async displaysChanged(user = this.identity.requireCurrentUser()) {
+    const result = await this.helpers["Display"].displaysChanged(user);
+    if (result.changed) this.appServer?.io?.emit("displays-changed", {});
+    clearTimeout(this._rescueTimer);
+    this._rescueTimer = setTimeout(() => {
+      this.appServer.getService("AppMageCompositorService").then(rescueWindows)
+        .then((moved) => { if (moved) this.log.info("Windows brought back after a display change", { moved }); })
+        .catch((error) => this.log.warn("Windows not checked after a display change", { error: error?.message }));
+    }, RESCUE_AFTER_MS);
+    this._rescueTimer.unref?.();
+    return result;
   }
 
   /** The scales the person just kept, for the sign-in screen of this computer (helpers/sign-in-scale.js). */
@@ -1045,16 +1046,16 @@ export default class OSConfigurationService extends BaseService {
     };
   }
 
-  async getKeyboardState() {
+  async getKeyboardState({ language } = {}) {
     const helper = this.helpers["KeyboardLayout"];
     if (helper && typeof helper.getKeyboardState === "function") {
-      return helper.getKeyboardState();
+      return helper.getKeyboardState({ language });
     }
-    return { layout: "us", layoutsList: [] };
+    return { layout: "us", variant: "", layoutsList: [] };
   }
 }
 
-function parseWlrRandrOutput(stdout) {
+export function parseWlrRandrOutput(stdout) {
   const displays = [];
   const lines = stdout.split("\n");
   let currentDisplay = null;
@@ -1064,7 +1065,7 @@ function parseWlrRandrOutput(stdout) {
     const trimmed = line.trim();
     if (!trimmed) continue;
 
-    const displayMatch = line.match(/^(\S+)\s+"([^"]+)"/);
+    const displayMatch = line.match(/^(\S+)\s+"(.*)"/);
     if (displayMatch) {
       currentDisplay = {
         name: displayMatch[1],

@@ -16,7 +16,7 @@ function container() {
   const attrs = {};
   return {
     inert: false,
-    style: { display: "none", removeProperty(name) { this[name] = ""; } },
+    style: { display: "none", removeProperty(name) { this[name] = ""; }, setProperty(name, value) { this[name] = value; } },
     classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c) },
     setAttribute(k, v) { attrs[k] = v; }, removeAttribute(k) { delete attrs[k]; }, attrs,
     get offsetHeight() { return 10; },

@@ -1,4 +1,6 @@
-import { DesktopComponentBase } from "@appmage/app-sdk/component";
+import { escapeHtml } from "@appmage/app-sdk";
+import { popupPlacement } from "../../PanelGeometry.js";
+import { DesktopComponentBase, fieldOwnsKey, textFieldOf } from "@appmage/app-sdk/component";
 import { overlayBus } from "@appmage/app-sdk/hosting";
 import { menuIndex } from "./overlayKeyboardNav.js";
 
@@ -14,7 +16,7 @@ export class OsContextMenu extends DesktopComponentBase {
 
     // Disable standard context menu and selection inside the menu
     this.root.addEventListener("contextmenu", (e) => e.preventDefault());
-    this.root.addEventListener("selectstart", (e) => e.preventDefault());
+    this.root.addEventListener("selectstart", (e) => { if (!textFieldOf(e)) e.preventDefault(); });
     this.root.addEventListener("pointerdown", (e) => {
       if (performance.now() - (this.openedAt || 0) < 200) return;
       if (!e.target.closest(".os-context-menu")) {
@@ -22,6 +24,7 @@ export class OsContextMenu extends DesktopComponentBase {
       }
     });
     this.root.addEventListener("keydown", (e) => {
+      if (fieldOwnsKey(e)) return;
       if (this.isMenuToggleKey(e)) {
         e.preventDefault();
         e.stopPropagation();
@@ -92,6 +95,7 @@ export class OsContextMenu extends DesktopComponentBase {
       .filter(el => el.style.display !== "none");
 
     menu.addEventListener("keydown", (e) => {
+      if (fieldOwnsKey(e)) return; // the search field
       const activeElement = document.activeElement;
       const itemsList = visibleItems();
       const currentIndex = itemsList.indexOf(activeElement);
@@ -101,7 +105,7 @@ export class OsContextMenu extends DesktopComponentBase {
         e.preventDefault();
         e.stopPropagation();
         this.closeNativeMenu();
-      } else if (menuIndex(e.key, currentIndex, itemsList.length) !== null && !(searchFocused && (e.key === "Home" || e.key === "End"))) {
+      } else if (menuIndex(e.key, currentIndex, itemsList.length) !== null) {
         // Up/Down wrap around; Home/End jump to the first/last item.
         e.preventDefault();
         e.stopPropagation();
@@ -133,7 +137,7 @@ export class OsContextMenu extends DesktopComponentBase {
         const row = this.button("menu-item menu-item-submenu", "", () => {});
         const isImageIcon = /^(data:image\/|https?:\/\/)/.test(item.icon || "");
         const iconHtml = item.icon
-          ? (isImageIcon ? `<img class="menu-item-favicon" src="${this.escapeAttr(item.icon)}" alt="" />` : `<i class="bi bi-${item.icon}"></i> `)
+          ? (isImageIcon ? `<img class="menu-item-favicon" src="${this.escapeAttr(item.icon)}" alt="" />` : `<i class="bi bi-${escapeHtml(item.icon)}"></i> `)
           : "";
         row.innerHTML = `<div class="menu-item-left">${iconHtml}<span data-i18n="${this.escapeHtml(item.label)}">${this.escapeHtml(this.t(item.label))}</span></div><i class="bi bi-chevron-right menu-submenu-chevron" aria-hidden="true"></i>`;
         row.dataset.searchText = String(item.label || "").toLocaleLowerCase();
@@ -238,8 +242,16 @@ export class OsContextMenu extends DesktopComponentBase {
     // Clamp before the first frame (reading the size lays it out now), so it never appears
     // unclamped and then moves (no layout jumps).
     const placed = menu.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - (placed.width || 220) - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - (placed.height || 200) - 8))}px`;
+    if (config.edge) {
+      const place = popupPlacement({
+        anchor: config.anchor, edge: config.edge, size: { width: placed.width || 220, height: placed.height || 200 },
+        view: { width: window.innerWidth, height: window.innerHeight }, gap: 10, align: "start", rtl: document.documentElement?.dir === "rtl"
+      });
+      for (const side of ["top", "bottom", "left", "right"]) menu.style[side] = place[side] === undefined ? "auto" : `${place[side]}px`;
+    } else {
+      menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - (placed.width || 220) - 8))}px`;
+      menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - (placed.height || 200) - 8))}px`;
+    }
     requestAnimationFrame(() => {
       menu.classList.add("active");
       if (searchInput) searchInput.focus();
@@ -273,6 +285,7 @@ export class OsContextMenu extends DesktopComponentBase {
     // A submenu is used like the menu: Up/Down/Home/End move, Enter chooses, and the
     // arrow back (or Escape) closes just the submenu and returns to its row.
     panel.addEventListener("keydown", (e) => {
+      if (fieldOwnsKey(e)) return;
       const items = [...panel.querySelectorAll(".menu-item:not([disabled])")];
       const index = items.indexOf(document.activeElement);
       const to = menuIndex(e.key, index, items.length);
@@ -330,11 +343,11 @@ export class OsContextMenu extends DesktopComponentBase {
     const isImageIcon = /^(data:image\/|https?:\/\/)/.test(item.icon || "");
     const standardIcon = !item.icon ? "" : isImageIcon
       ? `<img class="menu-item-favicon" src="${this.escapeAttr(item.icon)}" alt="" />`
-      : `<i class="bi bi-${item.icon}"></i> `;
+      : `<i class="bi bi-${this.escapeHtml(item.icon)}"></i> `;
     const iconHtml = checkIcon || standardIcon || (isInstance ? '<i class="bi bi-window-sidebar"></i> ' : "");
 
     const labelHtml = `<div class="menu-item-left">${iconHtml}<span data-i18n="${this.escapeHtml(item.label)}">${this.escapeHtml(this.t(item.label))}</span></div>`;
-    const shortcutHtml = item.shortcut ? `<span class="menu-shortcut">${item.shortcut}</span>` : "";
+    const shortcutHtml = item.shortcut ? `<span class="menu-shortcut">${this.escapeHtml(item.shortcut)}</span>` : "";
 
     const btn = this.button(className, `${labelHtml}${shortcutHtml}`, () => {
       this.log.info(`Clicked menu item: ${item.label} (${item.action})`);

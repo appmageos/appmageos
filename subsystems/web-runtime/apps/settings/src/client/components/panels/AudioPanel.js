@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 // Settings › Sound › System sounds. Each row is one setting of the "sounds" group
 // (settings-schema.json); a sample plays through AudioEngineRpc.playEvent with preview.
 export const SYSTEM_SOUND_ROWS = Object.freeze([
@@ -63,16 +64,16 @@ export default class AudioPanel {
               <button class="win-btn" id="audio-mute-toggle" data-i18n-title="Mute/Unmute Output" title="${shell.t("Mute/Unmute Output")}" style="background: transparent; border: none; color: var(--os-accent, var(--bs-primary)); font-size: var(--os-text-lg); cursor: pointer; padding: 0 4px;">
                 <i class="bi ${muted ? 'bi-volume-mute-fill text-danger' : 'bi-volume-up-fill'}"></i>
               </button>
-              <span id="output-vol-label" style="font-size: var(--os-text-sm); font-weight: 700; min-width: 36px; text-align: end;">${volume}%</span>
+              <span id="output-vol-label" style="font-size: var(--os-text-sm); font-weight: 700; min-width: 36px; text-align: end;">${escapeHtml(volume)}%</span>
             </div>
           </div>
-          <input type="range" class="win-range" id="audio-volume-slider" min="0" max="100" value="${volume}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
+          <input type="range" class="win-range" id="audio-volume-slider" min="0" max="100" value="${escapeHtml(volume)}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
         </div>
 
         <div class="settings-row">
           <span data-i18n="Output Device (Sink)">${shell.t("Output Device (Sink)")}</span>
           <select class="settings-select form-select" id="audio-sink-select" style="max-width: 280px;">
-            ${sinks.map(s => `<option value="${s.id}" ${s.id === defaultSinkId ? 'selected' : ''}>${shell.escapeHtml(s.name)}</option>`).join("")}
+            ${sinks.map(s => `<option value="${escapeHtml(s.id)}" ${s.id === defaultSinkId ? 'selected' : ''}>${shell.escapeHtml(s.name)}</option>`).join("")}
             ${sinks.length === 0 ? `<option data-i18n="No Output Devices Found">${shell.t("No Output Devices Found")}</option>` : ''}
           </select>
         </div>
@@ -80,7 +81,7 @@ export default class AudioPanel {
         <div class="settings-row">
           <span data-i18n="Input Device (Source)">${shell.t("Input Device (Source)")}</span>
           <select class="settings-select form-select" id="audio-source-select" style="max-width: 280px;">
-            ${sources.map(s => `<option value="${s.id}" ${s.id === defaultSourceId ? 'selected' : ''}>${shell.escapeHtml(s.name)}</option>`).join("")}
+            ${sources.map(s => `<option value="${escapeHtml(s.id)}" ${s.id === defaultSourceId ? 'selected' : ''}>${shell.escapeHtml(s.name)}</option>`).join("")}
             ${sources.length === 0 ? `<option data-i18n="No Input Devices Found">${shell.t("No Input Devices Found")}</option>` : ''}
           </select>
         </div>
@@ -92,10 +93,10 @@ export default class AudioPanel {
               <button class="win-btn" id="audio-input-mute-toggle" data-i18n-title="Mute/Unmute Microphone" title="${shell.t("Mute/Unmute Microphone")}" style="background: transparent; border: none; color: var(--os-accent, var(--bs-primary)); font-size: var(--os-text-lg); cursor: pointer; padding: 0 4px;">
                 <i class="bi ${inputMuted ? 'bi-mic-mute-fill text-danger' : 'bi-mic-fill'}"></i>
               </button>
-              <span id="input-vol-label" style="font-size: var(--os-text-sm); font-weight: 700; min-width: 36px; text-align: end;">${inputVolume}%</span>
+              <span id="input-vol-label" style="font-size: var(--os-text-sm); font-weight: 700; min-width: 36px; text-align: end;">${escapeHtml(inputVolume)}%</span>
             </div>
           </div>
-          <input type="range" class="win-range" id="audio-input-volume-slider" min="0" max="100" value="${inputVolume}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
+          <input type="range" class="win-range" id="audio-input-volume-slider" min="0" max="100" value="${escapeHtml(inputVolume)}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
         </div>
       </div>
 
@@ -106,51 +107,51 @@ export default class AudioPanel {
         <div class="settings-row" style="flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 20px;">
           <div style="display: flex; justify-content: space-between; align-items: center;">
             <span><i class="bi bi-music-note-beamed" style="margin-inline-end: 8px;"></i>${shell.t("Media (Music, Video, Radio)")}</span>
-            <span id="cat-media-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${categoryVolumes.media ?? 75}%</span>
+            <span id="cat-media-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${escapeHtml(categoryVolumes.media ?? 75)}%</span>
           </div>
-          <input type="range" class="win-range" id="cat-media-slider" min="0" max="100" value="${categoryVolumes.media ?? 75}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
+          <input type="range" class="win-range" id="cat-media-slider" min="0" max="100" value="${escapeHtml(categoryVolumes.media ?? 75)}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
         </div>
 
         <!-- Notifications & Ring -->
         <div class="settings-row" style="flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 20px;">
           <div style="display: flex; justify-content: space-between; align-items: center;">
             <span><i class="bi bi-bell-fill" style="margin-inline-end: 8px;"></i>${shell.t("Notifications & Ring")}</span>
-            <span id="cat-notif-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${categoryVolumes.notification ?? 80}%</span>
+            <span id="cat-notif-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${escapeHtml(categoryVolumes.notification ?? 80)}%</span>
           </div>
-          <input type="range" class="win-range" id="cat-notif-slider" min="0" max="100" value="${categoryVolumes.notification ?? 80}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
+          <input type="range" class="win-range" id="cat-notif-slider" min="0" max="100" value="${escapeHtml(categoryVolumes.notification ?? 80)}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
         </div>
 
         <!-- Calls & Communication -->
         <div class="settings-row" style="flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 20px;">
           <div style="display: flex; justify-content: space-between; align-items: center;">
             <span><i class="bi bi-telephone-fill" style="margin-inline-end: 8px;"></i>${shell.t("Calls & Communication")}</span>
-            <span id="cat-comm-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${categoryVolumes.communication ?? 90}%</span>
+            <span id="cat-comm-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${escapeHtml(categoryVolumes.communication ?? 90)}%</span>
           </div>
-          <input type="range" class="win-range" id="cat-comm-slider" min="0" max="100" value="${categoryVolumes.communication ?? 90}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
+          <input type="range" class="win-range" id="cat-comm-slider" min="0" max="100" value="${escapeHtml(categoryVolumes.communication ?? 90)}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
         </div>
 
         <!-- Assistant & Voice -->
         <div class="settings-row" style="flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 20px;">
           <div style="display: flex; justify-content: space-between; align-items: center;">
             <span><i class="bi bi-chat-quote-fill" style="margin-inline-end: 8px;"></i>${shell.t("Voice Assistant & Speech")}</span>
-            <span id="cat-voice-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${categoryVolumes.voice ?? 85}%</span>
+            <span id="cat-voice-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${escapeHtml(categoryVolumes.voice ?? 85)}%</span>
           </div>
-          <input type="range" class="win-range" id="cat-voice-slider" min="0" max="100" value="${categoryVolumes.voice ?? 85}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
+          <input type="range" class="win-range" id="cat-voice-slider" min="0" max="100" value="${escapeHtml(categoryVolumes.voice ?? 85)}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
         </div>
       </div>
 
       <div class="settings-group glass" id="system-sounds-group">
         <h3 class="group-title" data-i18n="System sounds">${shell.t("System sounds")}</h3>
         ${SYSTEM_SOUND_ROWS.map(({ key, label, desc, sample }) => `
-        <div class="settings-row" data-setting="sounds.${key}">
+        <div class="settings-row" data-setting="sounds.${escapeHtml(key)}">
           <div style="display: flex; flex-direction: column; gap: 2px; min-inline-size: 0; flex: 1 1 240px;">
-            <span>${shell.t(label)}</span>
-            <span style="font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color));">${shell.t(desc)}</span>
+            <span>${escapeHtml(shell.t(label))}</span>
+            <span style="font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color));">${escapeHtml(shell.t(desc))}</span>
           </div>
           <div style="display: flex; align-items: center; gap: 10px;">
-            ${sample ? `<button class="settings-btn btn-sound-sample" data-sample-event="${sample}" title="${shell.t("Play a sample")}" aria-label="${shell.t("Play a sample")}"><i class="bi bi-play-fill"></i></button>` : ""}
+            ${sample ? `<button class="settings-btn btn-sound-sample" data-sample-event="${escapeHtml(sample)}" title="${shell.t("Play a sample")}" aria-label="${shell.t("Play a sample")}"><i class="bi bi-play-fill"></i></button>` : ""}
             <label class="settings-switch">
-              <input type="checkbox" role="switch" class="system-sound-switch" data-key="${key}" ${sounds[key] === true ? "checked" : ""}>
+              <input type="checkbox" role="switch" class="system-sound-switch" data-key="${escapeHtml(key)}" ${sounds[key] === true ? "checked" : ""}>
               <span></span>
             </label>
           </div>
@@ -428,7 +429,7 @@ export default class AudioPanel {
       const select = container.querySelector(selector);
       if (!select || select.matches(":focus")) return;
       select.innerHTML = nodes.length
-        ? nodes.map(node => `<option value="${node.id}" ${node.id === selectedId ? "selected" : ""}>${shell.escapeHtml(node.name)}</option>`).join("")
+        ? nodes.map(node => `<option value="${escapeHtml(node.id)}" ${node.id === selectedId ? "selected" : ""}>${shell.escapeHtml(node.name)}</option>`).join("")
         : `<option data-i18n="${emptyLabel}">${shell.t(emptyLabel)}</option>`;
     };
     fillSelect("#audio-sink-select", shell.settings.sinks, state.defaultSinkId, "No Output Devices Found");

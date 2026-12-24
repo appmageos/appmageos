@@ -96,12 +96,12 @@ class DatabaseExportTests(unittest.TestCase):
             store.update(policy["backupId"],repositoryState="ready",state="idle")
             runtime=pathlib.Path(directory,"runtime");runtime.mkdir()
             seen={};events=[]
-            def restic(args,environment,is_cancelled,capture=False,*,pass_fds=()):
+            def restic(args,environment,is_cancelled,capture=False,**_more):
                 if args[0]=="backup":
                     events.append("restic")
                     seen["rules"]=pathlib.Path(args[args.index("--exclude-file")+1]).read_text().splitlines()
                 return "[]" if args[0]=="snapshots" else ""
-            account={"accountId":ACCOUNT,"health":"usable"}
+            account={"accountId":ACCOUNT,"health":"usable","ownerUid":1000}
             user=types.SimpleNamespace(pw_uid=1000,pw_gid=1000,pw_dir="/home/alice")
             with mock.patch("appmage_storage_server.backup.BackupStore",lambda:BackupStore(directory)), \
                  mock.patch("appmage_storage_server.backup.resolve_backup_sources",lambda policy,**kw:[pathlib.Path("/home/alice")]), \

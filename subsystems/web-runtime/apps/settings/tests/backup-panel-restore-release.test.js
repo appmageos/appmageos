@@ -58,3 +58,21 @@ test("putting files back asks first and sends the chosen mode", async () => {
   await panel.action("b1", "release", "folder", { disabled: false });
   assert.equal(calls.some(([m]) => m === "StorageRpc.releaseBackupRestore"), false, "cancelled: nothing sent");
 });
+
+test("a refusal by the computer is shown in the person's language, and an unknown account is asked for an administrator", async () => {
+  const { default: BackupPanel } = await import("../src/client/components/panels/BackupPanel.js");
+  const shell = shellFor({ securityState: "clean" }); const shown = []; const tokens = [];
+  const answer = shell.rpc;
+  shell.showStatus = (text, tone) => shown.push([text, tone]);
+  shell.rpc = async (method, payload, options) => {
+    if (method === "DesktopSessionRpc.getSessionState") throw new Error("not ready");
+    if (method !== "StorageRpc.releaseBackupRestore") return answer(method, payload);
+    tokens.push(options.elevationToken);
+    throw new Error("Storage operation failed: org.appmage.Root1.Error.NotAuthorized: Only an administrator of this computer can do this.");
+  };
+  const panel = new BackupPanel(); await panel.render(shell, container());
+  globalThis.window.AppMageDialog = { confirm: async () => true };
+  await panel.action("b1", "release", "folder", { disabled: false });
+  assert.deepEqual(tokens, ["admin"]);
+  assert.deepEqual(shown, [["Your account can't make this change. Ask an administrator of this computer to sign in and do it.", "error"]]);
+});

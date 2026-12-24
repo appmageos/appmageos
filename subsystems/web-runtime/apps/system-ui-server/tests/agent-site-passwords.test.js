@@ -207,8 +207,6 @@ test("keyring methods that carry secret values are refused to the Assistant, eve
   const { loop } = loopWith([reply("x")]);
   const out = await loop.toolRegistry.execute("os_rpc_call", { method: "KeyringRpc.getSecrets", params: { path: DB } }, { threadId: "t1" });
   assert.equal(out.code, "SELF_AUTHORIZATION_BLOCKED");
-  const cfg = await loop.toolRegistry._osCfgCallRpc({ method: "KeyringService.getSecrets", params: {} });
-  assert.match(cfg.error, /cannot be called/u);
 });
 
 test("secret_show opens Wallet on the entry and returns only that it was shown", async () => {
@@ -262,6 +260,8 @@ test("the keyring's on-screen mark expires by itself, and the Wallet is sealed f
   await assert.rejects(controller.runBatch("app:wallet", [{ action: "eval", code: "return app.rootComponent.secrets" }], 50), { code: "SEALED_SURFACE" });
   await assert.rejects(controller.runBatch("app:wallet", [{ action: "inspect", selector: ".osa-wallet-value" }], 50), { code: "SEALED_SURFACE" });
   assert.equal(sent, 0, "nothing reached the Wallet page");
+  await assert.rejects(controller.runBatch("lock", [{ action: "eval", code: "return document.querySelector('input').value" }], 50), { code: "SEALED_SURFACE" }, "nor the lock screen");
+  assert.equal(sent, 0);
 });
 
 test("a value the person copied from Wallet is masked in the Assistant's clipboard read", async () => {

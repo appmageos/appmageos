@@ -74,22 +74,16 @@ function fakeAppServer(updateService) {
   };
 }
 
-test('the "Update ready" notification\'s Restart Now action calls OSUpdateService.applyNow via the allowlist', async () => {
-  let applyNowCalled = false;
-  const updateService = { applyNow: async () => { applyNowCalled = true; return { ok: true }; } };
+test('a notification never downloads or installs an update: its button, also an older one, opens Settings', async () => {
+  const calls = [];
+  const updateService = new Proxy({}, { get: (_t, name) => name === 'then' ? undefined : async () => { calls.push(name); return { success: true }; } });
   const service = new OSNotificationService(fakeAppServer(updateService), {});
   service.contextManager = { get: () => 'public' };
-
-  const notif = await service.addNotification({
-    title: 'Update ready',
-    text: 'Restart to apply it.',
-    category: 'system-update',
-    actions: [{ id: 'restart-now', label: 'Restart Now', rpc: 'UpdateRpc.applyNow' }]
-  });
-
-  const result = await service.invokeAction(notif.id, 'restart-now');
-  assert.equal(applyNowCalled, true);
-  assert.deepEqual(result, { ok: true });
+  for (const rpc of ['UpdateRpc.applyNow', 'UpdateRpc.startUpdate', 'UpdateRpc.openSettings']) {
+    const notif = await service.addNotification({ title: 'Update ready', category: 'system-update', actions: [{ id: 'go', label: 'Go', rpc }] });
+    await service.invokeAction(notif.id, 'go');
+  }
+  assert.deepEqual(calls, ['openSettings', 'openSettings', 'openSettings']);
 });
 
 test('an RPC not on the allowlist is refused even if it looks like a valid target', async () => {

@@ -30,7 +30,7 @@ export const MAX_HOLD_MS = 300;
 // HEALTHY_MS counts as recovered, so a later restart gets the full budget again.
 const RECONNECT_DELAYS_MS = [300, 600, 1200, 2400, 3600, 4800];
 const HEALTHY_MS = 5000;
-import { Logger } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { Logger, childEnvironment } from "../../../../../user-session-server/src/runtime-kit/index.js";
 
 const MIC_STATS_MS = 3000;
 
@@ -155,7 +155,7 @@ export class PipeWireVoiceSession extends EventEmitter {
         if (this.playback?.pid) {
           this.spawn("wpctl", ["set-volume", "-p", String(this.playback.pid), this.voiceVolume.toFixed(2)], {
             stdio: ["ignore", "ignore", "ignore"],
-            env: { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() || 1000}` }
+            env: childEnvironment({ XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() || 1000}` })
           }).on("error", () => {});
         }
       }
@@ -208,7 +208,7 @@ export class PipeWireVoiceSession extends EventEmitter {
   }
 
   _spawnCapture() {
-    this.capture = this.spawn("pw-cat", this._captureArgs(), { stdio: ["ignore", "pipe", "pipe"] });
+    this.capture = this.spawn("pw-cat", this._captureArgs(), { env: childEnvironment(), stdio: ["ignore", "pipe", "pipe"] });
     this._wireCapture(this.capture);
     this._wireProcess(this.capture, "capture");
   }
@@ -473,7 +473,7 @@ export class PipeWireVoiceSession extends EventEmitter {
 
   _spawnPlayback() {
     if (this.isStopped) return;
-    const playback = this.spawn("pacat", this._playbackArgs(), { stdio: ["pipe", "ignore", "pipe"] });
+    const playback = this.spawn("pacat", this._playbackArgs(), { env: childEnvironment(), stdio: ["pipe", "ignore", "pipe"] });
     playback.stdin.on("error", error => {
       if (error.code === "EPIPE" || playback.__appmageExpectedExit || this.isStopped) return;
       this.log.warn(`PipeWire playback stdin failed: ${error.message}`);
@@ -592,6 +592,7 @@ export class PipeWireVoiceSession extends EventEmitter {
 
   _emitClient(event, payload) {
     const tagged = payload && typeof payload === "object" ? { ...payload, voiceSessionId: this.voiceSessionId } : { voiceSessionId: this.voiceSessionId };
+    // events: agentResponse, agent:voice-level, voice_session_ended
     this.appServer.io?.emit(event, tagged);
   }
 

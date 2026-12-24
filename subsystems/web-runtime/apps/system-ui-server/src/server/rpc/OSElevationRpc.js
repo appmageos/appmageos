@@ -2,7 +2,7 @@ import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runti
 
 export default class OSElevationRpc extends BaseRpc {
   static agentScope = "global";
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Return elevation capability state for the authenticated OS user.",
     schema: z.object({}).optional()
   })
@@ -19,7 +19,8 @@ export default class OSElevationRpc extends BaseRpc {
       windowId: z.string().optional().nullable(),
       scopes: z.array(z.string()).optional(),
       reason: z.string().optional(),
-      password: z.string().optional().nullable()
+      password: z.string().optional().nullable(),
+      approvalId: z.string().max(200).optional().nullable().describe("The Assistant's request this password approves; its root commands are then the only ones it covers.")
     })
   })
   async requestElevation(payload) {

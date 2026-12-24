@@ -12,6 +12,13 @@ import CaretFollow from "../../desktop/CaretFollow.js";
  */
 
 export const SCREEN_READER_UNIT = "appmage-screen-reader";
+const SCREEN_READER_ON = "command -v orca >/dev/null || exit 3; gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled true; "
+  + "gsettings set org.gnome.desktop.interface toolkit-accessibility true; "
+  + `systemctl --user is-active -q ${SCREEN_READER_UNIT}.service || systemd-run --user --quiet --collect --unit=${SCREEN_READER_UNIT} `
+  + "-p Restart=on-failure -p RestartSec=2 -p RestartPreventExitStatus=SIGKILL /usr/bin/orca --replace";
+const SCREEN_READER_OFF = "gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false; "
+  + "gsettings set org.gnome.desktop.interface toolkit-accessibility false; "
+  + `systemctl --user stop ${SCREEN_READER_UNIT}.service 2>/dev/null; true`;
 
 /**
  * The user-session shell command that turns the screen reader on or off. Orca reads our
@@ -20,10 +27,7 @@ export const SCREEN_READER_UNIT = "appmage-screen-reader";
  * --replace (SIGKILL) does not, so two readers never fight over the screen.
  */
 export function screenReaderCommand(enabled) {
-  const flag = enabled ? "true" : "false";
-  const keys = `gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled ${flag}; gsettings set org.gnome.desktop.interface toolkit-accessibility ${flag}`;
-  if (!enabled) return `${keys}; systemctl --user stop ${SCREEN_READER_UNIT}.service 2>/dev/null; true`;
-  return `command -v orca >/dev/null || exit 3; ${keys}; systemctl --user is-active -q ${SCREEN_READER_UNIT}.service || systemd-run --user --quiet --collect --unit=${SCREEN_READER_UNIT} -p Restart=on-failure -p RestartSec=2 -p RestartPreventExitStatus=SIGKILL /usr/bin/orca --replace`;
+  return ["sh", "-c", enabled ? SCREEN_READER_ON : SCREEN_READER_OFF];
 }
 
 export const CURSOR_SIZES = Object.freeze({ normal: 24, large: 32, larger: 48, largest: 64 });
@@ -176,10 +180,8 @@ export default class Accessibility extends BaseClass {
     // GTK apps (and WebKit pages) that draw their own pointer read the GTK setting.
     try {
       const processService = await this.service.appServer.getService("OSProcessService");
-      await processService.runUserCommand(
-        `gsettings set org.gnome.desktop.interface cursor-size ${pixels}; systemctl --user set-environment XCURSOR_SIZE=${pixels}`,
-        { user }
-      );
+      await processService.runUserCommand(["gsettings", "set", "org.gnome.desktop.interface", "cursor-size", String(pixels)], { user });
+      await processService.runUserCommand(["systemctl", "--user", "set-environment", `XCURSOR_SIZE=${pixels}`], { user });
     } catch (error) {
       this.log.warn("Accessibility: GTK pointer size not set", { error: error?.message });
     }

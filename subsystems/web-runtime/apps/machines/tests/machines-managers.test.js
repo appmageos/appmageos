@@ -2,7 +2,8 @@ import { test, expect, describe, beforeAll, afterAll } from "bun:test";
 import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { rm } from "node:fs/promises";
+import http from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
 
 import { MachinesMetadataStore } from "../src/server/services/machines/storage/MachinesMetadataStore.js";
 import { MachinesEventBus } from "../src/server/services/machines/events/MachinesEventBus.js";
@@ -109,9 +110,21 @@ describe("Machines Specialized Managers & Catalog Suite", () => {
     expect(archVm.runtimeType).toBe("incus-vm");
   });
 
-  test("7. ConsoleManager returns WebRTC signaling descriptors", async () => {
-    const session = await consoleManager.requestConsoleSession("test-vm");
-    expect(session.sessionId).toContain("test-vm");
-    expect(session.offerUrl).toContain(":8088/offer");
+  test("7. A WebRTC console signals over the account's own socket and names no address", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "appmage-console-"));
+    const manager = new ConsoleManager({ bridgeDir: dir });
+    const asked = [];
+    const bridge = http.createServer((req, res) => { asked.push(req.url); res.end(JSON.stringify(req.url === "/offer" ? { sdp: "answer" } : { status: "ok" })); });
+    await new Promise((resolve) => bridge.listen(manager.bridgeSocket("test-vm"), resolve));
+    try {
+      const session = await manager.requestConsoleSession("test-vm");
+      expect(session.sessionId).toContain("test-vm");
+      expect(JSON.stringify(session)).not.toContain("http");
+      expect(await manager.handleOffer("offer")).toBe("answer");
+      expect(asked).toEqual(["/health", "/offer"]);
+      expect(() => manager.bridgeSocket("../other")).toThrow();
+      await manager.closeConsoleSession(session.sessionId);
+      expect(await manager.handleOffer("offer")).toBe(null);
+    } finally { bridge.close(); await rm(dir, { recursive: true, force: true }); }
   });
 });

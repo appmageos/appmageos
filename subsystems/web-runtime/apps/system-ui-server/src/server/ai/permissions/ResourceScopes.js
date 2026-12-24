@@ -36,7 +36,7 @@ export function resourceKind(kind) { return KINDS.get(String(kind ?? "")) || nul
 
 /** The resource a tool call changes, or null: { kind, id, creates }. */
 export function resourceOf(toolName, args = {}) {
-  if (toolName !== "os_rpc_call" && toolName !== "os_cfg_call_rpc") return null;
+  if (toolName !== "os_rpc_call") return null;
   const method = String(args?.method ?? "");
   for (const entry of KINDS.values()) {
     const spec = entry.methods.get(method);

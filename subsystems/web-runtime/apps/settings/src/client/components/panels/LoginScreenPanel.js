@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { BackgroundSelector } from "./helpers/BackgroundSelector.js";
 
 export default class LoginScreenPanel {
@@ -91,7 +92,7 @@ export default class LoginScreenPanel {
         <div class="settings-row" id="autologin-user-row" style="display: ${autologinEnabled ? 'flex' : 'none'};">
           <span data-i18n="Automatic Login User">${shell.t("Automatic Login User")}</span>
           <select class="settings-select form-select" id="greeter-autologin-user" style="max-width: 240px;">
-            ${this.loginUsers.map(u => `<option value="${u.username}" ${u.username === autologinUser ? "selected" : ""}>${shell.escapeHtml(u.displayName || u.username)} (${u.username})</option>`).join("")}
+            ${this.loginUsers.map(u => `<option value="${escapeHtml(u.username)}" ${u.username === autologinUser ? "selected" : ""}>${shell.escapeHtml(u.displayName || u.username)} (${escapeHtml(u.username)})</option>`).join("")}
           </select>
         </div>
       </div>
@@ -144,15 +145,9 @@ export default class LoginScreenPanel {
     await shell.rpc("OSConfigurationRpc.saveGreeterSettings", { settings: greeterSettings });
 
     if (shell.settings.loginBackground) {
-      try {
-        await shell.rpc("WallpaperRpc.saveBackgroundSettings", {
-          target: "login",
-          config: shell.settings.loginBackground
-        });
-        await shell.rpc("SystemRpc.reloadTarget", { target: "login" }).catch(() => {});
-      } catch (err) {
-        this.log.warn("Failed to save login background:", err);
-      }
+      // A refusal reaches the person: the save bar never says Saved for a picture that was not.
+      await shell.rpc("WallpaperRpc.saveBackgroundSettings", { target: "login", config: shell.settings.loginBackground });
+      await shell.rpc("SystemRpc.reloadTarget", { target: "login" }).catch(() => {});
     }
 
     try {

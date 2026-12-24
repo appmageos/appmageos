@@ -42,14 +42,14 @@ export class SitePermissionBridge {
     this.target?.removeEventListener?.(NOTIFICATION_EVENT, this.onNotification);
   }
 
-  /** One request: { requestId, appId, appName, origin, kind } -> the shell gets once | always | deny. */
+  /** One request: { requestId, appId, appName, origin, kind } -> the shell gets once | always | deny | not-asked (not allowed, may ask again). */
   async answer(detail = {}) {
     const requestId = String(detail?.requestId || "");
     if (!requestId) return null;
     let decision = "deny";
     try {
       const result = await this.rpc("SitePermissionsRpc.request", { appId: String(detail.appId || ""), appName: String(detail.appName || ""), origin: String(detail.origin || ""), kind: String(detail.kind || "") });
-      if (["once", "always", "deny"].includes(result?.decision)) decision = result.decision;
+      if (["once", "always", "deny", "not-asked"].includes(result?.decision)) decision = result.decision;
     } catch (error) {
       this.log.warn("Site permission request failed; denied", { kind: detail.kind, error: error?.message });
     }

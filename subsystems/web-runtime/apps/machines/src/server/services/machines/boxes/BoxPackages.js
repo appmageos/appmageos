@@ -18,11 +18,14 @@ export function checkPackageName(name) {
   }
 }
 
-function size(text) {
+function size(name, text) {
   const n = Number(text);
-  if (!Number.isSafeInteger(n) || n <= 0) throw new Error("Unknown package size");
+  if (!Number.isSafeInteger(n) || n <= 0) throw new Error("The package source gives no valid size for " + name + ". Nothing was changed. Try again later.");
   return n;
 }
+
+// A package that only names others, such as Arch's `base`, installs 0 bytes.
+function installedSize(name, text) { return String(text) === "0" ? 0 : size(name, text); }
 
 function packageVersion(name, version) {
   if (!name || !version || !namePattern.test(name) || !versionPattern.test(version)) throw new Error("Invalid package metadata");
@@ -118,7 +121,7 @@ function candidate(name, version, repository, sha256, download, installed) {
   packageVersion(name, version);
   if (hostPackage.test(name)) throw new Error("Package transaction requires a host component: " + name);
   if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error("Missing package integrity metadata");
-  return { name, version, repository, sha256, downloadBytes: size(download), installedBytes: size(installed) };
+  return { name, version, repository, sha256, downloadBytes: size(name, download), installedBytes: installedSize(name, installed) };
 }
 
 const apt = {
@@ -162,7 +165,7 @@ const apt = {
     return changes.map(({ id, version, origin }) => {
       const record = indexed.get(id + "=" + version);
       if (!record || !["amd64", "all"].includes(record.Architecture)) throw new Error("Missing APT candidate");
-      return candidate(id, version, origin, record.SHA256, record.Size, size(record["Installed-Size"]) * 1024);
+      return candidate(id, version, origin, record.SHA256, record.Size, installedSize(id, record["Installed-Size"]) * 1024);
     });
   },
   cache: "/var/cache/apt/archives",

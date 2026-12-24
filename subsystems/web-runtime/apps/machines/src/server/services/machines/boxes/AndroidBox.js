@@ -32,14 +32,14 @@ export function androidAudioDirectory(box, runtime = "/run/user/" + process.getu
  * folder (from XDG_DATA_HOME) and asks Android to install /data/waydroid_tmp/base.apk: it must be the folder the
  * session mounted, or Android finds no file, installs nothing and the command still exits 0 (0.3.0 test laptop, 2026-12-19).
  */
-export function waydroidInstallCommand(archive, quote, dataHome) {
+export function waydroidInstallCommand(archive, dataHome) {
   if (!dataHome) throw new Error("Android data folder is unknown");
-  return `XDG_DATA_HOME=${quote(dataHome)} waydroid app install ${quote(archive)}`;
+  return ["env", `XDG_DATA_HOME=${dataHome}`, "waydroid", "app", "install", archive];
 }
 
-export function waydroidSessionCommand(directory, quote, dataHome) {
+export function waydroidSessionCommand(directory, dataHome) {
   if (!dataHome) throw new Error("Android data folder is unknown");
-  return `XDG_DATA_HOME=${quote(dataHome)} PULSE_RUNTIME_PATH=${quote(path.join(directory, "pulse"))} waydroid session start`;
+  return ["env", `XDG_DATA_HOME=${dataHome}`, `PULSE_RUNTIME_PATH=${path.join(directory, "pulse")}`, "waydroid", "session", "start"];
 }
 
 export function androidMedia(box) {
@@ -265,7 +265,7 @@ export class AndroidBox {
     const { stdout } = await run("/usr/bin/waydroid", ["status"], { timeout: 10000, env });
     if (/Session:\s+RUNNING/.test(stdout)) {
       await this.request(box, "verify", processService);
-      const result = await processService.runUserCommand("waydroid session stop", { timeout: 30000 });
+      const result = await processService.runUserCommand(["waydroid", "session", "stop"], { timeout: 30000 });
       if (!result.success) throw new Error("Android session did not stop");
     }
     await this.request(box, "stop", processService);
@@ -327,7 +327,7 @@ export class AndroidBox {
   async install(box, appId, archive, expected, onPending) {
     const service = await this.server.getService("OSProcessService");
     const dataHome = waydroidEnvironment(service.buildUserEnvironment()).XDG_DATA_HOME;
-    const result = await service.runUserCommand(waydroidInstallCommand(archive, value => service.shellQuote(value), dataHome), { transientUnit: "blocking" });
+    const result = await service.runUserCommand(waydroidInstallCommand(archive, dataHome), { transientUnit: "blocking" });
     if (!result.success) this.assertAndroidInstallResult(result, appId, false);
     onPending?.();
     const confirmed = await this.pollForAndroidPackageState(appId, true, 30, 2000, service);
@@ -353,7 +353,7 @@ export class AndroidBox {
   async openDesktop(box) {
     const service = await this.server.getService("OSProcessService");
     await this.request(box, "verify", service);
-    const result = await service.runUserCommand("waydroid show-full-ui", {
+    const result = await service.runUserCommand(["waydroid", "show-full-ui"], {
       timeout: 15_000, transientUnit: "blocking"
     });
     if (!result.success) throw new Error(result.stderr?.trim() || result.error || "Android home could not start.");
@@ -363,7 +363,7 @@ export class AndroidBox {
   async launch(box, appId) {
     const service = await this.server.getService("OSProcessService");
     await this.request(box, "verify", service);
-    const result = await service.runUserCommand(`waydroid app launch ${service.shellQuote(appId)}`, {
+    const result = await service.runUserCommand(["waydroid", "app", "launch", appId], {
       timeout: 15_000, transientUnit: "blocking"
     });
     if (!result.success) throw new Error(result.stderr?.trim() || result.error || `Android could not launch ${appId}.`);
@@ -379,7 +379,7 @@ export class AndroidBox {
     while (Date.now() < deadline) {
       await new Promise(r => setTimeout(r, intervalMs));
       try {
-        const result = await processService.runUserCommand("waydroid app list", { timeout: 15_000 });
+        const result = await processService.runUserCommand(["waydroid", "app", "list"], { timeout: 15_000 });
         if (result.success === false) continue;
         const installed = packages(result.stdout);
         if (installed.length && installed.includes(packageId) === expectedPresent) return true;
@@ -537,17 +537,17 @@ export class AndroidBox {
       // Machines owns both idle and always-on policy. A second display timer
       // can freeze a guest while Machines still reports a running Box.
       const disableDisplaySuspend = () => processService.runUserCommand(
-        "waydroid prop set persist.waydroid.suspend false", { user, timeout: 5000 });
+        ["waydroid", "prop", "set", "persist.waydroid.suspend", "false"], { user, timeout: 5000 });
 
-      const currentMultiWindow = await processService.runUserCommand("waydroid prop get persist.waydroid.multi_windows", { user, timeout: 5000 });
+      const currentMultiWindow = await processService.runUserCommand(["waydroid", "prop", "get", "persist.waydroid.multi_windows"], { user, timeout: 5000 });
       const needsConfiguration = currentMultiWindow.stdout.trim().toLowerCase() !== "true";
 
       if (needsConfiguration || !(await exists(marker))) {
         await mkdir(path.dirname(marker), { recursive: true });
         let multiWindow, uiMode, suspend;
         for (let attempt = 1; attempt <= 5; attempt += 1) {
-          multiWindow = await processService.runUserCommand("waydroid prop set persist.waydroid.multi_windows true", { user, timeout: 5000 });
-          uiMode = await processService.runUserCommand("waydroid prop set persist.waydroid.ui_mode desktop", { user, timeout: 5000 });
+          multiWindow = await processService.runUserCommand(["waydroid", "prop", "set", "persist.waydroid.multi_windows", "true"], { user, timeout: 5000 });
+          uiMode = await processService.runUserCommand(["waydroid", "prop", "set", "persist.waydroid.ui_mode", "desktop"], { user, timeout: 5000 });
           suspend = await disableDisplaySuspend();
           if (multiWindow.success && uiMode.success && suspend.success) break;
           if (attempt < 5) await new Promise(resolve => setTimeout(resolve, 1500));
@@ -592,7 +592,7 @@ export class AndroidBox {
 
     await control("start");
     await this.waitForContainer(control, onTransfer);
-    const launched = await processService.launchUserCommand(waydroidSessionCommand(await this.audio(box, "start"), value => processService.shellQuote(value), env.XDG_DATA_HOME));
+    const launched = await processService.launchUserCommand(waydroidSessionCommand(await this.audio(box, "start"), env.XDG_DATA_HOME));
     if (!launched.success) throw new Error(launched.error || "Unable to start the Waydroid user session.");
     // On the software renderer the first successful platform call can take over three minutes.
     await this.waitForSession(box, env, control, 300_000, null, fresh);

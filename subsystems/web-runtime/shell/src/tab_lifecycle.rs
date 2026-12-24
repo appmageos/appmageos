@@ -171,14 +171,7 @@ pub fn parse_discard_probe(json: Option<&str>) -> DiscardProbe {
 
 /// Turns on `HIDDEN_PAGE_FEATURES` that this WebKit build knows.
 pub fn enable_hidden_page_features(settings: &webkit6::Settings) {
-    let Some(features) = webkit6::Settings::all_features() else { return };
-    for i in 0..features.length() {
-        if let Some(feature) = features.get(i) {
-            if feature.identifier().is_some_and(|id| HIDDEN_PAGE_FEATURES.contains(&id.as_str())) {
-                settings.set_feature_enabled(&feature, true);
-            }
-        }
-    }
+    crate::view_profile::features(settings, HIDDEN_PAGE_FEATURES, true);
 }
 
 #[cfg(test)]

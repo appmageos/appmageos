@@ -14,7 +14,7 @@ tooling, documentation and generated output.
 
 | Path | Purpose |
 |---|---|
-| `mkosi.conf`, `mkosi.repart/`, `mkosi.profiles/`, `mkosi.extra/`, `mkosi.pacman/`, `mkosi.initrd*` | Image definition: base packages, partition layout, per-profile overrides and files overlaid onto the image |
+| `mkosi.conf`, `mkosi.repart/`, `mkosi.profiles/`, `mkosi.extra/`, `mkosi.initrd*` | Image definition: base packages, partition layout, per-profile overrides and files overlaid onto the image |
 | `subsystems/` | Platform capabilities and `web-runtime/`: the native shell, the session runtime, the desktop and the built-in apps (each app keeps its own guides in its `docs/` folder) |
 | `scripts/`, `Justfile` | Build, sync and dev-instance tooling, driven through `just` |
 | `tests/`, `tools/` | Repository-wide tests and helper tools |

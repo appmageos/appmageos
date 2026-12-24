@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { BaseService, writeJsonAtomic } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { FileIndexClient, fileIndexPaths } from "../search/FileIndexClient.js";
-import { ALWAYS_HIDDEN } from "../ai/sandbox/AgentSandbox.js";
+import { hiddenPlacesNow } from "../ai/permissions/ProtectedPlaces.js";
 
 export const FILE_INDEX_SETTINGS = "file-index";
 const DEFAULTS = { enabled: true, showHidden: false, recentFiles: true, includedFolders: [], excludedFolders: [] };
@@ -87,11 +87,11 @@ export default class FileIndexService extends BaseService {
     return {
       enabled: s.enabled,
       roots: roots.length ? [...new Set(roots)] : [home],
-      // Never: the credential set the Assistant can never see either (AgentSandbox.ALWAYS_HIDDEN),
+      // Never: the credential set the Assistant can never see either (ai/permissions/ProtectedPlaces.js),
       // whatever "show hidden files" says.
       excludePaths: [...new Set([
         ...s.excludedFolders.map(resolve).filter(Boolean),
-        ...ALWAYS_HIDDEN.map((rel) => path.join(home, rel)),
+        ...await hiddenPlacesNow(home),
         ...owned.filter((p) => path.isAbsolute(p)).map((p) => path.resolve(p)),
       ])],
       excludeSuffixes: [...new Set(owned.filter((p) => p.startsWith("*.")).map((p) => p.slice(1).toLowerCase()))],

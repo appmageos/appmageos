@@ -15,9 +15,9 @@
 // The popover lives on document.body (position: fixed) and opens above the button when the
 // composer sits at the bottom. It closes on Escape, on a press outside (pointerdown AND mousedown:
 // WebKitGTK sends no pointerdown on the click that activates its window) and on Tab out.
+import { escapeHtml as esc, fieldOwnsKey } from "@appmage/app-sdk";
 import { controlView, modelChangeParams, levelChangeParams, applyModelResult } from "./agentControls.js";
 
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 export class AgentControlBox {
   static styles = `
@@ -278,22 +278,22 @@ export class AgentControlBox {
     // Thinking: the running model's own levels, drawn again on every model change.
     sec("thinking").hidden = !view.thinking.visible;
     sec("thinking").querySelector(".agc-seg").innerHTML = view.thinking.levels.map((l) =>
-      `<button type="button" class="agc-seg-btn" role="radio" data-kind="thinking" data-value="${esc(l.id)}" aria-checked="${l.active}"${this.busy ? " disabled" : ""}>${esc(l.label)}</button>`).join("");
+      `<button type="button" class="agc-seg-btn" role="radio" data-kind="thinking" data-value="${esc(l.id)}" aria-checked="${esc(l.active)}"${this.busy ? " disabled" : ""}>${esc(l.label)}</button>`).join("");
     sec("mode").hidden = !view.mode.visible;
     sec("mode").querySelector(".agc-seg").innerHTML = view.mode.modes.map((m) =>
-      `<button type="button" class="agc-seg-btn" role="radio" data-kind="mode" data-value="${esc(m.id)}" aria-checked="${m.active}" title="${esc(m.hint)}"${this.busy ? " disabled" : ""}><i class="bi ${esc(m.icon)}" aria-hidden="true"></i><span>${esc(m.label)}</span></button>`).join("");
+      `<button type="button" class="agc-seg-btn" role="radio" data-kind="mode" data-value="${esc(m.id)}" aria-checked="${esc(m.active)}" title="${esc(m.hint)}"${this.busy ? " disabled" : ""}><i class="bi ${esc(m.icon)}" aria-hidden="true"></i><span>${esc(m.label)}</span></button>`).join("");
     sec("mode").querySelector(".agc-hint").textContent = view.mode.modes.find((m) => m.active)?.hint || "";
     sec("mode").querySelector(".agc-note").hidden = !view.mode.autoFallback;
     sec("profile").hidden = !view.profile.visible;
     sec("profile").querySelector(".agc-profiles").innerHTML = view.profile.items.map((p) =>
-      `<button type="button" class="agc-opt" role="radio" data-kind="profile" data-value="${esc(p.id)}" aria-checked="${p.active}"${this.busy ? " disabled" : ""}><span class="agc-opt-text"><span class="agc-opt-name">${esc(p.label)}</span>${p.description ? `<span class="agc-opt-note">${esc(p.description)}</span>` : ""}</span><i class="bi bi-check2 agc-check" aria-hidden="true"></i></button>`).join("");
+      `<button type="button" class="agc-opt" role="radio" data-kind="profile" data-value="${esc(p.id)}" aria-checked="${esc(p.active)}"${this.busy ? " disabled" : ""}><span class="agc-opt-text"><span class="agc-opt-name">${esc(p.label)}</span>${p.description ? `<span class="agc-opt-note">${esc(p.description)}</span>` : ""}</span><i class="bi bi-check2 agc-check" aria-hidden="true"></i></button>`).join("");
     sec("profile").querySelector(".agc-update").hidden = !view.profile.updateAvailable;
   }
 
   _renderModels(view) {
     const box = this.pop.querySelector(".agc-models");
     const rows = [];
-    const opt = (attrs, name, note, active, disabled) => `<button type="button" class="agc-opt" role="radio" ${attrs} aria-checked="${active}"${disabled || this.busy ? " disabled" : ""}><span class="agc-opt-text"><span class="agc-opt-name">${esc(name)}</span>${note ? `<span class="agc-opt-note">${esc(note)}</span>` : ""}</span><i class="bi bi-check2 agc-check" aria-hidden="true"></i></button>`;
+    const opt = (attrs, name, note, active, disabled) => `<button type="button" class="agc-opt" role="radio" ${attrs} aria-checked="${esc(active)}"${disabled || this.busy ? " disabled" : ""}><span class="agc-opt-text"><span class="agc-opt-name">${esc(name)}</span>${note ? `<span class="agc-opt-note">${esc(note)}</span>` : ""}</span><i class="bi bi-check2 agc-check" aria-hidden="true"></i></button>`;
     if (view.model.defaultRow) rows.push(opt('data-kind="model" data-default="1"', view.model.defaultRow.label, view.model.defaultRow.note, view.model.defaultRow.active, false));
     for (const g of view.model.groups) {
       rows.push(`<div class="agc-group"><i class="bi ${esc(g.icon)}" aria-hidden="true"></i><span class="agc-group-label">${esc(g.label)}</span>${g.relation ? `<span class="agc-group-rel">${esc(g.relation)}</span>` : ""}</div>`);
@@ -373,6 +373,7 @@ export class AgentControlBox {
   }
 
   _onKey(e) {
+    if (fieldOwnsKey(e)) return;
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); this.close({ focusTrigger: true }); return; }
     const active = document.activeElement;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {

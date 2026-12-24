@@ -40,6 +40,7 @@ export function networkNoticePayload(connectivity, t, locale = {}) {
         timedOut: { title: t("This site is taking too long to answer"), body: t("The site may be busy, or your connection may be slow. Try again in a moment.") },
         unreachable: { title: t("Can't reach this site"), body: t("There is no route from this network to the site. Check your network connection, then try again.") },
         secure: { title: t("Can't make a secure connection"), body: t("A secure connection to this site couldn't be set up. The site may be set up wrongly, or something on this network may be interfering.") },
+        reserved: { title: t("This page doesn't open in a tab"), body: t("This address belongs to the system itself. Open the app from Start instead.") },
         other: { title: t("Can't open this page"), body: t("Something went wrong while loading this page. Try again in a moment.") },
       },
       certificate: {
@@ -71,6 +72,7 @@ export function errorPageBadge(cause) {
   if (cause === "offline") return { icon: "wifi-off", title: "You're offline" };
   if (cause === "network-sign-in") return { icon: "wifi-off", title: "This network needs you to sign in" };
   if (pageEnded(cause)) return { icon: "globe", title: "This page stopped working" };
+  if (cause === "reserved") return { icon: "globe", title: "This page doesn't open in a tab" };
   return { icon: "globe", title: "Can't open this page" };
 }
 

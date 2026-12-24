@@ -23,7 +23,7 @@ export default class AppPermissionsRpc extends BaseRpc {
     return app ? { ok: true, app } : { ok: false, error: `${id} is not an installed app` };
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", agent: false, check: "AppPermissionsRpc.listApps",
+  @rpcMethod({ paths: { path: "none" }, permission: "system-only", risk: "local-write", agent: false, check: "AppPermissionsRpc.listApps",
     description: "Take back a file or folder you picked for an installed app (or all of them); its next call on it is refused.",
     schema: z.object({ appId, path: z.string().min(1).max(4096).optional() }) })
   async forgetFile({ appId: id, path }) {

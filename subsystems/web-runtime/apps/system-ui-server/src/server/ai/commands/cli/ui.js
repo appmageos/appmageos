@@ -66,7 +66,7 @@ export const UI_CLI = defineCliGroup({
       noJson: false, options: [{ flag: "--compact", description: "List exact live identities and capability counts without full inventories" }, uid] }),
     "wait-ready": cliOnly(TERMINAL_AUTOMATION, { description: "Wait for one unambiguous, operationally ready UI instance; use controllerInstanceId when multiple windows exist", risk: "read",
       args: ["surface"], options: [uid, { flag: "--timeout <ms>", description: "Readiness timeout in milliseconds", default: "30000" }] }),
-    batch: cliOnly(TERMINAL_AUTOMATION, { description: "Run a JSON action batch against a connected UI surface", risk: "local-write",
+    batch: cliOnly(TERMINAL_AUTOMATION, { description: "Run a JSON action batch against a connected UI surface", risk: "privileged",
       args: [{ name: "file", path: "read" }], options: [{ flag: "--surface <surface>", description: "Surface or instance ID, such as install or app:settings", required: true }, uid,
         { flag: "--timeout <ms>", description: "Batch timeout in milliseconds (default 30000, at most 600000)", default: "30000" }] }),
     eval: cliOnly(NEVER_ASSISTANT, { description: "Run arbitrary JS in a connected UI surface for troubleshooting/state inspection -- has document/window/app (this surface's ApplicationClient) as locals, and its return value (must be JSON-serializable) is printed", risk: "privileged",

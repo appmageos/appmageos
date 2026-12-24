@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
-import { Logger, writeAtomic } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { Logger, writeAtomic, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 const defaultLog = Logger.getLogger("os-core", "SealedKeyFile");
 const CREDENTIAL_NAME = "appmage-keyring";
@@ -14,7 +14,7 @@ const RETRY_DELAYS_MS = [500, 1500, 4000];
 
 function runCreds(args, input) {
   return new Promise((resolve, reject) => {
-    const child = execFile("systemd-creds", args, { timeout: 15_000, maxBuffer: 64 * 1024, encoding: "buffer" },
+    const child = execFile("systemd-creds", args, { env: childEnvironment(), timeout: 15_000, maxBuffer: 64 * 1024, encoding: "buffer" },
       (error, stdout, stderr) => {
         if (!error) return resolve(stdout);
         error.stderrText = Buffer.isBuffer(stderr) ? stderr.toString("utf8") : String(stderr || "");

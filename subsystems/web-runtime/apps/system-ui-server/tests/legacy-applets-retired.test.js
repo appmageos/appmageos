@@ -26,7 +26,7 @@ async function routesServing(requestPath) {
   const handlers = [];
   const appServer = {
     io: { on() {}, emit() {} },
-    getFileServer: () => ({ registerHandler: (route, handler) => handlers.push({ route, handler }) }),
+    getFileServer: () => ({ registerHandler: (route, record, handler) => handlers.push({ route, handler }) }),
     getAppCodeRoot: () => path.join(root, "subsystems/web-runtime/apps/system-ui-server/src/server"),
     getEventManager: () => ({ local: { on() {} } }),
     isDevelopment: () => true,

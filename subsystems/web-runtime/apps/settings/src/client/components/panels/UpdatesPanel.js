@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 /**
  * Settings -> System -> Updates (delta-upgrade-pipeline-latest
  * §35-§54). Backend-authoritative state -- this panel never infers state
@@ -16,6 +17,7 @@ export const CHECK_PROBLEM_WORDS = Object.freeze({
   "network-sign-in": "This network needs you to sign in first. Updates will be checked once you're signed in.",
   "portal-unreachable": "The update service can't be reached right now. Try again later.",
   verify: "The update information couldn't be verified. Your system was not changed.",
+  stale: "The update information is out of date. Check this computer's date and time. If they are right, try again later.",
   failed: "Couldn't check for updates. Try again later.",
 });
 
@@ -23,6 +25,10 @@ export const CHECK_PROBLEM_WORDS = Object.freeze({
 export function checkProblemWords(code) {
   return code ? (CHECK_PROBLEM_WORDS[code] || CHECK_PROBLEM_WORDS.failed) : null;
 }
+
+/** What changes the system for everyone on this computer: only with an administrator's approval. */
+const CHANGES = { download: "UpdateRpc.startUpdate", cancel: "UpdateRpc.cancelUpdate" };
+const needsAdministrator = (error) => error?.code === "ADMIN_REQUIRED" || /administrator/iu.test(String(error?.message));
 
 export default class UpdatesPanel {
   static id = "updates";
@@ -161,7 +167,7 @@ export default class UpdatesPanel {
       AVAILABLE: () => `<div class="settings-row">
         <div style="flex:1"><div style="font-weight:600">${this.t("AppMageOS {v} is available", { v })}</div>
         ${dl ? `<div style="font-size:var(--os-text-xs);color:var(--os-text-secondary)">${this.t("Download required: about {n}", { n: dl })}</div>` : ""}</div>
-        <button class="installer-button primary" data-act="download">${this.t("Download update")}</button></div>`,
+        ${this._change("download", this.t("Download update"), "primary")}</div>`,
       WAITING_FOR_POLICY: () => `<div class="settings-row"><span>${this.t("Waiting for connection")}</span></div>`,
       PREPARING: () => this._progress(this.t("Preparing update…"), s),
       TRANSFERRING_ROOT: () => this._progress(this.t("Downloading update"), s, true),
@@ -172,26 +178,48 @@ export default class UpdatesPanel {
         <div style="flex:1"><div style="font-weight:600">${this.t("Ready to install — restart to apply")}</div>
         <div style="font-size:var(--os-text-xs);color:var(--os-text-secondary)">${this.t("AppMageOS {v} is downloaded and verified. Preview on a development image: it is never installed.", { v })}</div></div>
         <span class="badge" style="background:var(--os-accent);color:var(--os-on-color);padding:2px 8px;border-radius:var(--os-radius-xs)">${this.t("Preview")}</span>
-        <button class="installer-button" data-act="cancel">${this.t("Discard")}</button></div>` : `<div class="settings-row">
+        ${this._change("cancel", this.t("Discard"))}</div>` : `<div class="settings-row">
         <div style="flex:1"><div style="font-weight:600">${this.t("Ready to restart")}</div>
         <div style="font-size:var(--os-text-xs);color:var(--os-text-secondary)">${this.t("AppMageOS {v} will be applied on restart.", { v })}</div></div>
-        <button class="installer-button primary" data-act="apply">${this.t("Restart now")}</button></div>`,
+        ${this._change("apply", this.t("Restart now"), "primary")}</div>`,
       TRIAL_BOOT: () => `<div class="settings-row"><span>${this.t("Ready to restart")}</span></div>`,
       SUCCESS: () => `<div class="settings-row is-safe"><i class="bi bi-check-circle-fill"></i>
         <span>${this.t("AppMageOS is up to date")}</span></div>`,
       FAILED: () => `<div class="settings-row" data-testid="updates-failed" data-code="${esc(s.failureCode || "failed")}">
         <div style="flex:1"><div style="font-weight:600">${this.t("Update failed")}</div>
         <div style="font-size:var(--os-text-xs);color:var(--os-text-secondary)">${esc(updateFailureText((k, r) => this.t(k, r), s))} ${this.t("Your current system was not changed.")}</div></div>
-        ${!updateCanRetry(s) ? "" : `<button class="installer-button" data-act="download">${this.t("Try again")}</button>`}</div>`,
+        ${!updateCanRetry(s) ? "" : this._change("download", this.t("Try again"))}</div>`,
       REVERTED: () => `<div class="settings-row">
         <div style="flex:1"><div style="font-weight:600">${this.t("Update reverted")}</div>
         <div style="font-size:var(--os-text-xs);color:var(--os-text-secondary)">${this.t("The system returned to {r} because {v} did not finish starting successfully.", { r: running, v })}</div></div>
-        <button class="installer-button" data-act="download">${this.t("Try again")}</button></div>`,
+        ${this._change("download", this.t("Try again"))}</div>`,
       CANCELLED: () => this.map?.IDLE?.() || `<div class="settings-row"><span>${this.t("Update cancelled")}</span>
         <button class="installer-button" data-act="check">${this.t("Check for updates")}</button></div>`,
     };
     const busy = ["PREPARING", "TRANSFERRING_ROOT", "TRANSFERRING_VERITY", "VERIFYING", "COMMITTING"].includes(st);
-    return (map[st] || map.IDLE)() + (busy ? `<div class="settings-row"><button class="installer-button" data-act="cancel">${this.t("Cancel")}</button></div>` : "");
+    const card = map[st] || map.IDLE; // html-ok: the cards above, each value escaped there
+    return card() + (busy ? `<div class="settings-row">${this._change("cancel", this.t("Cancel"))}</div>` : "");
+  }
+
+  /** A button that changes the system for everyone here: it asks an administrator first (_wire). Someone
+   *  who is not one reads who can do it instead. */
+  _change(act, label, kind = "") {
+    if (this._administrator === false && !this.shell.elevationToken && (act !== "apply" || this._othersSignedIn)) {
+      const esc = (x) => this.shell.escapeHtml(String(x ?? ""));
+      return machineLockHtml(this.shell, machineLock(this.shell, { administrator: false }), esc);
+    }
+    return `<button class="installer-button ${kind}" data-act="${act}">${label}</button>`;
+  }
+
+  /** Restart into the prepared update: at once for the person alone at this computer, else an administrator is asked. */
+  async _restart() {
+    try {
+      await this.shell.rpc("UpdateRpc.applyNow");
+    } catch (error) {
+      if (!needsAdministrator(error)) throw error;
+      this._othersSignedIn = true;
+      if (this._administrator !== false) await this.shell.rpc("UpdateRpc.applyNow", {}, { elevationToken: await this.shell.ensureElevated() });
+    }
   }
 
   _progress(label, s, showBytes) {
@@ -220,9 +248,8 @@ export default class UpdatesPanel {
           // The check always ends: the button comes back even when the call fails (it stuck on
           // "Checking…" before, 2026-12-16); the problem is read back from the status.
           if (act === "check") { this._checking = true; try { await this.shell.rpc("UpdateRpc.checkNow"); } finally { this._checking = false; } }
-          else if (act === "download") await this.shell.rpc("UpdateRpc.startUpdate");
-          else if (act === "apply") await this.shell.rpc("UpdateRpc.applyNow");
-          else if (act === "cancel") await this.shell.rpc("UpdateRpc.cancelUpdate");
+          else if (Object.hasOwn(CHANGES, act)) await this.shell.rpc(CHANGES[act], {}, { elevationToken: await this.shell.ensureElevated() });
+          else if (act === "apply") await this._restart();
           else if (act === "unlock-settings") { await unlockSettings(this.shell); return; }
         } catch (e) { this.log.warn?.(`update action ${act}`, e); }
         await this._refresh();

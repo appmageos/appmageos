@@ -3,6 +3,8 @@
 // (scripts/showcase/privacy-check.py) plus one: a letter-prefixed identifier (an invoice number such as
 // CRC-202611-0345, a ticket UI-2026-0041) is an ID, not a phone number.
 
+import { childEnvironment } from "@appmage/app-sdk/server";
+
 /** Lines from tesseract TSV output: [{text, box: [x0, y0, x1, y1], conf}]. */
 export function parseTsv(tsv) {
   const rows = String(tsv).split("\n");
@@ -25,7 +27,7 @@ export function parseTsv(tsv) {
 
 /** OCR one image. `run(cmd, args, {env})`. psm 11: sparse text, as the privacy gate uses. */
 export async function ocrLines(png, { run, psm = 11, signal } = {}) {
-  const r = await run("tesseract", [png, "-", "--psm", String(psm), "tsv"], { env: { ...process.env, OMP_THREAD_LIMIT: "1" }, signal });
+  const r = await run("tesseract", [png, "-", "--psm", String(psm), "tsv"], { env: childEnvironment({ OMP_THREAD_LIMIT: "1" }), signal });
   return r.code === 0 ? parseTsv(r.stdout) : null;
 }
 

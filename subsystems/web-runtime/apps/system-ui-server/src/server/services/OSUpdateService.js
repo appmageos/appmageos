@@ -7,7 +7,7 @@ import { OnlineGate } from '../helpers/online-gate.js';
 import { networkProblem, sessionConnectivity } from '../helpers/network-problem.js';
 import { isOffline } from './PlatformCapabilityService.js';
 import { serverText } from '../desktop/serverText.js';
-import { updateCanRetry, updateFailureText, updateSize } from '../../client/components/OsUpdateFailure.js';
+import { updateFailureText, updateSize } from '../../client/components/OsUpdateFailure.js';
 import { root1Interface, watchRoot1Signal } from '../helpers/system-bus.js';
 
 const getUid = () => (typeof process.getuid === 'function' ? process.getuid() : 1000);
@@ -28,8 +28,8 @@ const FIRST_POLL_MS = 45_000;
 
 // Why the last check ended without an answer (First-Run spec §2, §4). The panel words
 // each one: offline, network-sign-in and portal-unreachable come from the one connectivity signal;
-// verify (what came back is not a signed release) and failed come from Root1's check.
-export const CHECK_PROBLEMS = Object.freeze(['offline', 'network-sign-in', 'portal-unreachable', 'verify', 'failed']);
+// verify (what came back is not a signed release), stale (it is, but past its expiry) and failed come from Root1's check.
+export const CHECK_PROBLEMS = Object.freeze(['offline', 'network-sign-in', 'portal-unreachable', 'verify', 'stale', 'failed']);
 const NETWORK_CHECK_PROBLEMS = new Set(['offline', 'network-sign-in', 'portal-unreachable']);
 
 /** The problem of a failed check from Root1's code (update-check:<code> or lastCheckError) and the signal. */
@@ -38,6 +38,7 @@ export function checkProblem(rootCode, connectivity) {
   if (code === 'unreachable' || code === 'timeout') return networkProblem(connectivity);
   // A network sign-in page answers the update server's address with its own page: not "corrupt".
   if (code === 'verify') return connectivity?.state === 'blocked' ? 'network-sign-in' : 'verify';
+  if (code === 'stale') return 'stale';
   return 'failed';
 }
 
@@ -125,14 +126,16 @@ export default class OSUpdateService extends BaseService {
     this.log.info?.('OSUpdateService: back online, checking for updates again');
     await this.checkNow();
   }
-  async startUpdate()      { return this._rootctl(['system-update-start'], 60_000); }
-  async cancelUpdate()     { return this._rootctl(['system-update-cancel'], 30_000); }
-  async applyNow()         { return this._rootctl(['system-update-apply'], 30_000); }
+  // These three and the preferences change the system for everyone: they go through the session agent's
+  // administrator window (Root1's authorization table), because polkit cannot ask this service's caller.
+  async startUpdate()  { return this._asAdministrator(['system-update-start'], 'System update'); }
+  async cancelUpdate() { return this._asAdministrator(['system-update-cancel'], 'System update'); }
+  async applyNow()     { return this._asAdministrator(['system-update-apply'], 'System update'); }
   async getHistory()       { return this._rootctl(['system-update-history'], 30_000); }
   async getPreferences()   { const api = await this._root1(); return this._parse(await this._call(api, 'GetUpdatePreferences')); }
-  // Administrator-gated: through the session agent's administrator window (Root1 authorize_admin);
-  // a direct D-Bus call from this service can't reach a polkit prompt.
-  async setPreferences(p)  { const root = await this.appServer.getService('Root1ClientService'); return root.run(['system-update-set-preferences', JSON.stringify(p || {})], { timeout: 30_000, domain: 'Update preferences' }); }
+  async setPreferences(p)  { return this._asAdministrator(['system-update-set-preferences', JSON.stringify(p || {})], 'Update preferences'); }
+  // Ending a verification may take a minute and a half.
+  async _asAdministrator(args, domain) { return (await this.appServer.getService('Root1ClientService')).run(args, { timeout: 180_000, domain }); }
   async openSettings() {
     const registry = await this.appServer.getService('DesktopAppRegistryService');
     const result = await registry.launchApp('org.appmage.Settings', { tab: 'updates' });
@@ -169,6 +172,7 @@ export default class OSUpdateService extends BaseService {
     await this._notify(kind, status);
   }
 
+  /** The buttons only open Settings > Updates: downloading and installing ask an administrator there. */
   async _notify(kind, status) {
     const t = await serverText(this.appServer);
     const v = status.targetVersion || 'update';
@@ -178,34 +182,25 @@ export default class OSUpdateService extends BaseService {
         text: status.downloadBytesEstimate
           ? t('Download required: about {size}.', { size: this._mb(status.downloadBytesEstimate) })
           : t('A new AppMageOS version is available.'),
-        actions: [
-          { id: 'view', label: t('View update'), rpc: 'UpdateRpc.openSettings' },
-          { id: 'download', label: t('Download'), rpc: 'UpdateRpc.startUpdate' },
-        ],
+        actions: [{ id: 'view', label: t('View update'), rpc: 'UpdateRpc.openSettings' }],
       },
       ready: {
         title: t('AppMageOS {v} is ready', { v }),
         text: t('Restart to finish updating.'),
         actions: [
-          { id: 'restart-now', label: t('Restart now'), rpc: 'UpdateRpc.applyNow' },
+          { id: 'view', label: t('View update'), rpc: 'UpdateRpc.openSettings' },
           { id: 'later', label: t('Later') },
         ],
       },
       failed: {
         title: t("Couldn't prepare AppMageOS {v}", { v }),
         text: `${updateFailureText(t, status)} ${t('Your current system was not changed.')}`,
-        actions: [
-          ...(updateCanRetry(status) ? [{ id: 'retry', label: t('Try again'), rpc: 'UpdateRpc.startUpdate' }] : []),
-          { id: 'details', label: t('View details'), rpc: 'UpdateRpc.openSettings' },
-        ],
+        actions: [{ id: 'details', label: t('View details'), rpc: 'UpdateRpc.openSettings' }],
       },
       reverted: {
         title: t('AppMageOS update was reverted'),
         text: t('The system returned to {r} because {v} did not finish starting successfully.', { r: status.runningVersion || t('the previous version'), v }),
-        actions: [
-          { id: 'details', label: t('View details'), rpc: 'UpdateRpc.openSettings' },
-          { id: 'retry', label: t('Try again'), rpc: 'UpdateRpc.startUpdate' },
-        ],
+        actions: [{ id: 'details', label: t('View details'), rpc: 'UpdateRpc.openSettings' }],
       },
     };
     // A development-image preview is downloaded and verified, never installed: no restart offered.

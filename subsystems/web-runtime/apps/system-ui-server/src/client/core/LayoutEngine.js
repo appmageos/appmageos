@@ -305,6 +305,7 @@ export class LayoutEngine {
 
 
         const templateElement = document.createElement('template');
+        // html-ok: our own layout templates; Mustache escapes the values
         templateElement.innerHTML = (renderedTemplate || '').trim();
         const layerElement = templateElement.content.firstElementChild;
 
@@ -1101,43 +1102,6 @@ export class LayoutEngine {
 
         extractRoutes(menuStructure);
         return routes;
-    }
-
-    /**
- * Parse query string into an object
- * @returns {Object} Parsed query parameters
- */
-    getQueryParams() {
-        const params = new URLSearchParams(window.location.search);
-        const result = {};
-
-        for (const [key, value] of params.entries()) {
-            // Handle array parameters (key[])
-            if (key.endsWith('[]')) {
-                const cleanKey = key.slice(0, -2);
-                if (!result[cleanKey]) {
-                    result[cleanKey] = [];
-                }
-                result[cleanKey].push(value);
-                continue;
-            }
-
-            // Handle nested parameters (key[nested])
-            const nestedMatch = key.match(/^([^\[]+)\[([^\]]+)\]$/);
-            if (nestedMatch) {
-                const [, parentKey, childKey] = nestedMatch;
-                if (!result[parentKey]) {
-                    result[parentKey] = {};
-                }
-                result[parentKey][childKey] = value;
-                continue;
-            }
-
-            // Regular key-value
-            result[key] = value;
-        }
-
-        return result;
     }
 
     registerViewportHeight(component, height) {}

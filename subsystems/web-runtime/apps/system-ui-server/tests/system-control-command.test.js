@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { runSystemControlCommand } from "../src/server/helpers/system-control-command.js";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
+import { childEnvironment } from "../../user-session-server/src/runtime-kit/index.js";
 
 const source = await readFile(new URL("../src/server/rpc/SystemRpc.js", import.meta.url), "utf8");
 const body = /async setSystemControl\(\{ type, value, category \}\) \{([\s\S]*?)\n  \}\n\n  @rpcMethod/u.exec(source)?.[1];
@@ -36,17 +37,17 @@ test("actual system-control path does not publish or mutate audio cache on comma
   const audio = { categoryVolumes: { media: 70 }, mediaVolume: 0.7, getCategoryVolumes() { return this.categoryVolumes; } };
   const events = [];
   const services = { OSConfigurationService: { getSettings: async () => ({}) },
-    OSProcessService: { buildUserCommand: () => ({ command: "owned-fake", env: {} }) }, AudioEngineService: audio };
+    OSProcessService: { buildUserCommand: ([file, ...args]) => ({ file, args, env: {} }) }, AudioEngineService: audio };
   const owner = { log: { info() {} }, appServer: { getService: async name => services[name],
     io: { emit: (...args) => events.push(args) }, eventManager: { emit: (...args) => events.push(args) } } };
-  const invoke = new AsyncFunction("runSystemControlCommand", "payload", `let systemControlsCache; const { type, value, category } = payload; ${body}`);
-  const failed = (command, options, publish) => runSystemControlCommand(command, options, publish, (_cmd, _opts, done) => done(new Error("owned failure")));
-  assert.equal(await invoke.call(owner, failed, { type: "volume", value: 25 }), false);
+  const invoke = new AsyncFunction("childEnvironment", "runSystemControlCommand", "payload", `let systemControlsCache; const { type, value, category } = payload; ${body}`);
+  const failed = (command, options, publish) => runSystemControlCommand(command, options, publish, (_file, _args, _opts, done) => done(new Error("owned failure")));
+  assert.equal(await invoke.call(owner, childEnvironment, failed, { type: "volume", value: 25 }), false);
   assert.equal(audio.categoryVolumes.media, 70);
   assert.equal(audio.mediaVolume, 0.7);
   assert.equal(events.length, 0);
-  const succeeded = (command, options, publish) => runSystemControlCommand(command, options, publish, (_cmd, _opts, done) => done(null));
-  assert.equal(await invoke.call(owner, succeeded, { type: "volume", value: 25 }), true);
+  const succeeded = (command, options, publish) => runSystemControlCommand(command, options, publish, (_file, _args, _opts, done) => done(null));
+  assert.equal(await invoke.call(owner, childEnvironment, succeeded, { type: "volume", value: 25 }), true);
   assert.equal(audio.categoryVolumes.media, 25);
   assert.equal(audio.mediaVolume, 0.25);
   assert.equal(events.length, 3);
@@ -54,14 +55,14 @@ test("actual system-control path does not publish or mutate audio cache on comma
 
 test("failed system commands do not publish success or optimistic model changes", async () => {
   let published = 0;
-  const execute = (_command, _options, done) => done(new Error("owned failure"));
-  assert.equal(await runSystemControlCommand("owned", {}, () => published++, execute), false);
+  const execute = (_file, _args, _options, done) => done(new Error("owned failure"));
+  assert.equal(await runSystemControlCommand(["owned"], {}, () => published++, execute), false);
   assert.equal(published, 0);
 });
 test("successful command acknowledgement waits for publication and propagates publication errors", async () => {
-  const execute = (_command, _options, done) => done(null);
+  const execute = (_file, _args, _options, done) => done(null);
   let published = false;
-  assert.equal(await runSystemControlCommand("owned", {}, async () => { await Promise.resolve(); published = true; }, execute), true);
+  assert.equal(await runSystemControlCommand(["owned"], {}, async () => { await Promise.resolve(); published = true; }, execute), true);
   assert.equal(published, true);
-  await assert.rejects(runSystemControlCommand("owned", {}, () => { throw new Error("publish failed"); }, execute), /publish failed/);
+  await assert.rejects(runSystemControlCommand(["owned"], {}, () => { throw new Error("publish failed"); }, execute), /publish failed/);
 });

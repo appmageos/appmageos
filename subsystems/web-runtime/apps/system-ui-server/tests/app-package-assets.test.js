@@ -22,7 +22,7 @@ test("Public package delivery excludes backend/docs/tests and symlink escapes", 
 });
 test("Package routes reuse the existing bootstrap without another application control registry", () => {
   const routes = new Map();
-  installPackageAssetHandlers({ registerHandler(route, handler) { routes.set(route, handler); } }, {
+  installPackageAssetHandlers({ registerHandler(route, record, handler) { assert.equal(record.bytes, "system"); routes.set(route, handler); } }, {
     appsRoot: "/fixture/apps", clientIndex: "/fixture/index.html", development: true,
     catalog: [{ package: "calculator", entrypoints: [{ route: "/calculator" }, { route: null, component: "Transient" }] }]
   });

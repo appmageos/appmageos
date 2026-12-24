@@ -134,7 +134,7 @@ test("Review's plan has the carry choice; Install now is ready with the plan (no
   app.carrySummary = { files: { folders: [{ name: "Documents", bytes: 5 }], totalBytes: 5, fits: true }, settings: { groups: 1 }, wifi: { networks: 0 }, apps: [] };
   app.carry = { files: true, settings: false };
   const calls = [];
-  app.rpc = async (method, params) => { calls.push({ method, params }); return { id: "plan-1", target: { size: 512e9 }, carry: { folders: ["Documents"], bytes: 5, settings: false }, recoveryKey: { revealId: "r1" } }; };
+  app.rpc = async (method, params) => { calls.push({ method, params }); return { id: "plan-1", target: { size: 512e9 }, carry: { folders: ["Documents"], bytes: 5, settings: false }, recoveryKey: { revealId: "steps-1" } }; };
   await app.createPlan();
   assert.equal(calls[0].method, "InstallerRpc.createErasePlan");
   assert.deepEqual(calls[0].params.profile.carry, { files: true, settings: false });

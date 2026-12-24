@@ -5,7 +5,7 @@ status: active
 date: 2026-08-25
 guide: architecture
 version: 0.1.0
-last_updated: 2026-08-25
+last_updated: 2026-12-24
 maturity: concept
 ---
 
@@ -77,6 +77,8 @@ Confirmed and wired in this pass, not assumed:
   management) -- gated alongside `wheel`, the same admin-equivalent trust
   boundary used everywhere else in this repo (PolicyKit rules,
   `sudoers.d/wheel`), not given to every account.
+- **A machine's display**: only the accounts that manage machines can open it
+  ([Sockets](../../../specs/privilege-elevation-and-root-execution.md#sockets)).
 - **Nested virtualization**: `kvm_intel`/`kvm_amd nested=1` via
   `modprobe.d` -- AppMageOS itself commonly runs as a guest (our own
   dev-loop, or any virtualized deployment) and still needs to run
@@ -91,6 +93,11 @@ Confirmed and wired in this pass, not assumed:
 - **Socket-activated, not always-running**: `incus.socket` enabled (not
   `incus.service` directly) -- the daemon only starts, and only pays any
   real cost, the first time something actually talks to the socket.
+
+## Disks
+
+A machine keeps its disk when it stops, unless it was made as a throwaway one
+([Machines](../web-runtime/machines-app.md#862c-a-machine-keeps-its-disk)).
 
 ## Related
 

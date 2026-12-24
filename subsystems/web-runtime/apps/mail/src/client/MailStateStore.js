@@ -6,6 +6,7 @@ export class MailStateStore {
     this.appClient = appClient;
     this.state = {
       accounts: [],
+      gone: [], // M8: accounts that are not connected any more, [{ accountId, email }]
       inboxes: {
         allInboxesUnread: 0,
         allStarred: 0,
@@ -132,6 +133,7 @@ export class MailStateStore {
       if (res) {
         this.setState({
           inboxes: res.unified || this.state.inboxes,
+          gone: res.gone ?? this.state.gone,
           accounts: (res.accounts || []).filter(a => a.syncEnabled !== false)
         });
       }

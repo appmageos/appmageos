@@ -28,7 +28,7 @@ export default class AppStateRpc extends BaseRpc {
     return { ok: true, enabled, state: enabled ? await readAppState(await this._configDir(), id) : {} };
   }
 
-  @rpcMethod({ permission: "own-data", agent: false, risk: "local-write",
+  @rpcMethod({ destinations: { state: "none" }, permission: "own-data", agent: false, risk: "local-write",
     description: "Save an app's settings and view state (replaces what was saved; at most 256 KB).",
     schema: z.object({ appId, state: z.record(z.string().max(128), z.any()) })
   })

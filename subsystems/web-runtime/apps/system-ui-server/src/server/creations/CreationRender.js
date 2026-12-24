@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HeadlessDisplay } from "../helpers/HeadlessDisplay.js";
+import { childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 const SCRIPT = fileURLToPath(new URL("./creation-render.py", import.meta.url));
 
@@ -64,12 +65,12 @@ export async function renderPages(pages, { timeoutMs = 45_000, python = "python3
     const unit = `appmage-creation-render-${process.pid}-${Date.now().toString(36)}`;
     const [program, args] = isolate
       ? ["systemd-run", ["--user", "--pipe", "--wait", "--collect", "--quiet", `--unit=${unit}`, "--property=Description=AppMageOS creation run check",
-        "--property=MemoryMax=1500M", "--property=OOMScoreAdjust=800", ...Object.entries(envVars).map(([k, v]) => `--setenv=${k}=${v}`), "--", python, SCRIPT, jobFile]]
+        "--property=MemoryMax=1500M", "--property=OOMScoreAdjust=800", ...Object.keys(envVars).map((name) => `--setenv=${name}`), "--", python, SCRIPT, jobFile]]
       : [python, [SCRIPT, jobFile]];
     const results = {};
     let failure = null;
     const run = await runLines(program, args, {
-      env: { ...process.env, ...envVars }, timeoutMs,
+      env: childEnvironment(envVars), timeoutMs,
       onLine: (line) => {
         let message;
         try { message = JSON.parse(line); } catch { return; }

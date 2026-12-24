@@ -1,9 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { BaseService, withFileLock, writeJsonAtomic } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, withFileLock, writeJsonAtomic, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { assertBackgroundTaskIdentity, backgroundTaskIdentity, terminalTask } from "../../client/core/BackgroundTaskContract.js";
 import fs from "fs";
 import path from "path";
-import { exec, execFile } from "child_process";
+import { execFile } from "child_process";
 import crypto from "crypto";
 import { readBackgroundTaskHistory } from "../helpers/background-task-state.js";
 
@@ -104,7 +104,8 @@ export default class TaskRunnerService extends BaseService {
   constructor(appServer, config = {}) {
     super(appServer, config);
     this.tasks = new Map();
-    const home = process.env.HOME && process.env.HOME !== "/" ? process.env.HOME : "/tmp";
+    const home = process.env.HOME && process.env.HOME !== "/" ? process.env.HOME
+      : process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`; // no home (the login screen): its own folder, never a shared one
     const defaultStatePath = process.env.NODE_TEST_CONTEXT
       ? path.join("/tmp", `appmage-jobs-test-${process.pid}.json`)
       : path.join(process.env.XDG_STATE_HOME || path.join(home, ".local/state"), "appmage/jobs.json");
@@ -346,7 +347,7 @@ export default class TaskRunnerService extends BaseService {
     }
     const result = await new Promise((resolve, reject) => {
       execFile("/usr/bin/python3", ["-I", this.processIdentityHelper, String(binding.pid), String(signal), binding.key],
-        { timeout: 5000, maxBuffer: 8192 }, (error, stdout) => {
+        { env: childEnvironment(), timeout: 5000, maxBuffer: 8192 }, (error, stdout) => {
           try { resolve(JSON.parse(String(stdout || "").trim())); } catch { reject(Object.assign(new Error(error?.message || "Invalid process helper response"), { code: "PROCESS_SIGNAL_FAILED" })); }
         });
     });

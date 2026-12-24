@@ -10,10 +10,13 @@
 //   Hidden windows (minimized, other workspace) keep drawing while captured.
 // - Restricts every capture/window-list protocol to trusted programs (portal, shell,
 //   AppMageOS services, grim/wf-recorder). Other apps go through the portal.
+// - Offers a program in a container (a Box, a sandboxed app) window protocols only
+//   (client-policy.hpp).
 //
 // Not unloadable: wlroots offers no way to remove these globals at runtime.
 
 #include "../common/frame-renderer.hpp"
+#include "client-policy.hpp"
 
 #include <wayfire/core.hpp>
 #include <wayfire/plugin.hpp>
@@ -301,7 +304,14 @@ std::vector<std::string> trusted_prefixes = {
     "/usr/bin/wf-recorder",
 };
 bool restrict_clients = true;
-std::map<const wl_client*, std::pair<pid_t, bool>> trust_cache;
+
+struct client_trust_t
+{
+    pid_t pid;
+    bool contained;
+    bool trusted;
+};
+std::map<const wl_client*, client_trust_t> trust_cache;
 
 void load_trust_config()
 {
@@ -322,20 +332,22 @@ void load_trust_config()
     }
 }
 
-bool is_trusted(const wl_client *client)
+client_trust_t trust_of(const wl_client *client)
 {
     pid_t pid = 0;
     uid_t uid = 0;
     gid_t gid = 0;
     wl_client_get_credentials(const_cast<wl_client*>(client), &pid, &uid, &gid);
     auto cached = trust_cache.find(client);
-    if ((cached != trust_cache.end()) && (cached->second.first == pid))
+    if ((cached != trust_cache.end()) && (cached->second.pid == pid))
     {
-        return cached->second.second;
+        return cached->second;
     }
 
-    bool trusted = (uid == 0);
-    if (!trusted && (pid > 0))
+    // First where it runs: the path and the uid of a program in a container are the container's own.
+    const bool contained = appmage::in_container(pid);
+    bool trusted = !contained && (uid == 0);
+    if (!trusted && !contained && (pid > 0))
     {
         char exe[4096];
         const auto link = "/proc/" + std::to_string(pid) + "/exe";
@@ -366,24 +378,26 @@ bool is_trusted(const wl_client *client)
         trust_cache.clear();
     }
 
-    trust_cache[client] = {pid, trusted};
-    return trusted;
+    const client_trust_t trust{pid, contained, trusted};
+    trust_cache[client] = trust;
+    return trust;
 }
 
 bool global_filter(const wl_client *client, const wl_global *global, void*)
 {
-    if (!restrict_clients)
-    {
-        return true;
-    }
-
     const auto *iface = wl_global_get_interface(global);
-    if (!iface || !RESTRICTED_GLOBALS.count(iface->name))
+    const auto trust  = trust_of(client);
+    if (trust.contained)
+    {
+        return iface && appmage::CONTAINER_GLOBALS.count(iface->name);
+    }
+
+    if (!restrict_clients || !iface || !RESTRICTED_GLOBALS.count(iface->name))
     {
         return true;
     }
 
-    return is_trusted(client);
+    return trust.trusted;
 }
 
 // ── plugin ───────────────────────────────────────────────────────────────────────

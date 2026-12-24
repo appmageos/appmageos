@@ -7,6 +7,7 @@ from appmage_dbus_server import owner_identity; owner_identity.RESOLVER = lambda
 from appmage_security_server.worker_handlers import _inventory,HANDLERS
 from appmage_security_server.security import SecurityEventStore,SecurityOperations
 from appmage_dbus_server.jobs import JobStore
+from appmage_dbus_server import authorization
 
 class SecurityTests(unittest.TestCase):
     def test_large_box_release_requires_all_scans_and_unchanged_bytes(self):
@@ -196,7 +197,7 @@ class SecurityTests(unittest.TestCase):
         original = owner.identity
         owner.identity = uuid.uuid4()
         service = types.SimpleNamespace(jobs=types.SimpleNamespace(store=jobs), sender_uid=lambda sender: 1000,
-                                        authorize=lambda *args, **kwargs: None)
+                                        require=lambda *args, **kwargs: None)
         operations = service.security = SecurityOperations(service, events)
         with self.assertRaisesRegex(security.dbus.exceptions.DBusException, "account"):
             operations.scan_restore(key, ":1.1")
@@ -219,13 +220,12 @@ class SecurityTests(unittest.TestCase):
         service.InteractionChanged = lambda *_: None
         allowed = False
 
-        def authorize(sender, action, session_agent):
-            self.assertTrue(session_agent)
-            self.assertEqual(action, "org.appmage.storage.manage")
+        def require(sender, rule):
+            self.assertEqual(rule, authorization.STORAGE_ADMIN)
             if not allowed:
                 raise security.dbus.exceptions.DBusException("Denied")
 
-        service.authorize = authorize
+        service.require = require
         with patch.multiple(security, RESTORES=restores, QUARANTINE=generic):
             for operation in (operations.release, operations.delete):
                 with self.assertRaises(security.dbus.exceptions.DBusException):

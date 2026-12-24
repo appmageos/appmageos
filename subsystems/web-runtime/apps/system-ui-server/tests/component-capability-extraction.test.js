@@ -239,3 +239,13 @@ test("catalogue metadata (intents, evidence, everyday, agent) is extracted, not 
     assert.equal(byId["playback.toggle"].agent, false);
   });
 });
+
+// A command with a field that only the runtime knew was left out of the catalogue without a word: the
+// Assistant lost seven Camera commands.
+test("the catalogue accepts exactly the command fields that the runtime accepts", async () => {
+  const read = async (path) => (await import("node:fs/promises")).readFile(new URL(path, import.meta.url), "utf8");
+  const names = (text) => [...text.matchAll(/"([A-Za-z]+)"/gu)].map((match) => match[1]).sort();
+  const runtime = (await read("../src/client/core/ComponentCapabilities.js")).match(/COMMAND_FIELDS = new Set\(\[([^\]]+)\]/u)[1];
+  const extractor = (await read("../../../../../scripts/lib/extract-component-capabilities.mjs")).match(/\? \[("id", "description", "inputSchema", "enabled"[^\]]+)\]/u)[1];
+  assert.deepEqual(names(extractor), names(runtime));
+});

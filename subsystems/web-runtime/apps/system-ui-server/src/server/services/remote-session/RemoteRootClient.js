@@ -48,6 +48,12 @@ export default class RemoteRootClient {
     return this._parse(await iface.RemoteSessionList());
   }
 
+  /** The open sessions that show this account's own desktop. */
+  async here() {
+    const iface = await this._interface();
+    return this._parse(await iface.RemoteSessionsHere());
+  }
+
   async switchConsoleUser() {
     const iface = await this._interface();
     return this._parse(await iface.RemoteSessionSwitchConsoleUser());

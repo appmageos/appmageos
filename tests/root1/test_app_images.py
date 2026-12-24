@@ -6,6 +6,7 @@ The kernel tests (enable verity, write refused, measure) need a file system with
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -16,13 +17,16 @@ import os
 import pathlib
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "mkosi.extra/usr/lib/appmage"))
-from appmage_dbus_server import app_images  # noqa: E402
+from appmage_dbus_server import app_images, signed_artifacts  # noqa: E402
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from root1_call import Root  # noqa: E402
 
 DIGEST = "ab" * 32
 
@@ -31,6 +35,23 @@ def erofs_bytes(size=8192):
     data = bytearray(size)
     data[1024:1028] = (0xE0F5E1E2).to_bytes(4, "little")
     return bytes(data)
+
+
+class Publisher:
+    """A throwaway ed25519 key that signs package descriptions as creations/AppImage.js does."""
+
+    def __init__(self, folder):
+        self.key = pathlib.Path(folder) / f"{uuid4().hex}.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", self.key], check=True, capture_output=True)
+        der = subprocess.run(["openssl", "pkey", "-in", self.key, "-pubout", "-outform", "DER"], check=True, capture_output=True).stdout
+        self.name = {"key": base64.b64encode(der[-32:]).decode(), "keyId": hashlib.sha256(der[-32:]).hexdigest()[:32]}
+
+    def envelope(self, body):
+        body = {**body, "publisher": self.name}
+        text = self.key.with_suffix(".txt")
+        text.write_bytes(signed_artifacts.PACKAGE_CONTEXT + signed_artifacts.canonical(body).encode())
+        signature = subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", self.key, "-rawin", "-in", text], check=True, capture_output=True).stdout
+        return {"body": body, "signature": base64.b64encode(signature).decode()}
 
 
 def enable_verity(path):
@@ -65,11 +86,8 @@ class Log:
 class FakeService:
     def __init__(self, uid):
         self.uid = uid
-        self.actions = []
+        self.root = Root(admin=False, uid=uid)
         self.log = Log()
-
-    def authorize(self, sender, action, session_agent=False):
-        self.actions.append((action, session_agent))
 
     def sender_uid(self, sender):
         return self.uid
@@ -108,11 +126,22 @@ class Base(unittest.TestCase):
         folder = self.store_root / app_id / "versions" / str(slot)
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / "image.erofs"
-        path.write_bytes(data if data is not None else erofs_bytes())
+        data = data if data is not None else erofs_bytes()
+        path.write_bytes(data)
+        self.describe(path, app_id=app_id, data=data)
         return path
 
+    def describe(self, path, app_id="local.me.Water", digest=DIGEST, data=None, publisher=None, **changes):
+        """Write the package description beside an image; without a publisher it is an unsigned one."""
+        data = path.read_bytes() if data is None else data
+        body = {"format": 1, "id": app_id, "kind": "app", "publisher": None, "files": [], **changes,
+                "image": {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "verityDigest": digest}}
+        envelope = publisher.envelope(body) if publisher else {"body": body, "signature": None}
+        path.with_name("package.json").write_text(json.dumps(envelope))
+        return envelope
+
     def mount(self, **payload):
-        return json.loads(self.ops.mount(json.dumps(payload), ":1.5"))
+        return json.loads(self.service.root.call("MountAppImage", self.ops.mount, json.dumps(payload)))
 
 
 class AppImageTests(Base):
@@ -138,8 +167,43 @@ class AppImageTests(Base):
         self.assertEqual({"dev": info.st_dev, "ino": info.st_ino}, result["inode"])
         self.assertEqual("ro,nodev,nosuid", result["options"])
         self.assertEqual(0o750, stat.S_IMODE(os.stat(os.path.dirname(target)).st_mode))
-        self.assertEqual([("org.appmage.apps.mount", True)], self.service.actions)
+        self.assertEqual([("org.appmage.apps.mount", True)], self.service.root.asked)
         self.assertTrue(self.mount(id="local.me.Water", slot=1, verityDigest=DIGEST)["alreadyMounted"])
+
+    def test_mounts_what_the_signed_description_names(self):
+        path = self.image()
+        self.verity(path)
+        publisher = Publisher(self.tmp.name)
+        self.describe(path, publisher=publisher)
+        self.assertTrue(self.mount(id="local.me.Water", slot=1, verityDigest=DIGEST)["ok"])
+        self.assertTrue(self.service.log.events[-1][1]["signed"])
+
+    def test_refuses_an_image_its_description_does_not_name(self):
+        path = self.image()
+        other = "cd" * 32
+        self.verity(path, other)
+        publisher = Publisher(self.tmp.name)
+        record = path.with_name("package.json")
+        request = dict(id="local.me.Water", slot=1, verityDigest=other)
+        # The caller's digest is the measured one; the signed one is another.
+        envelope = self.describe(path, publisher=publisher)
+        self.assertEqual("DIGEST_MISMATCH", self.mount(**request)["code"])
+        # The description was changed to the measured digest after signing.
+        envelope["body"]["image"]["verityDigest"] = other
+        record.write_text(json.dumps(envelope))
+        self.assertEqual("BAD_SIGNATURE", self.mount(**request)["code"])
+        record.write_text(json.dumps({**envelope, "signature": None}))
+        self.assertEqual("BAD_SIGNATURE", self.mount(**request)["code"])
+        # Signed, for another app.
+        self.describe(path, app_id="local.me.Fire", digest=other, publisher=publisher)
+        self.assertEqual("BAD_SIGNATURE", self.mount(**request)["code"])
+        record.write_text("[]")
+        self.assertEqual("BAD_SIGNATURE", self.mount(**request)["code"])
+        record.unlink()
+        self.assertFalse(self.mount(**request)["ok"])
+        self.assertFalse(self.mounted)
+        self.describe(path, digest=other, publisher=publisher)
+        self.assertTrue(self.mount(**request)["ok"])
 
     def test_restart_reuses_only_the_same_measured_mount(self):
         path = self.image()
@@ -184,6 +248,15 @@ class AppImageTests(Base):
         with self.assertRaises(app_images.Refused):
             change()
         self.verity(image)
+        with self.assertRaises(app_images.Refused) as unsigned:
+            change()
+        self.assertEqual("BAD_SIGNATURE", unsigned.exception.code)
+        publisher = Publisher(self.tmp.name)
+        self.describe(image, data=b"another image", publisher=publisher)
+        with self.assertRaises(app_images.Refused):
+            change()
+        self.assertFalse(list(root.rglob("payload")))
+        self.describe(image, publisher=publisher)
         self.assertTrue(change()["ok"])
         self.assertTrue(change()["ok"])
         self.assertTrue(change(operation="verify")["ok"])
@@ -238,6 +311,16 @@ class AppImageTests(Base):
         with self.assertRaises(app_images.Refused):
             change("publish")
         self.verity(stage)
+        publisher = Publisher(self.tmp.name)
+        listed = [["widget.html", request["sha256"], len(data)]]
+        for described in [None, dict(kind="widget", files=listed), dict(kind="applet", files=listed, publisher=publisher),
+                          dict(kind="widget", files=[["widget.html", "0" * 64, len(data)]], publisher=publisher)]:
+            if described:
+                self.describe(stage, app_id="clock", **described)
+            with self.assertRaises((app_images.Refused, FileNotFoundError)):
+                change("publish")
+        self.assertFalse(list(device.rglob("payload")))
+        self.describe(stage, app_id="clock", kind="widget", files=listed, publisher=publisher)
         alias = stage.with_name("alias")
         os.link(stage, alias)
         with self.assertRaises(app_images.Refused):
@@ -259,8 +342,10 @@ class AppImageTests(Base):
         self.service.bus = None
         with patch.object(app_images, "active_account", return_value=None):
             replies = []
-            self.ops.content("{}", ":1.5", replies.append)
-        self.assertEqual([("org.appmage.apps.content", True)], self.service.actions)
+            self.service.root.call("AppImageContent", lambda payload, sender: self.ops.content(payload, sender, replies.append), "{}")
+            self.assertEqual([("org.appmage.apps.content", True)], self.service.root.asked)
+            with self.assertRaises(Exception):
+                Root(agent=False).call("AppImageContent", self.fail, "{}")
         self.assertEqual("NO_ACCOUNT", json.loads(replies[0])["code"])
 
     def test_unqualified_service_keeps_private_installs(self):
@@ -404,6 +489,8 @@ class KernelVerityTests(Base):
         # The fs-verity digest of these exact 8192 bytes (sha256, 4 KiB, no salt) as FsVerity.js
         # computes it: the kernel must agree.
         self.assertEqual("8d5859c5c8b8e99bc9e21d3457f88fa574b66baf89f3be0e313e3449b933eedd", measured)
+        self.describe(path, digest=measured)
+        self.describe(unprotected, digest=measured)
         result = self.mount(id="local.me.Water", slot=1, verityDigest=measured)
         self.assertTrue(result["ok"], result)
         fd = os.open(unprotected, os.O_RDONLY)

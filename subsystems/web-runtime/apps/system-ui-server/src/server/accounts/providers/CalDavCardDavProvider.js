@@ -1,3 +1,4 @@
+import { accountServerUrl } from "../accountPrivacy.js";
 import { BaseAccountProvider } from "../BaseAccountProvider.js";
 import { isExplicitRejection } from "../accountFailure.js";
 
@@ -50,7 +51,7 @@ export default class CalDavCardDavProvider extends BaseAccountProvider {
 
     const startTime = Date.now();
     try {
-      const parsed = new URL(serverUrl);
+      const parsed = accountServerUrl(serverUrl);
       const mod = parsed.protocol === "https:" ? await import("https") : await import("http");
       const authHeader = "Basic " + Buffer.from(`${username}:${password}`).toString("base64");
 

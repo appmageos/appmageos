@@ -125,12 +125,21 @@ else
   /usr/lib/appmage/appmage-boot-mark greeter-token-secret-missing || true
 fi
 
+# The system keyboard, chosen at install (TASK-897): the helper prints a configuration with that
+# layout only when it is not the shipped one's (us). Anything else, a broken file or a helper that
+# hangs included, keeps the shipped configuration.
+greeter_config=/etc/greetd/wayfire-login.ini
+keyboard_config="$(timeout -k 1 2 python3 -I /usr/lib/appmage/appmage_keyboard.py --greeter-config "$greeter_config" "${XDG_CONFIG_HOME}/wayfire-login-keyboard.ini" || true)"
+if [[ -n "$keyboard_config" && -s "$keyboard_config" ]]; then
+  greeter_config="$keyboard_config"
+fi
+
 # The display scale people kept for this screen (sign-in-screen-scale.md). The helper prints a
 # configuration path only when it has a scale that fits a screen it knows. Anything else, a broken file or a
 # helper that hangs included, starts the normal configuration below.
-scaled_config="$(timeout -k 1 4 python3 -I /usr/lib/appmage/appmage_sign_in_scale.py --greeter-config "${XDG_CONFIG_HOME}/wayfire-login-scaled.ini" || true)"
+scaled_config="$(timeout -k 1 4 python3 -I /usr/lib/appmage/appmage_sign_in_scale.py --greeter-config "${XDG_CONFIG_HOME}/wayfire-login-scaled.ini" --base "$greeter_config" || true)"
 if [[ -n "$scaled_config" && -s "$scaled_config" ]]; then
   exec wayfire -c "$scaled_config"
 fi
 
-exec wayfire -c /etc/greetd/wayfire-login.ini
+exec wayfire -c "$greeter_config"

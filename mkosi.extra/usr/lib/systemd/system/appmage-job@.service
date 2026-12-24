@@ -5,6 +5,7 @@ After=appmage-dbus-server.service
 [Service]
 Type=exec
 ExecStart=/usr/lib/appmage/appmage-job-worker %i
+ExecStopPost=/usr/lib/appmage/appmage-job-ended %i
 Restart=no
 KillSignal=SIGINT
 TimeoutStopSec=30s
@@ -14,13 +15,16 @@ UMask=0077
 NoNewPrivileges=yes
 # CAP_CHOWN: restic restore keeps each file's owner in the staging tree; without it a home restore
 # fails with lchown EPERM on every file not owned by root (test VM, 2026-12-16).
-CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SETUID CAP_SETGID
-AmbientCapabilities=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_KILL CAP_SETUID CAP_SETGID
+# A root unit with filters keeps only its ambient capabilities. SETUID and SETGID: a file a person hands over is
+# read with that person's rights. KILL: that reader is stopped when the job ends early. appmage-job-worker gives these
+# three up at once in every other job, so rclone and restic never have them.
+AmbientCapabilities=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_KILL CAP_SETUID CAP_SETGID
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=no
-ReadWritePaths=/var/lib/appmage/storage/jobs /var/lib/appmage/storage/accounts /var/lib/appmage/storage/sync-policies /var/lib/appmage/storage/sync /var/lib/appmage/storage/home-sync /var/lib/appmage/storage/backup-policies /var/lib/appmage/storage/restores /var/lib/appmage/storage/box-recovery /var/lib/appmage/storage/interactions /var/lib/appmage/security/events /var/lib/appmage/security/quarantine /var/lib/appmage/shared -/run/appmage/storage
+ReadWritePaths=/var/lib/appmage/storage/jobs /var/lib/appmage/storage/accounts /var/lib/appmage/storage/sync-policies /var/lib/appmage/storage/sync /var/lib/appmage/storage/home-sync /var/lib/appmage/storage/backup-policies /var/lib/appmage/storage/restores /var/lib/appmage/storage/box-recovery /var/lib/appmage/storage/interactions /var/lib/appmage/security/events /var/lib/appmage/security/quarantine /var/lib/appmage/shared -/var/lib/appmage/storage/shared-models -/var/lib/appmage/ai-models -/var/cache/appmage/downloads -/run/appmage/storage
 ReadOnlyPaths=/var/lib/appmage/storage/secrets /var/lib/appmage/storage/backup-secrets
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

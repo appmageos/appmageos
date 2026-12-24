@@ -44,7 +44,7 @@ export default class AudioEngineRpc extends BaseRpc {
     return service.playEvent(event, { category, volume, preview });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List the system sound events with the file each plays now (theme or default set), its kind (alert, event, feedback) and the Settings › Sound choices.",
     schema: z.object({}).optional()
   })
@@ -67,7 +67,7 @@ export default class AudioEngineRpc extends BaseRpc {
     return service.playVoice({ audioBase64, mimeType, volume, waitForEnd });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { filePath: "read" }, permission: "system-only",
     description: "Play an audio file in the background with PipeWire role attribution.",
     schema: z.object({
       filePath: z.string(),
@@ -82,7 +82,7 @@ export default class AudioEngineRpc extends BaseRpc {
     return service.playFile({ filePath, role, volume, loop, nodeName });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { track: "fetch", streamUrl: "fetch" }, permission: "system-only",
     description: "Play an internet radio stream or media track in the background decoupled from WebKit surfaces.",
     schema: z.object({
       track: z.any().optional(),
@@ -122,7 +122,7 @@ export default class AudioEngineRpc extends BaseRpc {
     return service.stopTrack();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get the current background media track playback state.",
     schema: z.object({}).optional()
   })
@@ -153,7 +153,7 @@ export default class AudioEngineRpc extends BaseRpc {
     return service.stopAll({ role });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get active audio sessions and sound presets.",
     schema: z.object({}).optional()
   })
@@ -162,7 +162,7 @@ export default class AudioEngineRpc extends BaseRpc {
     return service.getStatus();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get volume levels for all audio categories (media, notification, communication, voice).",
     schema: z.object({}).optional()
   })

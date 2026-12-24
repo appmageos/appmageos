@@ -41,3 +41,29 @@ export function humanOnlyProblems(file, source, { hidden, humanGates, notControl
   }
   return problems;
 }
+
+/**
+ * A place in a client file that answers an Assistant approval: the RPC itself, a notification's action
+ * (which may be that answer), or the callback a card of the timeline or the voice pill hands the answer to.
+ */
+const ANSWERS = /["'`](?:AiAgentRpc\.(?:answerApproval|resumeToolApproval)|NotificationRpc\.invokeAction)["'`]|\.resolveApproval\(|\.on(?:Approve|Deny)\b/u;
+const MARK = /\bdata-human-only\b/u;
+
+/**
+ * Problems of one file: it answers an approval but does not say which of its controls does (`places`), a control
+ * named there is gone, or one of them is drawn without the mark. A place is { control, group? }: `control`
+ * matches each control as it is written in the source; the mark is in that text, or in the nearest `group` before it.
+ */
+export function approvalAnswerProblems(file, source, places) {
+  const code = source.replace(/^\s*(?:\/\/|\*|\/\*).*$/gmu, "");
+  if (!ANSWERS.test(code)) return places ? [`${file}: answers no approval any more; take it out of APPROVAL_CONTROLS`] : [];
+  if (!places) return [`${file}: answers an Assistant approval. Mark its controls data-human-only and add them to APPROVAL_CONTROLS`];
+  if (typeof places === "string") return []; // it draws no control itself; the text says who does
+  return places.flatMap(({ control, group }) => {
+    const found = [...source.matchAll(new RegExp(control, "gu"))];
+    if (!found.length) return [`${file}: has no control ${control}; correct APPROVAL_CONTROLS`];
+    const groups = group ? [...source.matchAll(new RegExp(group, "gu"))] : [];
+    return found.filter((match) => !MARK.test(match[0]) && !MARK.test(groups.findLast((g) => g.index < match.index)?.[0] ?? ""))
+      .map((match) => `${file}: ${match[0].slice(0, 80)} answers an approval without data-human-only`);
+  });
+}

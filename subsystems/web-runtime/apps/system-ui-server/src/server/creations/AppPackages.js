@@ -26,7 +26,7 @@
 // a new key the old one signed over). A side-loaded package needs its source allowed once
 // (sources.json). A disabled app (kill switch, known-bad list) keeps its data and won't start.
 import { checkWindowOptionFields, manifestWindowOptions } from "../desktop/AppWindowOptions.js";
-import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { checkScopeFields, manifestScope } from "./AppScope.js";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -35,7 +35,9 @@ import { isDeepStrictEqual } from "node:util";
 import { extractImage, keyIdOf, verifyBody, verifyPackage, verifyProvenance, verifyRotation } from "./AppImage.js";
 import { kernelVerity } from "./FsVerity.js";
 import { installedIconFile, isIconFile, writeInstalledIcon } from "./AppIcons.js";
-import { APP_PERMISSIONS, LEGACY_PERMISSIONS, grantablePermissions } from "../permissions/AppPermissions.js";
+import { compareVersions } from "./PackageVersions.js";
+import { APP_PERMISSIONS, LEGACY_PERMISSIONS, grantablePermissions, normalizeRequested } from "../permissions/AppPermissions.js";
+import { HIDDEN_IN_NAMES, readsAsSystem } from "../permissions/SystemName.js";
 import { checkCommands } from "../app-runtime/AppCommands.js";
 
 export const TRUST_LEVELS = Object.freeze(["local", "store", "side-loaded"]);
@@ -45,7 +47,7 @@ const KEEP_VERSIONS = 3;
 
 // Track which private generation was actually installed, including handovers.
 // The current update pin can differ from the signer of a restored generation.
-function generationOf(state) {
+export function generationOf(state) {
   if (!state.current) return null;
   return { slot: state.current, trust: state.trust, kind: state.kind,
     version: state.packageVersion ?? null, image: state.imageSha256 ?? null,
@@ -96,9 +98,11 @@ function webAppIcon(m) {
  * Checks a package manifest (app.json). Returns { errors, warnings, manifest } where manifest
  * is the normalised copy; errors empty = installable as far as the manifest goes.
  * @param {object} raw
- * @param {{ grants?: string[] }} [options] permissions the person already granted (phase 3)
+ * @param {{ grants?: string[], installed?: boolean }} [options] grants: permissions the person already
+ *   granted (phase 3). installed: a version already on this computer (rollback); a permission written
+ *   the way an earlier release accepted is then no error: the app runs without it (PermissionGate knownOf).
  */
-export function checkManifest(raw, { grants = [] } = {}) {
+export function checkManifest(raw, { grants = [], installed = false } = {}) {
   const errors = [];
   const warnings = [];
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { errors: ["app.json must be a JSON object."], warnings, manifest: null };
@@ -108,6 +112,7 @@ export function checkManifest(raw, { grants = [] } = {}) {
   if (typeof m.id !== "string" || !APP_ID_PATTERN.test(m.id) || m.id.length > MAX_ID) errors.push("id: reverse-DNS such as org.example.Notes (letters, digits, dashes; at least three parts).");
   else if (/^org\.appmage\./iu.test(m.id)) errors.push("id: org.appmage.* is reserved for the OS's own apps; use your own prefix, e.g. local.<name>.<App>.");
   if (typeof m.name !== "string" || !m.name.trim() || m.name.length > 64) errors.push("name: a short display name (1-64 characters).");
+  else if (HIDDEN_IN_NAMES.test(m.name) || readsAsSystem(m.name)) (installed ? warnings : errors).push("name: the app's own name, on one line; \"AppMage\" and \"System\" are the system's.");
   if (m.icon !== undefined && !/^[a-z0-9-]{1,48}$/u.test(String(m.icon)) && !webAppIcon(m) && !isIconFile(m.icon)) {
     errors.push(m.kind === "web"
       ? "icon: the app's own icon file in the package (\"icon.svg\" or \"icon.png\"), the site's own icon: an https address on the same host as url (e.g. https://example.org/favicon-32x32.png), or a Bootstrap Icons name such as \"journal\"."
@@ -119,6 +124,7 @@ export function checkManifest(raw, { grants = [] } = {}) {
     for (const permission of m.permissions) {
       const match = PERMISSION_PATTERN.exec(String(permission));
       if (!match || !KNOWN_PERMISSIONS[match[1]]) errors.push(`permissions: "${permission}" is not a permission (known: ${Object.keys(KNOWN_PERMISSIONS).join(", ")}).`);
+      else { try { normalizeRequested([permission]); } catch (error) { (installed ? warnings : errors).push(`permissions: ${error.message}.`); } }
     }
   }
   if (m.kind === "web") {
@@ -187,53 +193,6 @@ export function runtimeAvailable(manifest) {
     error: "A full app with its own components can't run yet: user-installed apps reach the OS only through the app-scoped connection and sandboxed backend, which are not available yet. Build it as a widget, or as a web app if it lives on a website." };
 }
 
-/**
- * Install (or update) a package from a folder. The one install path for every non-system
- * trust level. Atomic: the new version is copied in full before `state.json` points at it;
- * the previous version stays for rollback. The data folder is created once and never replaced.
- * @param {{ home: string, folder: string, trust: string, grants?: string[] }} input
- */
-export async function installPackage({ home, folder, trust, grants = [], gate = null }) {
-  if (!TRUST_LEVELS.includes(trust)) throw problem("INVALID_TRUST", `trust: one of ${TRUST_LEVELS.join(", ")} (system apps come with the OS image).`);
-  let raw;
-  try { raw = await readJson(path.join(folder, "app.json")); } catch (error) {
-    throw problem("INVALID_PACKAGE", error.code === "ENOENT" ? `app.json is missing in ${folder}.` : `app.json is not valid JSON: ${error.message}`);
-  }
-  const { errors, manifest } = checkManifest(raw, { grants });
-  if (errors.length) throw problem("INVALID_PACKAGE", `The package is not valid: ${errors.join(" ")}`, { errors });
-  const runtime = runtimeAvailable(manifest);
-  if (!runtime.ok) throw problem(runtime.code, runtime.error);
-  const root = path.join(appsRoot(home), manifest.id);
-  return withFileLock(root, () => installFolder({ home, folder, trust, gate, manifest, root }));
-}
-
-async function installFolder({ home, folder, trust, gate, manifest, root }) {
-  const existing = await readState(home, manifest.id);
-  if (existing?.publisher) throw problem("ID_TAKEN", `"${manifest.id}" is installed from a signed package; only a package signed by the same publisher can update it.`);
-  if (existing && existing.trust !== trust) throw problem("ID_TAKEN", `"${manifest.id}" is already installed (${existing.trust}); a ${trust} package can't take over its id.`);
-  await mkdir(path.join(root, "versions"), { recursive: true, mode: 0o700 });
-  const state = existing || { id: manifest.id, versions: [] };
-  const version = Math.max(0, ...state.versions.map(Number)) + 1;
-  const staging = path.join(root, "versions", `${version}.installing`);
-  if (await stat(path.join(staging, "package.json")).catch(() => null)) {
-    throw problem("BROKEN", "Complete the interrupted package installation first.");
-  }
-  await rm(staging, { recursive: true, force: true });
-  await cp(folder, staging, { recursive: true, filter: (src) => !/(^|\/)(node_modules|\.git)(\/|$)/u.test(src) });
-  const installed = { ...manifest, trust, installedAt: new Date().toISOString(), version };
-  await writeFile(path.join(staging, "app.json"), JSON.stringify(installed, null, 2), { mode: 0o600 });
-  await rename(staging, path.join(root, "versions", String(version)));
-  const data = appDataFolder(home, manifest.id);
-  const dataExisted = Boolean(await stat(data).catch(() => null));
-  await mkdir(data, { recursive: true, mode: 0o700 });
-  const next = { id: manifest.id, name: manifest.name, kind: manifest.kind, trust, current: version, previous: state.current ?? null, previousGeneration: generationOf(state),
-    versions: [...state.versions, version].slice(-KEEP_VERSIONS), grants: state.grants || [], updated: new Date().toISOString() };
-  await writeJsonAtomic(path.join(root, "state.json"), next);
-  const permissions = await registerPermissions(gate, { first: !existing, appId: manifest.id, name: manifest.name, trust, permissions: manifest.permissions });
-  for (const old of state.versions.filter((v) => !next.versions.includes(v))) await rm(path.join(root, "versions", String(old)), { recursive: true, force: true });
-  return { app: summary(installed), replaced: state.current ?? null, dataFolder: data, dataKept: dataExisted, ...(permissions ? { permissions } : {}) };
-}
-
 // ── signed packages ──
 
 /**
@@ -242,7 +201,7 @@ async function installFolder({ home, folder, trust, gate, manifest, root }) {
  * use); an update or rollback keeps what the person decided, grants added low-risk ones and
  * leaves added sensitive ones to be asked again. `gate` is optional (tests, tools).
  */
-async function registerPermissions(gate, { first, appId, name, trust, permissions }) {
+export async function registerPermissions(gate, { first, appId, name, trust, permissions }) {
   if (!gate) return null;
   return first ? gate.install({ appId, name, trust, permissions: permissions || [] }) : gate.update({ appId, name, trust, permissions: permissions || [] });
 }
@@ -271,8 +230,8 @@ export async function loadKnownBad(home, systemFile = "/usr/share/appmage/apps/k
 }
 
 const sourcesFile = (home) => path.join(appsRoot(home), "sources.json");
-/** The side-loading source of a package: its publisher key, or "unsigned". */
-export const sourceOf = (body) => (body.publisher?.keyId ? `publisher:${body.publisher.keyId}` : "unsigned");
+/** The side-loading source of a signed package: its publisher key. */
+export const sourceOf = (body) => `publisher:${body.publisher.keyId}`;
 
 export async function listSources(home) {
   const value = await readJson(sourcesFile(home)).catch(() => null);
@@ -281,7 +240,7 @@ export async function listSources(home) {
 
 /** Allow (once, until removed) installing side-loaded packages from one source. */
 export async function allowSource(home, { source, name = "" }) {
-  if (!/^(publisher:[0-9a-f]{32}|unsigned)$/u.test(String(source))) throw problem("INVALID_COMMAND_INPUT", "source: publisher:<key id> (from the install refusal) or unsigned.");
+  if (!/^publisher:[0-9a-f]{32}$/u.test(String(source))) throw problem("INVALID_COMMAND_INPUT", "source: publisher:<key id>, from the install refusal. An unsigned package has no source to allow: the person chooses each one, in App Center › My creations.");
   await mkdir(appsRoot(home), { recursive: true, mode: 0o700 });
   const allowed = (await listSources(home)).filter((entry) => entry.source !== source);
   allowed.push({ source, name: String(name).slice(0, 120), allowedAt: new Date().toISOString() });
@@ -320,15 +279,15 @@ export function checkPublisher(state, body, trust) {
     throw problem("KEY_CHANGED", `"${body.id}" was installed from publisher ${pinned.keyId}; this package is signed by ${incoming.keyId} and carries no key rotation signed by the original key, so it can't update it.`,
       { pinned: pinned.keyId, offered: incoming.keyId });
   }
-  // Installed before keys (a folder install): only the same source class may replace it.
+  // Installed without a key (unsigned, or a folder install of an earlier release): only the same source class may replace it.
   if (state.trust !== trust) throw problem("ID_TAKEN", `"${body.id}" is already installed (${state.trust}); a ${trust} package can't take over its id.`);
   return incoming;
 }
 
 /**
  * Install (or update) a signed package file. The same version layout, data folder and rollback
- * as a folder install, plus: signature (unsigned only with policy.allowUnsigned), known-bad list,
- * system-id and id-squatting refusal, publisher key pinning, side-load source permission and
+ * for every kind of install; installPolicy decides: signature (unsigned only with policy.allowUnsigned), known-bad list,
+ * system-id and id-squatting refusal, publisher key pinning, side-load source permission, no older version, and
  * "asks first when permissions grow" (policy.acceptPermissions).
  * @param {{ home: string, file: string, trust: string, grants?: string[], verified?: object,
  *   policy?: { allowUnsigned?: boolean, isSystemId?: (id: string) => boolean, knownBad?: object[],
@@ -376,31 +335,54 @@ async function recoverSlots(root, id, state, mounts) {
   }
 }
 
-async function installVerified({ home, file, trust, publicStore = false, grants = [], policy = {}, mounts = null, gate = null, verity = kernelVerity }, verified) {
+/** Kinds that install as an app of their own, and kinds that become part of the desktop. */
+const APP_KINDS = ["app", "web"];
+const DESKTOP_KINDS = ["theme", "widget", "applet", "experience"];
+
+/**
+ * What every install, update and deploy must pass, whatever brought the package (file, folder, store,
+ * repository, creation) and whatever its kind. Throws the reason; returns the publisher to pin.
+ * `state` is what is installed under this id: { trust, publisher, packageVersion } or null.
+ * @param {{ home: string, trust: string, policy?: { allowUnsigned?: boolean, allowOlder?: boolean,
+ *   isSystemId?: (id: string) => boolean, knownBad?: object[] } }} input allowUnsigned: the person chose this
+ *   unsigned package themselves, or it is their own build
+ */
+export async function installPolicy({ home, trust, policy = {} }, verified, state, kinds) {
   if (!TRUST_LEVELS.includes(trust)) throw problem("INVALID_TRUST", `trust: one of ${TRUST_LEVELS.join(", ")} (system apps come with the OS image).`);
   const { body } = verified;
   if (!verified.signed && !policy.allowUnsigned) {
-    throw problem("UNSIGNED", "This package is not signed, so it can't be installed. A developer can allow unsigned packages on this computer (create allow-unsigned).");
+    throw problem("UNSIGNED", "This package is not signed, so nobody can tell who made it or whether it was changed. Only the person can choose to install it, in App Center › My creations › Install an unsigned app.");
   }
   const bad = matchKnownBad(policy.knownBad, { id: body.id, keyId: body.publisher?.keyId, imageSha256: body.image.sha256 });
   if (bad) throw problem("KNOWN_BAD", `This package is on the known-bad list${bad.reason ? `: ${bad.reason}` : ""}. It was not installed.`);
   if (SYSTEM_ID.test(body.id) || policy.isSystemId?.(body.id)) throw problem("SYSTEM_ID", `"${body.id}" is the id of an app that comes with AppMageOS; a package can't replace it.`);
-  if (!["app", "web"].includes(body.kind)) throw problem("WRONG_KIND", `A ${body.kind} package installs through its own kind, not as an app.`);
+  if (!kinds.includes(body.kind)) throw problem("WRONG_KIND", APP_KINDS.includes(body.kind) || DESKTOP_KINDS.includes(body.kind) ? `A ${body.kind} package installs through its own kind.` : `Unknown package kind ${body.kind}.`);
+  const publisher = checkPublisher(state, body, trust);
+  // The person's own build may go back; anything else goes back only by rollback.
+  if (state?.packageVersion && trust !== "local" && state.trust !== "local" && compareVersions(body.version, state.packageVersion) < 0) {
+    throw problem("OLDER_VERSION", `Version ${body.version} is older than the installed ${state.packageVersion}, so it was not installed. To go back to the version you had before, roll back "${body.name || body.id}".`,
+      { installed: state.packageVersion, offered: body.version });
+  }
+  if (trust === "side-loaded" && verified.signed) {
+    const source = sourceOf(body);
+    if (!(await listSources(home)).some((entry) => entry.source === source)) {
+      throw problem("SOURCE_NOT_ALLOWED", `Packages from publisher ${body.publisher.name ? `"${body.publisher.name}" ` : ""}(key ${body.publisher.keyId}) aren't allowed on this computer yet. Ask the person whether to allow this source, then allow it and install again.`,
+        { source, publisher: { keyId: body.publisher.keyId, name: body.publisher.name || "" } });
+    }
+  }
+  return publisher;
+}
+
+/** The same for a theme, widget, applet or experience (CreationPackages.installExtension). */
+export const desktopContentPolicy = (input, verified, state) => installPolicy(input, verified, state, DESKTOP_KINDS);
+
+async function installVerified({ home, file, trust, publicStore = false, grants = [], policy = {}, mounts = null, gate = null, verity = kernelVerity }, verified) {
+  const { body } = verified;
+  const state = await readState(home, body.id);
+  const publisher = await installPolicy({ home, trust, policy }, verified, state, APP_KINDS);
   const { errors, manifest } = checkManifest(body.manifest, { grants });
   if (errors.length) throw problem("INVALID_PACKAGE", `The package is not valid: ${errors.join(" ")}`, { errors });
   if (manifest.id !== body.id || manifest.kind !== body.kind) throw problem("INVALID_PACKAGE", "The manifest's id or kind differs from the package's.");
-  const state = await readState(home, body.id);
-  const publisher = checkPublisher(state, body, trust);
-  if (trust === "side-loaded") {
-    const source = sourceOf(body);
-    const allowed = (await listSources(home)).some((entry) => entry.source === source);
-    if (!allowed) {
-      throw problem("SOURCE_NOT_ALLOWED", body.publisher
-        ? `Packages from publisher ${body.publisher.name ? `"${body.publisher.name}" ` : ""}(key ${body.publisher.keyId}) aren't allowed on this computer yet. Ask the person whether to allow this source, then allow it and install again.`
-        : "Unsigned packages aren't allowed on this computer yet. Ask the person whether to allow unsigned packages, then allow the source and install again.",
-      { source, publisher: body.publisher ? { keyId: body.publisher.keyId, name: body.publisher.name || "" } : null });
-    }
-  }
   const runtime = runtimeAvailable(manifest);
   if (!runtime.ok) throw problem(runtime.code, runtime.error);
   const currentManifest = state?.current ? await readJson(path.join(appsRoot(home), body.id, "versions", String(state.current), "app.json")).catch(() => null) : null;
@@ -592,7 +574,7 @@ async function rollbackLocked({ home, id, mounts = null, gate = null, verity = k
   if (manifest.packageVersion || image) {
     const envelope = await readJson(path.join(slot, "package.json")).catch(() => null);
     const body = envelope?.body;
-    const expected = body && checkManifest(body.manifest, { grants: state.grants }).manifest;
+    const expected = body && checkManifest(body.manifest, { grants: state.grants, installed: true }).manifest;
     if (!expected || body.id !== id || body.kind !== manifest.kind || body.version !== manifest.packageVersion ||
         !isDeepStrictEqual(manifest, { ...expected, trust: manifest.trust, version: state.previous,
           installedAt: manifest.installedAt, packageVersion: body.version }) ||
@@ -659,15 +641,16 @@ async function uninstallLocked({ home, id, keepData, mounts = null, gate = null,
   return { removed: id, dataKept: keepData, ...(keepData ? { dataFolder: appDataFolder(home, id) } : {}) };
 }
 
-const summary = (m) => ({ id: m.id, name: m.name, kind: m.kind, trust: m.trust, icon: m.icon || (m.kind === "web" ? "globe" : "app"),
+export const summary = (m) => ({ id: m.id, name: m.name, kind: m.kind, trust: m.trust, icon: m.icon || (m.kind === "web" ? "globe" : "app"),
   permissions: m.permissions || [], version: m.version, ...(m.kind === "web" ? { url: m.url } : {}), ...(manifestScope(m) ? { scope: manifestScope(m) } : {}),
   ...(Object.keys(manifestWindowOptions(m)).length ? { windowOptions: manifestWindowOptions(m) } : {}) });
 
 /** Every installed package's current manifest (a broken one is reported, not hidden). */
 export async function listPackages(home) {
-  const names = await readdir(appsRoot(home)).catch(() => []);
+  // Only folders are apps: the allowed sources and the known-bad list are files beside them.
+  const entries = await readdir(appsRoot(home), { withFileTypes: true }).catch(() => []);
   const out = [];
-  for (const id of names.sort()) {
+  for (const id of entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort()) {
     const state = await readState(home, id);
     if (!state) continue;
     const versionDir = path.join(appsRoot(home), id, "versions", String(state.current));

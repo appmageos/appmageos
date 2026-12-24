@@ -23,8 +23,11 @@ export class ChatComposer {
     this.store = store;
     this.callbacks = callbacks;
     this.container = null;
-    this.attachedFiles = [];
+    this.attachedFiles = [];          // the files of the conversation on screen
+    this._filesByConversation = new Map();
     this._draftDebounce = null;
+    this._pendingDraft = null;        // { conversationId, text } that the draft timer will store
+    this._typedSinceShown = false;
     this._currentConversationId = null;
     this._replyingToMessage = null;
   }
@@ -37,7 +40,7 @@ export class ChatComposer {
   }
 
   destroy() {
-    clearTimeout(this._draftDebounce); clearTimeout(this._typingTimer);
+    this._storePendingDraft(); clearTimeout(this._typingTimer);
     this._draftDebounce = null; this._typingTimer = null;
     if (this._boundDocumentClick) document.removeEventListener("click", this._boundDocumentClick);
     this._boundDocumentClick = null;
@@ -112,13 +115,20 @@ export class ChatComposer {
     const input = this.container.querySelector("#chat-composer-input");
 
     // Only switch text content if active conversation actually changed
+    const draft = this.store.state.drafts?.get(activeConversationId);
     if (activeConversationId !== this._currentConversationId) {
+      this._storePendingDraft();
       this._currentConversationId = activeConversationId;
-      const draft = this.store.state.drafts?.get(activeConversationId);
+      this._typedSinceShown = false;
+      this.attachedFiles = this._filesOf(activeConversationId);
       if (input) {
-        input.value = draft ? draft.text : "";
+        input.value = draft?.text || "";
         this._autoResizeTextarea(input);
       }
+    } else if (input && draft?.text && !input.value && !this._typedSinceShown) {
+      // The stored draft arrives after the conversation is shown.
+      input.value = draft.text;
+      this._autoResizeTextarea(input);
     }
 
     // Update Reply Banner reactively without touching textarea
@@ -129,6 +139,32 @@ export class ChatComposer {
 
     // Update Attachment Chips reactively
     this._updateAttachmentChips();
+  }
+
+  /** The files waiting in one conversation. They stay there when another one is opened. */
+  _filesOf(conversationId) {
+    if (!this._filesByConversation.has(conversationId)) this._filesByConversation.set(conversationId, []);
+    return this._filesByConversation.get(conversationId);
+  }
+
+  /** Keeps what was typed for the conversation it was typed in, whichever is open when it is stored. */
+  _keepDraft(conversationId, text) {
+    if (!conversationId) return;
+    const drafts = this.store.state.drafts;
+    drafts?.set(conversationId, { ...drafts.get(conversationId), conversationId, text });
+    this._typedSinceShown = true;
+    clearTimeout(this._draftDebounce);
+    this._pendingDraft = { conversationId, text };
+    this._draftDebounce = setTimeout(() => this._storePendingDraft(), 500);
+  }
+
+  _storePendingDraft() {
+    clearTimeout(this._draftDebounce);
+    const pending = this._pendingDraft;
+    this._draftDebounce = null; this._pendingDraft = null;
+    if (!pending) return;
+    this.store.rpc("ChatRpc.saveDraft", pending)
+      .catch((error) => this.log.warn("A draft was not stored", { error: error?.message }));
   }
 
   _updateReplyBanner(replyingToMessage) {
@@ -145,8 +181,8 @@ export class ChatComposer {
         <div class="reply-banner-left">
           <i class="bi bi-reply-fill"></i>
           <div class="reply-banner-text">
-            <span class="reply-banner-sender">${replyingToMessage.senderName || 'Contact'}</span>
-            <span class="reply-banner-preview">${replyingToMessage.parts?.[0]?.textContent || '[Attachment]'}</span>
+            <span class="reply-banner-sender">${escapeHtml(replyingToMessage.senderName || 'Contact')}</span>
+            <span class="reply-banner-preview">${escapeHtml(replyingToMessage.parts?.[0]?.textContent || '[Attachment]')}</span>
           </div>
         </div>
         <button class="reply-banner-close" id="btn-cancel-reply">✕</button>
@@ -208,14 +244,7 @@ export class ChatComposer {
         }, 1500);
       }
 
-      // Autosave draft
-      if (this._draftDebounce) clearTimeout(this._draftDebounce);
-      this._draftDebounce = setTimeout(() => {
-        const convId = this.store.state.activeConversationId;
-        if (convId) {
-          this.store.rpc("ChatRpc.saveDraft", { conversationId: convId, text }).catch(() => {});
-        }
-      }, 500);
+      this._keepDraft(this._currentConversationId, text);
     });
 
     // Enter to send (Shift+Enter for newline)
@@ -229,6 +258,8 @@ export class ChatComposer {
     // Attach button click (Native OS File Chooser)
     this.container.querySelector("#btn-attach")?.addEventListener("click", async () => {
       if (typeof this.callbacks.onPickFiles === "function") {
+        // Another conversation may be open when the person has chosen.
+        const conversationId = this._currentConversationId;
         try {
           const result = await this.callbacks.onPickFiles();
           if (result) {
@@ -236,7 +267,7 @@ export class ChatComposer {
             for (const filePath of paths) {
               if (!filePath) continue;
               const name = filePath.split("/").pop() || "file";
-              this.attachedFiles.push({
+              this._filesOf(conversationId).push({
                 name,
                 filePath,
                 mimeType: this._guessMimeType(name)
@@ -255,9 +286,10 @@ export class ChatComposer {
     // Web File input fallback
     fileInput?.addEventListener("change", async (e) => {
       const files = Array.from(e.target.files || []);
+      const conversationId = this._currentConversationId;
       for (const file of files) {
         const dataUrl = await this._readFileAsDataUrl(file);
-        this.attachedFiles.push({
+        this._filesOf(conversationId).push({
           name: file.name,
           size: file.size,
           mimeType: file.type || this._guessMimeType(file.name),
@@ -284,7 +316,7 @@ export class ChatComposer {
       if (!panel) return;
       if (panel.hidden) {
         if (!panel.dataset.built) {
-          panel.innerHTML = ChatComposer.EMOJIS.map(em => `<button type="button" class="emoji-cell">${em}</button>`).join("");
+          panel.innerHTML = ChatComposer.EMOJIS.map(em => `<button type="button" class="emoji-cell">${escapeHtml(em)}</button>`).join("");
           panel.dataset.built = "1";
           panel.addEventListener("click", (ev) => {
             const b = ev.target.closest(".emoji-cell");
@@ -371,7 +403,13 @@ export class ChatComposer {
       input.value = "";
       this._autoResizeTextarea(input);
     }
-    this.attachedFiles = [];
+    // Sending ends the draft; the service removes the stored one with the message.
+    const conversationId = this._currentConversationId;
+    clearTimeout(this._draftDebounce);
+    this._draftDebounce = null; this._pendingDraft = null; this._typedSinceShown = true;
+    this.store.state.drafts?.delete(conversationId);
+    this._filesByConversation.delete(conversationId);
+    this.attachedFiles = this._filesOf(conversationId);
     this._updateAttachmentChips();
 
     await this.store.sendMessage(text, mediaList);

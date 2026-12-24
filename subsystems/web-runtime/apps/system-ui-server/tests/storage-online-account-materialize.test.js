@@ -5,6 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import StorageRpc from "../src/server/rpc/StorageRpc.js.transpiled.mjs";
+import StorageAccountService from "../src/server/services/StorageAccountService.js";
 
 function harness() {
   const vault = new Map();
@@ -60,4 +61,12 @@ test("an account already in the vault is not added again", async () => {
   vault.set("oa-b2", { accountId: "oa-b2" });
   await rpc.createBackup(cases.createBackup, { elevationToken: "user-scope" });
   assert.deepEqual(calls.map((c) => c[0]), ["createBackup"]);
+});
+
+// The session agent accepts exactly these fields (valid_account_state_payload).
+test("removing an Online Account sends the session agent the two fields it accepts", async () => {
+  const sent = [];
+  const service = Object.assign(Object.create(StorageAccountService.prototype), { mutate: async (args) => sent.push(args) });
+  await service.notifyAccountRemoved("oa-b2", { force: true });
+  assert.deepEqual(sent, [["storage-account-sync-state", JSON.stringify({ accountId: "oa-b2", action: "removed" })]]);
 });

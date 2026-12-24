@@ -72,7 +72,7 @@ organised and the rules for working in it.
 
 ## Repository layout
 
-- `mkosi.conf`, `mkosi.repart/`, `mkosi.profiles/`, `mkosi.extra/`, `mkosi.pacman/`, `mkosi.initrd*`: the [mkosi](https://github.com/systemd/mkosi) image definitions.
+- `mkosi.conf`, `mkosi.repart/`, `mkosi.profiles/`, `mkosi.extra/`, `mkosi.initrd*`: the [mkosi](https://github.com/systemd/mkosi) image definitions.
 - `subsystems/`: platform services and the web runtime (desktop shell, App Center, built-in apps).
 - `scripts/`: build, sync and device tooling, run through the `Justfile`.
 - `tests/`: integration tests. Unit tests live next to their source.

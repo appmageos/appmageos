@@ -9,7 +9,7 @@ created: 2026-12-03T07:57:56.286Z
 updated: 2026-12-03T07:57:56.286Z
 tags: [assistant, web, searxng, permissions, security]
 links: []
-last_updated: 2026-12-03
+last_updated: 2026-12-23
 maturity: planned
 ---
 # Assistant web search and page reading
@@ -24,11 +24,54 @@ Code: `system-ui-server/src/server/ai/web/AgentWebTools.js` (tools), `AIAgentSer
 | Tool | Does | Risk |
 | --- | --- | --- |
 | `web_search` | SearXNG JSON search: `query`, `count` (≤20), `language`, `timeRange` (day/week/month/year), `categories` | read |
-| `web_fetch` | `mode: "text"` (default): a page as Markdown (main/article content, absolute links, scripts/nav/footers dropped) or a PDF as text, at most 40,000 characters. `mode: "download"`: saves the file into `~/Assistant/Downloads` and returns its path | read; **outward** when the URL has a query string |
+| `web_fetch` | `mode: "text"` (default): a page as Markdown (main/article content, absolute links, scripts/nav/footers dropped) or a PDF as text, at most 40,000 characters. `mode: "download"`: saves the file into `~/Assistant/Downloads` and returns its path | read, or **outward**: see "Who wrote the address" |
 
-Outward means the call asks in assisted mode and is reviewed in auto mode, because a
-query string can carry private context out. The profile's `url` rules
-(allow/ask/deny on `args.url`) apply as for any tool.
+### Who wrote the address
+
+A fetch is a read only for an address the person gave or the Assistant found. An address the
+Assistant wrote itself is an outward action: a card in Assisted, the reviewer in Auto, refused in
+Locked. Server-side fetches of a supplied address go through the vetted fetcher, which never reaches
+this machine or its local network. A web app the person adds may be on their network; one they installed
+from this machine is asked for its scope at its own origin only. A redirect is judged like a first address.
+
+Any part of an address can carry words, so its form says nothing; its origin does
+(`ai/permissions/Destinations.js`). Opening one is a plain read when it is:
+
+- written by the person in this conversation (text they paste counts as theirs), or in the instruction of a
+  wake-up they approved, which is stored beside the wake-up's message;
+- a result of a web search in this conversation;
+- a link on a page read in this conversation, while nothing of the person's own has been read in it;
+- written by the Assistant before the conversation has read anything from outside. What the service puts
+  beside a message counts as read (earlier conversations, window titles, names of the person's things),
+  except its own fixed lines, a window of ours titled only with its app's name or "New Tab" in any interface
+  language, and earlier replies of a conversation that had read nothing (each stored reply says so). Every
+  tool result counts too, whatever its length, unless its operation declares `returns: "own"` (app-spec
+  §11.3.1): opening an app or changing a setting answers only in our own words;
+- on this machine (a page being developed), for the Browser.
+
+Additions, to keep everyday requests free of questions:
+
+- the search, article and map pages of a few large sites (Google, YouTube, Wikipedia, Bing,
+  DuckDuckGo, OpenStreetMap, MDN), without features that jump on to another site;
+- the front page of a site the person named ("open GitHub"): the name directly before its ending, where
+  the two-part endings are a written list (`ai/permissions/PublicHosts.js`). One usual part may stand before
+  it: `www`, `web`, `m`, `mail`, `docs`, `news`;
+- a site named without its address ("open my bank") is searched for first, and the result opened.
+
+`tests/everyday-requests.test.js` holds a table of common first and second requests with the answer per mode.
+
+Typing into a page follows the same idea, because the page can read a field at once. It is an
+ordinary change on a site the person named, or had open in front of them when they wrote. On any
+other page it is outward (`AddressTrail.fillingElsewhere`), and a saved "always allow" doesn't
+cover it. Passwords, payment details, one-time codes and the choice of a file are never typed by
+the Assistant.
+
+The rule covers every way to open an address: `web_fetch`, `os-cfg web fetch`, the Browser's tab
+commands, each RPC or app command input declared as a destination, and every other address in an input not
+declared `none` (app-spec §11.3.1). A sub-agent has what its conversation was given and has read, brought up
+to date with every message to it. Programs in the sandbox never open an address of their
+own making through `os-cfg`. The profile's `url` rules (allow/ask/deny) answer first; an allow rule for
+a command or tool doesn't answer for an address.
 
 Limits (`WEB_LIMITS`):
 - 40,000 characters of text, and 8 MB read per page;
@@ -69,10 +112,13 @@ network setting:
 | `none` | refused | refused |
 | `allowlist`, `all` | allowed | any public host |
 
-- Loopback, private, link-local and similar addresses (`isInternalAddress`, the
-  sandbox proxy's check) are refused unless the profile lists that **exact** host.
-  This keeps pages from reaching the session's own services.
-- Every redirect hop is resolved and checked again.
+- Loopback, private, link-local and similar addresses, in every spelling (`addressKind` in
+  `helpers/vetted-fetch.js`, one classifier for the web tools, the sandbox proxy and app backends), are
+  refused unless the profile lists that **exact** host.
+- A name is looked up once, and the connection goes to the address that was checked. Every redirect hop
+  starts again.
+- `scripts/check-server-fetches.mjs` fails on a new server-side fetch of a supplied address that does
+  not use the vetted fetcher.
 - Only http and https are fetched.
 - The sandbox's package-host allow-list governs programs inside the sandbox, not
   these reads.

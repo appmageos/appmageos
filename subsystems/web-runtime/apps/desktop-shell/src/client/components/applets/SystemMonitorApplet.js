@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { monitorPreferences } from "../../DesktopMonitorModel.js";
 
@@ -102,8 +103,8 @@ export class SystemMonitorApplet extends DesktopComponentBase {
         const metric = values[id] || values.cpu;
         // The theme's --os-metric-* colour, made readable on this panel (AppearanceManager); a
         // fixed dark-mode colour here was pale on light panels.
-        const iconPart = showIcons ? `<i class="bi bi-${metric.icon} os-metric-${id in values ? id : "cpu"}"></i>` : "";
-        return `<span class="system-monitor-badge-item" data-metric="${id}">${iconPart}<span class="system-monitor-val" data-val="${id}">${metric.text}</span></span>`;
+        const iconPart = showIcons ? `<i class="bi bi-${metric.icon} os-metric-${escapeHtml(id in values ? id : "cpu")}"></i>` : "";
+        return `<span class="system-monitor-badge-item" data-metric="${escapeHtml(id)}">${iconPart}<span class="system-monitor-val" data-val="${escapeHtml(id)}">${metric.text}</span></span>`;
       }).join(`<span class="system-monitor-divider"></span>`);
       this.element.innerHTML = badgeHtml;
     } else {

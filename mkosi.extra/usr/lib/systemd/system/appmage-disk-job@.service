@@ -5,6 +5,7 @@ After=appmage-dbus-server.service local-fs.target
 [Service]
 Type=exec
 ExecStart=/usr/lib/appmage/appmage-job-worker %i
+ExecStopPost=/usr/lib/appmage/appmage-job-ended %i
 Restart=no
 KillSignal=SIGINT
 TimeoutStopSec=45s

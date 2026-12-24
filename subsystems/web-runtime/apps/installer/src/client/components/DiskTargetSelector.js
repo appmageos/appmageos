@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { gb, driveLabel } from "./format.js";
 import { t } from "./i18n.js";
 import { maxAvailableBytes } from "./CoexistencePanel.js";
@@ -9,9 +10,6 @@ import { maxAvailableBytes } from "./CoexistencePanel.js";
 // this is purely a UI-affordance threshold, never trusted for safety.
 export const COEXIST_ROUGH_MIN_BYTES = 8 * 1024 ** 3;
 
-const escapeHtml = value => String(value ?? "")
-  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-  .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 
 // A disk is coexist-eligible in the UI sense (separate from the daemon's
 // own authoritative CreateCoexistPlan validation) when it already has an

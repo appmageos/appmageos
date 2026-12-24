@@ -8,6 +8,7 @@
 // An unavailable element is greyed, its controls are disabled, and the resolver's words (the
 // translation key) and next step are shown with it. Nothing here decides availability itself.
 
+import { escapeHtml } from "@appmage/app-sdk";
 export const UNAVAILABLE_CLASS = "os-setting-unavailable";
 const NOTE = "data-availability-note";
 const DISABLED_BY_US = "data-availability-disabled";
@@ -59,7 +60,7 @@ function noteHtml(answer, t, escape) {
  * undo it where it applies again. onAction(action) runs a note's button. Idempotent: safe to call
  * after every render and every re-render of a card. Returns how many elements are greyed.
  */
-export function applyAvailability(root, answers = {}, { t = (k) => k, escape = (v) => String(v ?? ""), onAction = () => {}, group = null } = {}) {
+export function applyAvailability(root, answers = {}, { t = (k) => k, escape = escapeHtml, onAction = () => {}, group = null } = {}) {
   if (!root?.querySelectorAll) return 0;
   let greyed = 0;
   for (const el of root.querySelectorAll("[data-requires], [data-setting]")) {
@@ -103,7 +104,7 @@ export function applyAvailability(root, answers = {}, { t = (k) => k, escape = (
 }
 
 /** A whole panel that does not apply here: its name, the words and the next step (no panel code runs). */
-export function unavailablePanelHtml(panel, answer, { t = (k) => k, escape = (v) => String(v ?? "") } = {}) {
+export function unavailablePanelHtml(panel, answer, { t = (k) => k, escape = escapeHtml } = {}) {
   const action = answer?.action?.label
     ? `<button type="button" class="settings-btn settings-btn-primary" data-availability-action>${escape(t(answer.action.label))}</button>` : "";
   return `<div class="settings-group glass settings-unavailable-panel" data-testid="settings-unavailable-panel" data-reason="${escape(answer?.reason || "")}">

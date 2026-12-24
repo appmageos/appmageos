@@ -1,8 +1,9 @@
-import { chmod, unlink } from "node:fs/promises";
+import { access, chmod, unlink } from "node:fs/promises";
 import { Buffer } from "node:buffer";
 import { DEFAULT_LIMITS, PROTOCOL_VERSION, protocolError } from "../shared/protocol.js";
 import { dirname } from "node:path";
 import { grantGatewayAccess } from "./AccessControl.js";
+import { callerFacts } from "./peer.js";
 
 export const GATEWAY_OPEN_TYPE = "gateway:open";
 
@@ -29,19 +30,22 @@ export function decodeFrames(buffer, chunk, limits = DEFAULT_LIMITS) {
 }
 
 export class RawTransportServer {
-  constructor({ socketPath, sessionServer, authenticateIdentity, limits = DEFAULT_LIMITS, logger = console, gatewayUser = process.env.APPMAGE_GATEWAY_USER }) {
+  constructor({ socketPath, sessionServer, authenticateIdentity, limits = DEFAULT_LIMITS, logger = console, gatewayUser = process.env.APPMAGE_GATEWAY_USER, developmentMarker = "/usr/lib/appmage/development-mode" }) {
     this.socketPath = socketPath;
     this.sessionServer = sessionServer;
     this.authenticateIdentity = authenticateIdentity;
     this.limits = { ...DEFAULT_LIMITS, ...limits };
     this.logger = logger;
     this.gatewayUser = gatewayUser;
+    this.developmentMarker = developmentMarker;
+    this.developmentImage = false;
     this.listener = null;
   }
 
   async listen() {
     // Unlink stale socket file before binding to avoid EADDRINUSE on restart.
     await unlink(this.socketPath).catch(() => {});
+    this.developmentImage = await access(this.developmentMarker).then(() => true, () => false);
     this.listener = Bun.listen({
       unix: this.socketPath,
       socket: {
@@ -84,7 +88,8 @@ export class RawTransportServer {
       if (open?.v !== PROTOCOL_VERSION || open?.type !== GATEWAY_OPEN_TYPE) {
         throw protocolError("INVALID_GATEWAY_OPEN", `Gateway identity frame is required, received: ${JSON.stringify(open)}`);
       }
-      const identity = await this.authenticateIdentity(open.identity);
+      const claimed = await this.authenticateIdentity(open.identity);
+      const identity = { ...claimed, ...(await callerFacts(claimed, socket.fd, { gatewayUser: this.gatewayUser, developmentImage: this.developmentImage, log: this.logger })) };
       const ws = {
         get bufferedAmount() { return socket.getBufferSize?.() || 0; },
         send: payload => this.#send(socket, encodeFrame(JSON.parse(payload), this.limits)),

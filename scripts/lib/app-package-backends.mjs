@@ -58,7 +58,7 @@ export async function extractApplicationBackend(root, descriptor) {
         const name=method.key.name || method.key.value;
         const record={name,permission:permission?.value || null,...(risk ? {risk:risk.value} : {}),...(sensitive?.value === true ? {sensitive:true} : {}),
           description:description?.type === "StringLiteral" ? description.value : "",
-          schemaExpression:schema ? text.slice(schema.start,schema.end).replace(/\s+/gu," ").trim() : null};
+          schemaExpression:schema ? text.slice(schema.start,schema.end).replace(/(^|\s)\/\/[^\n]*/gu,"$1").replace(/\s+/gu," ").trim() : null};
         // The body is only for the contract generator's risk classification (TASK-610);
         // non-enumerable so it never reaches a generated projection.
         Object.defineProperty(record,"code",{value:text.slice(method.body.start,method.body.end),enumerable:false});

@@ -23,7 +23,7 @@ function card(id, { connected = false } = {}) {
 
 function canvas(cards) {
   const owner = createCanvasFixture();
-  owner.rpc = async method => (method === "UserExtensionRpc.read" ? { extension: { id: "countdown-test" }, srcdoc: "<p>10:00</p>" } : null);
+  owner.rpc = async method => (method === "UserExtensionRpc.read" ? { extension: { id: "countdown-test" }, url: "/api/extensions/frame?id=countdown-test" } : null);
   owner.element = { querySelector: sel => cards.find(c => sel.includes(`"${c.dataset.widgetId}"`)) ?? null };
   owner.extensionData = () => ({ attach() {} });
   owner.widgetTitle = () => "Countdown Test";

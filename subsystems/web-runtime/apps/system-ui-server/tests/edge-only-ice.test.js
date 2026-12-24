@@ -14,7 +14,7 @@ const FILES = [
   "subsystems/web-runtime/apps/system-ui-server/src/server/ai/remote/RemoteAssistantBridge.js",
   "subsystems/web-runtime/apps/system-ui-server/src/server/ai/remote/device-rtc-peer.py",
   "subsystems/web-runtime/apps/machines/src/client/components/console/MachinesConsoleView.js",
-  "mkosi.extra/usr/lib/appmage/appmage-machines-console-bridge",
+  "subsystems/web-runtime/machines-bridge/spice_webrtc_bridge.py",
   "mkosi.extra/etc/default/appmage-streamd"
 ];
 

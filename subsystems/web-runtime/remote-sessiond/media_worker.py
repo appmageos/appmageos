@@ -78,6 +78,16 @@ def unwrap_variant(value):
     return value
 
 
+def captured_monitor():
+    """The name of the monitor the portal's chooser shared last (appmage-capture-chooser keeps it)."""
+    try:
+        with open(os.path.join(os.environ["XDG_RUNTIME_DIR"], "appmage", "capture-chooser.json"), encoding="utf-8") as f:
+            chosen = json.load(f).get("chosen") or ""
+    except (KeyError, OSError, ValueError):
+        return None
+    return chosen[len("Monitor: "):].split(" ", 1)[0] if chosen.startswith("Monitor: ") else None
+
+
 class PortalScreenCast:
     def __init__(self):
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -505,7 +515,9 @@ class WebRtcWorker:
             )
             document = json.loads(result.stdout)
             outputs = document.get("outputs", []) if isinstance(document, dict) else document
-            output = next((item for item in outputs if item.get("enabled")), outputs[0] if outputs else None)
+            shown = captured_monitor()
+            output = next((item for item in outputs if item.get("name") == shown), None) \
+                or next((item for item in outputs if item.get("enabled")), outputs[0] if outputs else None)
             mode = next((item for item in (output or {}).get("modes", []) if item.get("current")), None)
             width = int((mode or {}).get("width") or (output or {}).get("width") or 0)
             height = int((mode or {}).get("height") or (output or {}).get("height") or 0)
@@ -663,6 +675,10 @@ class WebRtcWorker:
                 connection.settimeout(2)
                 connection.connect(socket_path)
                 connection.settimeout(None)
+                shown = captured_monitor()
+                if shown:
+                    # The pointer stays on the monitor in the picture (remote_input.c).
+                    connection.sendall((json.dumps({"type": "pointer-output", "name": shown}) + "\n").encode("utf-8"))
                 self.input_socket = connection
             try:
                 self.input_socket.sendall((json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8"))

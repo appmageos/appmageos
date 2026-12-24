@@ -6,7 +6,7 @@ author: architecture-team
 date: 2026-07-13
 guide: architecture
 version: 0.3.0
-last_updated: 2026-12-19
+last_updated: 2026-12-24
 maturity: concept
 ---
 
@@ -190,8 +190,9 @@ Worker signaling tokens last 7 days (browser tokens stay at 10 minutes): a
 worker reconnects to the relay with the token it was started with, and a
 10-minute token locked every session older than that out after any relay
 interruption. The media unit restarts with growing delays (1 s up to 30 s,
-`RestartSteps=6`) and has no start limit, because a session lives until it is
-explicitly closed.
+`RestartSteps=6`) and has no start limit, because a lost relay never ends a
+session. Someone closes it, or nobody watches it for too long (see
+[A shared screen that nobody watches](../appmageos-unified-remote-streaming-architecture.md#a-shared-screen-that-nobody-watches)).
 
 AgentManager keeps sessions in memory only. When a machine agent connects, the
 manager asks it for its live sessions (`get-status` → `remoteSessions`) and
@@ -221,6 +222,23 @@ The two session modes have deliberately different authorization contracts:
 
 - `shadow` requires an explicit subscription-scoped portal-user to Linux-user
   assignment. It attaches to that user's already active Wayland session.
+  The request names that one user; without a name it is refused. The computer reads who is
+  signed in at its own screen (logind, `seat0`) when it decides, and decides again at every
+  start of the stream (`appmage_dbus_server/remote_state.py`, `shared_screen`):
+
+  | At the screen | Request with `allowLoginScreen` | Without it |
+  |---|---|---|
+  | the named user | their desktop | their desktop |
+  | nobody | the login screen | refused |
+  | someone else | refused | refused |
+
+  A refusal carries a code, and the viewer shows the words in its person's language:
+  `SOMEONE_ELSE_AT_SCREEN`, `NOT_AT_SCREEN`, `NO_SCREEN` (nothing is running to share),
+  `SCREEN_USER_REQUIRED` (no name in the request) and `SCREEN_UNKNOWN` (logind did not answer).
+
+  A shared login screen becomes the named user's desktop when they sign in and this computer has their yes to the viewer
+  ([shared login screen](../../../../specs/device-permissions.md#3-remote-desktop)); until then nothing is shown. When anyone else
+  signs in, the session ends at once. A private remote desktop is not "at the screen".
 - `virtual` authorizes access to the machine but carries no target Linux
   username in the OSPortal request. The streamed login surface accepts any
   regular local account, and Linux PAM remains the sole authority for that OS
@@ -261,7 +279,7 @@ Session modes retain distinct meanings:
 
 | Mode | Existing eligible session | No eligible session |
 |---|---|---|
-| `shadow` | Attach to the selected physical/local session, subject to assignment and consent policy. | Attach to the physical greeter. A successful local-style login hands the same remote connection to the resulting physical session. |
+| `shadow` | Attach to the selected physical/local session, subject to assignment and consent policy. | With `allowLoginScreen`, attach to the physical greeter. When the named user signs in, the same remote connection continues with their desktop. |
 | `private` | Reconnect the requesting identity to its existing private remote session. It must not silently attach to a physical session. | Present a greeter owned by the private seat, authenticate with PAM, and create an independent headless session. |
 
 The broker therefore selects an endpoint, not merely a username:
@@ -637,6 +655,11 @@ handleSignal(sessionId, signal)
 
 ### AppMageOS Privileged Rootd Methods
 
+Only the machine agent, which acts on what the account allows, opens and manages
+sessions without a question. A program of an administrator is asked for the
+administrator's password. The person whose desktop a session shows can always end
+it, without a password; Root1 compares the caller with the account it recorded.
+
 `RemoteSessionCreate(jsonDescriptor)`
 : Validates user/mode/quota, writes a root-owned descriptor, creates runtime
   directories, starts or reuses the Wayfire session unit, and starts
@@ -740,8 +763,8 @@ Use cases:
 Properties:
 - No new Wayfire instance.
 - Captures the active local Wayfire output.
-- Injects input into the existing local session only after explicit policy
-  approval.
+- Injects input into the existing local session only as
+  [Device permissions](../../../../specs/device-permissions.md#3-remote-desktop) allows.
 - Local and remote users see the same desktop state.
 
 ### Virtual Remote Session
@@ -765,6 +788,34 @@ Properties:
 - New Wayfire instance using a headless/wlroots-compatible output.
 - AppMageOS shell starts normally inside that session.
 - Resolution tracks the connected browser display target.
+
+### Input-Only Session
+
+A phone used as a touchpad and keyboard shows no picture, so it opens a session of mode `input`
+instead of `shadow`: the desktop is not captured, no encoder runs and no sound is sent. The phone
+connects sooner and the computer does no work for a picture nobody sees.
+
+- **Who may open one:** whoever may open a `shadow` session of that desktop. It is the same
+  `create-remote-session` command with `mode: "input"` and the `username` signed in at this
+  computer. Root1 decides by the same rule as for a shared screen (`remote_state.py`), again at every
+  start of the worker, and never allows the login screen: the named user must be the one signed in at
+  the screen.
+- **What it carries:** the `appmage-input` and `appmage-pointer` data channels, with the messages
+  described in [MageLink](../magelink-connector-app.md) §9.1. No video, sound, microphone, camera
+  or clipboard. `worker-ready` says so (`video`, `audio`, `clipboard`, `cameraIn`: false).
+- **Beside other sessions:** opening or closing a `shadow` or `virtual` session leaves input
+  sessions alone, and an input session never closes, resizes or replaces one of those.
+- **Its end:** the computer is not told which phone asked, so a phone that comes back after losing
+  its session gets a second one. The one it left ends by itself: a worker with no viewer for two
+  minutes stops for good, and its input broker and session directory go with it. The time counts
+  across worker restarts. It also ends when the desktop it serves is gone.
+- **Announced, never assumed:** every heartbeat has `sessionModes`, such as
+  `["shadow", "virtual", "vm", "input"]`. `input` is in it only when the installed worker says that
+  it can (`appmage-streamd --session-modes`). A portal that doesn't find `input` there refuses the
+  request, which also covers older computers and a computer that went back to an older version. A
+  computer refuses a mode it doesn't know (`REMOTE_SESSION_MODE_UNSUPPORTED`).
+- **Limit (an addition):** at most four input sessions per user. Opening a fifth closes the oldest,
+  so a phone that reconnects in a loop can't fill the computer with workers.
 
 ## Dynamic Display Contract
 
@@ -1101,8 +1152,15 @@ RemoteSessionCreate(json descriptor) -> json result
 RemoteSessionClose(session_id) -> json result
 RemoteSessionResize(session_id, json display_target) -> json result
 RemoteSessionList() -> json result
-RemoteSessionGrantInput(session_id, json grant) -> json result
+RemoteSessionReconnect(session_id) -> json result
+RemoteSessionsHere() -> json result
+MachineRemoved() -> json result
 ```
+
+`RemoteSessionsHere` lists the open sessions that show the caller's own desktop, for the sign on the computer. `MachineRemoved` clears the
+enrolment and closes every remote session
+([Agent Connection Protocol](agent-connection-protocol.md)). Input is not granted by a call of its own: it follows
+the answer of the computer ([Device permissions](../../../../specs/device-permissions.md#3-remote-desktop)).
 
 Descriptor example:
 
@@ -1117,7 +1175,6 @@ Descriptor example:
     "devicePixelRatio": 1.25,
     "touch": true
   },
-  "agentManagerUrl": "https://portal-agent.example",
   "signalingToken": "short-lived-jwt",
   "policy": {
     "audioOutput": true,
@@ -1134,6 +1191,9 @@ rootd validates:
 - session mode is permitted;
 - no quota is exceeded;
 - all file paths and unit names are generated, not caller-supplied.
+
+The server of a session is always the one this computer enrolled with; Root1 reads it from the enrolment and ignores
+an address in the request. A computer in no account takes no remote session (`Error.NotEnrolled`).
 
 ## Systemd Units
 
@@ -1210,8 +1270,10 @@ stale audit rows can never remain `active` after control-plane state loss.
 - No media worker accepts unauthenticated control messages.
 - All session descriptors are short-lived and signed by AgentManager.
 - Input injection is denied until session state is `connected` and authorized.
-- Local shadow sessions require local policy/consent unless an enterprise admin
-  policy explicitly permits unattended control.
+- Who may see and control a shared screen, and when the person at the computer is
+  asked: [Device permissions](../../../../specs/device-permissions.md#3-remote-desktop).
+- The worker sends its relay token in a header, never in an address, and no
+  program it starts holds its screen capture.
 - OSPortal resolves portal-user-to-Linux-user assignments on the server. A
   browser-supplied username is never authoritative, and administrators may
   target only OS identities assigned to the selected machine.

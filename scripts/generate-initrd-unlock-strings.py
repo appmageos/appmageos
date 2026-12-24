@@ -26,6 +26,8 @@ STRINGS = (
     ("help", "The drive didn't unlock by itself. This can happen after a firmware update or a repair. "
              "The key is 64 letters and numbers in 8 groups."),
     ("wrong", "That key didn't work. Check it and try again."),
+    ("replaced", "The encrypted storage of this computer is missing or was replaced, so startup stopped. "
+                 "Turn the computer off and check its drive, or start it from AppMageOS installation media."),
 )
 
 

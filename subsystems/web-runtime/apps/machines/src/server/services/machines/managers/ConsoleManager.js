@@ -5,7 +5,7 @@ import { open as openFile, lstat, rm as removeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { Logger } from "@appmage/app-sdk/server";
+import { Logger, childEnvironment } from "@appmage/app-sdk/server";
 
 /**
  * ConsoleManager — Coordinates Native SurfaceHost and Fallback WebRTC Console Sessions
@@ -28,9 +28,9 @@ export function spiceSocketFor(vmName, requested = null) {
 
 export class ConsoleManager {
   constructor(options = {}) {
-    this.socketPath = options.bridgeSocket || "/run/appmage/machines-console-bridge.sock";
-    this.httpPort = options.httpPort || 8088;
-    this.httpHost = options.httpHost || "127.0.0.1";
+    this.bridgeDir = options.bridgeDir || null;
+    this.bridgeVm = null; // the VM whose bridge answers offers and candidates
+    this.bridges = new Map(); // vmName -> bridge process
     this.appServer = options.appServer || null;
     this.log = Logger.getLogger("machines-console-manager");
     this.activeSessions = new Map(); // sessionId -> sessionDetails
@@ -93,11 +93,7 @@ export class ConsoleManager {
       "--width", String(Math.round(width || 800)),
       "--height", String(Math.round(height || 600))
     ], {
-      env: {
-        ...process.env,
-        WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || "wayland-1",
-        XDG_RUNTIME_DIR: runtimeDir
-      },
+      env: childEnvironment({ WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || "wayland-1", XDG_RUNTIME_DIR: runtimeDir }),
       stdio: ["pipe", "pipe", "pipe"]
     });
 
@@ -274,13 +270,21 @@ export class ConsoleManager {
 
   // --- Remote WebRTC Fallback Path (Preserved Strictly for External /try Web Access) ---
 
-  async _bridgeRequest(method, path, body = null) {
+  /** One private socket per VM in the account's runtime folder; the bridge never opens a network port. */
+  bridgeSocket(vmName) {
+    if (typeof vmName !== "string" || !VM_NAME.test(vmName)) throw Object.assign(new Error("Invalid virtual machine name"), { code: "INVALID_VM_NAME" });
+    const runtime = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}`;
+    return path.join(this.bridgeDir || path.join(runtime, "appmage", "console"), `${vmName}.sock`);
+  }
+
+  async _bridgeRequest(method, route, body = null, vmName = this.bridgeVm) {
+    if (!vmName) throw new Error("No console session is open");
+    const socketPath = this.bridgeSocket(vmName);
     return new Promise((resolve, reject) => {
       const options = {
-        hostname: this.httpHost,
-        port: this.httpPort,
+        socketPath,
         method,
-        path,
+        path: route,
         headers: {
           "Content-Type": "application/json",
           "User-Agent": "AppMageOS-ConsoleManager/1.0"
@@ -316,9 +320,9 @@ export class ConsoleManager {
     });
   }
 
-  async isBridgeAvailable() {
+  async isBridgeAvailable(vmName = this.bridgeVm) {
     try {
-      const res = await this._bridgeRequest("GET", "/health");
+      const res = await this._bridgeRequest("GET", "/health", null, vmName);
       return res?.status === "ok";
     } catch {
       return false;
@@ -327,7 +331,8 @@ export class ConsoleManager {
 
   async ensureBridge(vmName = "ubuntu-3d-vm", spiceSocket = null) {
     const defaultSpice = spiceSocket || `/run/incus/${vmName}/qemu.spice`;
-    if (await this.isBridgeAvailable()) {
+    this.bridgeVm = vmName;
+    if (await this.isBridgeAvailable(vmName)) {
       return true;
     }
     this.log.info(`Auto-spawning spice_webrtc_bridge for '${vmName}' on ${defaultSpice}`);
@@ -335,16 +340,20 @@ export class ConsoleManager {
       const bridgeProc = spawn("python3", [
         "/usr/share/appmage/web-runtime/machines-bridge/spice_webrtc_bridge.py",
         "--spice-socket", defaultSpice,
-        "--port", String(this.httpPort)
+        "--signaling-socket", this.bridgeSocket(vmName)
       ], {
+        env: childEnvironment(),
         detached: true,
         stdio: "ignore"
       });
+      bridgeProc.on("error", (err) => this.log.error(`Console bridge failed to start: ${err.message}`));
+      bridgeProc.on("exit", () => { if (this.bridges.get(vmName) === bridgeProc) this.bridges.delete(vmName); });
       bridgeProc.unref();
+      this.bridges.set(vmName, bridgeProc);
 
       for (let i = 0; i < 20; i++) {
         await new Promise(r => setTimeout(r, 150));
-        if (await this.isBridgeAvailable()) {
+        if (await this.isBridgeAvailable(vmName)) {
           this.log.info("spice_webrtc_bridge is healthy and ready.");
           return true;
         }
@@ -392,9 +401,6 @@ export class ConsoleManager {
     const sessionDescriptor = {
       sessionId: `session-${vmName}`,
       instanceName: vmName,
-      signalingUrl: `http://${this.httpHost}:${this.httpPort}/`,
-      offerUrl: `http://${this.httpHost}:${this.httpPort}/offer`,
-      candidateUrl: `http://${this.httpHost}:${this.httpPort}/candidate`,
       createdAt: new Date().toISOString()
     };
     this.activeSessions.set(sessionDescriptor.sessionId, sessionDescriptor);
@@ -406,10 +412,10 @@ export class ConsoleManager {
       return await this.closeNativeSession(sessionId);
     }
     this.log.info(`Closing WebRTC console session ${sessionId}`);
-    try {
-      await this._bridgeRequest("DELETE", `/session/${encodeURIComponent(sessionId)}`);
-    } catch {}
+    const vmName = this.activeSessions.get(sessionId)?.instanceName;
     this.activeSessions.delete(sessionId);
+    this.bridges.get(vmName)?.kill("SIGTERM");
+    if (this.bridgeVm === vmName) this.bridgeVm = null;
     return true;
   }
 

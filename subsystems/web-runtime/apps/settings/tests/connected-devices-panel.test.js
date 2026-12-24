@@ -1,5 +1,5 @@
-// Settings › Connected devices: the MageLink devices this computer trusts, from
-// DeviceTrustRpc. Rename, remove (asked first, the person's own) and the first-connection policy.
+// Settings › Paired devices: the MageLink devices this computer trusts, from
+// DeviceTrustRpc. Rename, forget (asked first, the person's own) and the first-connection policy.
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -22,7 +22,7 @@ function fakeContainer() {
 
 test("the panel is discoverable in Settings with its own id and aliases", () => {
   assert.equal(Panel.id, "connected-devices");
-  assert.equal(Panel.label, "Connected devices");
+  assert.equal(Panel.label, "Paired devices");
   assert.equal(Panel.immediate, true);
   assert.ok(Panel.keywords.includes("magelink"));
 });
@@ -36,7 +36,7 @@ test("devices: connected first, then most recently used; removed ones apart", ()
   assert.deepEqual(more.removed.map((d) => d.name), ["Old phone"]);
 });
 
-test("renders the list from DeviceTrustRpc.list, escaped, with Remove and the policy as the person's own", async () => {
+test("renders the list from DeviceTrustRpc.list, escaped, with Forget and the policy as the person's own", async () => {
   const calls = [];
   const shell = { t: (s, r = {}) => s.replace(/\{(\w+)\}/g, (_, k) => r[k] ?? ""), rpc: async (m, p) => { calls.push([m, p]); return { policy: "ask", devices }; } };
   const container = fakeContainer();
@@ -59,11 +59,11 @@ test("an RPC refusal is shown as an error, not a crash", async () => {
   const shell = { t: (s) => s, rpc: async () => ({ ok: false, code: "DEVICE_TRUST_FAILED", error: "No account" }) };
   const container = fakeContainer();
   await new Panel().render(shell, container);
-  assert.match(container.innerHTML, /Connected devices could not be read\./u);
+  assert.match(container.innerHTML, /Paired devices could not be read\./u);
   assert.match(container.innerHTML, /No account/u);
 });
 
-test("remove asks first and calls revoke only after yes", async () => {
+test("forgetting asks first and calls revoke only after yes", async () => {
   const calls = [];
   let answer = false;
   const shell = {
@@ -77,8 +77,32 @@ test("remove asks first and calls revoke only after yes", async () => {
   await panel.render(shell, fakeContainer());
   const el = { dataset: { id: "dev_bbbbbbbbbbbbbbbbbbbbbb" } };
   await panel.act("remove", el);
-  assert.ok(!calls.includes("DeviceTrustRpc.revoke"), "no answer, no removal");
+  assert.ok(!calls.includes("DeviceTrustRpc.revoke"), "no answer, nothing is forgotten");
   answer = true;
   await panel.act("remove", el);
   assert.ok(calls.includes("DeviceTrustRpc.revoke"));
+});
+
+test("each paired device shows what it may do here; only the person's own click changes it", async () => {
+  const calls = [];
+  const listed = { policy: "ask", unrecognised: "off", devices: [{ ...devices[1], permissions: { desktop: "allow", assistant: "ask" } }, { ...devices[2], remembered: false, permissions: { desktop: "off", assistant: "allow" } }, devices[0]] };
+  let sure = false;
+  const shell = { t: (s, r = {}) => s.replace(/\{(\w+)\}/g, (_, k) => r[k] ?? ""), rpc: async (m, p) => { calls.push([m, p]); return m.endsWith(".list") ? listed : { ok: true }; }, runPanelOperation: async (_o, fn) => fn(), confirmDialog: async () => sure };
+  const container = fakeContainer();
+  const panel = new Panel();
+  await panel.render(shell, container);
+  const html = container.innerHTML;
+  const checked = [...html.matchAll(/data-use="(\w+)" data-id="(dev_.)[^"]*" value="(\w+)" checked/gu)].map((m) => m.slice(1));
+  assert.deepEqual(checked.sort(), [["assistant", "dev_b", "ask"], ["assistant", "dev_c", "allow"], ["desktop", "dev_b", "allow"], ["desktop", "dev_c", "off"]]);
+  assert.match(html, /data-unrecognised value="off" checked/u);
+  assert.match(html, /Until it disconnects/u);
+  assert.equal((html.match(/data-human-only><input type="radio" name="cd-(?:desktop|assistant|unrecognised)/gu) || []).length, 15);
+  await panel.setPermission({ value: "off", dataset: { use: "desktop", id: devices[1].deviceId } });
+  assert.deepEqual(calls.find(([m]) => m.endsWith("setPermission")), ["DeviceTrustRpc.setPermission", { deviceId: devices[1].deviceId, use: "desktop", setting: "off" }]);
+  const allow = { value: "allow", dataset: { unrecognised: "" } };
+  await panel.setUnrecognised(allow);
+  assert.ok(!calls.some(([m]) => m.endsWith("setUnrecognised")), "Allow for unrecognised devices is confirmed first");
+  sure = true;
+  await panel.setUnrecognised(allow);
+  assert.ok(calls.some(([m, p]) => m.endsWith("setUnrecognised") && p.setting === "allow"));
 });

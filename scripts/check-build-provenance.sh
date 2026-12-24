@@ -24,17 +24,18 @@ grep -Fq 'PINNED_SHA256=' "$repo_root/scripts/fetch-bun.sh" || fail "Bun is not 
 grep -Eq '^FROM archlinux@sha256:[0-9a-f]{64}$' "$repo_root/subsystems/web-runtime/shell/Dockerfile.build" || fail "builder base image is not digest-pinned"
 grep -Fq 'pacman -Syu --noconfirm' "$repo_root/subsystems/web-runtime/shell/Dockerfile.build" || fail "builder snapshot is only partially upgraded"
 # Both the shell builder and the OS image's own package set must be
-# pinned to an Arch Linux Archive snapshot (see TASK-157), and to the
-# SAME date -- two independently hand-edited dates is exactly the drift
-# this pin exists to prevent. Use scripts/bump-archlinux-pin.sh to move
-# both together instead of editing either file directly.
+# pinned to an Arch Linux Archive snapshot (see TASK-157). The builder and
+# mkosi's tools tree share one date. The image may be newer (programs built
+# against older libraries run with newer ones of the same soname), never
+# older. scripts/bump-archlinux-pin.sh moves all of them together.
 builder_date="$(grep -oE 'archive\.archlinux\.org/repos/[0-9]{4}/[0-9]{2}/[0-9]{2}' "$repo_root/subsystems/web-runtime/shell/Dockerfile.build" | head -1)" || true
-mirror_date="$(grep -oE 'archive\.archlinux\.org/repos/[0-9]{4}/[0-9]{2}/[0-9]{2}' "$repo_root/mkosi.pacman/etc/pacman.d/mirrorlist" | head -1)" || true
+mirror_date="$(grep -oE '^Mirror=https://archive\.archlinux\.org/repos/[0-9]{4}/[0-9]{2}/[0-9]{2}' "$repo_root/mkosi.conf" | grep -oE 'archive\.archlinux\.org/repos/[0-9/]+' | head -1)" || true
 [[ -n "$builder_date" ]] || fail "builder packages do not use an immutable repository snapshot"
 [[ -n "$mirror_date" ]] || fail "OS image package set is not pinned to an Arch Linux Archive snapshot"
-[[ "$builder_date" == "$mirror_date" ]] || fail "Arch Linux Archive pin mismatch: builder is $builder_date, OS image is $mirror_date -- use scripts/bump-archlinux-pin.sh to move both together"
+[[ ! "$mirror_date" < "$builder_date" ]] || fail "the OS image's Arch snapshot $mirror_date is older than the builder's $builder_date -- use scripts/bump-archlinux-pin.sh"
+"$repo_root/scripts/check-image-packages.py" config "$profile" || fail "mkosi does not take the image's packages from the snapshot in mkosi.conf, or doesn't check their signatures"
 tools_date="$(grep -oE '^ToolsTreeMirror=https://archive\.archlinux\.org/repos/[0-9]{4}/[0-9]{2}/[0-9]{2}' "$repo_root/mkosi.conf" | grep -oE 'archive\.archlinux\.org/repos/[0-9/]+' | head -1)" || true
-[[ "$tools_date" == "$mirror_date" ]] || fail "mkosi tools tree is not pinned to the image's Arch snapshot ($tools_date vs $mirror_date; ToolsTreeMirror= in mkosi.conf)"
+[[ "$tools_date" == "$builder_date" ]] || fail "mkosi tools tree is not pinned to the shell builder's Arch snapshot ($tools_date vs $builder_date; ToolsTreeMirror= in mkosi.conf)"
 for descriptor in "$repo_root"/subsystems/*/payload.json; do
   [[ -f "$descriptor" ]] || continue
   sub="$(basename "$(dirname "$descriptor")")"
@@ -77,6 +78,7 @@ if [[ -n "$staged_tree" ]]; then
   # The update trust keys (trusted-keys/*.pem, release-engineering spec) are
   # allowed the same way: public key only, only directly in that folder.
   for pub in "$staged_tree/usr/lib/appmage/tpm2-pcr-unlock-public-key.pem" \
+             "$staged_tree"/usr/lib/appmage/update/development-keys/dev.pem \
              "$staged_tree"/usr/lib/appmage/update/trusted-keys/*.pem; do
     if [[ -f "$pub" ]] && grep -q -- '-----BEGIN PUBLIC KEY-----' "$pub" && ! grep -q 'PRIVATE' "$pub"; then
       forbidden="$(grep -vxF -- "$pub" <<<"$forbidden" || true)"
@@ -84,10 +86,16 @@ if [[ -n "$staged_tree" ]]; then
   done
   [[ -z "$forbidden" ]] || fail "forbidden workstation state in staged tree: $forbidden"
 
+  jq -e --arg version "$(tr -d '[:space:]' < "$repo_root/mkosi.version")" \
+    '.releaseSequence > 0 and .version == $version and (.builtAt | length > 0) and .channel == "stable"' \
+    "$staged_tree/usr/lib/appmage/release.json" >/dev/null 2>&1 || fail "the image does not carry its release sequence (release.json)"
+
   if [[ "$profile" == release ]]; then
+    [[ ! -e "$staged_tree/usr/lib/appmage/update/development-keys" ]] || fail "development extension key in release tree"
     [[ ! -e "$staged_tree/usr/lib/appmage/development-mode" ]] || fail "development marker in release tree"
     [[ ! -e "$staged_tree/root/.ssh/authorized_keys" ]] || fail "development SSH key in release tree"
     ! grep -RqsE '10\.0\.2\.2:4035|os-dev\.appmage\.online' "$staged_tree/etc" "$staged_tree/usr/lib/systemd" 2>/dev/null || fail "development portal endpoint in release tree"
+    ! grep -qs 'appmage/native-dialogs' "$staged_tree/usr/bin/shell" || fail "the release shell can answer the administrator's password dialog (dev-dialog-automation)"
     # A release machine must not ship an SSH server listening with password
     # login (the 0.2.0 candidate did, via a shared hardware preset).
     ! grep -RqsE '^\s*enable\s+sshd\.(service|socket)' "$staged_tree/etc/systemd/system-preset" "$staged_tree/usr/lib/systemd/system-preset" 2>/dev/null || fail "sshd enabled by preset in release tree"

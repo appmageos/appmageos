@@ -15,3 +15,4 @@ enable systemd-boot-update.service
 disable systemd-sysupdate.timer
 enable appmage-os-update-check.timer
 enable appmage-os-update-postboot.service
+enable appmage-os-update-went-back.service

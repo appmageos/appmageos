@@ -61,6 +61,7 @@ status_json() {
 }
 
 refresh_extensions() {
+  # verified-by: the archive is filled only by subsystems.download_and_stage, after signed_artifacts.verify
   systemd-sysext refresh >&2
   systemctl daemon-reload >&2
   systemctl reload dbus.service >&2 || systemctl kill -s HUP dbus.service >&2

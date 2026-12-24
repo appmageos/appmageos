@@ -6,13 +6,14 @@ use tracing::{debug, error, info, trace, warn};
 use crate::control::protocol::{DisplayTarget, IceServerConfig};
 use crate::runtime::GlibBridge;
 use crate::session::capabilities::SourceCapabilities;
+use crate::session::viewer::VIEWER;
 use crate::source::traits::StreamSource;
 use crate::webrtc::signaling::{IceCandidateObject, SignalingMessage};
 
-/// How long capture and encoders get to start once a peer is answered.
-const PLAYING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+/// How long the media gets to be ready, and then, once a peer is answered, to start.
+pub(crate) const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 /// Exit status when media cannot start: systemd restarts the worker.
-const EXIT_MEDIA_FAILED: i32 = 76;
+pub(crate) const EXIT_MEDIA_FAILED: i32 = 76;
 
 #[derive(Clone)]
 pub struct WebRtcTransport {
@@ -38,6 +39,8 @@ pub struct WebRtcTransport {
     pending_links: Arc<std::sync::Mutex<Option<PendingLinks>>>,
     /// Ends this session's signaling loop after a fatal media error (shared daemon only).
     fatal: Arc<tokio::sync::Notify>,
+    /// Whether the viewer asked for no video, and the elements that are off for it.
+    video_pause: Arc<crate::webrtc::pause::VideoPause>,
     /// The phone camera ingress, shadow sessions only.
     camera: Arc<std::sync::Mutex<Option<Arc<crate::camera::CameraIngress>>>>,
 }
@@ -71,6 +74,7 @@ impl WebRtcTransport {
             fallback: Arc::new(std::sync::Mutex::new(None)),
             pending_links: Arc::new(std::sync::Mutex::new(None)),
             fatal: Arc::new(tokio::sync::Notify::new()),
+            video_pause: Default::default(),
             camera: Arc::new(std::sync::Mutex::new(None)),
         }
     }
@@ -179,7 +183,7 @@ impl WebRtcTransport {
     pub async fn initialize_pipeline(&self) -> Result<(), String> {
         info!(sessionId = %self.session_id, "Initializing GStreamer webrtcbin media pipeline");
 
-        let initial_size = crate::source::geometry::detect_wayland_output_size().unwrap_or((1280, 720));
+        let initial_size = self.source.lock().await.picture_size().unwrap_or((1280, 720));
         let default_target = self.initial_display_target.clone().unwrap_or(DisplayTarget {
             width: initial_size.0 as u32,
             height: initial_size.1 as u32,
@@ -220,6 +224,7 @@ impl WebRtcTransport {
             // GStreamer Pipeline Bus Monitor for live debugging
             let bus_watch = if let Some(bus) = pipeline.bus() {
                 let s_id_bus = session_id.clone();
+                let latency_of = pipeline.downgrade();
                 let watch = bus.add_watch(move |_bus, msg| {
                     use gstreamer::MessageView;
                     match msg.view() {
@@ -245,6 +250,17 @@ impl WebRtcTransport {
                                 debug = ?warn.debug(),
                                 "GStreamer pipeline element warning"
                             );
+                        }
+                        // Elements that join a playing pipeline (each browser's transport does) learn the
+                        // pipeline's latency only from here. Without it their RTP session can date
+                        // no packet and sends no RTCP at all: a phone camera is never asked for a
+                        // keyframe and stays without a picture (2026-12-23).
+                        MessageView::Latency(_) => {
+                            if let Some(pipeline) = latency_of.upgrade() {
+                                if let Err(e) = pipeline.recalculate_latency() {
+                                    warn!(sessionId = %s_id_bus, error = %e, "Could not set the pipeline's latency");
+                                }
+                            }
                         }
                         MessageView::StateChanged(sc) => {
                             if sc.src().map(|s| s == _bus.upcast_ref::<gstreamer::Object>()).unwrap_or(false) {
@@ -343,6 +359,7 @@ impl WebRtcTransport {
         let tokio_handle = self.tokio_handle.clone();
         let pending_links = self.pending_links.clone();
         let fatal = self.fatal.clone();
+        let source = self.source.clone();
 
         let (webrtcbin, pipeline) = match (webrtc_opt, pipeline_opt) {
             (Some(w), Some(p)) => (w, p),
@@ -412,15 +429,16 @@ impl WebRtcTransport {
                         // to run here synchronously before the answer was sent: a stalled source
                         // held the GLib thread and the answer for 30 s and the viewer sat in
                         // "negotiating media" with no error. Now a source that cannot start
-                        // within PLAYING_TIMEOUT is reported to the viewer and the worker exits
+                        // within START_TIMEOUT is reported to the viewer and the worker exits
                         // for a fresh one (systemd restarts it with backoff).
                         let p_play = p_bin.clone();
                         let s_id_play = s_id_answer.clone();
                         let slot_play = sender_slot.clone();
                         let fatal_play = fatal.clone();
+                        let source_play = source.clone();
                         th_answer.spawn(async move {
                             let pipeline = p_play.clone();
-                            let started = tokio::time::timeout(PLAYING_TIMEOUT, tokio::task::spawn_blocking(move || {
+                            let started = tokio::time::timeout(START_TIMEOUT, tokio::task::spawn_blocking(move || {
                                 // A source that cannot open blocks here and then fails; an async
                                 // change that completes once the peer connects is fine.
                                 pipeline.set_state(gstreamer::State::Playing).map(|_| ()).map_err(|e| e.to_string())
@@ -429,7 +447,7 @@ impl WebRtcTransport {
                                 Ok(Ok(Ok(()))) => None,
                                 Ok(Ok(Err(e))) => Some(e),
                                 Ok(Err(e)) => Some(format!("start task failed: {e}")),
-                                Err(_) => Some(format!("capture did not start within {} s", PLAYING_TIMEOUT.as_secs())),
+                                Err(_) => Some(format!("capture did not start within {} s", START_TIMEOUT.as_secs())),
                             };
                             if let Some(reason) = failure {
                                 error!(sessionId = %s_id_play, reason = %reason, "Media could not start; reporting to the viewer and exiting for a fresh worker");
@@ -440,6 +458,7 @@ impl WebRtcTransport {
                                 end_session(&fatal_play, EXIT_MEDIA_FAILED);
                             }
                             info!(sessionId = %s_id_play, "GStreamer media pipeline transitioned to PLAYING state");
+                            ask_for_picture(source_play, p_play.clone(), s_id_play.clone()).await;
                             for delay in [50u64, 250] {
                                 tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                                 if let Some(videoenc) = p_play.by_name("videoenc") {
@@ -478,10 +497,10 @@ impl WebRtcTransport {
         Ok(())
     }
 
-    pub async fn apply_display_target(&self, target: &DisplayTarget) -> Result<(), String> {
+    /// `source_size` is the size of the captured picture (`StreamSource::picture_size`).
+    pub async fn apply_display_target(&self, target: &DisplayTarget, source_size: Option<(i32, i32)>) -> Result<(), String> {
         let pipeline_opt = self.pipeline.lock().await.clone();
         if let Some(pipeline) = pipeline_opt {
-            let source_size = crate::source::geometry::detect_wayland_output_size();
             let (width, height) = crate::source::geometry::fit_display_target(target, source_size);
             // SPICE VM path: a named software videoscale drives the encode size.
             // It is software, so it renegotiates a live caps change cleanly --
@@ -576,6 +595,7 @@ impl WebRtcTransport {
     /// Request an immediate independently decodable frame. Browsers use this
     /// after a tab resumes or when their decoder detects a render stall.
     pub async fn request_keyframe(&self) -> Result<(), String> {
+        if self.video_pause.is_paused() { return Ok(()); } // resuming starts with one
         let pipeline = self.pipeline.lock().await.clone();
         let Some(pipeline) = pipeline else {
             return Err("WebRTC pipeline is not initialized".to_string());
@@ -613,16 +633,35 @@ impl WebRtcTransport {
         Ok(())
     }
 
-    /// The phone started its camera (signal `camera-start`).
-    pub fn start_camera(&self) {
+    /// Stops or starts the video of this session: capture and encoder, while everything else goes on.
+    pub async fn pause_video(&self, paused: bool) -> Result<(), String> {
+        let pipeline = self.pipeline.lock().await.clone().ok_or("the pipeline is not initialized")?;
+        let pause = self.video_pause.clone();
+        // A source that is starting holds its state for seconds: not on the GLib thread.
+        let changed = pipeline.clone();
+        tokio::task::spawn_blocking(move || pause.set(&changed, paused)).await.map_err(|e| e.to_string())??;
+        if !paused {
+            tokio::spawn(ask_for_picture(self.source.clone(), pipeline, self.session_id.clone()));
+        }
+        Ok(())
+    }
+
+    /// The phone started its camera (signal `camera-start`, with the phone's name when it has one).
+    pub async fn start_camera(&self, phone_name: Option<&str>) {
         let camera = self.camera.lock().unwrap().clone();
-        if let Some(camera) = camera { camera.start(); }
+        if let Some(camera) = camera { camera.start(phone_name).await; }
     }
 
     /// The phone stopped its camera (signal `camera-stop`).
-    pub async fn stop_camera(&self) {
+    pub fn stop_camera(&self) {
         let camera = self.camera.lock().unwrap().clone();
-        if let Some(camera) = camera { camera.stop().await; }
+        if let Some(camera) = camera { camera.stop(); }
+    }
+
+    /// Signaling says that the viewer went away; a phone that is switched off closes nothing itself. Only a
+    /// doubt: the peer counts as there while something comes from it.
+    pub async fn viewer_left(&self) {
+        if let Some(webrtc) = self.webrtcbin.lock().await.as_ref() { VIEWER.doubt(peer_key(webrtc)); }
     }
 
     pub async fn teardown(&self) {
@@ -634,9 +673,11 @@ impl WebRtcTransport {
         let pipeline = self.pipeline.lock().await.take();
         let bus_watch = self.bus_watch.lock().await.take();
         let webrtcbin = self.webrtcbin.lock().await.take();
+        let pause = self.video_pause.clone();
         self.bridge.run_on_glib(move || {
             drop(bus_watch);
             if let Some(pipe) = pipeline {
+                pause.release();
                 let _ = pipe.set_state(gstreamer::State::Null);
             }
             drop(webrtcbin);
@@ -644,10 +685,43 @@ impl WebRtcTransport {
     }
 }
 
+/// Tells one peer's webrtcbin from another's (session/viewer.rs).
+fn peer_key(webrtcbin: &gstreamer::Element) -> usize { webrtcbin.as_ptr() as usize }
+
+/// A capture that just started gets only what changes from now on: ask for a full picture until one
+/// comes. A request made before the compositor knows of the capture is lost, and nothing tells when
+/// that is.
+async fn ask_for_picture(source: Arc<Mutex<Box<dyn StreamSource>>>, pipeline: gstreamer::Pipeline, session_id: String) {
+    let display = source.lock().await.captured_display();
+    let capture = pipeline.by_name("videosrc").and_then(|element| element.static_pad("src"));
+    let (Some(display), Some(capture)) = (display, capture) else { return };
+    let (came, mut picture) = mpsc::channel::<()>(1);
+    let probe = capture.add_probe(gstreamer::PadProbeType::BUFFER, move |_, _| {
+        let _ = came.try_send(());
+        gstreamer::PadProbeReturn::Ok
+    });
+    for _ in 0..PICTURE_TRIES {
+        if let Err(error) = crate::source::repaint::repaint(&display).await {
+            warn!(sessionId = %session_id, %error, "Could not ask the desktop for a full picture; a still screen shows once something moves");
+            break;
+        }
+        if tokio::time::timeout(PICTURE_WAIT, picture.recv()).await.is_ok() {
+            break;
+        }
+    }
+    if let Some(probe) = probe {
+        capture.remove_probe(probe);
+    }
+}
+
+/// How long one request for a full picture may take, and how many are made: 5 s in all.
+const PICTURE_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+const PICTURE_TRIES: usize = 20;
+
 /// Ends a session after a fatal media error. A per-session worker exits so systemd starts a
 /// fresh one; the shared daemon ends only this session (its signaling loop returns, the session
 /// tears down, and a reconnect recreates it) instead of every session it serves.
-fn end_session(fatal: &tokio::sync::Notify, exit_code: i32) {
+pub(crate) fn end_session(fatal: &tokio::sync::Notify, exit_code: i32) {
     if crate::runtime::standalone_session() {
         std::process::exit(exit_code);
     }
@@ -691,7 +765,8 @@ fn swap_webrtcbin(
     let mut sinks = old.sink_pads();
     sinks.sort_by_key(|p| p.name().trim_start_matches("sink_").parse::<u32>().unwrap_or(u32::MAX));
     let upstream: Vec<gstreamer::Pad> = sinks.iter().filter_map(|p| p.peer()).collect();
-    if upstream.is_empty() { return Err("webrtcbin has no linked inputs".into()); }
+    // An input-only session has no media at all; one with media must have it linked.
+    if upstream.is_empty() && !sinks.is_empty() { return Err("webrtcbin has no linked inputs".into()); }
     let probes: Vec<Option<gstreamer::PadProbeId>> = upstream.iter().map(|pad| {
         pad.add_probe(gstreamer::PadProbeType::BUFFER | gstreamer::PadProbeType::BUFFER_LIST,
             |_, _| gstreamer::PadProbeReturn::Drop)
@@ -807,6 +882,25 @@ impl PeerContext {
                 webrtcbin.connect_notify(Some("connection-state"), move |element, _| {
                     let state = element.property::<gstreamer_webrtc::WebRTCPeerConnectionState>("connection-state");
                     info!(sessionId = %state_session, ?state, "WebRTC peer connection state changed");
+                    use gstreamer_webrtc::WebRTCPeerConnectionState as State;
+                    match state {
+                        State::Connected => VIEWER.arrived(peer_key(element)),
+                        State::Disconnected | State::Failed | State::Closed => VIEWER.left(peer_key(element)),
+                        _ => {}
+                    }
+                });
+
+                // Everything the peer sends comes in here: its reports about the picture, its data channels.
+                let peer = peer_key(webrtcbin);
+                webrtcbin.connect("deep-element-added", false, move |args| {
+                    let element = args.get(2)?.get::<gstreamer::Element>().ok()?;
+                    if element.factory()?.name() == "nicesrc" {
+                        element.static_pad("src")?.add_probe(gstreamer::PadProbeType::BUFFER | gstreamer::PadProbeType::BUFFER_LIST, move |_, _| {
+                            VIEWER.heard(peer);
+                            gstreamer::PadProbeReturn::Ok
+                        });
+                    }
+                    None
                 });
 
                 // Configure STUN/TURN ICE servers
@@ -877,6 +971,7 @@ impl PeerContext {
                 let worker_abort = worker.abort_handle();
                 if let Some(previous) = input_worker.lock().unwrap().replace(worker) { previous.abort(); }
 
+                let peer = peer_key(webrtcbin);
                 webrtcbin.connect("on-data-channel", false, move |args| {
                     if let Ok(channel) = args[1].get::<gstreamer_webrtc::WebRTCDataChannel>() {
                         let label = channel.property::<String>("label");
@@ -884,12 +979,14 @@ impl PeerContext {
 
                         bridge_dc.register_data_channel(&s_id_dc, &label, channel.clone());
 
+                        if label == "appmage-pointer" { dispatcher.pointer_channel_opened(); }
                         if label == "appmage-input" {
                             let abort = worker_abort.clone();
                             let dispatcher = dispatcher.clone();
                             let runtime = th_dc.clone();
                             channel.connect("on-close", false, move |_| {
                                 abort.abort();
+                                VIEWER.left(peer);
                                 let dispatcher = dispatcher.clone();
                                 runtime.spawn(async move { dispatcher.release_inputs().await; });
                                 None
@@ -1241,6 +1338,83 @@ mod swap_tests {
         let video = text.split("m=").find(|m| m.starts_with("video")).expect("a video m-line").to_string();
         let payloads = video.lines().next().unwrap().split_whitespace().skip(3).collect::<Vec<_>>().join(" ");
         ((payloads, video.contains("a=sendonly")), browser)
+    }
+
+    /// A phone as touchpad: it offers data channels only and says "hello" on `appmage-input`.
+    fn connect_phone(webrtc: &gstreamer::Element) -> gstreamer::Pipeline {
+        let phone = gstreamer::Pipeline::new();
+        let offerer = gstreamer::ElementFactory::make("webrtcbin").property_from_str("bundle-policy", "max-bundle").build().unwrap();
+        phone.add(&offerer).unwrap();
+        for (from, to) in [(webrtc.clone(), offerer.clone()), (offerer.clone(), webrtc.clone())] {
+            let to = to.downgrade();
+            from.connect("on-ice-candidate", false, move |args| {
+                if let Some(to) = to.upgrade() {
+                    to.emit_by_name::<()>("add-ice-candidate", &[&args[1].get::<u32>().unwrap(), &args[2].get::<String>().unwrap()]);
+                }
+                None
+            });
+        }
+        phone.set_state(gstreamer::State::Playing).unwrap();
+        let channel = offerer.emit_by_name::<gstreamer_webrtc::WebRTCDataChannel>("create-data-channel", &[&"appmage-input", &None::<gstreamer::Structure>]);
+        channel.connect("on-open", false, |args| {
+            args[0].get::<gstreamer_webrtc::WebRTCDataChannel>().unwrap().emit_by_name::<()>("send-string", &[&"hello"]);
+            None
+        });
+        let call = |element: &gstreamer::Element, signal: &str, arg: Option<&gstreamer_webrtc::WebRTCSessionDescription>| {
+            let promise = gstreamer::Promise::new();
+            match arg {
+                Some(desc) => element.emit_by_name::<()>(signal, &[desc, &promise]),
+                None => element.emit_by_name::<()>(signal, &[&None::<gstreamer::Structure>, &promise]),
+            }
+            promise.wait();
+            promise.get_reply().map(|r| r.to_owned())
+        };
+        let offer = call(&offerer, "create-offer", None).unwrap().get::<gstreamer_webrtc::WebRTCSessionDescription>("offer").unwrap();
+        call(&offerer, "set-local-description", Some(&offer));
+        call(webrtc, "set-remote-description", Some(&offer));
+        let answer = call(webrtc, "create-answer", None).unwrap().get::<gstreamer_webrtc::WebRTCSessionDescription>("answer").unwrap();
+        call(webrtc, "set-local-description", Some(&answer));
+        call(&offerer, "set-remote-description", Some(&answer));
+        phone
+    }
+
+    /// An input-only session has no media, for the first phone and for one that comes back.
+    #[test]
+    fn an_input_only_session_connects_with_data_channels_alone() {
+        use crate::source::traits::StreamSource;
+        gstreamer::init().unwrap();
+        if gstreamer::ElementFactory::find("webrtcbin").is_none() { eprintln!("webrtcbin missing; skipped"); return; }
+        let target = crate::control::protocol::DisplayTarget { width: 1280, height: 720, dpr: 1.0 };
+        let description = crate::source::InputOnlySource::new("test".into(), "wayland-1".into()).build_pipeline_desc("test", &target).unwrap();
+        let pipeline = gstreamer::parse::launch(&description).unwrap().downcast::<gstreamer::Pipeline>().unwrap();
+        let (tx, said) = std::sync::mpsc::channel::<String>();
+        let listen = move |webrtc: &gstreamer::Element| {
+            let tx = tx.clone();
+            webrtc.connect("on-data-channel", false, move |args| {
+                let tx = tx.clone();
+                args[1].get::<gstreamer_webrtc::WebRTCDataChannel>().unwrap().connect("on-message-string", false, move |args| {
+                    let _ = tx.send(args[1].get::<String>().unwrap());
+                    None
+                });
+                None
+            });
+        };
+        let hello = || said.recv_timeout(std::time::Duration::from_secs(10)).ok();
+        pipeline.set_state(gstreamer::State::Ready).unwrap();
+        let first = pipeline.by_name("webrtc").unwrap();
+        listen(&first);
+        pipeline.set_state(gstreamer::State::Playing).unwrap();
+        let phone = connect_phone(&first);
+        assert!(connected(&first), "the first phone connects");
+        assert_eq!(hello().as_deref(), Some("hello"));
+        phone.set_state(gstreamer::State::Null).unwrap();
+
+        let (second, pending) = swap_webrtcbin(&pipeline, &first, &|w| { listen(w); Ok(()) }).expect("swap");
+        let _phone = connect_phone(&second);
+        pending.complete().expect("nothing to link");
+        assert!(connected(&second), "the phone that comes back connects");
+        assert_eq!(hello().as_deref(), Some("hello"));
+        pipeline.set_state(gstreamer::State::Null).unwrap();
     }
 
     fn connected(webrtc: &gstreamer::Element) -> bool {

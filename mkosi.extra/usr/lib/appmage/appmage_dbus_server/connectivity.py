@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import email.utils
 import http.client
+import ipaddress
 import json
 import socket
 import ssl
@@ -74,12 +75,34 @@ def _safe_url(value, base=None):
     return url
 
 
+def _sign_in_url(value, base=None):
+    """``_safe_url`` for an address the network names, which the Browser opens: never this computer's own.
+    A host that only looks like a number ("127.1", "0x7f000001") is refused, because browsers read it as one."""
+    url = _safe_url(value, base)
+    try:
+        host = urllib.parse.urlsplit(url).hostname.rstrip(".") if url else ""
+        urllib.parse.urlsplit(url or "").port  # an impossible port raises
+    except ValueError:
+        return None
+    # A browser also reads other digits and dots ("１２７。0.0.1") as these.
+    if not host or not host.isascii() or "%" in host or host == "localhost" or host.endswith(".localhost"):
+        return None
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        last = host.rsplit(".", 1)[-1]
+        return None if last.isdigit() or last.startswith("0x") else url
+    address = getattr(address, "ipv4_mapped", None) or address
+    return None if address.is_loopback or address.is_unspecified else url
+
+
 def _request(url, timeout, method="GET"):
     """One bounded HTTP(S) request without following redirects.
 
     Returns ``{"kind": "response", status, headers, body, elapsed}`` or
     ``{"kind": "dns"|"tls"|"tls-time"|"timeout"|"unreachable", "error"}``.
     """
+    # unsigned-download: a connectivity probe, the answer is only looked at
     parts = urllib.parse.urlsplit(url)
     started = time.monotonic()
     connection = None
@@ -128,7 +151,7 @@ def classify_http(result, probe_url=PROBE_HTTP_URL):
     if status == 204 and not result.get("body"):
         return "ok", None
     if status in {301, 302, 303, 307, 308}:
-        location = _safe_url(result.get("headers", {}).get("location"), probe_url)
+        location = _sign_in_url(result.get("headers", {}).get("location"), probe_url)
         return "portal", location or probe_url
     if status == 511 or 200 <= status < 300:
         # The portal served its own page in place of the empty 204: opening the
@@ -208,7 +231,7 @@ def networkd_captive_portal(run=subprocess.run):
         item = stack.pop()
         if isinstance(item, dict):
             value = item.get("CaptivePortal")
-            url = _safe_url(value) if isinstance(value, str) else None
+            url = _sign_in_url(value) if isinstance(value, str) else None
             if url:
                 return url
             stack.extend(item.values())
@@ -270,6 +293,11 @@ class ConnectivityMonitor:
         with self._lock:
             return dict(self.state)
 
+    @property
+    def checked_at(self):
+        """When the last probe ended (ms, wall clock); 0 before the first."""
+        return self._last_run
+
     # ---- triggers (GLib loop) ------------------------------------------------
 
     def network_changed(self, *_args, **_kwargs):
@@ -314,7 +342,13 @@ class ConnectivityMonitor:
             base = self._portal_base()
         except Exception:
             base = None
-        threading.Thread(target=self._worker, args=(route, dns, base), name="connectivity-probe", daemon=True).start()
+        try:
+            threading.Thread(target=self._worker, args=(route, dns, base), name="connectivity-probe", daemon=True).start()
+        except RuntimeError:
+            # No thread to spare now: try again on the timer, never stay "running".
+            with self._lock:
+                self._running = False
+            self._schedule()
         return False
 
     def _worker(self, route, dns, base):
@@ -325,14 +359,18 @@ class ConnectivityMonitor:
         self._glib.idle_add(self._finish, result)
 
     def _finish(self, result):
-        self.apply(result)
-        with self._lock:
-            self._running = False
-            again, self._pending = self._pending, False
-        if again:
-            self.start("pending")
-        else:
-            self._schedule()
+        try:
+            self.apply(result)
+        finally:
+            # Also when publishing the change failed: a monitor left "running" never probes
+            # again, and the last state ("no internet") would stand until Root1 restarts.
+            with self._lock:
+                self._running = False
+                again, self._pending = self._pending, False
+            if again:
+                self.start("pending")
+            else:
+                self._schedule()
         return False
 
     def apply(self, result):

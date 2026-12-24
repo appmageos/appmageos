@@ -1,5 +1,5 @@
 // Trusted backend SDK: the same runtime classes/metadata, never browser-served.
-export {BaseClass, BaseRpc, BaseService, rpcMethod, z, Logger, writeAtomic, writeJsonAtomic, readJsonSafe, withFileLock, ensureDir} from "../../../../apps/user-session-server/src/runtime-kit/index.js";
+export {BaseClass, BaseRpc, BaseService, rpcMethod, z, Logger, writeAtomic, writeJsonAtomic, readJsonSafe, withFileLock, ensureDir, childEnvironment} from "../../../../apps/user-session-server/src/runtime-kit/index.js";
 export {AsyncSqliteDatabase} from "../../../../apps/system-ui-server/src/server/database/AsyncSqliteDatabase.js";
 export {HeadlessDisplay} from "../../../../apps/system-ui-server/src/server/helpers/HeadlessDisplay.js";
 export {readUserDirectories, standardUserDirectories, STANDARD_USER_DIRS} from "../../../../apps/system-ui-server/src/server/helpers/user-dirs.js";

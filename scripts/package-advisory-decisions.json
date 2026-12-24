@@ -1,0 +1,14 @@
+{
+  "AVG-2898": {
+    "issues": ["CVE-2025-6170", "CVE-2025-49794", "CVE-2025-49795", "CVE-2025-49796"],
+    "why": "libxml2 2.14.5 fixed all four; the tracker was not updated",
+    "source": "https://gitlab.gnome.org/GNOME/libxml2/-/raw/v2.15.4/NEWS",
+    "from": "2.14.5"
+  },
+  "AVG-2901": {
+    "issues": ["CVE-2025-6020"],
+    "why": "Linux-PAM 1.7.1 fixed it; the tracker was not updated",
+    "source": "https://github.com/linux-pam/linux-pam/releases/tag/v1.7.1",
+    "from": "1.7.1"
+  }
+}

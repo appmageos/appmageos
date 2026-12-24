@@ -95,14 +95,16 @@ test("subsystem elevation is session-agent mediated and rebuild-proof", () => {
   const root = path.join(import.meta.dirname, "../../../../..");
   const service = fs.readFileSync(path.join(root, "subsystems/web-runtime/apps/system-ui-server/src/server/services/SubsystemService.js"), "utf8");
   const rootd = fs.readFileSync(path.join(root, "mkosi.extra/usr/lib/appmage/appmage-dbus-server.py"), "utf8");
+  const table = fs.readFileSync(path.join(root, "mkosi.extra/usr/lib/appmage/appmage_dbus_server/authorization.py"), "utf8");
   const build = fs.readFileSync(path.join(root, "scripts/build-os.sh"), "utf8");
   const install = fs.readFileSync(path.join(root, "scripts/install-user-session-server.sh"), "utf8");
   const sync = fs.readFileSync(path.join(root, "scripts/sync-all.sh"), "utf8");
 
   assert.match(service, /runViaSessionAgent/);
   assert.doesNotMatch(service, /sudo[\s\S]*appmage-rootctl/);
-  assert.match(rootd, /require_session_agent/);
-  assert.match(rootd, /appmage\.session-agent/);
+  assert.match(rootd, /@authorization\.enforce\nclass RootService/);
+  assert.match(table, /require_session_agent/);
+  assert.match(table, /appmage\.session-agent/);
   assert.match(build, /session-agent[\s\S]*cargo build --release/);
   assert.match(build, /target\/release\/appmage-session-agent/);
   assert.match(install, /appmage-session-agent\.service/);

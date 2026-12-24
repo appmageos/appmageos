@@ -1,22 +1,18 @@
+import { privateReadWords } from "./privateReadWords.js";
 import { shownFromActivity, shownItemsHtml } from "./shownItems.js";
 import { approveText, denyText, FILES_CHANGED, UNCHECKED_DESCRIPTION } from "./planApproval.js";
 import { callOutcomeHtml, normalizeOutcome } from "./callOutcomeCard.js";
 import { sourcesFromActivity, sourcesHtml } from "./citations.js";
-import { Logger } from "@appmage/app-sdk";
+import { Logger, escapeHtml, loadUntrustedRenderer, renderUntrusted } from "@appmage/app-sdk";
 import { groupCounts, groupState, isSubAgentReport, steersShownInline, traceSegments, wakeOf } from "./toolTrace.js";
 
 // AgentMessageTimeline
-// Renders the AI Agent app's conversation feed: markdown-rendered assistant replies
-// (via the same vendored /vendor/marked.js already used by OsTextEditorApp -- no new
-// markdown library introduced), per-message timestamps (shown on hover), copy/regenerate
+// Renders the AI Agent app's conversation feed: assistant replies as markdown (always through
+// the client core's renderUntrusted), per-message timestamps (shown on hover), copy/regenerate
 // affordances on assistant turns, a typing/streaming indicator, pendingApproval cards
 // (data contract owned by AIAgentService/AgentToolLoop -- rendering only), an empty
 // state, and scroll-to-bottom behavior. Mirrors the mount(parentEl)/render(state)
 // component pattern used by chat/ChatMessageTimeline.js.
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
-
 function loadScript(src) {
   return new Promise((resolve, reject) => {
     if (document.querySelector(`script[src="${src}"]`)) return resolve();
@@ -26,12 +22,6 @@ function loadScript(src) {
     script.onerror = reject;
     document.head.appendChild(script);
   });
-}
-
-async function ensureMarked() {
-  if (window.marked) return window.marked;
-  await loadScript("/vendor/marked.js");
-  return window.marked;
 }
 
 function loadStylesheet(href) {
@@ -44,7 +34,7 @@ function loadStylesheet(href) {
 
 /** highlight.js (vendored, see vendor/highlight.js's own header comment) -- code
  * syntax highlighting in assistant replies. Same lazy-load-once pattern as
- * ensureMarked() above; the theme CSS loads alongside it since it's useless without. */
+ * the markdown renderer; the theme CSS loads alongside it since it's useless without. */
 async function ensureHljs() {
   if (window.hljs) return window.hljs;
   loadStylesheet(new URL("../vendor/highlight-theme.css", import.meta.url).href);
@@ -124,7 +114,7 @@ export class AgentMessageTimeline {
     this.container = null;
     this.scrollBtn = null;
     this._pinnedToBottom = true;
-    this._marked = null;
+    this._rendererReady = false;
     this._nodeById = new Map();
     this._signatureById = new Map();
     this._emptyStateNode = null;
@@ -133,7 +123,7 @@ export class AgentMessageTimeline {
     this._expandedTools = new Set();
     this._embeddedVoiceNode = null;
     this._lastState = null;
-    ensureMarked().then(m => { if (!this._disposed) { this._marked = m; this._rerenderMarkdownAssistantBubbles(); } }).catch(() => { this._marked = null; });
+    loadUntrustedRenderer().then(() => { if (!this._disposed) { this._rendererReady = true; this._rerenderMarkdownAssistantBubbles(); } }).catch(() => { this._rendererReady = false; });
     ensureHljs().then(h => { if (!this._disposed) { this._hljs = h; this._rerenderMarkdownAssistantBubbles(); } }).catch(() => { this._hljs = null; });
   }
 
@@ -467,7 +457,7 @@ export class AgentMessageTimeline {
   }
 
   _rerenderMarkdownAssistantBubbles() {
-    if (!this._marked) return;
+    if (!this._rendererReady) return;
     for (const [id, node] of this._nodeById) {
       const bubble = node.querySelector?.(".aga-bubble.assistant");
       if (!bubble) continue;
@@ -947,7 +937,7 @@ export class AgentMessageTimeline {
           <span class="aga-tool-name">${escapeHtml(entry.toolName)}</span>
           ${entry.description ? `<span class="aga-tool-desc">${escapeHtml(entry.description)}</span>` : ""}
           ${this._riskTag(entry)}
-          <span class="${statusCls}">${escapeHtml(statusLabel)}</span>
+          <span class="${escapeHtml(statusCls)}">${escapeHtml(statusLabel)}</span>
           <i class="bi bi-chevron-${isExpanded ? "up" : "down"}" style="font-size:calc(var(--os-text-base) * 0.714);margin-inline-start:4px;color:var(--bs-secondary-color);"></i>
         </div>
         <div class="aga-tool-row-detail">
@@ -1003,6 +993,7 @@ export class AgentMessageTimeline {
       return t("Ran outside the sandbox, allowed by your profile rule “{{pattern}}”", { pattern: permission.rule.pattern });
     }
     if (permission.source === "unsandboxed") return t("Runs outside the sandbox, so it asks you first");
+    if (permission.privateRead) return privateReadWords(permission.privateRead, t);
     if (permission.rule) {
       const vars = { kind: permission.rule.kind, pattern: permission.rule.pattern };
       return permission.decision === "allow" ? t("Allowed by your profile rule {{kind}} “{{pattern}}”", vars)
@@ -1018,25 +1009,17 @@ export class AgentMessageTimeline {
     return permission.decision === "allow" ? bySource[permission.source] || "" : "";
   }
 
+  /** A reply as markup: its <think> parts folded, everything else through the shared renderer. */
   _renderMarkdown(content) {
-    let text = content || "";
-    // Parse <think>...</think> and replace with thought fold accordion
-    text = text.replace(/<think>([\s\S]*?)<\/think>/gi, (match, inner) => {
-      const thoughtText = inner.trim();
-      if (!thoughtText) return "";
+    const t = (key, values) => this.host.t(key, values);
+    return String(content || "").split(/<think>([\s\S]*?)(?:<\/think>|$)/giu).map((part, i) => {
+      if (i % 2 === 0) return part.trim() ? renderUntrusted(part, { t }) : "";
+      if (!part.trim()) return "";
       return `<details class="aga-thought-fold">
-        <summary><i class="bi bi-lightbulb-fill"></i> <span>${escapeHtml(this.host.t("Thought Process"))}</span><i class="bi bi-chevron-down fold-chevron"></i></summary>
-        <div class="aga-thought-content">${escapeHtml(thoughtText).replace(/\n/g, "<br>")}</div>
-      </details>\n\n`;
-    });
-
-    if (this._marked) {
-      try {
-        const parser = this._marked.parse ? this._marked : this._marked.marked;
-        return parser.parse(text, { breaks: true });
-      } catch {}
-    }
-    return `<p>${escapeHtml(text).replace(/\n/g, "<br>")}</p>`;
+        <summary><i class="bi bi-lightbulb-fill"></i> <span>${escapeHtml(t("Thought Process"))}</span><i class="bi bi-chevron-down fold-chevron"></i></summary>
+        <div class="aga-thought-content">${escapeHtml(part.trim()).replace(/\n/g, "<br>")}</div>
+      </details>`;
+    }).join("") || "<p></p>";
   }
 
   async _copyMessage(msg, btn) {

@@ -1,3 +1,27 @@
+import { escapeHtml } from "@appmage/app-sdk";
+import { dropPosition, dropped, isPlaced, logicalSize, mainMonitorName, movedTo, rectOf, tidy } from "../displayArrangement.js";
+
+const CANVAS_WIDTH = 460;
+const CANVAS_HEIGHT = 240;
+/** Edges line up when they are this close on the page, in px. */
+const SNAP_PX = 10;
+/** A press that moves less than this selects instead of dragging, in px. */
+const DRAG_START_PX = 4;
+const ARROWS = Object.freeze({ ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" });
+
+/** The monitors as they are now; a switched-off one as it was saved, since it has no mode or place. */
+export function currentMonitors(displays, saved = []) {
+  return (displays || []).map((d) => {
+    const kept = saved.find((m) => m.name === d.name) || {};
+    const running = d.currentMode ? (d.currentRefresh ? `${d.currentMode}@${d.currentRefresh}` : d.currentMode) : null;
+    const fallback = kept.mode || d.preferredMode || d.modes?.[0]?.mode || "1280x720";
+    const mirror = typeof kept.mirror === "string" && kept.mirror && displays.some((o) => o.name === kept.mirror && o.enabled) ? { mirror: kept.mirror } : {};
+    const from = d.enabled && !mirror.mirror ? d : { position: d.position, transform: d.transform, scale: d.scale, ...kept };
+    return { name: d.name, enabled: mirror.mirror ? true : d.enabled !== false, mode: from === d ? running || fallback : fallback,
+      position: from.position || "0,0", transform: from.transform || "normal", scale: Number(from.scale) || 1, ...mirror };
+  });
+}
+
 export default class DisplayPanel {
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("DisplayPanel") : (window.Logger ? new window.Logger("DisplayPanel") : console));
@@ -42,25 +66,45 @@ export default class DisplayPanel {
       shell.settings = {};
     }
 
-    const reconciled = [];
-    const savedMonitors = shell.settings.monitors || [];
-    for (const d of (shell.displays || [])) {
-      const saved = savedMonitors.find(m => m.name === d.name);
-      reconciled.push({
-        name: d.name,
-        enabled: saved ? (saved.enabled !== undefined ? saved.enabled : d.enabled) : d.enabled,
-        mode: saved ? (saved.mode || d.currentMode || d.preferredMode || (d.modes?.[0] ? d.modes[0].mode : "1280x720")) : (d.currentMode || d.preferredMode || (d.modes?.[0] ? d.modes[0].mode : "1280x720")),
-        position: saved ? (saved.position || d.position || "0,0") : (d.position || "0,0"),
-        transform: saved ? (saved.transform || d.transform || "normal") : (d.transform || "normal"),
-        scale: saved ? (saved.scale !== undefined ? saved.scale : (d.scale || 1.0)) : (d.scale || 1.0)
-      });
-    }
-    shell.settings.monitors = reconciled;
+    // What the screens show now, not what was saved: the saved list may be of other monitors.
+    shell.settings.monitors = currentMonitors(shell.displays, shell.settings.monitors || []);
+    shell.settings.mainMonitor ||= ""; // said even when never chosen, so Revert can go back to it
     if (!this.initialDisplaySettings) {
       this.initialDisplaySettings = JSON.parse(JSON.stringify(shell.settings));
     }
 
     this.renderDisplayContent(shell, container);
+    this.followMonitors(shell, container);
+  }
+
+  /** A monitor plugged in or removed while the page is open: show the new set. */
+  followMonitors(shell, container) {
+    const socket = shell?.appClient?.socket || (typeof window !== "undefined" ? window.appClient?.socket : null);
+    if (!socket?.on || this._onDisplays) return;
+    this._socket = socket;
+    this._onDisplays = () => {
+      this.initialDisplaySettings = null;
+      this.render(shell, container).catch((error) => this.log.warn("Displays not reloaded", { error: error?.message }));
+    };
+    socket.on("displays-changed", this._onDisplays);
+  }
+
+  destroy() {
+    if (this._onDisplays) this._socket?.off?.("displays-changed", this._onDisplays);
+    this._onDisplays = null;
+  }
+
+  /** How the arrangement is drawn: page pixels per desktop pixel, and where the desktop's 0,0 is. */
+  measureCanvas(monitors, container) {
+    const width = Math.min(CANVAS_WIDTH, Number(container?.clientWidth) || CANVAS_WIDTH);
+    const rects = monitors.filter(isPlaced).map(rectOf);
+    if (!rects.length) return { width, scale: 0.08, x: 0, y: 0 };
+    const [minX, minY] = [Math.min(...rects.map((r) => r.x)), Math.min(...rects.map((r) => r.y))];
+    const [spanX, spanY] = [Math.max(...rects.map((r) => r.x + r.width)) - minX, Math.max(...rects.map((r) => r.y + r.height)) - minY];
+    // Room to drop a monitor on any side.
+    const [roomX, roomY] = rects.length > 1 ? [2 * Math.max(...rects.map((r) => r.width)), 2 * Math.max(...rects.map((r) => r.height))] : [0, 0];
+    const scale = Math.min((width - 16) / (spanX + roomX), (CANVAS_HEIGHT - 16) / (spanY + roomY), 0.08);
+    return { width, scale, x: (width - spanX * scale) / 2 - minX * scale, y: (CANVAS_HEIGHT - spanY * scale) / 2 - minY * scale };
   }
 
   renderDisplayContent(shell, container) {
@@ -71,46 +115,37 @@ export default class DisplayPanel {
     const selectedIdx = this.selectedMonitorIndex;
     const selectedMon = monitors[selectedIdx];
 
-    let minX = 0, minY = 0, maxX = 0, maxY = 0;
-    monitors.forEach(mon => {
-      if (!mon.enabled) return;
-      const [x, y] = (mon.position || "0,0").split(",").map(Number);
-      const [w, h] = (mon.mode || "1280x720").split("@")[0].split("x").map(Number);
-      minX = Math.min(minX, x || 0);
-      minY = Math.min(minY, y || 0);
-      maxX = Math.max(maxX, (x || 0) + (w || 1280));
-      maxY = Math.max(maxY, (y || 0) + (h || 720));
-    });
-    const totalWidth = maxX - minX || 1280;
-    const totalHeight = maxY - minY || 720;
-    const canvasW = 460;
-    const canvasH = 200;
-    const scaleFactor = Math.min((canvasW - 40) / totalWidth, (canvasH - 40) / totalHeight, 0.08);
+    const main = mainMonitorName(monitors, shell.settings.mainMonitor);
+    const placedCount = monitors.filter(isPlaced).length;
+    const canvas = this.canvas = this.measureCanvas(monitors, container);
+    const canvasW = canvas.width;
+    const canvasH = CANVAS_HEIGHT;
 
-    const monitorBoxes = monitors.map((mon, index) => {
-      const [x, y] = (mon.position || "0,0").split(",").map(Number);
-      const [w, h] = (mon.mode || "1280x720").split("@")[0].split("x").map(Number);
-      const width = Math.max(40, (w || 1280) * scaleFactor);
-      const height = Math.max(30, (h || 720) * scaleFactor);
-      const left = ((x || 0) - minX) * scaleFactor + (canvasW - totalWidth * scaleFactor) / 2;
-      const top = ((y || 0) - minY) * scaleFactor + (canvasH - totalHeight * scaleFactor) / 2;
+    const box = (mon, index) => {
+      const placed = isPlaced(mon);
+      const rect = placed ? rectOf(mon) : { x: 0, y: 0, ...logicalSize(mon) };
       const isSelected = selectedIdx === index;
-      const isEnabled = mon.enabled;
-
+      const movable = placed && placedCount > 1;
+      const place = placed
+        ? `position: absolute; inset-inline-start: ${canvas.x + rect.x * canvas.scale}px; inset-block-start: ${canvas.y + rect.y * canvas.scale}px; width: ${rect.width * canvas.scale}px; height: ${rect.height * canvas.scale}px;`
+        : "width: 96px; height: 54px;";
+      const state = mon.mirror ? shell.t("Same picture") : mon.enabled ? `${rect.width}x${rect.height}` : shell.t("Off");
       return `
-        <div class="visual-monitor-box ${isSelected ? 'selected' : ''} ${!isEnabled ? 'disabled' : ''}" 
-             data-index="${index}"
-             style="position: absolute; left: ${left}px; top: ${top}px; width: ${width}px; height: ${height}px; 
-                    border: 2px solid ${isSelected ? 'var(--os-accent, var(--bs-primary))' : 'var(--os-border-color, var(--bs-border-color))'}; 
-                    border-radius: var(--os-radius-sm); background: ${isSelected ? 'color-mix(in srgb, var(--bs-primary) 15%, transparent)' : 'var(--os-surface-2, var(--bs-tertiary-bg))'}; 
-                    display: flex; flex-direction: column; align-items: center; justify-content: center; 
-                    cursor: pointer; box-shadow: ${isSelected ? '0 0 12px color-mix(in srgb, var(--bs-primary) 30%, transparent)' : '0 2px 4px rgba(0,0,0,0.1)'};
-                    transition: all var(--os-motion-duration-base);">
-          <div style="font-weight: 700; font-size: var(--os-text-sm); color: ${isSelected ? 'var(--os-accent, var(--bs-primary))' : 'var(--os-text-primary, var(--bs-heading-color))'};">${shell.escapeHtml(mon.name)}</div>
-          <div style="font-size: calc(var(--os-text-base) * 0.714); color: var(--os-text-secondary, var(--bs-secondary-color));">${isEnabled ? `${w}x${h}` : 'OFF'}</div>
+        <div class="visual-monitor-box ${isSelected ? 'selected' : ''} ${!mon.enabled ? 'disabled' : ''}"
+             data-index="${index}" ${movable ? "data-movable" : ""} tabindex="0" role="button" aria-pressed="${isSelected}"
+             aria-label="${escapeHtml(`${mon.name}, ${state}${mon.name === main ? `, ${shell.t("Main display")}` : ""}`)}"
+             style="${place} box-sizing: border-box; overflow: hidden; touch-action: none; user-select: none;
+                    border: 2px solid ${isSelected ? 'var(--os-accent, var(--bs-primary))' : 'var(--os-border-color, var(--bs-border-color))'};
+                    border-radius: var(--os-radius-sm); background: ${isSelected ? 'color-mix(in srgb, var(--bs-primary) 15%, var(--os-surface-2, var(--bs-tertiary-bg)))' : 'var(--os-surface-2, var(--bs-tertiary-bg))'};
+                    display: flex; flex-direction: column; align-items: center; justify-content: center;
+                    cursor: ${movable ? "grab" : "pointer"}; opacity: ${mon.enabled ? 1 : 0.6};">
+          <div data-i18n-skip style="font-weight: 700; font-size: var(--os-text-sm); color: ${isSelected ? 'var(--os-accent, var(--bs-primary))' : 'var(--os-text-primary, var(--bs-heading-color))'};">${mon.name === main && monitors.length > 1 ? '<i class="bi bi-star-fill" aria-hidden="true"></i> ' : ""}${escapeHtml(mon.name)}</div>
+          <div style="font-size: calc(var(--os-text-base) * 0.714); color: var(--os-text-secondary, var(--bs-secondary-color));">${escapeHtml(state)}</div>
         </div>
       `;
-    }).join("");
+    };
+    const monitorBoxes = monitors.map((mon, index) => (isPlaced(mon) ? box(mon, index) : "")).join("");
+    const otherBoxes = monitors.map((mon, index) => (isPlaced(mon) ? "" : box(mon, index))).join("");
 
     const matchedDisplay = (shell.displays || []).find(d => d.name === selectedMon?.name);
     const allModes = matchedDisplay ? (matchedDisplay.modes || []) : [];
@@ -132,32 +167,54 @@ export default class DisplayPanel {
         <h3 class="group-title" data-i18n="Display Arrangement">${shell.t("Display Arrangement")}</h3>
         <span data-i18n="Select and align monitors to arrange your workspace." style="font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color)); margin-bottom: 8px;">${shell.t("Select and align monitors to arrange your workspace.")}</span>
         
-        <div class="arrangement-canvas-wrapper" style="position: relative; height: ${canvasH}px; width: 100%; max-width: ${canvasW}px; border: 1px solid var(--os-border-color, var(--bs-border-color)); border-radius: var(--os-radius-md); background: var(--os-surface-3, var(--bs-tertiary-bg)); overflow: hidden; margin: 0 auto 16px;">
+        <div class="arrangement-canvas-wrapper" dir="ltr" style="position: relative; height: ${canvasH}px; width: 100%; max-width: ${canvasW}px; border: 1px solid var(--os-border-color, var(--bs-border-color)); border-radius: var(--os-radius-md); background: var(--os-surface-3, var(--bs-tertiary-bg)); overflow: hidden; margin: 0 auto 16px;">
           ${monitorBoxes}
         </div>
+        ${otherBoxes ? `<div class="arrangement-others" style="display: flex; gap: 8px; justify-content: center; margin-block-end: 16px;">${otherBoxes}</div>` : ""}
+        ${placedCount > 1 ? `<span data-i18n="Drag a display to where it stands, or select it and use the arrow keys." style="font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color)); text-align: center; margin-block-end: 12px;">${shell.t("Drag a display to where it stands, or select it and use the arrow keys.")}</span>` : ""}
 
         ${selectedMon ? `
           <div class="monitor-details-subpanel" style="display: flex; flex-direction: column; gap: 16px; border-top: 1px solid var(--os-border-color, var(--bs-border-color)); padding-top: 16px;">
             <h4 style="margin: 0; font-size: var(--os-text-base); font-weight: 700; color: var(--os-text-primary, var(--bs-heading-color)); display: flex; align-items: center; gap: 8px;">
-              <i class="bi bi-display"></i> <span data-i18n="Selected:">${shell.t("Selected:")}</span> ${shell.escapeHtml(selectedMon.name)}
+              <i class="bi bi-display"></i> <span data-i18n="Selected:">${shell.t("Selected:")}</span> ${escapeHtml(selectedMon.name)}
             </h4>
 
             <div class="settings-row">
               <span data-i18n="Enable Display">${shell.t("Enable Display")}</span>
               <label class="settings-switch">
-                <input class="settings-checkbox" type="checkbox" id="mon-enabled" ${selectedMon.enabled ? 'checked' : ''}>
+                <input class="settings-checkbox" type="checkbox" id="mon-enabled" ${selectedMon.enabled ? 'checked' : ''} ${isPlaced(selectedMon) && placedCount === 1 ? 'disabled' : ''}>
                 <span></span>
               </label>
             </div>
 
-            <div class="mon-config-fields ${!selectedMon.enabled ? 'locked-group' : ''}" style="display: flex; flex-direction: column; gap: 12px; ${!selectedMon.enabled ? 'opacity: 0.5; pointer-events: none;' : ''}">
+            ${monitors.length > 1 && selectedMon.enabled ? `
+              <div class="settings-row">
+                <div style="display: flex; flex-direction: column;">
+                  <span data-i18n="Main display">${shell.t("Main display")}</span>
+                  <span data-i18n="The panel, dock and desktop icons are on this one." style="font-size: var(--os-text-2xs); color: var(--os-text-secondary, var(--bs-secondary-color));">${shell.t("The panel, dock and desktop icons are on this one.")}</span>
+                </div>
+                <label class="settings-switch">
+                  <input class="settings-checkbox" type="checkbox" id="mon-main" ${selectedMon.name === main ? 'checked disabled' : ''}>
+                  <span></span>
+                </label>
+              </div>
+              ${selectedMon.name !== main ? `
+                <div class="settings-row">
+                  <span data-i18n="Use this display to">${shell.t("Use this display to")}</span>
+                  <select class="settings-select form-select" id="mon-mirror" style="max-width: 260px;">
+                    <option value="" data-i18n="Extend the desktop" ${selectedMon.mirror ? '' : 'selected'}>${shell.t("Extend the desktop")}</option>
+                    <option value="${escapeHtml(main)}" ${selectedMon.mirror ? 'selected' : ''}>${escapeHtml(shell.t("Show the same as {name}", { name: main }))}</option>
+                  </select>
+                </div>` : ""}` : ""}
+
+            <div class="mon-config-fields ${!isPlaced(selectedMon) ? 'locked-group' : ''}" style="display: flex; flex-direction: column; gap: 12px; ${!isPlaced(selectedMon) ? 'opacity: 0.5; pointer-events: none;' : ''}">
               <div class="settings-row">
                 <span data-i18n="Resolution & Refresh Rate">${shell.t("Resolution & Refresh Rate")}</span>
                 <select class="settings-select form-select" id="mon-mode" style="max-width: 260px;">
                   ${modesList.map(m => {
                     const displayStr = `${m.mode} @ ${Number(m.refresh).toFixed(2)} Hz` + (m.preferred ? ` (${shell.t("Preferred")})` : "");
                     const val = `${m.mode}@${m.refresh}`;
-                    return `<option value="${val}" ${selectedMon.mode === val || selectedMon.mode === m.mode ? 'selected' : ''}>${displayStr}</option>`;
+                    return `<option value="${escapeHtml(val)}" ${selectedMon.mode === val || selectedMon.mode === m.mode ? 'selected' : ''}>${escapeHtml(displayStr)}</option>`;
                   }).join("")}
                   ${modesList.length === 0 ? `<option value="1280x720@60" data-i18n="1280x720 @ 60.00 Hz">1280x720 @ 60.00 Hz</option>` : ''}
                 </select>
@@ -188,17 +245,16 @@ export default class DisplayPanel {
                 </select>
               </div>
 
+              ${placedCount > 1 ? `
               <div class="settings-row">
-                <div style="display: flex; flex-direction: column;">
-                  <span data-i18n="Arrange Position">${shell.t("Arrange Position")}</span>
-                  <span style="font-size: var(--os-text-2xs); color: var(--os-text-secondary, var(--bs-secondary-color));"><span data-i18n="Coordinate:">${shell.t("Coordinate:")}</span> ${shell.escapeHtml(selectedMon.position || "0,0")}</span>
-                </div>
-                <div style="display: flex; gap: 8px;">
+                <span data-i18n="Arrange Position">${shell.t("Arrange Position")}</span>
+                <div style="display: flex; flex-wrap: wrap; gap: 8px;">
                   <button class="settings-btn btn-mon-pos" data-action="left" data-i18n="Move Left" style="font-size: var(--os-text-xs); height: 32px;">${shell.t("Move Left")}</button>
                   <button class="settings-btn btn-mon-pos" data-action="right" data-i18n="Move Right" style="font-size: var(--os-text-xs); height: 32px;">${shell.t("Move Right")}</button>
-                  <button class="settings-btn btn-mon-pos" data-action="reset" data-i18n="Reset (0,0)" style="font-size: var(--os-text-xs); height: 32px;">${shell.t("Reset (0,0)")}</button>
+                  <button class="settings-btn btn-mon-pos" data-action="up" data-i18n="Move Up" style="font-size: var(--os-text-xs); height: 32px;">${shell.t("Move Up")}</button>
+                  <button class="settings-btn btn-mon-pos" data-action="down" data-i18n="Move Down" style="font-size: var(--os-text-xs); height: 32px;">${shell.t("Move Down")}</button>
                 </div>
-              </div>
+              </div>` : ""}
             </div>
           </div>
         ` : ''}
@@ -213,26 +269,64 @@ export default class DisplayPanel {
     const selectedIdx = this.selectedMonitorIndex;
     const selectedMon = monitors[selectedIdx];
 
+    /** Shows a new arrangement and, when it differs, applies it (Keep / Revert follows). */
+    const arrange = (next) => {
+      const moved = JSON.stringify(next) !== JSON.stringify(shell.settings.monitors);
+      shell.settings.monitors = next;
+      this.renderDisplayContent(shell, container);
+      if (moved) shell.changed?.();
+    };
+    const change = (fields) => {
+      Object.assign(selectedMon, fields);
+      shell.settings.monitors = tidy(monitors);
+      this.renderDisplayContent(shell, container);
+    };
+
     container.querySelectorAll(".visual-monitor-box").forEach(box => {
-      box.addEventListener("click", () => {
-        this.selectedMonitorIndex = parseInt(box.dataset.index, 10);
+      const index = parseInt(box.dataset.index, 10);
+      const select = () => {
+        this.selectedMonitorIndex = index;
         this.renderDisplayContent(shell, container);
+      };
+      box.addEventListener("click", select);
+      // not-a-text-field: a drawn monitor
+      box.addEventListener("keydown", (e) => {
+        const direction = ARROWS[e.key];
+        if (!direction && e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        this.selectedMonitorIndex = index;
+        if (direction) arrange(movedTo(shell.settings.monitors, index, direction));
+        else select();
+        container.querySelector(`.visual-monitor-box[data-index="${index}"]`)?.focus?.();
       });
+      if (box.dataset.movable !== undefined) box.addEventListener("pointerdown", (e) => this.startDrag(shell, container, box, index, e, arrange));
+    });
+
+    container.querySelector("#mon-main")?.addEventListener("change", (e) => {
+      if (!e.target.checked || !selectedMon) return;
+      shell.settings.mainMonitor = selectedMon.name;
+      delete selectedMon.mirror;
+      // A display that showed the old main one's picture shows the new one's.
+      monitors.forEach((m) => { if (m.mirror) m.mirror = selectedMon.name; });
+      change({});
+    });
+    container.querySelector("#mon-mirror")?.addEventListener("change", (e) => {
+      if (!selectedMon) return;
+      delete selectedMon.mirror;
+      change(e.target.value ? { mirror: e.target.value } : {});
     });
 
     const monEnabled = container.querySelector("#mon-enabled");
     if (monEnabled && selectedMon) {
       monEnabled.addEventListener("change", (e) => {
-        selectedMon.enabled = e.target.checked;
-        this.renderDisplayContent(shell, container);
+        change({ enabled: e.target.checked });
       });
     }
 
     const monMode = container.querySelector("#mon-mode");
     if (monMode && selectedMon) {
       monMode.addEventListener("change", (e) => {
-        selectedMon.mode = e.target.value;
-        this.renderDisplayContent(shell, container);
+        change({ mode: e.target.value });
       });
     }
 
@@ -247,50 +341,57 @@ export default class DisplayPanel {
     const monTransform = container.querySelector("#mon-transform");
     if (monTransform && selectedMon) {
       monTransform.addEventListener("change", (e) => {
-        selectedMon.transform = e.target.value;
-        this.renderDisplayContent(shell, container);
+        change({ transform: e.target.value });
       });
     }
 
     const monScale = container.querySelector("#mon-scale");
     if (monScale && selectedMon) {
       monScale.addEventListener("change", (e) => {
-        selectedMon.scale = parseFloat(e.target.value);
-        this.renderDisplayContent(shell, container);
+        change({ scale: parseFloat(e.target.value) });
       });
     }
 
     container.querySelectorAll(".btn-mon-pos").forEach(btn => {
       btn.addEventListener("click", () => {
         if (!selectedMon) return;
-        const action = btn.dataset.action;
-        const [cx, cy] = (selectedMon.position || "0,0").split(",").map(Number);
-        const [cw, ch] = (selectedMon.mode || "1280x720").split("@")[0].split("x").map(Number);
-
-        if (action === "reset") {
-          selectedMon.position = "0,0";
-        } else if (action === "left") {
-          const other = monitors.find((m, i) => i !== selectedIdx && m.enabled);
-          if (other) {
-            const [ox, oy] = (other.position || "0,0").split(",").map(Number);
-            selectedMon.position = `${ox - cw},${oy}`;
-          } else {
-            selectedMon.position = `${cx - 100},${cy}`;
-          }
-        } else if (action === "right") {
-          const other = monitors.find((m, i) => i !== selectedIdx && m.enabled);
-          if (other) {
-            const [ox, oy] = (other.position || "0,0").split(",").map(Number);
-            const [ow] = (other.mode || "1280x720").split("@")[0].split("x").map(Number);
-            selectedMon.position = `${ox + ow},${oy}`;
-          } else {
-            selectedMon.position = `${cx + 100},${cy}`;
-          }
-        }
-        this.renderDisplayContent(shell, container);
-        shell.changed?.(); // Applied at once, then Keep / Revert
+        arrange(movedTo(monitors, selectedIdx, btn.dataset.action));
       });
     });
+  }
+
+  /** Follows the pointer; the display is shown where it would land, and lands there on release. */
+  startDrag(shell, container, box, index, down, arrange) {
+    if (down.button) return;
+    const monitors = shell.settings.monitors;
+    const { scale, x: left, y: top } = this.canvas;
+    const start = rectOf(monitors[index]);
+    const reach = SNAP_PX / scale;
+    let point = null;
+    const move = (e) => {
+      const [dx, dy] = [e.clientX - down.clientX, e.clientY - down.clientY];
+      if (!point && Math.hypot(dx, dy) < DRAG_START_PX) return;
+      point = { x: start.x + dx / scale, y: start.y + dy / scale };
+      const place = dropPosition(monitors, index, point, reach);
+      if (!place) return;
+      box.style.cursor = "grabbing";
+      box.style.zIndex = "1";
+      box.style.insetInlineStart = `${left + place.x * scale}px`;
+      box.style.insetBlockStart = `${top + place.y * scale}px`;
+    };
+    const stop = (e) => {
+      box.removeEventListener("pointermove", move);
+      box.removeEventListener("pointerup", stop);
+      box.removeEventListener("pointercancel", stop);
+      if (!point) return; // a click selects
+      this.selectedMonitorIndex = index;
+      if (e.type === "pointerup") arrange(dropped(monitors, index, point, reach));
+      else this.renderDisplayContent(shell, container);
+    };
+    box.setPointerCapture?.(down.pointerId);
+    box.addEventListener("pointermove", move);
+    box.addEventListener("pointerup", stop);
+    box.addEventListener("pointercancel", stop);
   }
 
   async save(shell) {
@@ -323,7 +424,7 @@ export default class DisplayPanel {
         <div class="keep-settings-card glass" role="alertdialog" aria-modal="true" aria-labelledby="keep-display-title" style="background: var(--os-surface-1, var(--bs-secondary-bg)); border: 1px solid var(--os-border-color, var(--bs-border-color)); border-radius: var(--os-radius-md); padding: 28px; width: 400px; max-width: 90%; text-align: center; box-shadow: 0 10px 30px color-mix(in srgb, var(--os-shadow-color) 50%, transparent); display: flex; flex-direction: column; gap: 20px;">
           <h3 id="keep-display-title" data-i18n="Keep these display settings?" style="margin: 0; font-size: var(--os-text-lg); font-weight: 700; color: var(--os-text-primary, var(--bs-heading-color));">${this.t("Keep these display settings?")}</h3>
           <p data-i18n="Do you want to keep the new resolution and scaling settings?" style="font-size: var(--os-text-base); color: var(--os-text-secondary, var(--bs-secondary-color)); margin: 0;">${this.t("Do you want to keep the new resolution and scaling settings?")}</p>
-          <div style="font-size: var(--os-text-sm); font-weight: 700; color: var(--bs-warning);" id="revert-timer-text">${this.t("Reverting in {seconds} seconds...", { seconds: countdown })}</div>
+          <div style="font-size: var(--os-text-sm); font-weight: 700; color: var(--bs-warning);" id="revert-timer-text">${escapeHtml(this.t("Reverting in {seconds} seconds...", { seconds: countdown }))}</div>
           <div style="display: flex; gap: 12px; justify-content: center; margin-top: 10px;">
             <button class="settings-btn" id="btn-revert-display" data-i18n="Revert" style="padding: 10px 20px; font-weight: 600;">${this.t("Revert")}</button>
             <button class="settings-btn settings-btn-primary" id="btn-keep-display" data-human-only data-i18n="Keep" style="padding: 10px 20px;">${this.t("Keep")}</button>

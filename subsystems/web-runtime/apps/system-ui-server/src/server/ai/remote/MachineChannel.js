@@ -118,25 +118,38 @@ export class MachineChannel extends BaseClass {
       const bound = transcriptProofMessage({ channelId: this.channelId, machineId: this.machineId, th: this.th });
       if (!verifyWith(this.device.deviceKey, bound, message.sig)) throw channelError("DEVICE_PROOF_INVALID", "The device signature does not verify.");
       // ... and the portal ticket plus our challenge say who it is and that it may.
-      const who = await this.gate.admit({ hello: this.hello, challengeId: this.challengeId, proof: message.proof, capability: this.capability, machineId: this.machineId, localUser: this.localUser });
+      const who = await this.gate.admit({ hello: this.hello, challengeId: this.challengeId, proof: message.proof, capability: this.capability, machineId: this.machineId, localUser: this.localUser,
+        onWaiting: ({ timeoutMs }) => { if (this.state === "awaiting-auth") this._sealAndSend({ t: "waiting", for: "person", timeoutMs }); } });
+      if (this.state !== "awaiting-auth") return; // the device left while the person was being asked
       this.device = { ...this.device, deviceId: who.deviceId, name: who.name || null, presenceKey: who.presenceKey };
-      this.detach = await this.gate.attach(who.deviceId, { kind: "assistant-channel", close: (reason) => this.close("revoked", `This device was removed (${reason}).`) });
+      this.detach = await this.gate.attach(who.deviceId, { kind: "assistant", close: (reason) => (reason === "assistant-off"
+        ? this.close("revoked", "The Assistant is off for this device on this computer.", "DEVICE_ASSISTANT_OFF")
+        : this.close("revoked", `This device was removed (${reason}).`)) });
+      if (this.state !== "awaiting-auth") return this.detach?.();
+      // Off or Forget may have come just before there was something to end. (The development gate has no settings.)
+      if (this.gate.allows && !(await this.gate.allows(who.deviceId, "assistant"))) throw channelError("DEVICE_ASSISTANT_OFF", "The Assistant is off for this device on this computer.");
+      if (this.state !== "awaiting-auth") return this.detach?.();
       this.state = "ready";
       const info = { t: "ready", user: this.localUser, machineId: this.machineId, appId: APP_ID, deviceId: who.deviceId, ticketVerified: who.ticketVerified === true, approvals: Boolean(who.presenceKey) };
       this.sendMessage(info);
       await this.onReady(info);
     } catch (error) {
       this.log.warn("MachineChannel: device refused", { channelId: this.channelId, code: error?.code, error: error?.message });
-      this.close(/^(DEVICE|TICKET|PORTAL)_/.test(String(error?.code || "")) ? "refused" : "bad-handshake", error.message);
+      const code = /^(DEVICE|TICKET|PORTAL)_/.test(String(error?.code || "")) ? error.code : null;
+      this.close(code === "DEVICE_QUESTION_NOT_SHOWN" ? "not-asked" : code ? "refused" : "bad-handshake", error.message, code);
     }
   }
 
   sendMessage(message) {
     if (this.state !== "ready") return false;
+    this._sealAndSend(message);
+    return true;
+  }
+
+  _sealAndSend(message) {
     const text = JSON.stringify(this.outbound.seal(message));
     if (this.path.out === "rtc" && this.rtcSend) this.rtcSend(text);
     else this.send(text);
-    return true;
   }
 
   /** The bridge's data channel is open: the last relay record says so, the rest go peer to peer. */
@@ -147,10 +160,11 @@ export class MachineChannel extends BaseClass {
     this.path.out = "rtc";
   }
 
-  close(reason = "closed", message = null) {
+  /** `code` names the refusal (DEVICE_*, TICKET_*, PORTAL_*) so the device can say it in its own words. */
+  close(reason = "closed", message = null, code = null) {
     if (this.state === "closed") return;
     this.state = "closed";
     try { this.detach?.(); } catch {}
-    try { this.onClose(reason, message); } catch {}
+    try { this.onClose(reason, message, code); } catch {}
   }
 }

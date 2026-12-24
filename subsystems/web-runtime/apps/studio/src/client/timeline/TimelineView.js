@@ -3,6 +3,7 @@
 // server's sprites and peaks, and the playhead it follows. Every gesture is an action (`act`) that the host runs as
 // its command (studio.timeline.select / .zoom / .edit, studio.edit.undo / .redo, studio.preview.seek), so a person
 // and an agent do the same thing. Which gesture is which edit lives in gestures.js.
+import { escapeHtml as esc, fieldOwnsKey } from "@appmage/app-sdk";
 import { TimelineModel, buildTimeline, rulerStep, formatTime } from "./TimelineModel.js";
 import { keyGesture, grabPart, dragGesture } from "./gestures.js";
 
@@ -24,7 +25,6 @@ function linkCss(doc) {
 }
 
 const domId = id => `tl-clip-${String(id).replace(/[^A-Za-z0-9_-]/g, "_")}`;
-const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 export class TimelineView {
   /**
@@ -119,9 +119,9 @@ export class TimelineView {
   render() {
     const tl = this.model.timeline;
     this.el.names.innerHTML = `<div class="tl-name tl-name-ruler"></div>${tl.lanes.map(l => `<div class="tl-name" style="block-size:${l.rows.length * ROW_H[l.id] + 5}px">${esc(this.t(l.label))}</div>`).join("")}`;
-    this.el.lanes.innerHTML = tl.lanes.map(l => `<div class="tl-lane tl-lane-${l.id}" data-lane="${l.id}">${l.rows.map(row =>
+    this.el.lanes.innerHTML = tl.lanes.map(l => `<div class="tl-lane tl-lane-${esc(l.id)}" data-lane="${esc(l.id)}">${l.rows.map(row =>
       `<div class="tl-row" style="block-size:${ROW_H[l.id]}px">${row.map(c => this.clipHtml(c)).join("")}</div>`).join("")}${(l.regions ?? []).map(r =>
-      `<div class="tl-region${r.off ? " tl-region-off" : ""}" data-region="${esc(r.id)}" data-s="${r.start}" data-e="${r.end}" title="${esc(`${this.t("Region")} ${r.id}: ${r.label} · ${r.start.toFixed(2)}–${r.end.toFixed(2)} s`)}"><span>${esc(r.label)}</span></div>`).join("")}</div>`).join("");
+      `<div class="tl-region${r.off ? " tl-region-off" : ""}" data-region="${esc(r.id)}" data-s="${esc(r.start)}" data-e="${esc(r.end)}" title="${esc(`${this.t("Region")} ${r.id}: ${r.label} · ${r.start.toFixed(2)}–${r.end.toFixed(2)} s`)}"><span>${esc(r.label)}</span></div>`).join("")}</div>`).join("");
     this.clipEls = new Map([...this.el.lanes.querySelectorAll("[data-clip]")].map(el => [el.dataset.clip, el]));
     this.mediaDone = new Map();
     this.place();
@@ -131,8 +131,8 @@ export class TimelineView {
   clipHtml(c) {
     const anchor = c.anchor ? Object.entries(c.anchor).map(([k, v]) => `${k} ${v}`).join(", ") : "";
     const title = `${c.label}\n${c.id} · ${c.at.toFixed(2)}–${c.end.toFixed(2)} s${anchor ? `\n${this.t("Anchored")}: ${anchor}` : ""}${c.stale ? `\n${this.t("Stale source")}` : ""}`;
-    const marks = (c.marks ?? []).map(m => `<i class="tl-mark tl-mark-${esc(m.kind)}" data-t="${m.t}" title="${esc(`${m.kind}${m.label ? `: ${m.label}` : ""} · ${m.t.toFixed(2)} s`)}"></i>`).join("");
-    return `<div class="tl-clip tl-${c.kind}${c.stale ? " tl-stale" : ""}" id="${domId(c.id)}" data-clip="${esc(c.id)}" role="button" tabindex="-1" aria-pressed="false" title="${esc(title)}">
+    const marks = (c.marks ?? []).map(m => `<i class="tl-mark tl-mark-${esc(m.kind)}" data-t="${esc(m.t)}" title="${esc(`${m.kind}${m.label ? `: ${m.label}` : ""} · ${m.t.toFixed(2)} s`)}"></i>`).join("");
+    return `<div class="tl-clip tl-${esc(c.kind)}${c.stale ? " tl-stale" : ""}" id="${esc(domId(c.id))}" data-clip="${esc(c.id)}" role="button" tabindex="-1" aria-pressed="false" title="${esc(title)}">
       ${c.sprite ? '<div class="tl-film" data-tl-film></div>' : ""}${c.peaks ? '<canvas class="tl-wave" data-tl-wave></canvas>' : ""}
       <span class="tl-label">${c.anchor ? '<b class="tl-anchor" aria-hidden="true">⛓</b>' : ""}${esc(c.label)}</span>${marks}</div>`;
   }
@@ -200,7 +200,7 @@ export class TimelineView {
       const srcT = c.in + ((i + 0.5) * slotW) / pps;
       const idx = Math.max(0, Math.min(s.count - 1, Math.floor(srcT / s.interval)));
       const x = (idx % s.cols) * s.w * scale, y = Math.floor(idx / s.cols) * s.h * scale;
-      cells.push(`<span style="inline-size:${slotW}px;background-image:url('${src}');background-size:${s.cols * s.w * scale}px ${s.rows * s.h * scale}px;background-position:-${x}px -${y}px"></span>`);
+      cells.push(`<span style="inline-size:${slotW}px;background-image:url('${esc(src)}');background-size:${s.cols * s.w * scale}px ${s.rows * s.h * scale}px;background-position:-${x}px -${y}px"></span>`);
     }
     box.innerHTML = cells.join("");
   }
@@ -348,7 +348,7 @@ export class TimelineView {
   /** Timeline keys (only while it has focus): arrows between clips, + / - zoom, Shift+Z fit, Enter go to, Esc deselect;
    *  the editing keys (gestures.js) are one studio.timeline.edit each. */
   key(e) {
-    if (!this.model) return;
+    if (!this.model || fieldOwnsKey(e)) return;
     const edit = keyGesture(e, { selection: [...this.model.selection], time: this.time, fps: this.model.fps });
     if (edit) { e.preventDefault(); e.stopPropagation(); this.run(edit.id, edit.input); return; }
     if (e.altKey || e.ctrlKey || e.metaKey) return;

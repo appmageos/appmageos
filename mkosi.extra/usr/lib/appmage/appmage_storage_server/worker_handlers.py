@@ -1,9 +1,10 @@
 from contextlib import ExitStack
-import json, os, pathlib, pwd, shutil, subprocess, sys, tempfile, time, urllib.parse
+import json, os, pathlib, pwd, shutil, signal, subprocess, sys, tempfile, time, urllib.parse, uuid
 from .box_archives import export_directory
-from .schemas import BOX_HOME_HEADERS, BOX_HOME_PROFILES, DRIVE_ID, backup_sources, effective_ignore_rules, repository_id
+from .schemas import BOX_HOME_HEADERS, BOX_HOME_PROFILES, DRIVE_ID, backup_sources, effective_ignore_rules, own_data_only, repository_id
 from .providers import rclone_config, validate_cloud, validate_s3
-from . import db_export, restore_staging
+from . import db_export, restore_staging, shared_store, tool_unit
+from .tool_unit import Place, base_folder
 
 
 def validate_account(record, update, _is_cancelled=lambda:False):
@@ -27,46 +28,36 @@ def _sync_error(text):
     if "must run --resync" in value:return "resync-required"
     return "provider-error"
 
-def _run(args, is_cancelled, stdin=None, on_file_transfer=None, target_uid=None):
-    import pwd, select
+def _start(args, *, as_uid, reason, place, environment=None, **streams):
+    """Starts a tool as `as_uid` (tool_unit.py) and returns (process, stop). Without a place the tool
+    touches no folder of a person, only the remote side or root's own staging: it runs in this worker."""
+    if place is None:
+        if as_uid or not reason:
+            raise ValueError("a storage tool in the root worker needs as_uid=0 and a reason")
+        process = subprocess.Popen(args, env=environment, **streams)
+
+        def stop():
+            process.send_signal(signal.SIGINT)
+            try: process.wait(timeout=20)
+            except subprocess.TimeoutExpired: process.terminate(); process.wait(timeout=10)
+        return process, stop
+    unit = f"appmage-{pathlib.PurePath(args[0]).name}-{uuid.uuid4()}"
+    process = subprocess.Popen(tool_unit.command(args, place, unit=unit, as_uid=as_uid, reason=reason, environment=environment), **streams)
+
+    def stop():
+        subprocess.run(["systemctl", "stop", f"{unit}.service"], capture_output=True, timeout=60, check=False)
+        process.wait(timeout=60)
+    return process, stop
+
+
+def _run(args, is_cancelled, *, as_uid, reason=None, place=None, on_file_transfer=None):
+    import select
     cmd = list(args)
     if cmd and cmd[0] == "rclone" and "--use-json-log" not in cmd:
         cmd.extend(["--use-json-log", "-v"])
 
-    popen_kwargs = {
-        "stdin": subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.PIPE,
-        "text": True,
-        "bufsize": 1,
-    }
-    if target_uid is not None and int(target_uid) > 0:
-        popen_kwargs["umask"] = 0o077
-        if os.geteuid() == 0:
-            try:
-                pw = pwd.getpwuid(int(target_uid))
-                primary_gid = pw.pw_gid
-                supplementary = os.getgrouplist(pw.pw_name, primary_gid)
-                popen_kwargs["user"] = int(target_uid)
-                popen_kwargs["group"] = primary_gid
-                popen_kwargs["extra_groups"] = supplementary
-                if os.path.isdir(pw.pw_dir):
-                    popen_kwargs["cwd"] = pw.pw_dir
-                popen_kwargs["env"] = {
-                    "PATH": "/usr/local/bin:/usr/bin:/bin",
-                    "USER": pw.pw_name,
-                    "LOGNAME": pw.pw_name,
-                    "HOME": pw.pw_dir,
-                    "XDG_RUNTIME_DIR": f"/run/user/{target_uid}",
-                }
-            except Exception:
-                pass
-
-    process = subprocess.Popen(cmd, **popen_kwargs)
-    if stdin is not None:
-        process.stdin.write(stdin)
-        process.stdin.close()
-
+    process, stop = _start(cmd, as_uid=as_uid, reason=reason, place=place, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, bufsize=1)
     error_lines = []
 
     def parse_rclone_line(line_str):
@@ -89,9 +80,7 @@ def _run(args, is_cancelled, stdin=None, on_file_transfer=None, target_uid=None)
 
     while process.poll() is None:
         if is_cancelled():
-            process.terminate()
-            try: process.wait(timeout=10)
-            except subprocess.TimeoutExpired: process.kill(); process.wait()
+            stop()
             return False
 
         rlist, _, _ = select.select([process.stderr], [], [], 0.1)
@@ -121,19 +110,35 @@ def _remote(account,policy):
     return "remote:"+"/".join(part.strip("/") for part in parts if part)
 
 
+def _sync_place(policy,source,state,config,filter_path,job):
+    """Who syncs, and what they can reach: a person's own folder is synced by that person. Everything else
+    is root, which then sees that folder and nothing else. Returns run(command, writes=...)."""
+    own=policy["sourceKind"]=="user-home" and policy["assignedUid"]==policy["ownerUid"]
+    credentials={"rclone":config,**({"filter":filter_path} if filter_path else {})}
+    folder=base_folder(source)
+    def run(command,is_cancelled,writes=True,**more):
+        place=Place(credentials,folders=() if writes else (folder,),writable=(str(state),*((folder,) if writes else ())),job=job)
+        return _run(command,is_cancelled,as_uid=policy["ownerUid"] if own else 0,place=place,
+                    reason=None if own else "the folder is shared" if policy["sourceKind"]=="shared-data"
+                    else "the account is of another person, who must not get its keys",**more)
+    return run,own
+
+
 def sync_policy(record,update,is_cancelled,initialize=False):
-    from .store import AccountStore
+    from .store import AccountStore, account_for
     from .secrets import SecretStore
     from .sync import SyncPolicyStore, resolve_source
     policy_id=record.get("metadata",{}).get("policyId"); pinned=record.get("metadata",{}).get("policyRevision")
     policy_store=SyncPolicyStore();policy=policy_store.get(policy_id)
     if policy["revision"]!=pinned:raise RuntimeError("sync-policy-revision-changed")
-    account=AccountStore().get(policy["accountId"])
+    account=account_for(AccountStore(),policy)
     if account.get("health") not in {"usable","degraded"}:raise RuntimeError("storage-account-unavailable")
     source=resolve_source(policy);credentials=SecretStore().get(account["accountId"])
     runtime=pathlib.Path("/run/appmage/storage");runtime.mkdir(parents=True,exist_ok=True,mode=0o700)
     fd,name=tempfile.mkstemp(prefix=f"sync-{policy_id}.",suffix=".conf",dir=runtime);config=pathlib.Path(name);filter_path=None
     state=pathlib.Path("/var/lib/appmage/storage/sync")/policy_id;state.mkdir(parents=True,exist_ok=True,mode=0o700)
+    # Each person reaches their own state in it; the folders themselves stay private.
+    os.chmod(state.parent,0o711)
     transferred_files = []
     def handle_file(file_obj):
         transferred_files.append(file_obj)
@@ -162,34 +167,45 @@ def sync_policy(record,update,is_cancelled,initialize=False):
                 for rule in policy["ignoreRules"]:
                     stream.write(rule+"\n" if rule[:2] in ("+ ","- ") else f"- {rule}\n")
             common+=["--filter-from",str(filter_path)]
+        run,own=_sync_place(policy,source,state,config,filter_path,record.get("jobId"))
+        person=pwd.getpwuid(policy["assignedUid"]) if policy["sourceKind"]=="user-home" else None
+        writes=policy["mode"]!="upload-replica"
+        if own and not state.stat().st_uid:
+            # Until 0.3.1 root did this sync: what it downloaded into the folder, and its state, change hands once.
+            tool_unit.hand_over(source,person);tool_unit.hand_over(state,person)
+        def settle():
+            if person and not own and writes:tool_unit.hand_over(source,person)
+        only_remote="only the account's side is touched"
         remote=_remote(account,policy);access_name=".appmage-sync-access";remote_access=f"{remote.rstrip('/')}/{access_name}"
         if initialize:
             update(phase="establishing-access-sentinel",progress=10,message="Establishing Sync safety sentinel.")
-            (source/access_name).touch(mode=0o600,exist_ok=True)
-            if not _run(["rclone","touch",remote_access,"--config",str(config)],is_cancelled):return False
+            if not run(["touch","--",str(source/access_name)],is_cancelled):return False
+            if not _run(["rclone","touch",remote_access,"--config",str(config)],is_cancelled,as_uid=0,reason=only_remote):return False
             update(phase="initial-reconciliation",progress=25,message="Performing explicit initial reconciliation.")
             if policy["mode"]=="two-way":
                 command=["rclone","bisync",str(source),remote,"--config",str(config),*common,"--workdir",str(state),"--resync","--resilient","--compare","size,checksum","--check-access","--check-filename",access_name]
             elif policy["mode"]=="upload-replica":command=["rclone","copy",str(source),remote,"--config",str(config),*common]
             else:command=["rclone","copy",remote,str(source),"--config",str(config),*common]
-            if not _run(command,is_cancelled,on_file_transfer=handle_file):return False
+            if not run(command,is_cancelled,writes,on_file_transfer=handle_file):return False
+            settle()
             policy_store.update(policy_id,sentinelEstablished=True,state="idle",reason="initialized",lastRunAt=int(time.time()*1000),recentFiles=transferred_files[-20:])
             meta = dict(record.get("metadata", {}))
             meta["files"] = transferred_files[-20:]
             update(phase="completed",progress=100,message="Sync initialized.",metadata=meta,files=transferred_files[-20:])
             return True
         update(phase="checking-access-sentinel",progress=10,message="Checking Sync safety sentinel.")
-        if not _run(["rclone","cat",remote_access,"--config",str(config)],is_cancelled):return False
+        if not _run(["rclone","cat",remote_access,"--config",str(config)],is_cancelled,as_uid=0,reason=only_remote):return False
         update(phase="reconciling",progress=25,message="Reconciling Sync policy.")
         if policy["mode"]=="two-way":
             command=["rclone","bisync",str(source),remote,"--config",str(config),*common,"--workdir",str(state),"--resilient","--recover","--max-lock","2m","--conflict-resolve","newer","--compare","size,checksum","--check-access","--check-filename",access_name]
-            if not _run(command,is_cancelled,on_file_transfer=handle_file):return False
+            if not run(command,is_cancelled,writes,on_file_transfer=handle_file):return False
         elif policy["mode"]=="upload-replica":
             command=["rclone","sync",str(source),remote,"--config",str(config),*common]
-            if not _run(command,is_cancelled,on_file_transfer=handle_file):return False
+            if not run(command,is_cancelled,writes,on_file_transfer=handle_file):return False
         else:
             command=["rclone","sync",remote,str(source),"--config",str(config),*common]
-            if not _run(command,is_cancelled,on_file_transfer=handle_file):return False
+            if not run(command,is_cancelled,writes,on_file_transfer=handle_file):return False
+        settle()
 
         existing_recent = policy.get("recentFiles", [])
         if transferred_files:
@@ -246,16 +262,34 @@ def _backup_error(text):
     return "repository-operation-failed"
 
 
-def _restic(args,env,is_cancelled,capture=False,*,pass_fds=()):
+class Unreadable(str):
+    """restic made the snapshot, but could not read some files (its exit status 3)."""
+    files=0
+
+
+def _unreadable(detail):
+    """How many files restic's messages name as unreadable."""
+    items=set()
+    for line in detail.splitlines():
+        try:message=json.loads(line)
+        except ValueError:continue
+        if isinstance(message,dict) and message.get("message_type")=="error":items.add(str(message.get("item","")))
+    return max(1,len(items))
+
+
+def _restic(args,env,is_cancelled,capture=False,*,as_uid,reason=None,place=None,pass_fds=()):
     with tempfile.TemporaryFile(mode="w+",encoding="utf-8") as output,tempfile.TemporaryFile(mode="w+",encoding="utf-8") as errors:
-        process=subprocess.Popen(args,pass_fds=pass_fds,stdin=subprocess.DEVNULL,stdout=output if capture else subprocess.DEVNULL,stderr=errors,text=True,env=env)
+        process,stop=_start(args,as_uid=as_uid,reason=reason,place=place,environment=env,pass_fds=pass_fds,stdin=subprocess.DEVNULL,
+                            stdout=output if capture else subprocess.DEVNULL,stderr=errors,text=True)
         while process.poll() is None:
             if is_cancelled():
-                process.send_signal(__import__("signal").SIGINT)
-                try:process.wait(timeout=20)
-                except subprocess.TimeoutExpired:process.terminate();process.wait(timeout=10)
+                stop()
                 return None
             time.sleep(.1)
+        if process.returncode==3 and "backup" in args:
+            errors.seek(0);detail=errors.read();result=Unreadable();result.files=_unreadable(detail)
+            print(f"appmage-backup: {result.files} files could not be read: {detail[:4000]}",file=sys.stderr,flush=True)
+            return result
         if process.returncode:
             errors.seek(0);detail=errors.read(65536)
             # restic never echoes credentials; endpoint/bucket/repo path are not
@@ -298,9 +332,12 @@ def _backup_context(policy,account,account_secret,repository_secret):
     return directory,environment,base
 
 
+REPOSITORY = "only the repository and root's own staging are touched"
+
+
 def _snapshot_index(base,environment,is_cancelled,tag):
     """The policy's verified snapshot index: restic's own list for this policy's tag, ids checked."""
-    raw=_restic([*base,"snapshots","--json","--tag",f"appmage-policy:{tag}"],environment,is_cancelled,capture=True)
+    raw=_restic([*base,"snapshots","--json","--tag",f"appmage-policy:{tag}"],environment,is_cancelled,capture=True,as_uid=0,reason=REPOSITORY)
     safe=[]
     for item in (json.loads(raw) or [])[:1000]:
         snapshot_id=str(item.get("id",""))
@@ -370,6 +407,25 @@ def _box_exports(stack, sources, owner, is_cancelled, update):
     return exports, (guard,)
 
 
+def _backup_place(policy, sources, paths, directory, job):
+    """Who reads the files of a backup, and what they can reach: (as_uid, reason, Place). Somebody's own
+    home and Box homes are read by that person. Other people's files and the system's need root, which
+    then sees those folders and nothing else."""
+    owner = policy["ownerUid"]
+    own = own_data_only(sources, owner)
+    credentials = {name: directory / name for name in ("repository", "password", "aws", "excludes") if (directory / name).exists()}
+    exports = sorted({str(pathlib.Path(path).parent) for path, source in zip(paths, sources) if source["classId"] == "box-home"})
+    if own:
+        for folder in exports:
+            # Only this unit gets past the root-only folder above them.
+            os.chmod(folder, 0o755)
+            for archive in pathlib.Path(folder).iterdir():
+                os.chmod(archive, 0o644)
+        return owner, None, Place(credentials, folders=exports, hidden=str(RESTORES) if exports else None, job=job)
+    folders = {str(pathlib.Path(path).parent) if source["classId"] == "box-home" else base_folder(path) for path, source in zip(paths, sources)}
+    return 0, "the plan holds files of the system or of other people", Place(credentials, folders=sorted(folders), job=job)
+
+
 def _staged_box_homes(target, policy):
     # Only entries at the provider's exact snapshot location qualify. Never
     # release similarly named files found in a home or another source class.
@@ -417,13 +473,13 @@ def _restore_destination(record, policy):
 def backup_job(record,update,is_cancelled,action):
     from .backup import BackupStore,backup_secret_store,resolve_backup_sources
     from .secrets import SecretStore
-    from .store import AccountStore
+    from .store import AccountStore, account_for
     identifier=record.get("metadata",{}).get("backupId");pinned=record.get("metadata",{}).get("backupRevision")
     store=BackupStore();policy=store.get(identifier)
     if policy["revision"]!=pinned:raise RuntimeError("backup-policy-revision-changed")
     # Snapshots are tagged with the repository's id: an attached plan lists the first plan's.
     tag=repository_id(policy)
-    account=AccountStore().get(policy["accountId"])
+    account=account_for(AccountStore(),policy)
     if account.get("health") not in {"usable","degraded"}:raise RuntimeError("storage-account-unavailable")
     directory=environment=base=target=None
     try:
@@ -434,11 +490,11 @@ def backup_job(record,update,is_cancelled,action):
                 # Idempotent: a repository that already exists (e.g. re-created
                 # policy over the same prefix, or quick-setup re-run) is a
                 # success, not a failure. "restic init" hard-errors on that.
-                _restic([*base,"cat","config"],environment,is_cancelled,capture=True)
+                _restic([*base,"cat","config"],environment,is_cancelled,capture=True,as_uid=0,reason=REPOSITORY)
             except RuntimeError:
                 # An attached plan never creates a repository: a wrong id or passphrase fails here.
                 if policy.get("repositoryId"):raise RuntimeError("backup-attach-repository-unavailable")
-                _restic([*base,"init"],environment,is_cancelled)
+                _restic([*base,"init"],environment,is_cancelled,as_uid=0,reason=REPOSITORY)
             store.update(identifier,repositoryState="ready",state="idle",reason="repository-ready")
             if policy.get("repositoryId"):
                 store.update(identifier,snapshots=_snapshot_index(base,environment,is_cancelled,tag))
@@ -452,7 +508,7 @@ def backup_job(record,update,is_cancelled,action):
                 if not passphrase:raise RuntimeError("backup-recovery-key-missing")
                 key_file=directory/"recovery";key_file.write_text(passphrase+"\n",encoding="utf-8");os.chmod(key_file,0o600)
                 try:
-                    _restic([*base,"key","add","--new-password-file",str(key_file)],environment,is_cancelled)
+                    _restic([*base,"key","add","--new-password-file",str(key_file)],environment,is_cancelled,as_uid=0,reason=REPOSITORY)
                 finally:
                     key_file.unlink(missing_ok=True)
             finally:
@@ -497,7 +553,10 @@ def backup_job(record,update,is_cancelled,action):
                 if rules:
                     exclude_path=directory/"excludes";exclude_path.write_text("\n".join(rules)+"\n",encoding="utf-8");os.chmod(exclude_path,0o600)
                     exclude=["--exclude-file",str(exclude_path)]
-                result=_restic([*base,"backup","--json","--skip-if-unchanged",*exclude,"--tag",f"appmage-policy:{tag}",*[str(path) for path in paths]],environment,is_cancelled,capture=True,pass_fds=guards)
+                as_uid,reason,place=_backup_place(policy,sources,paths,directory,record.get("jobId"))
+                # The tool's own temporary folder: it can't write root's.
+                tool=["/tmp/restic-cache" if before=="--cache-dir" else part for before,part in zip([None,*base],base)]
+                result=_restic([*tool,"backup","--json","--skip-if-unchanged",*exclude,"--tag",f"appmage-policy:{tag}",*[str(path) for path in paths]],environment,is_cancelled,capture=True,pass_fds=guards,as_uid=as_uid,reason=reason,place=place)
                 if result is None or is_cancelled():
                     store.update(identifier,state="idle",reason="backup-cancelled")
                     return False
@@ -505,7 +564,10 @@ def backup_job(record,update,is_cancelled,action):
             # Restore kept showing the old snapshot list after "Back up now" until the person
             # pressed Snapshots (2026-12-09).
             update(phase="listing-snapshots",progress=90,message="Refreshing backup snapshot index.")
-            store.update(identifier,state="idle",reason="backup-complete",lastRunAt=int(time.time()*1000),snapshots=_snapshot_index(base,environment,is_cancelled,tag))
+            unreadable=getattr(result,"files",0)
+            if unreadable:
+                update(message=f"Backup finished, but {unreadable} files could not be read.")
+            store.update(identifier,state="idle",reason="backup-complete-unreadable" if unreadable else "backup-complete",lastRunAt=int(time.time()*1000),snapshots=_snapshot_index(base,environment,is_cancelled,tag))
         elif action=="snapshots":
             update(phase="listing-snapshots",progress=30,message="Refreshing backup snapshot index.")
             store.update(identifier,snapshots=_snapshot_index(base,environment,is_cancelled,tag),state="idle",reason="snapshots-refreshed")
@@ -513,16 +575,16 @@ def backup_job(record,update,is_cancelled,action):
             update(phase="applying-retention",progress=20,message="Applying backup retention policy.")
             if policy["retention"]=="standard":retention=["--keep-daily","7","--keep-weekly","4","--keep-monthly","6"]
             else:retention=["--keep-daily","30","--keep-monthly","12","--keep-yearly","3"]
-            _restic([*base,"forget","--prune","--tag",f"appmage-policy:{tag}",*retention],environment,is_cancelled,capture=True)
+            _restic([*base,"forget","--prune","--tag",f"appmage-policy:{tag}",*retention],environment,is_cancelled,capture=True,as_uid=0,reason=REPOSITORY)
             store.update(identifier,state="idle",reason="retention-complete")
         elif action=="check":
             update(phase="verifying-repository",progress=20,message="Verifying backup repository metadata and data.")
-            _restic([*base,"check","--read-data-subset","5%"],environment,is_cancelled)
+            _restic([*base,"check","--read-data-subset","5%"],environment,is_cancelled,as_uid=0,reason=REPOSITORY)
             store.update(identifier,state="idle",reason="repository-verified")
         elif action=="restore":
             target,snapshot=_restore_destination(record,policy)
             update(phase="restoring-to-staging",progress=20,message="Restoring snapshot to protected staging.")
-            result=_restic([*base,"restore",snapshot,"--verify","--target",str(target)],environment,is_cancelled)
+            result=_restic([*base,"restore",snapshot,"--verify","--target",str(target)],environment,is_cancelled,as_uid=0,reason=REPOSITORY)
             if result is None or is_cancelled():
                 shutil.rmtree(target)
                 target=None
@@ -618,4 +680,5 @@ def release_backup_restore(record, update, is_cancelled):
 HANDLERS={"storage.account.validate":validate_account,"storage.sync.initialize":initialize_sync,"storage.sync.run":run_sync,
           "storage.backup.initialize":initialize_backup,"storage.backup.run":run_backup,"storage.backup.snapshots":list_backup_snapshots,
           "storage.backup.maintain":maintain_backup,"storage.backup.check":check_backup,"storage.backup.recovery-key":add_backup_recovery_key,"storage.backup.restore-stage":stage_backup_restore,
-          "storage.backup.restore-release":release_backup_restore}
+          "storage.backup.restore-release":release_backup_restore,
+          "storage.shared.add-model":shared_store.add_model_job}

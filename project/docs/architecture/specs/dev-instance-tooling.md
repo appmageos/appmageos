@@ -2,8 +2,8 @@
 title: Dev Instance Tooling
 description: The single, canonical way to create, run commands on, fetch logs from, and tear down dev/test machines — QEMU VMs and real SSH-reachable hardware alike — and the rule agents must follow when extending it.
 guide: architecture
-version: 0.2.0
-last_updated: 2026-12-19
+version: 0.2.1
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -259,6 +259,14 @@ running — it is gone, on purpose, and must not be reintroduced.
 
 Recipe arguments never reach the host shell as text: the Justfile sets `positional-arguments` and recipes use `"$@"`/`"$1"`, or `{{quote(args)}}` where a script takes one joined string (`run`/`logs`/`write`/`pull`), never a bare or quoted `{{param}}` (2026-12-08 a `|poweroff` inside `just run` arguments ran on the host); `just check-justfile` enforces it.
 
+### App code and native programs belong together
+
+`just sync -a` sends app code only. The administrator's password goes from the app code through the session agent
+to Root1, so the three must be from the same version: with an older session agent every administrator prompt fails
+("The session privilege agent is unavailable"). `just sync -a` therefore refuses a machine whose session agent is
+older than this request (0.3.0 images and before); run the full `just sync` once. The full sync copies files under
+`/etc` such as the network's and the firewall's rules but doesn't put them to use: reboot after it.
+
 ### Command execution and uncertain outcomes
 
 `just run` dispatches each command at most once. For a VM, SSH fallback is
@@ -378,7 +386,8 @@ just instance auth-prompt --instance default [--user alex] [--wait 30] [--expect
 - **Through the real dialog:** every shell process on a dev image exposes
   its open native dialogs on a root-only socket,
   `$XDG_RUNTIME_DIR/appmage/native-dialogs/<pid>.sock`
-  (`shell/src/dialog_automation.rs`; `SO_PEERCRED` uid 0, directory 0700;
+  (`shell/src/dialog_automation.rs`, compiled in only with the cargo feature
+  `dev-dialog-automation`, which release builds never have; `SO_PEERCRED` uid 0, directory 0700;
   no listener without `/usr/lib/appmage/development-mode`). `os-cfg ui
   auth-prompt` (`src/bin/ui-auth-prompt.js`) lists them, picks the user's
   open administrator prompt and asks the shell to type the password into
@@ -472,12 +481,20 @@ backed by `.runtime/vm-disks/usb-stick-<name>.qcow2`. The guest sees a real pend
 stored as `outputs` and `start` passes it to `run-vm.sh --outputs`.
 
 QEMU reports every head after the first as disconnected until a viewer enables it, and headless runs
-have no viewer. So switch it on inside the guest once per boot, from a script file sent with
-`just write`, and then start a new session (Wayfire finds the output at start):
+have no viewer. So switch it on once per boot, then start a new session (Wayfire finds the output at start):
 
 ```bash
-echo on > /sys/class/drm/card1-Virtual-2/status
+just instance monitor enable --instance multi     # the second head, Virtual-2; --connector for another
+just instance login --instance multi              # after logging out
+just instance monitor unplug --instance multi     # the session sees the monitor removed
+just instance monitor plug   --instance multi     # and back
+just instance monitor status --instance multi     # connectors, and the compositor's list; works on hardware too
 ```
+
+`plug` and `unplug` go through `wlr-randr`: the output is destroyed and created as with a cable, but stays
+listed as off, so remembered arrangements per set of monitors need a real cable. The `monitor` command is tested
+against a fake instance only, not yet on a VM. Without any VM, `just test-multi-monitor` runs the real shell on headless
+outputs in the builder container.
 
 It starts at 1024x768. Saving both monitors in Settings > Display sets mode, position and scale, which
 makes mixed-scale tests possible. Screenshots per monitor: `grim -o Virtual-2`. Checked on
@@ -575,6 +592,12 @@ unchanged. A public clone does not have the remote-VM tooling.
   (`scripts/lib/ssh-control.sh`, `ControlMaster`/`ControlPersist` —
   one handshake per instance, not one per command).
 
+Root signs in over SSH with the checkout's key (`.runtime/ssh/appmage-dev`, made
+by the first build, its public half in the development image), never with a
+password. No tool here sends one. The rule holds for every image and is checked
+by `tests/test_sshd_release_config.py`. A machine set up from another checkout
+needs this one's public key in `/root/.ssh/authorized_keys`.
+
 ## Why this is plain shell exec, not RPC
 
 `just run`/`just logs` execute plain commands over QGA/SSH. They are
@@ -648,9 +671,23 @@ space.
 
 `scripts/build-os.sh` (development profile; the release snapshot builds clean
 under `.runtime/build-tmp`), `just sync`, `just pty-helper`,
-`just test-streaming` and `just test-etc-materialization` link and guard
+`just test-streaming`, `just test-shell` and `just test-etc-materialization` link and guard
 automatically. `just cargo-targets [--check] [--skip <crate>]` links every
 crate in the current checkout and reports sizes.
+
+## Native programs built on another machine
+
+For a development host that is busy, hot or short of disk:
+
+1. `just native-build --on <instance> [--commit <rev>] [--cpus 2]` sends the native sources of one commit (HEAD unless
+   named) to that machine, builds them there in the pinned builder image and brings back a folder with the
+   programs and a `manifest`: the commit, the builder and a SHA-256 for each program. The build machine needs rootless podman with
+   the image `appmage-shell-builder`; the cargo cache stays there, per checkout name.
+2. `just sync --instance <name> --prebuilt <that folder>` installs them instead of compiling. It refuses a folder
+   with a missing, extra or changed program, one from another builder image, and one whose commit has other native
+   sources than this checkout, uncommitted changes included.
+
+A new native program or source folder is added to the lists in `scripts/native-build.sh`; without that the build there fails.
 
 ## Known gaps (tracked, not yet done)
 

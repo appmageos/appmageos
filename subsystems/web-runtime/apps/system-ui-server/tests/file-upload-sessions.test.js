@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile, stat, symlink, mkdir } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, open, readFile, readdir, rm, writeFile, stat, symlink, mkdir } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import FileManagerRpc from "../src/server/rpc/FileManagerRpc.js";
@@ -130,4 +130,57 @@ test("Uploads are bounded in size and count, and an idle one expires", async () 
     assert.equal(rpc.uploadSessions.sessions.size, 0, "idle uploads expired");
     assert.deepEqual((await readdir(home)).filter(name => name.startsWith(".appmage-upload-")), [], "and their temporary files are gone");
   } finally { await done(); }
+});
+
+test("Replacing a file through an upload keeps its permissions, and a link keeps pointing at the replaced file; a verified write follows a link too", async () => {
+  const { home, rpc, done } = await fixture();
+  const umask = process.umask(0o077); // as user-session-server@ runs
+  try {
+    const real = path.join(home, "shared.bin"), linked = path.join(home, "link.bin");
+    await writeFile(real, "old");
+    await chmod(real, 0o644);
+    await symlink(real, linked);
+    const bytes = Buffer.from("replaced by an upload");
+    const { uploadId } = await rpc.beginUpload({ filePath: linked, createOnly: false }, camera);
+    await rpc.appendUpload(piece(bytes, 0, uploadId), camera);
+    await rpc.finishUpload({ uploadId, expectedBytes: bytes.length, expectedSha256: sha(bytes) }, camera);
+    assert.equal((await lstat(linked)).isSymbolicLink(), true);
+    assert.equal(await readFile(real, "utf8"), bytes.toString());
+    assert.equal((await stat(real)).mode & 0o777, 0o644);
+    const verified = Buffer.from("replaced by a verified write");
+    await rpc.writeFileVerified({ filePath: linked, contentBase64: verified.toString("base64"), expectedSha256: sha(verified) });
+    assert.equal((await lstat(linked)).isSymbolicLink(), true);
+    assert.equal(await readFile(real, "utf8"), verified.toString());
+    assert.equal((await stat(real)).mode & 0o777, 0o644);
+  } finally { process.umask(umask); await done(); }
+});
+
+test("Where nobody may change a file's permissions, it is saved all the same and stays the tighter one; another fault still fails the save", async (t) => {
+  const { home, rpc, done } = await fixture();
+  t.after(done);
+  const file = path.join(home, "shared.bin"), umask = process.umask(0o077);
+  t.after(() => process.umask(umask));
+  await writeFile(file, "old");
+  await chmod(file, 0o644);
+  const probe = await open(file), handles = Object.getPrototypeOf(probe);
+  await probe.close();
+  let code = "EPERM";
+  t.mock.method(handles, "chmod", async () => { throw Object.assign(new Error("no"), { code }); });
+  const verified = (text) => rpc.writeFileVerified({ filePath: file, contentBase64: Buffer.from(text).toString("base64"), expectedSha256: sha(Buffer.from(text)) });
+  const upload = async (text) => {
+    const bytes = Buffer.from(text), { uploadId } = await rpc.beginUpload({ filePath: file, createOnly: false }, camera);
+    await rpc.appendUpload(piece(bytes, 0, uploadId), camera);
+    await rpc.finishUpload({ uploadId, expectedBytes: bytes.length, expectedSha256: sha(bytes) }, camera);
+  };
+  for (const [save, text] of [[verified, "small"], [upload, "large"]]) {
+    await chmod(file, 0o644);
+    code = "EPERM";
+    await save(text);
+    assert.deepEqual([await readFile(file, "utf8"), (await stat(file)).mode & 0o777], [text, 0o600]);
+    await chmod(file, 0o644);
+    code = "EIO";
+    await assert.rejects(save("lost"));
+    assert.equal(await readFile(file, "utf8"), text);
+    assert.deepEqual(await readdir(home), ["shared.bin"], "nothing is left behind");
+  }
 });

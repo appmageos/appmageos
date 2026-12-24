@@ -42,9 +42,9 @@ test("Repeat edits update the index flag in both directions and survive real SQL
   assert.deepEqual(patch, { recurrence: weekly }, "storage must not mutate the caller's patch");
   assert.equal((await f.service.storage.getEvent(created.id)).isRecurringMaster, true);
   assert.equal((await f.occurrences()).length, 3);
-  await f.service.updateEvent(created.id, { title: "Still repeats" });
+  await f.service.updateEvent(created.id, { title: "Still repeats" }, "series");
   assert.equal((await f.occurrences()).length, 3, "unrelated edits retain recurrence");
-  await f.service.updateEvent(created.id, { recurrence: null });
+  await f.service.updateEvent(created.id, { recurrence: null }, "series");
   const occurrences = await f.occurrences();
   assert.equal(occurrences.length, 1);
   assert.equal(occurrences[0].id, created.id);

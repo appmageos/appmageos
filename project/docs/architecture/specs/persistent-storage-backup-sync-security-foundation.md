@@ -233,7 +233,7 @@ account's caches per app and every other account's total, largest first.
   `disk.manage`): session agent `cache-accounts` (read, no window) and
   `cache-clear <uid>` (administrator window) call Root1 `CacheAccounts` and
   `CacheClear`. `CacheClear` checks `org.appmage.disk.manage` with
-  `authorize_admin` and refuses an account whose user manager runs: that
+  Root1's authorization table and refuses an account whose user manager runs: that
   person clears their own caches.
 - **Clean Storage Now** clears the cache tier the same way, skipping running
   apps, and reports the bytes really freed. Until 2026-12-17 it removed

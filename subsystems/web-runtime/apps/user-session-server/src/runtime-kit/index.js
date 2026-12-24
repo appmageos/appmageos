@@ -3,6 +3,10 @@ export { BaseRpc } from "./BaseRpc.js";
 export { BaseService, BaseMiddleware } from "./BaseService.js";
 export { defineRpcMethod, getRpcMethods, rpcMethod } from "./ComponentMetadata.js";
 export { Logger } from "./Logger.js";
+export { childEnvironment, reachesPrograms } from "./ChildEnvironment.js";
+export { isSecretName, serverSecret, takeServerSecrets } from "./ServerSecrets.js";
+export { SharedStores } from "./SharedStores.js";
+export { idPath, isPlainId } from "./PlainId.js";
 export { validate } from "./Validation.js";
 export { z } from "zod";
 
@@ -21,6 +25,7 @@ export {
   writeJsonAtomic,
   readJsonSafe,
   deleteJsonSafe,
+  keepMode,
   withFileLock,
   fileLockRegistry
 } from "./AtomicPersistence.js";

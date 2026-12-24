@@ -8,12 +8,18 @@
 #    simpledrm), so physical GPUs get hardware cursors. Override with
 #    /etc/appmage/compositor-cursor containing "software" or "hardware".
 # 2. User wayfire.ini: make sure the not-unloadable `appmage-capture` plugin is listed
-#    (it must be present when Wayfire starts), and `appmage-a11y`, and drop
+#    (it must be present when Wayfire starts), and `appmage-a11y` and
+#    `session-lock` (the screen lock), and drop
 #    the old global cursor export.
 # 3. New default shortcuts reach existing users: a [command] binding the
 #    shipped /etc/skel wayfire.ini has and the user's file lacks is added, unless its keys
 #    are already taken there. Each default is offered once (~/.local/state/appmage/
 #    wayfire-default-bindings), so a binding the person removed stays removed.
+#    Before that, a shipped binding that took a text editing key from every app moves to its new keys
+#    (MOVED below); a key the person chose stays. Here, and not in the session, because Wayfire
+#    reads the file next.
+# 3a. The keyboard (TASK-897): a person whose wayfire.ini names no layout gets the system's, the one
+#    chosen at install (appmage_keyboard.py --session-ini). A layout in the file is theirs and stays.
 #
 # 4. Web video on virtual GPUs: WebKit's GStreamer DMA-BUF video sink hands decoded
 #    H.264 frames (avdec_h264) to the GPU as DMA-BUFs, which virtio/virgl cannot import, so every
@@ -68,13 +74,24 @@ text = open(path).read()
 orig = text
 # appmage-a11y (magnifier and colour filters) costs nothing until switched on,
 # and Settings > Accessibility and its Super+Alt zoom keys need it loaded.
-for required in ('appmage-capture', 'appmage-a11y'):
+# session-lock is what the screen lock needs (os-shell-lock.service).
+for required in ('appmage-capture', 'appmage-a11y', 'session-lock'):
     m = re.search(r'^plugins\s*=((?:[^\n]*\\\n)*[^\n]*)', text, re.M)
     if m and not re.search(r'(^|\s)' + required + r'(\s|\\|$)', m.group(1)):
         block = m.group(0)
         text = text.replace(block, re.sub(r'appmage-remote', 'appmage-remote \\\\\n  ' + required, block, count=1)
                             if 'appmage-remote' in block else block.rstrip() + ' ' + required, 1)
 text = text.replace(' && export WLR_NO_HARDWARE_CURSORS=1', '')
+# Shipped bindings that took a text editing key: option, what it was, what it is now.
+MOVED = (('media_seek_fwd', '<ctrl> <shift> KEY_RIGHT', '<super> <alt> KEY_RIGHT'),
+         ('media_seek_back', '<ctrl> <shift> KEY_LEFT', '<super> <alt> KEY_LEFT'))
+def bare(value):
+    return ''.join(value.split())
+bound = {bare(v) for v in re.findall(r'^[ \t]*[\w-]*binding_[\w-]*[ \t]*=(.*)$', text, re.M)}
+for option, was, now in MOVED:
+    text = re.sub(r'^[ \t]*binding_' + option + r'[ \t]*=(.*)$',
+                  lambda m: m.group(0) if bare(m.group(1)) != bare(was)
+                  else f"binding_{option} = {'none' if bare(now) in bound else now}", text, flags=re.M)
 if text != orig:
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
     with os.fdopen(fd, 'w') as f:
@@ -85,6 +102,10 @@ if text != orig:
         os.chown(tmp, st.st_uid, st.st_gid)  # never hand a user's file to root
     os.replace(tmp, path)
 PY
+fi
+
+if [ -n "${HOME:-}" ] && [ -f "$ini" ]; then
+  timeout -k 1 4 python3 -I "${APPMAGE_KEYBOARD_HELPER:-/usr/lib/appmage/appmage_keyboard.py}" --session-ini "$ini" || true
 fi
 
 skel_ini="${APPMAGE_WAYFIRE_SKEL:-/etc/skel/.config/wayfire.ini}"

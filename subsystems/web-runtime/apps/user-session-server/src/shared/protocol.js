@@ -36,6 +36,8 @@ export function errorEnvelope(id, error) {
     error: {
       code: error?.code || "INTERNAL_ERROR",
       message: error?.expose === false ? "Internal server error" : error?.message || "Internal server error",
+      // How long to wait before asking again, for a caller that shows it.
+      ...(Number.isFinite(error?.retryAfterSeconds) ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
       ...(error?.details === undefined ? {} : { details: error.details }),
     },
   };

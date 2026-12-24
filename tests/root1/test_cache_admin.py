@@ -8,7 +8,6 @@ import importlib.util
 import json
 import pathlib
 import sys
-import tempfile
 import types
 import unittest
 from unittest import mock
@@ -17,6 +16,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 LIB = ROOT / "mkosi.extra/usr/lib/appmage"
 sys.path.insert(0, str(LIB))
 from appmage_dbus_server.cache_admin import CacheAdminOperations  # noqa: E402
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from memory_folder import memory_folder  # noqa: E402
+from root1_call import administrator, refused_callers  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("appmage_cache_policy_admin", LIB / "appmage_cache_policy.py")
 POLICY = importlib.util.module_from_spec(spec)
@@ -25,7 +27,7 @@ spec.loader.exec_module(POLICY)
 
 class CacheAdmin(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = memory_folder()
         base = pathlib.Path(self.tmp.name)
         self.users = base / "var/cache/appmage/users"
         self.active = set()
@@ -57,11 +59,11 @@ class CacheAdmin(unittest.TestCase):
         self.assertEqual(rows[1000]["name"], "ana")
         self.assertTrue(rows[1000]["active"])
         self.assertGreaterEqual(rows[1001]["cacheBytes"], 65536)
-        self.service.authorize_admin.assert_not_called()
 
     def test_an_idle_account_is_cleared_by_an_administrator(self):
-        result = json.loads(self.ops.clear(1001, ":1.5"))
-        self.service.authorize_admin.assert_called_once_with(":1.5", "org.appmage.disk.manage")
+        root = administrator()
+        result = json.loads(root.call("CacheClear", self.ops.clear, 1001))
+        self.assertEqual([("org.appmage.disk.manage", True)], root.asked)
         self.assertGreaterEqual(result["freedBytes"], 65536)
         self.assertEqual(list((self.users / "1001").iterdir()), [])
         self.assertTrue((self.users / "1000/browser/WebKitCache/r").exists())
@@ -73,9 +75,11 @@ class CacheAdmin(unittest.TestCase):
         self.assertTrue((self.users / "1001/browser/WebKitCache/r").exists())
 
     def test_refused_without_administrator_or_for_unknown_accounts(self):
-        self.service.authorize_admin.side_effect = RuntimeError("Administrator authentication is required.")
-        with self.assertRaises(RuntimeError):
-            self.ops.clear(1001, ":1.5")
+        for why, root in refused_callers().items():
+            if why == "a program that is not the session agent":
+                root.polkit = False  # polkit asks for the password; it was not given
+            with self.subTest(why), self.assertRaises(Exception):
+                root.call("CacheClear", self.ops.clear, 1001)
         self.assertTrue((self.users / "1001/browser/WebKitCache/r").exists())
         for uid in (0, 999, 4242):
             with self.assertRaises(ValueError):

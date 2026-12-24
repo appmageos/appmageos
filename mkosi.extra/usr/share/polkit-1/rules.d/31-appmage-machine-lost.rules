@@ -3,8 +3,11 @@
 // the portal's lost verdict, locks without a prompt. Everyone else falls
 // through to the action's defaults: an active local administrator is asked
 // for their password (auth_admin); inactive or remote subjects are refused.
+// The same agent, and nobody else, gives up this computer's enrolment when the
+// account removed it (agent-connection-protocol.md). People leave an account
+// through org.appmage.account.manage-machine, which asks an administrator.
 polkit.addRule(function(action, subject) {
-    if (action.id !== "org.appmage.machine-lost.lock")
+    if (action.id !== "org.appmage.machine-lost.lock" && action.id !== "org.appmage.machine-removed.clear")
         return polkit.Result.NOT_HANDLED;
     if (subject.user === "appmage-agent")
         return polkit.Result.YES;

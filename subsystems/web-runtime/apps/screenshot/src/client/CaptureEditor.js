@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { AnnotationStack, drawAnnotations, MARKUP_COLORS } from "./Annotations.js";
 
 const TOOLS = [
@@ -74,7 +75,7 @@ export class CaptureEditor {
 
   render() {
     const t = this.t;
-    const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+    const esc = escapeHtml;
     this.host.hidden = false;
     this.host.innerHTML = `
       <div class="ce-root" role="dialog" aria-label="${esc(t("Edit screenshot"))}">

@@ -15,7 +15,9 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "mkosi.extra/usr/lib/appmage"))
-from appmage_dbus_server import mesh  # noqa: E402
+from appmage_dbus_server import authorization, mesh  # noqa: E402
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from root1_call import Root, administrator  # noqa: E402
 from appmage_dbus_server.mesh import MeshOperations, render_mesh_ruleset, validate_acl  # noqa: E402
 
 DBusException = mesh.dbus.exceptions.DBusException  # whichever dbus mesh.py bound (real, or another test's fake)
@@ -32,13 +34,11 @@ def acl(*tuples):
 class FakeService:
     def __init__(self, uid=961, pid=4242):
         self.uid, self.pid = uid, pid
-        self.authorized, self.admin, self.ran = [], [], []
+        self.ran = []
         self.log = mock.Mock()
 
     def sender_uid(self, _sender): return self.uid
     def sender_pid(self, _sender): return self.pid
-    def authorize(self, sender, action, session_agent=False): self.authorized.append(action)
-    def authorize_admin(self, sender, action): self.admin.append(action)
     def run_command(self, args, timeout=300): self.ran.append(args); return ""
 
 
@@ -135,7 +135,6 @@ class MeshCallerTests(unittest.TestCase):
     def test_only_the_meshd_process_sets_the_acl(self):
         svc, out, err, apply = self._set()
         self.assertIsNone(err)
-        self.assertEqual(svc.authorized, ["org.appmage.mesh.manage"])
         apply.assert_called_once()
         for kw in [dict(uid=1000), dict(exe="/usr/bin/python3"), dict(cgroup="0::/user.slice/x.scope\n"),
                    dict(exe="/usr/bin/busctl", parent=("/usr/bin/bash", self.MESHD[1], 1)),
@@ -151,7 +150,6 @@ class MeshCallerTests(unittest.TestCase):
         # meshd's kernel/root1.rs calls Root1 by running busctl: the sender is busctl, its parent meshd.
         svc, out, err, apply = self._set(exe="/usr/bin/busctl")
         self.assertIsNone(err)
-        self.assertEqual(svc.authorized, ["org.appmage.mesh.manage"])
         apply.assert_called_once()
 
     def test_invalid_acl_changes_nothing(self):
@@ -171,7 +169,6 @@ class MeshCallerTests(unittest.TestCase):
                 MeshOperations(svc).set_enabled(False, ":1.5")
             with self.assertRaises(DBusException):
                 MeshOperations(svc).leave(":1.5")
-            self.assertEqual(svc.admin, [])
             admin = FakeService(uid=1000)
             ops = MeshOperations(admin)
             tmp = pathlib.Path(tempfile.mkdtemp())
@@ -186,7 +183,21 @@ class MeshCallerTests(unittest.TestCase):
                 apply.assert_called_with([])
                 ops.leave(":1.9")
                 control.assert_called_with({"type": "mesh-leave"})
-            self.assertEqual(admin.admin, ["org.appmage.mesh.manage", "org.appmage.mesh.manage"])
+
+
+    def test_the_table_gates_the_acl_the_switch_and_leaving(self):
+        with mock.patch.object(authorization.pwd, "getpwnam", return_value=mock.Mock(pw_uid=961)):
+            meshd = Root(uid=961, agent=False, admin=False)
+            meshd.call("FirewallSetMeshAcl", lambda *_: None, "{}")
+            self.assertEqual(meshd.asked, [("org.appmage.mesh.manage", False)])
+            for name, arguments in (("MeshSetEnabled", (False,)), ("MeshLeave", ())):
+                with self.assertRaises(authorization.dbus.exceptions.DBusException):
+                    meshd.call(name, self.fail, *arguments)
+                with self.assertRaises(authorization.dbus.exceptions.DBusException):
+                    Root().call(name, self.fail, *arguments)
+                administrator().call(name, lambda *_: None, *arguments)
+            with self.assertRaises(authorization.dbus.exceptions.DBusException):
+                administrator().call("FirewallSetMeshAcl", self.fail, "{}")
 
 
 class MeshDetachedCallTests(unittest.TestCase):
@@ -219,7 +230,6 @@ class MeshDetachedCallTests(unittest.TestCase):
             posted.get(timeout=5)()
         self.assertEqual(errors, [])
         self.assertEqual(json.loads(replies[0]), {"ok": True, "state": "enrolling"})
-        self.assertEqual(ops.service.admin, ["org.appmage.mesh.manage"])
 
     def test_switch_off_answers_from_the_worker_and_failures_go_to_error(self):
         ops, posted = self._ops()
@@ -317,6 +327,7 @@ class MeshBootReconcileTests(unittest.TestCase):
             self.assertEqual(json.loads(self.switch.read_text()), {"enabled": True})
         # At boot it is published again from the intent, and removed when there is no choice.
         self.switch.unlink()
+        self.joined.write_text("{}")
         self.run_reconcile(FakeUnit(enabled=True, active=True))
         self.assertEqual(json.loads(self.switch.read_text()), {"enabled": True})
         self.intent.unlink()
@@ -347,11 +358,14 @@ class MeshBootReconcileTests(unittest.TestCase):
         self.assertEqual((out["desired"], out["source"], out["changed"]), (False, "administrator", True))
         self.assertFalse(unit.enabled or unit.active)
         apply.assert_called_once_with([])
-        self.joined.unlink()
         self.intent.write_text(json.dumps({"enabled": True}))
         out, _ = self.run_reconcile(unit)
         self.assertEqual((out["desired"], out["source"]), (True, "administrator"))
         self.assertTrue(unit.enabled and unit.active)
+        self.joined.unlink()  # in no account: "on" no longer counts
+        out, _ = self.run_reconcile(unit, "left-account")
+        self.assertEqual((out["desired"], out["source"]), (False, "joined"))
+        self.assertFalse(unit.enabled or unit.active)
 
     def test_already_right_is_left_alone_and_a_damaged_choice_is_ignored(self):
         self.joined.write_text("{}")
@@ -396,7 +410,6 @@ class MeshBootReconcileTests(unittest.TestCase):
     def test_leaving_the_account_asks_the_mesh_to_follow(self):
         from appmage_dbus_server import machine_agent
         svc = FakeService(uid=0)
-        svc.authorize_admin = lambda *a: None
         svc.is_session_agent = lambda sender: False
         svc.mesh = mock.Mock()
         ops = machine_agent.MachineAgentOperations(svc)

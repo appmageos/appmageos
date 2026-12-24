@@ -18,6 +18,7 @@
 //   each jump (onGoto) so the link page can keep it in its address (#t=17:43.90).
 // Host contract: `act(id, input)` performs an action (the page calls the engine; Studio runs its app commands, so
 // every control has command parity); `extras` adds "more" menu items. Framework-free; timers and storage injectable.
+import { pageStorage } from "./PageStorage.js";
 import { seekKey, SEEK_KEYS_HELP } from "./SeekKeys.js";
 
 const ICON = {
@@ -91,7 +92,7 @@ export function captionLift({ picture, panels = [], scale = 1, height }) {
 }
 
 export class ChromeState {
-  constructor({ key = "", storage = globalThis.localStorage ?? null, graceMs = 1200, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id), onChange = () => {} } = {}) {
+  constructor({ key = "", storage = pageStorage(), graceMs = 1200, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id), onChange = () => {} } = {}) {
     Object.assign(this, { storageKey: `studio-preview-chrome:${key}`, storage, graceMs, setTimer, clearTimer, onChange });
     const saved = this.load();
     this.panels = { toolbar: this.blank(saved.toolbar), scenes: this.blank(saved.scenes) };
@@ -317,6 +318,7 @@ export class PreviewChrome {
       await run("seek", { t: timeAt(e) });
       if (wasPlaying) run("play");
     });
+    // not-a-text-field: the scrubber
     on(scrub, "keydown", e => {
       // the scrubber has focus: the page's seek keys (SeekKeys.js) apply, run through the host's actions
       const move = seekKey(e, { t: this.lastT ?? 0, from: this.range.from, to: this.range.to, scenes: this.engine?.scenes?.() ?? [] });

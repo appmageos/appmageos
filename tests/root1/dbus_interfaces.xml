@@ -1,0 +1,79 @@
+<!-- The methods Root1 calls, from the services' own descriptions; see real_dbus.py. -->
+<node>
+  <interface name="org.freedesktop.DBus">
+    <method name="GetConnectionUnixUser">
+      <arg type="s" direction="in"/>
+      <arg type="u" direction="out"/>
+    </method>
+    <method name="GetConnectionUnixProcessID">
+      <arg type="s" direction="in"/>
+      <arg type="u" direction="out"/>
+    </method>
+    <method name="GetConnectionCredentials">
+      <arg type="s" direction="in"/>
+      <arg type="a{sv}" direction="out"/>
+    </method>
+  </interface>
+  <interface name="org.freedesktop.DBus.Properties">
+    <method name="Get">
+      <arg type="s" direction="in"/>
+      <arg type="s" direction="in"/>
+      <arg type="v" direction="out"/>
+    </method>
+    <method name="GetAll">
+      <arg type="s" direction="in"/>
+      <arg type="a{sv}" direction="out"/>
+    </method>
+  </interface>
+  <interface name="org.freedesktop.PolicyKit1.Authority">
+    <method name="CheckAuthorization">
+      <arg type="(sa{sv})" direction="in"/>
+      <arg type="s" direction="in"/>
+      <arg type="a{ss}" direction="in"/>
+      <arg type="u" direction="in"/>
+      <arg type="s" direction="in"/>
+      <arg type="(bba{ss})" direction="out"/>
+    </method>
+  </interface>
+  <interface name="org.freedesktop.home1.Manager">
+    <method name="GetHomeByUID">
+      <arg type="u" direction="in"/>
+      <arg type="s" direction="out"/>
+      <arg type="s" direction="out"/>
+      <arg type="u" direction="out"/>
+      <arg type="s" direction="out"/>
+      <arg type="s" direction="out"/>
+      <arg type="s" direction="out"/>
+      <arg type="o" direction="out"/>
+    </method>
+    <method name="GetUserRecordByName">
+      <arg type="s" direction="in"/>
+      <arg type="s" direction="out"/>
+      <arg type="b" direction="out"/>
+      <arg type="o" direction="out"/>
+    </method>
+    <method name="GetUserRecordByUID">
+      <arg type="u" direction="in"/>
+      <arg type="s" direction="out"/>
+      <arg type="b" direction="out"/>
+      <arg type="o" direction="out"/>
+    </method>
+    <method name="ChangePasswordHome">
+      <arg type="s" direction="in"/>
+      <arg type="s" direction="in"/>
+      <arg type="s" direction="in"/>
+    </method>
+  </interface>
+  <interface name="org.freedesktop.login1.Manager">
+    <method name="ListSessions">
+      <arg type="a(susso)" direction="out"/>
+    </method>
+    <method name="Inhibit">
+      <arg type="s" direction="in"/>
+      <arg type="s" direction="in"/>
+      <arg type="s" direction="in"/>
+      <arg type="s" direction="in"/>
+      <arg type="h" direction="out"/>
+    </method>
+  </interface>
+</node>

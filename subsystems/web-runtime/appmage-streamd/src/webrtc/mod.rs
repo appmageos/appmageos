@@ -1,4 +1,5 @@
 pub mod data_channel;
+pub mod pause;
 pub mod signaling;
 pub mod transport;
 

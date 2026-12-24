@@ -4,7 +4,7 @@ description: Managing display, audio, input, network, and system options.
 guide: user
 category: settings
 version: 0.2.0
-last_updated: 2026-12-18
+last_updated: 2026-12-22
 maturity: preview
 ---
 
@@ -35,7 +35,7 @@ The **Settings** application provides a centralized control panel for configurin
 - [**AppMage Account**](appmage-account.md) &mdash; Your AppMage login, plan and AI usage, the private network and sync.
 - [**Online Accounts**](online-accounts.md) &mdash; Connecting cloud identities, email, storage, and AI providers.
   - [**How sync keeps your data safe**](sync-safety.md) &mdash; Your own key, what the service can see, unlocking a new computer, what syncs.
-- [**Connected Devices**](connected-devices.md) &mdash; Phones and other devices that reach this computer through MageLink; removing one.
+- [**Paired Devices**](connected-devices.md) &mdash; Phones and other devices that reach this computer through MageLink; what each may do, and forgetting one.
 - [**Printers & Scanners**](printers.md) &mdash; Adding network and USB printers.
 - [**Network & Ethernet**](network.md) &mdash; Ethernet adapters and IP configuration.
 - [**Mesh**](mesh.md) &mdash; The private network between your account's computers.
@@ -45,6 +45,7 @@ The **Settings** application provides a centralized control panel for configurin
 - [**Hardware Diagnostics**](hardware.md) &mdash; Hardware summary and sensor monitoring.
 - [**System Updates**](updates.md) &mdash; Checking for, downloading and installing new AppMageOS versions, with automatic rollback.
 - [**Subsystem Management**](subsystems.md) &mdash; Managing optional host extensions. Android and Windows are Boxes in Machines.
+- **Help** &mdash; System › Help (also **Documentation & Help** in the Settings menu) shows these guides. They are installed with AppMageOS, so they open without the internet; links between them open on the same page and **Back** returns. **Read the online documentation** opens the website in the Browser; it is greyed while you are offline or the network needs you to sign in, and comes back by itself.
 
 ## Agent Control & Semantic Automation
 

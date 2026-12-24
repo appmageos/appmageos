@@ -34,7 +34,7 @@ VM = 'appmage-webkit-builder'
 ROOT = Path('.runtime/webkit')
 ZONE_API = f'https://compute.googleapis.com/compute/v1/projects/{PROJECT}/zones/{ZONE}'
 STORAGE = 'https://storage.googleapis.com/storage/v1/b'
-PKG = 'webkitgtk-6.0-2.54.5-1.1-x86_64.pkg.tar.zst'
+PKG = 'webkitgtk-6.0-2.54.5-1.4-x86_64.pkg.tar.zst'
 log = logging.getLogger('webkit')
 
 MAINTENANCE = ("inspect-root", "clean-root")

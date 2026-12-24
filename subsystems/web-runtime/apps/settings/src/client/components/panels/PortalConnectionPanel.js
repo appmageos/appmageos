@@ -7,6 +7,7 @@
  * infrastructure config, not part of the enrollment action itself — and so
  * it can be locked independently while a device is enrolled.
  */
+import { escapeHtml } from "@appmage/app-sdk";
 import { accountStateText, leaveAccount } from './helpers/machineAccountAdmin.js';
 
 export default class PortalConnectionPanel {
@@ -183,9 +184,7 @@ export default class PortalConnectionPanel {
     return out;
   }
 
-  _escape(value) {
-    return String(value ?? '').replace(/[&<>\"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char]);
-  }
+  _escape(value) { return escapeHtml(value); }
 
   async save() {
     return { success: true };

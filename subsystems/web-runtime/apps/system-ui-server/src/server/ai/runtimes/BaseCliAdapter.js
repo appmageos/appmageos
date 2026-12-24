@@ -4,7 +4,7 @@
 import path from "path";
 import fs from "fs";
 import { spawn } from "child_process";
-import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseClass, childEnvironment } from "../../../../../user-session-server/src/runtime-kit/index.js";
 
 export class BaseCliAdapter extends BaseClass {
   /**
@@ -80,13 +80,44 @@ export class BaseCliAdapter extends BaseClass {
   }
 
   /**
+   * Decides a call the runtime wants to make, for every runtime alike: by the conversation's own permissions, or the person's answer.
+   * REPLY(approved, reason) is called once. Without a permission service, or when deciding fails, the answer is no.
+   */
+  async answerCall({ threadId, toolName, args, callId, cwd, description }, reply) {
+    let result;
+    try {
+      result = await this.permissionService.evaluatePermissionRequest({ threadId, toolName, args, cwd });
+    } catch (error) {
+      this.log?.warn?.("A runtime's call could not be decided and is refused", { threadId, toolName, error: error?.message });
+    }
+    if (result?.decision !== "approval") return reply(result?.decision === "auto", result?.reason || "Denied by AppMageOS policy");
+    return new Promise((resolve) => {
+      this.permissionService.createPendingApproval({ threadId, toolName, args, description, formattedInput: JSON.stringify(args, null, 2), callId,
+        resumeCallback: (approved) => { reply(Boolean(approved)); resolve(); } });
+    });
+  }
+
+  /**
+   * A turn runs only where the conversation lets files change and commands run without asking: neither program is known to
+   * ask us first and wait. Anything else, Locked and what can't be read included, starts nothing.
+   */
+  async assertMayStart(threadId, cwd) {
+    const may = await this.permissionService?.mayWorkAlone({ threadId, cwd }).catch(() => false);
+    if (!may) throw Object.assign(new Error("This conversation asks before changes, and this program would not."), { code: "RUNTIME_NOT_HERE" });
+  }
+
+  /**
    * Spawns a CLI process with isolated environment and tracks it.
    */
   async spawnProcess(args, { projectCwd, stdio = ["pipe", "pipe", "pipe"] } = {}) {
     if (!this.boxArguments) throw new Error("Managed CLI Box required");
-    const command = await this.boxArguments(projectCwd);
+    const command = await Promise.resolve(this.boxArguments(projectCwd)).catch((error) => {
+      if (!projectCwd) throw error;
+      // The Box shares its own project, not the folder of this conversation.
+      throw Object.assign(new Error("The program's Box can't open this conversation's folder.", { cause: error }), { code: "RUNTIME_NOT_HERE" });
+    });
     if (command?.[0] !== "--remote=false" || command[1] !== "exec") throw new Error("Invalid CLI Box command");
-    const proc = this.spawn("/usr/bin/podman", [...command, ...args], { stdio });
+    const proc = this.spawn("/usr/bin/podman", [...command, ...args], { env: childEnvironment(), stdio });
 
     this.activeProcesses.add(proc);
     proc.on("close", () => {

@@ -84,6 +84,7 @@ function serviceWith(library, initial = { config: { type: "dynamic", dynamicConf
     getService: async (name) => name === "OSConfigurationService" ? {
       getSettings: async (key) => structuredClone(store[key] || {}),
       saveSettings: async (key, value) => { store[key] = structuredClone(value); },
+      loginScreen: { own: true },
       getSystemWallpaperState: async () => ({}),
     } : { getCurrentUser: () => user },
   };

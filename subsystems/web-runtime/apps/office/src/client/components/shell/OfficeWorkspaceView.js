@@ -1,4 +1,4 @@
-import { DesktopComponentBase } from "@appmage/app-sdk";
+import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk";
 import { OfficeHeader } from "./OfficeHeader.js";
 import { OfficeToolbarHost } from "./OfficeToolbarHost.js";
 import { OfficeStatusBarHost } from "./OfficeStatusBarHost.js";
@@ -122,7 +122,7 @@ export class OfficeWorkspaceView extends DesktopComponentBase {
       }
     } catch (err) {
       this.controller.log.error(`Failed to mount engine for session ${session.id}:`, err);
-      slot.innerHTML = `<div class="p-4 text-danger">Failed to load document engine: ${err.message}</div>`;
+      slot.innerHTML = `<div class="p-4 text-danger">Failed to load document engine: ${escapeHtml(err.message)}</div>`;
     }
 
     this.handleActiveSessionChange();

@@ -32,6 +32,7 @@ starts on **Screen**; once you pick another mode, it opens on that one next time
 
 ### 1. Area Selection
 - Click **Area** in the mode bar.
+- With several monitors, open the tool on the one you want: Area, Screen and a recording take that monitor.
 - Click and drag across the screen to draw a custom capture rectangle.
 - Drag any of the 8 circular boundary handles (corners and edges) to fine-tune the selection geometry.
 - Click inside the selection box to drag the entire box without changing its dimensions.

@@ -1,4 +1,5 @@
 import { AppProvider } from "./AppProvider.js";
+import { describePermissions } from "../../permissions/AppPermissions.js";
 // The AppMageOS store as an App Center source (provider "store"). Records follow App
 // Center's catalog contract; installs, updates and removals run as App Center tasks and delegate
 // to AppStoreService (store key pinning, diff updates, permission stops) and CreationService.
@@ -75,7 +76,7 @@ export class StoreSource extends AppProvider {
   async details(appId) {
     const { app, rating, reviews } = await (await this.store()).details({ appId });
     return { ...storeRecord({ ...app, version: app.latest?.version, size: app.latest?.size, permissions: app.latest?.permissions, publisher: app.publisher?.name }),
-      rating, reviews, versions: app.versions || [] };
+      asksFor: describePermissions(app.latest?.permissions), rating, reviews, versions: app.versions || [] };
   }
 
   /** Run a store operation as an App Center task; PERMISSIONS_ADDED fails the task naming what was added. */

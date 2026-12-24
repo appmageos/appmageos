@@ -1,4 +1,4 @@
-import { DesktopComponentBase } from "@appmage/app-sdk/component";
+import { DesktopComponentBase, escapeHtml, fieldOwnsKey } from "@appmage/app-sdk/component";
 import { rowMatches, nextIndex, mergeRows } from "./shortcutSheetKeys.js";
 
 /**
@@ -209,6 +209,7 @@ export class OsShortcutSheet extends DesktopComponentBase {
   }
 
   onKeyDown(event) {
+    if (fieldOwnsKey(event)) return;
     const search = this.element.querySelector(".oss-search");
     const rows = this.visibleRows();
     const index = rows.indexOf(document.activeElement);
@@ -236,7 +237,7 @@ export class OsShortcutSheet extends DesktopComponentBase {
     window.dispatchEvent(new CustomEvent("desktop-close-overlays"));
   }
 
-  escape(value) { const node = document.createElement("span"); node.textContent = String(value ?? ""); return node.innerHTML; }
+  escape(value) { return escapeHtml(value); }
 
   applyStyles() {
     if (document.getElementById("OsShortcutSheet-style")) return;

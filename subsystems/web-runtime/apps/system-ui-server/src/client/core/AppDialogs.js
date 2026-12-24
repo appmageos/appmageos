@@ -11,6 +11,18 @@
 // Messages, titles and labels are translation keys; `vars` fills their {placeholders} after
 // translation, so a sentence keeps its own word order in every language.
 
+/**
+ * The answer of a dialog with its own buttons (`actions`): the pressed button's value. Anything
+ * else (Escape, a closed, lost or timed-out dialog) is its Cancel button, or null when it has none,
+ * so no caller can take a dismissal for a yes.
+ */
+export function choiceAnswer(answer, actions) {
+  if (!Array.isArray(actions) || !actions.length) return answer;
+  const said = answer && typeof answer === "object" ? answer.payload?.value ?? answer.value ?? answer.action : answer;
+  const pressed = actions.find((action) => (action.value ?? action.id) === said) || actions.find((action) => action.id === "cancel");
+  return pressed ? pressed.value ?? pressed.id : null;
+}
+
 class AppDialogs {
   static get log() { return this._log || (this._log = new (globalThis.window?.Logger || class { warn() {} })("AppDialogs")); }
 
@@ -30,13 +42,14 @@ class AppDialogs {
       return null;
     }
     const labels = rest.labels ? Object.fromEntries(Object.entries(rest.labels).map(([k, v]) => [k, this.t(v)])) : undefined;
-    return dialog.request({
+    const answer = await dialog.request({
       type,
       ...rest,
       title: this.t(rest.title || "AppMageOS", vars),
       message: this.t(message, vars),
       ...(labels ? { labels } : {}),
     });
+    return choiceAnswer(answer, rest.actions);
   }
 
   static alert(message, options = {}) { return this.show("alert", message, options); }

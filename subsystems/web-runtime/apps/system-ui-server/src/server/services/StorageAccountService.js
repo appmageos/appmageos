@@ -8,7 +8,7 @@ export default class StorageAccountService extends BaseService {
     this.appServer?.getEventManager?.()?.local?.on?.("online-accounts-changed", async (event) => {
       try {
         if (event?.action === "removed" && event?.accountId) {
-          await this.notifyAccountRemoved(event.accountId, { force: true });
+          await this.notifyAccountRemoved(event.accountId);
         } else if (event?.action === "updated" && event?.account?.accountId) {
           const action = event.account.paused ? "paused" : "resumed";
           await this.syncAccountState({ accountId: event.account.accountId, action });
@@ -46,8 +46,9 @@ export default class StorageAccountService extends BaseService {
     }
   }
 
-  async notifyAccountRemoved(accountId, options = {}) {
-    return this.syncAccountState({ accountId, action: "removed", force: Boolean(options.force) });
+  // The session agent accepts these two fields only.
+  async notifyAccountRemoved(accountId) {
+    return this.syncAccountState({ accountId, action: "removed" });
   }
 
   listDrives() { return this.read(["storage-drive-list"]); }

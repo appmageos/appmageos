@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import tempfile
 import threading
 import time
@@ -26,6 +27,58 @@ INTERFACE = re.compile(r"^[A-Za-z0-9_.:-]{1,15}$")
 ZONES = {"container", "incus", "virtual-machine", "android", "supernet", "custom"}
 PRIVATE4 = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4")
 PRIVATE6 = ("::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8")
+
+
+# Everything the network may start a connection to: (name, nftables match, reason). The rest is dropped.
+# A new entry needs its reason here and a line in firewall-and-supernet-routing-policy.md ("Openings").
+EPHEMERAL = "32768-60999"
+OPENINGS = (
+    ("loopback", 'iifname "lo"', "programs of this computer"),
+    ("control", "meta l4proto { icmp, ipv6-icmp, igmp }", "path MTU, IPv6 neighbour discovery and addresses, ping, multicast membership"),
+    ("dhcp", "udp sport 67 udp dport 68", "the network's address answer"),
+    ("dhcpv6", "ip6 saddr fe80::/10 udp sport 547 udp dport 546", "the network's IPv6 address answer"),
+    ("mdns", "udp dport 5353", "printers, scanners and .local names (avahi)"),
+    ("discovery-replies", f"ip saddr @private4 udp sport {{ 161, 427, 1900, 3289, 3702, 5353, 8610-8612 }} udp dport {EPHEMERAL}",
+     "printers and scanners answer a broadcast from their own address, which connection tracking can't match"),
+    ("discovery-replies-v6", f"ip6 saddr @private6 udp sport {{ 161, 427, 1900, 3702, 5353 }} udp dport {EPHEMERAL}", "the same over IPv6"),
+    ("mesh-transport", "udp dport 41641", "encrypted mesh packets; WireGuard answers only known peers (meshd LISTEN_PORT)"),
+    ("mesh", 'iifname "amesh0"', "the mesh's own table, inet appmage_mesh, decides; it denies until meshd sets its list"),
+    ("studio-preview-v4", "ip saddr @private4 tcp dport 47900", "Studio's preview link for this network; it listens only while a person shares one"),
+    ("guest-addresses", 'meta iifkind "bridge" udp dport { 53, 67, 547 }', "names and addresses for Boxes, containers and virtual machines"),
+    ("guest-names", 'meta iifkind "bridge" tcp dport 53', "long name answers for the same"),
+)
+# Bridges of this computer's own guests. They are not the network: they reach the host unless a
+# workload policy says hostAccess false.
+GUEST_BRIDGES = ("podman*", "cni*", "incusbr*", "virbr*", "waydroid*")
+# A guest's debug or control port, closed to every program of this computer: what a Linux Box or a
+# container without its own bridge connects to also starts here. (name, bridge, protocol, port, reason).
+# The person's own outbound rule for the port comes first, so a developer can open it.
+GUEST_CONTROL_PORTS = (
+    ("android-debug", "waydroid0", "tcp", 5555, "Android's debug bridge; the Android service itself never uses it"),
+)
+GUEST_ZONES = ("container", "incus", "virtual-machine", "android")
+SSHD_UNITS = ("sshd.service", "sshd.socket")
+SSHD_CONFIG = pathlib.Path("/etc/ssh")
+
+
+def remote_login_ports(run=subprocess.run, config=SSHD_CONFIG):
+    """The ports of the OpenSSH server when remote login is switched on, else none. Read from the unit
+    files, so it works before the system bus is up."""
+    def enabled(unit):
+        return run(["/usr/bin/systemctl", "--root=/", "is-enabled", unit], capture_output=True, text=True,
+                   timeout=15, check=False).stdout.strip() == "enabled"
+    try:
+        if not any(enabled(unit) for unit in SSHD_UNITS):
+            return []
+    except (OSError, subprocess.SubprocessError):
+        return []
+    ports = set()
+    for path in [config / "sshd_config", *sorted((config / "sshd_config.d").glob("*.conf"))]:
+        try:
+            ports.update(int(p) for p in re.findall(r"^\s*Port[\s=]+(\d{1,5})\s*(?:#.*)?$", path.read_text(), re.M | re.I))
+        except OSError:
+            continue
+    return sorted(p for p in ports if 1 <= p <= 65535) or [22]
 
 
 def _now(): return int(time.time() * 1000)
@@ -122,12 +175,13 @@ def _quoted(values):return ", ".join(f'"{value}"' for value in values)
 def _elements(values):return ", ".join(values)
 
 
-def render_ruleset(policy):
-    """Render a complete deterministic generation for only ``inet appmage``."""
+def render_ruleset(policy, login_ports=()):
+    """Render a complete deterministic generation for only ``inet appmage``. Inbound is dropped unless
+    the person's own rules, OPENINGS, remote login or a guest's bridge allows it."""
     lines=["destroy table inet appmage", "table inet appmage {",
         f"  set private4 {{ type ipv4_addr; flags interval; elements = {{ {_elements(PRIVATE4)} }} }}",
         f"  set private6 {{ type ipv6_addr; flags interval; elements = {{ {_elements(PRIVATE6)} }} }}",
-        "  chain input { type filter hook input priority filter + 10; policy accept;", "    ct state invalid drop", "    ct state established,related accept"]
+        "  chain input { type filter hook input priority filter + 10; policy drop;", "    ct state invalid drop", "    ct state established,related accept"]
     
     # Custom inbound rules
     for cr in policy.get("customRules", []):
@@ -139,6 +193,15 @@ def render_ruleset(policy):
             if proto in ("tcp", "both"): lines.append(f"    tcp dport {port} {action}")
             if proto in ("udp", "both"): lines.append(f"    udp dport {port} {action}")
 
+    for workload in policy["workloads"]:
+        if not workload["hostAccess"]:
+            names=f"{{ {_quoted(workload['interfaces'])} }}"
+            lines.extend((f"    iifname {names} meta l4proto {{ tcp, udp }} th dport {{ 53, 67, 547 }} accept", f"    iifname {names} drop"))
+        elif workload["zone"] in GUEST_ZONES:
+            lines.append(f"    iifname {{ {_quoted(workload['interfaces'])} }} accept")
+    lines.extend(f'    {match} accept comment "{name}"' for name, match, _reason in OPENINGS)
+    lines.extend(f'    tcp dport {port} accept comment "remote-login"' for port in login_ports)
+    lines.extend(f'    iifname "{name}" accept comment "guests"' for name in GUEST_BRIDGES)
     lines.append("  }")
     lines.extend(["  chain forward { type filter hook forward priority filter + 10; policy accept;", "    ct state invalid drop", "    ct state established,related accept"])
     # Waydroid owns its bridge and outbound NAT. Keep unsolicited routed
@@ -178,6 +241,8 @@ def render_ruleset(policy):
         if port:
             if proto in ("tcp", "both"): lines.append(f"    tcp dport {port} {action}")
             if proto in ("udp", "both"): lines.append(f"    udp dport {port} {action}")
+    lines.extend(f'    oifname "{bridge}" {proto} dport {port} drop comment "{name}"'
+                 for name, bridge, proto, port, _reason in GUEST_CONTROL_PORTS)
     lines.append("  }")
 
     lines.append("  chain postrouting { type nat hook postrouting priority srcnat; policy accept;")
@@ -216,7 +281,6 @@ class FirewallOperations:
     def _exists(name):return (pathlib.Path("/sys/class/net")/name).exists()
     def get(self,_sender):return json.dumps(self.store.get(),separators=(",",":"))
     def configure(self,payload_json,sender):
-        self.service.authorize(sender,"org.appmage.firewall.manage",session_agent=True)
         try:record=validate_policy(json.loads(str(payload_json)),self._exists)
         except Exception as e:
             self.service.log.event("error","firewall.validate.failed",f"Firewall validation failed: {e}")
@@ -226,7 +290,7 @@ class FirewallOperations:
         self.service.log.event("info","firewall.policy.applied","Firewall policy generation applied.",generation=record["generation"],actorUid=self.service.sender_uid(sender),supernetLan=record["supernet"]["shareLan"],supernetExit=record["supernet"]["exitGateway"])
         return json.dumps(record,separators=(",",":"))
     def apply(self,sender):
-        self.service.authorize(sender,"org.appmage.firewall.manage",session_agent=True);record=self.store.get();self.apply_record(record,record);return json.dumps(record,separators=(",",":"))
+        record=self.store.get();self.apply_record(record,record);return json.dumps(record,separators=(",",":"))
     @staticmethod
     def _routing(record):
         gateway=record.get("supernet",{});return bool(record.get("enabled") and (gateway.get("shareLan") or gateway.get("exitGateway")))
@@ -268,7 +332,7 @@ class FirewallOperations:
             try:self.service.run_command(["nft","list","table","inet","appmage"],timeout=15)
             except Exception:return
             rules="destroy table inet appmage\n"
-        else:rules=render_ruleset(record)
+        else:rules=render_ruleset(record,remote_login_ports())
         fd,name=tempfile.mkstemp(prefix=".rules.",dir=RUNTIME)
         try:
             os.fchmod(fd,0o600)
@@ -280,7 +344,7 @@ class FirewallOperations:
                 except Exception:
                     # nft application is atomic. Restore the last persisted
                     # generation if forwarding ownership cannot be acquired.
-                    rollback=render_ruleset(previous) if previous.get("enabled") else "destroy table inet appmage\n"
+                    rollback=render_ruleset(previous,remote_login_ports()) if previous.get("enabled") else "destroy table inet appmage\n"
                     with open(name,"w",encoding="utf-8") as output:output.write(rollback)
                     self.service.run_command(["nft","--file",name],timeout=30)
                     raise

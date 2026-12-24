@@ -172,9 +172,9 @@ test("native close detaches content from the GTK stack before dropping the windo
   assert.match(close, /state\.tabs\.take\(\)/, "callbacks must run without a tabs borrow");
   assert.match(close, /stack\.remove\(&tab\.webview\)[\s\S]+terminate_tab\(tab, false\)[\s\S]+state\.session\.take\(\)/);
   assert.match(close, /session\.disconnect\(handler\)/);
-  assert.match(source, /let popup_handler = content_wv\.connect_create/);
+  assert.match(source, /let popup_handler = content_wv\.connect_local\("create"/);
   assert.match(source, /tab\.webview\.disconnect\(tab\.popup_handler\)/);
-  assert.match(source, /connect_script_message_received\(Some\("browser"\), move \|_, js_res\| \{\s*if state_clone\.is_closing\.get\(\) \{ return; \}/);
+  assert.match(source, /native_bridge::register\(chrome_cm, "browser", &[^\n]*, move \|raw_str\| \{\s*if state_clone\.is_closing\.get\(\) \{ return; \}/);
   assert.match(source, /GtkWindowExt::set_focus\(win, None::<&gtk4::Widget>\)/);
 });
 

@@ -1,4 +1,5 @@
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
+import { shellSurfaceId } from "../../ShellSurface.js";
 
 export class TrayApplet extends DesktopComponentBase {
   constructor(config = {}) {
@@ -52,7 +53,7 @@ export class TrayApplet extends DesktopComponentBase {
       e.stopPropagation();
       const t = (key, params = {}) => Object.entries(params).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, value), this.panel.t ? this.panel.t(key) : key);
       this.panel.rpc("DesktopWindowRpc.requestContextMenu", {
-        type: "tray", x: e.clientX, y: e.clientY,
+        type: "tray", surface: shellSurfaceId(), x: e.clientX, y: e.clientY, anchor: this.panel.anchorFor?.({ x: e.clientX, y: e.clientY }),
         items: [
           { type: "action", label: t("Open {app}", { app: item.title }), action: "app_tray_open", targetAppId: item.appId },
           { type: "divider" },
@@ -195,7 +196,7 @@ export class TrayApplet extends DesktopComponentBase {
         return;
       }
       await this.panel.rpc("DesktopWindowRpc.requestContextMenu", {
-        type: "tray", x: e.clientX, y: e.clientY, items,
+        type: "tray", surface: shellSurfaceId(), x: e.clientX, y: e.clientY, anchor: this.panel.anchorFor?.({ x: e.clientX, y: e.clientY }), items,
         sourcePanelId: this.panelContext?.panelId, sourceEdge: this.panelContext?.position, sourceThickness: this.panelContext?.thickness
       });
     } catch (error) {

@@ -31,7 +31,7 @@ Maintain strict adherence to this directory structure:
     *   `project/workflows/`: repeatable processes that are followed step by step (see "Workflows" below).
     *   `project/agent-contracts/generated/`: the generated agent capability catalogue.
 *   `subsystems/`: platform capabilities and `web-runtime/` — the web-native application runtime, desktop shell, App Center, and default OS web applications.
-*   `mkosi.conf`, `mkosi.repart/`, `mkosi.profiles/`, `mkosi.extra/`, `mkosi.pacman/`, `mkosi.initrd*`: mkosi image definitions — base packages, partition layout, per-profile overrides, and files overlaid onto the built image (including the compositor config for Wayfire).
+*   `mkosi.conf`, `mkosi.repart/`, `mkosi.profiles/`, `mkosi.extra/`, `mkosi.initrd*`: mkosi image definitions — base packages, partition layout, per-profile overrides, and files overlaid onto the built image (including the compositor config for Wayfire).
 *   `scripts/`: Build, sync, and device-management tooling, driven through the `Justfile`.
 *   `dist/`: Ephemeral directory for compiled OS images (a symlink to build output outside the repo). Do not commit files here.
 
@@ -77,6 +77,22 @@ remain in `project/docs/`. Public publication must ingest app docs without a
 second handwritten copy. Individual-app sync must derive its scope from package
 descriptors and honor instance/source reservations; do not improvise copying.
 
+### Installed apps: one sandbox, one permission list
+
+An installed app (`.appmage`) can use only what the person allowed.
+- **Sandbox:** `app-runtime/AppSandbox.js` is the only code that writes an app's unit, the same for
+  every app. It starts empty and lists what an app may reach. No per-app exceptions; a backend has
+  no network, the host fetches the sites the person allowed. Its window fetches through the backend.
+- **Permissions:** `permissions/AppPermissions.js` is the only vocabulary. New ones ask first
+  (`prompt: true`). One granted without a question opens no path for data to leave and changes no
+  setting.
+- **Identity:** tokens come only from the gateway. The same uid is not proof of being the person's
+  session; ask for the session's secret too.
+- A change to any of this needs an entry with its reason in
+  `project/agent-contracts/sandbox-reach.policy.json`; `node scripts/check-sandbox-reach.mjs` (build
+  and `just sync`) fails otherwise. If an app needs more, report it; don't open it for one app.
+  Details: [app spec](project/docs/architecture/design/subsystems/web-runtime/app-spec.md) §11.1.
+
 ### Agent capability catalogue: one generator, one file
 
 What agents can find and run (os-cfg commands, RPC methods, app commands, guides)
@@ -103,6 +119,64 @@ list, and any drift fails it. `scripts/check-cli-single-definition.mjs` (build a
 says so in its own spec with a reason, never in a separate allow-list. This drift must
 not happen again: once `os-cfg studio` had no in-process equivalent, so the Assistant
 shelled out, hit approval cards and failed to make a video.
+
+### Paths are declared, never guessed
+
+An RPC or os-cfg input that names a file or folder declares it (`paths: { "attachments[].path": "read" }`,
+app-spec §11.3.1), nested ones too; one that names a web address declares `destinations`. Permission
+checks read that declaration and check the real location; `just agent-catalogue --check` fails on an
+undeclared path input, and on an open input (`z.any()`, `z.record()`) without `destinations`. An input that only
+stores or shows text is declared `none`, so noting a link asks nothing.
+
+The risk class is always that of the operation that finally runs. An RPC that runs another operation is added to
+`WRAPPERS` in `ai/permissions/RealOperation.js`; an input that names a program to run is called `command`,
+`exec`, `argv` or `script`. `tests/real-operation-class.test.js` compares each wrapper with the direct call on every
+route, and `tests/everyday-requests.test.js` holds common requests free of questions. A change that is also sent to
+invited people is outward (`ai/permissions/Sends.js`).
+
+A result counts as read by the Assistant unless its operation declares `returns: "own"`: a finished run answers only
+with our own words, numbers, ids, names of apps and settings, and what it was given. Never declare it for a result that
+can hold a title, a name or a text somebody else wrote.
+
+### Untrusted text is rendered through the shared helper
+
+Text from a model, the network, a file or another program reaches the page only through `escapeHtml`
+or `renderUntrusted` from the client core (app-spec §11.3.2). No app parses markdown or builds HTML
+from such text itself, and no first-party page loads a remote picture on its own: `remoteImageHtml`
+shows a button that a person clicks. Pages carry a content policy: no event handler attributes
+(`onclick="…"`, `onerror="…"`), no inline scripts outside `index.html`.
+`scripts/check-client-html-sinks.mjs` and `scripts/check-page-policy.mjs` (build and `just sync`)
+enforce it; a deliberate exception carries `// html-ok: <reason>`.
+
+### Addresses, launches and file routes
+
+- **An address only says what to show.** A page reads its address through
+  `launchParameter()`/`displayParameter()`, and only names listed in
+  `system-ui-server/src/client/core/LaunchParameters.js`. What an app is opened to do (a command,
+  a file, a recipient) goes through `DesktopAppRegistryRpc.launchApp`, which delivers it with a
+  one-time launch ticket ([app-spec.md](project/docs/architecture/design/subsystems/web-runtime/app-spec.md),
+  "Launch addresses and launch tickets").
+- **A route that returns a file declares it.** Register it with who may call it, who controls the
+  bytes and its fixed content type. Anything not declared as a first-party asset is sent inert.
+
+`node scripts/check-shell-bridge.mjs` (build, `just sync` and the full tests) fails on a client
+that reads anything else, a route, event or gateway path without its record, a view, message handler or
+listener that breaks the rules in §9.A, and a file-opening command `just sync` does not deploy.
+
+### Every entry of a session declares its audience
+
+A caller is the person's own surfaces, the login screen or an installed app
+(`user-session-server/src/shared/audience.js`; the kernel and the token say which, never the
+request). What a caller may use is declared where the entry is:
+- **RPC:** `permission` in `@rpcMethod` (installed apps), and `loginScreen: true` when the page
+  before sign-in needs it; such a method is also listed in `LOGIN_METHODS`.
+- **Event sent:** a line in `shared/event-topics.js`. An event reaches an installed app only as an
+  answer on its own connection or under a permission it holds.
+- **Event accepted:** `audience` in `INBOUND_EVENTS` (`session/main.js`).
+- **HTTP route:** `access` in its record.
+
+Anything undeclared is the person's alone, and `scripts/check-shell-bridge.mjs` fails the build on it.
+Never keep a second list of what a role may call.
 
 ### Agent docs and finding things: one home per fact
 
@@ -164,7 +238,29 @@ absent (as in a fresh public clone) the check skips with a note.
 There is exactly one place the OSPortal URL is ever resolved: `OSSupernet.getPortalUrl()`. Never hardcode an OSPortal/artifact URL, never read `APPMAGE_PORTAL_URL`/`APPMAGE_SUBSYSTEM_UPDATE_URL` directly, and never give a privileged daemon or build script its own independent default for it — pass it down from something that already called `getPortalUrl()`, or require it as an explicit, fail-loudly-if-missing input. See [`project/docs/architecture/specs/osportal-url-resolution.md`](project/docs/architecture/specs/osportal-url-resolution.md) — this exists because that rule was once violated in four separate places at once with nothing surfacing the drift until it was hunted down by hand.
 
 ## Privilege Elevation & Root Execution
-Never shell out to `sudo` for a privileged operation. Privileged work goes through `appmage-rootctl` (an unprivileged D-Bus client) calling `org.appmage.Root1` (`appmage-dbus-server.py`, a root-owned system service), which gates each dangerous method on a real polkit `authorize()` check — not through `sudo`, which has no `NOPASSWD` rule for these operations and will always fail with "a password is required." The RPC layer's `verifyElevationToken(...)` check is a first-line convenience gate; polkit + the D-Bus daemon's own `authorize()` call is the real, un-bypassable enforcement boundary (verified: kernel-enforced D-Bus sender identity, no command injection, no writable-directory races). See [`project/docs/architecture/specs/privilege-elevation-and-root-execution.md`](project/docs/architecture/specs/privilege-elevation-and-root-execution.md) before adding any new privileged RPC method or D-Bus method — it has the full chain and a checklist. This exists because `SubsystemService.run()` once had exactly this dead `sudo -n` bug.
+Root decides. Every `org.appmage.Root1` method declares one authorization class in the Root1
+authorization table, and Root1 enforces it: the caller's kernel UID, its administrator role, and a
+password that a root-owned verifier checked. A process that runs as the person (session server,
+session agent, shell, app) may filter and shape a request; it is never the party that states that a
+person approved it or that an account is an administrator. A new method without a class fails
+`just sync` and the build.
+`scripts/check-root1-authorization.py` (build, `just sync`, `scripts/test-all.sh`) checks it. A method
+that names a stored record resolves it and checks its owner before it reads or changes anything.
+
+Never shell out to `sudo` for a privileged operation. Privileged work goes through `appmage-rootctl` (an unprivileged D-Bus client) calling `org.appmage.Root1` (`appmage-dbus-server.py`, a root-owned system service), which checks every method against its authorization table (`appmage_dbus_server/authorization.py`) — not through `sudo`, which has no `NOPASSWD` rule for these operations and will always fail with "a password is required." The RPC layer's `verifyElevationToken(...)` check is a first-line convenience gate; Root1's table is the enforcement boundary. See [`project/docs/architecture/specs/privilege-elevation-and-root-execution.md`](project/docs/architecture/specs/privilege-elevation-and-root-execution.md) before adding any new privileged RPC method or D-Bus method — it has the full chain and a checklist. A password is checked by PAM through `appmage-pam-auth`, never by comparing hashes; a check is for the caller's own account and wrong answers are counted (`helpers/own-password.js`, Root1's `elevation.py`). This exists because `SubsystemService.run()` once had exactly this dead `sudo -n` bug.
+
+**Secret and Assistant-control files are registered.** A file that holds a token, key, cookie or
+anything that steers the Assistant gets its path from the user-data path helpers
+(`protectedStore()` in `system-ui-server/src/server/helpers/user-data-paths.js`) with a protected
+kind. The Assistant's sandbox and file checks are built from that registry.
+`scripts/check-protected-places.mjs` (build and `just sync`) enforces it.
+
+**Every store of a person's data is classified.** A folder or file our code keeps in a person's data,
+settings, cache or state folder is listed in the same file: `registerProtected(..., "private", ...)` when it
+holds the person's own content (messages, calls, history, previews of their files), another protected kind when
+it holds a secret or steers the system, else `registerOpen()` with the reason. The same check fails on a store
+in neither list, in JavaScript, Rust, Python and shell code. The Assistant and installed apps reach private
+content through the owning app's commands, never through its files.
 
 ## Structured Logging Standard & Invariants
 Raw `console.log`, `console.warn`, `console.error`, and `print` are strictly prohibited across production services, RPC classes, client components, and scripts. All code must follow the unified structured logging contract:
@@ -183,6 +279,8 @@ Synchronous I/O (`fs.readFileSync`, `fs.writeFileSync`, `fs.statSync`, `fs.mkdir
 ## 4. Documentation & Research Standards
 *   **Mandatory Research:** We are targeting the bleeding edge of the 2025/2026 Linux landscape. Before implementing any feature, you MUST research online for the latest tools, configurations, and best practices. Never rely solely on outdated knowledge for Wayland or systemd implementations.
 *   **Synchronous Documentation:** You must document everything *as you build*. Do not ignore documentation. As architecture evolves or new constraints are discovered, update the corresponding `project/docs/architecture/` markdown files immediately to ensure they remain the absolute source of truth.
+*   **TLS always:** Every connection that leaves the machine uses TLS with certificate verification. There is no switch to turn it off. `scripts/check-security-denylist.mjs` and, for Rust clients built without TLS, `scripts/check-rust-tls.py` (build and `just sync`) fail on code that does; an account's server address goes through `accounts/accountPrivacy.js`, mail through `accounts/MailConnection.js`.
+*   **A yes is said, never assumed:** Code that acts on an answer about permission (a person's, a policy's, a reviewer's) compares it with the answers that allow, never with the ones that refuse: an answer can also be "not asked", and new ones are added. The same deny-list check fails on `answer !== "deny"` and its other forms.
 *   **Formatting:** All markdown files in `project/docs/` MUST contain valid YAML frontmatter (`title`, `description`, `guide`, `version`, `last_updated`).
 
 ### Documentation source
@@ -207,6 +305,8 @@ the Markdown.
 *   **Agent Workflow:** Always type `just` to see available commands. If a task requires a new repetitive workflow, do not just run it in the shell—create a new recipe in the `Justfile` and write supporting scripts in the `scripts/` folder.
 *   **Idempotency:** Any script you write (e.g., `setup-dev.sh`) must be idempotent so it can be run multiple times safely.
 *   **Git-declared image inputs:** Development and release builds consume only paths declared in the Git index. Modified tracked files are included from the working tree, but a brand-new file is excluded until `git add <path>` declares it. Ignored files never enter an image. `just build-os` fails if any non-ignored untracked file exists, so add legitimate source or ignore genuine local state. Release builds additionally require every declared change to be committed and the worktree/index to be clean. Staging is not permission to commit; never commit without explicit approval.
+
+*   **Root installs only what is signed:** anything root downloads and then installs, merges, mounts or boots passes through `appmage_dbus_server/signed_artifacts.py` ([release-engineering.md](project/docs/architecture/specs/release-engineering.md) §7.4.1). `scripts/check-root-downloads.py` (build, `just sync`, `scripts/test-all.sh`) enforces it. A new `mkosi.version` needs a new number in `mkosi.release-sequence`.
 
 ## 6. Coding & Development Rules
 *   **No Reverting:** Do not revert changes unless explicitly asked or if a change causes a critical failure.
@@ -274,12 +374,44 @@ For controller registration, UI readiness, selector actions, replayable batches,
    - Built with Gtk4 + WebKitGTK + `gtk4-layer-shell`.
    - Manages OS-level surfaces (desktop background, panel, launcher, quicksettings, calendar, and context menu overlays) as independent LayerShell WebViews.
    - Monitors window focus and state notifications. Dynamically sets window parameters (layers, anchors, margins) and grabs/releases keyboard focus via `gtk4_layer_shell::KeyboardMode` (e.g. switching to `Exclusive` to intercept key events for launcher/overlays, and returning to `None`/`OnDemand` when hidden).
-   - Injects WebKit script message handlers (`desktop` and `overlay` channels) to bridge native actions with the JS runtime.
+   - Gives the page's top document channels into the shell (`desktop`, `overlay`, ...), so native actions and the JS runtime reach each other.
+   - A web view is created with a named view profile (`view_profile.rs`); WebKit settings are set only there. `check-shell-bridge.mjs` enforces it.
 2. **Framework-Backed Backend Service (runtime kit / `subsystems/web-runtime/apps/system-ui-server`)**:
    - Runs as a headless central coordinator under the systemd user session (`user-session-server@<uid>.service`).
    - Serves UI assets, configurations, system metrics, and handles database operations without MongoDB, Redis, or Qdrant inside the guest VM (using the lightweight `os` configuration profile).
 3. **Desktop Plugin (`@appmage/os-desktop-plugin` / `subsystems/web-runtime/apps/os-desktop-plugin`)**:
    - Contains modular client-side UI components (`OsDesktopRoot`, `OsSettingsShell`, `OsContextMenu`, `OsAppLauncher`, `OsQuickSettings`) loaded dynamically by the framework core.
+
+**A test never switches behaviour on by a value in a request.** Test doubles are injected by the test
+(a `fetch`, a folder, an option of the constructor); no code or name in a request stands in for them.
+
+**A started program never gets the server's environment.** Build it with `childEnvironment(extra)`, read a
+secret with `serverSecret(name)`, and put no value of the environment into a command, log, unit or file
+(`scripts/check-child-environment.mjs`; "What a started program gets" in the privilege-elevation spec).
+
+**Tabs and web apps never show the system origin.** The session token is given only to views that
+can load nothing else. What a Browser tab may load is decided in one place, `shell/src/tab_policy.rs`;
+a new WebView is listed in `scripts/check-shell-bridge.mjs`.
+
+**Native handlers are for our top-level document only.** Add a channel with `native_bridge::register`
+(`shell/src/native_bridge.rs`): its handler lives in the shell's private script world, and only the
+top document of the origins you name reaches it, never a frame inside it. An action of the `desktop`
+channel gets a line in `ACTIONS` (`shell/src/bridge_policy.rs`): who may send it, and whether it names
+a window. A view with a channel calls `bridge_policy::lock_to_first_party`; another site opens in the
+Browser. Untrusted content goes in a sandboxed frame without `allow-same-origin`.
+`scripts/check-shell-bridge.mjs` enforces it.
+
+**A service that answers every local program has no rights of its own.** The gateway runs as
+`user-session-gateway` with no capability and no home folder in sight. What it needs from root arrives as a
+systemd credential; an account's files come from that account's session server (`gateway/AccountFiles.js`,
+`session/OwnFiles.js`).
+
+**Every listener knows who it answers.** A local service listens on a unix socket in a folder only
+its account can open. A network port is the exception: `scripts/check-shell-bridge.mjs` lists each
+one, in any language, with how it decides (`NETWORK_LISTENERS`). Every HTTP listener, old or new,
+checks the Host header against its own names and port. A `node:http` server starts its handler with `refuseOtherHosts()` (`user-session-server/src/shared/own-host.js`); the gateway
+answers only for the system host, an app's host and the Experience host (`AppOrigins.js`,
+`classifyHost`).
 
 ### B. Context Menu & Overlay Coordinate System
 Because Wayland LayerShell windows cannot be positioned at arbitrary `(x, y)` pixels on screen and instead depend strictly on edges (anchors) and margins:
@@ -420,7 +552,7 @@ os-cfg rpc events --uid 1000 --subscribe "desktop.config"  # subscribe
 ### Known Runtime Constraints & Gotchas
 *   **Autologin is incompatible with systemd-homed**: Because `systemd-homed` encrypts the user's home directory with their password, autologin (e.g., greetd `initial_session`) cannot automatically decrypt/mount the home folder. Autologin must be disabled in settings and greetd configs to prevent users from getting locked out of their homes on boot.
 *   **`runuser` is invalid inside an unprivileged session**: `Display.js` and `Audio.js` call `runuser -u <username>` inside `user-session-server@1000.service` which already runs as UID 1000. `runuser` requires root and will always fail. Shell commands in these helpers must be executed directly (no `runuser` wrapper) when `process.getuid() !== 0`.
-*   **WallpaperService write permissions**: `/var/lib/appmage/wallpaper/` is owned by root. The session runs as UID 1000 and gets `EACCES`. The directory must be created with `chown appmage:appmage` or managed by the gateway service, not written from the user session.
+*   **WallpaperService write permissions**: `/var/lib/appmage/wallpaper/` and `greeter.json` belong to the login screen's account (`greeter`). A person's session never writes them; it asks Root1 (`LoginScreenSet`, `LoginScreenPictureSet`) through `helpers/login-screen.js`. See [The login screen](project/docs/architecture/specs/privilege-elevation-and-root-execution.md).
 *   **Frame codec**: The transport socket uses a 4-byte big-endian length prefix followed by a UTF-8 JSON payload. The `RawTransportServer` requires a `gateway:open` preface frame **first** on every new connection; it does **not** send an acknowledgement frame back. Always send the preface immediately on `socket.open` and do not wait for a response before sending RPCs.
 *   **UID must match**: `authenticateGatewayIdentity` in `RawTransportServer` verifies `Number(identity.uid) === process.getuid()`. When connecting to `/run/appmage/sessions/1000/transport.sock`, the `identity.uid` in the preface must be `"1000"`.
 
@@ -526,6 +658,9 @@ in scripts/CI without separately parsing the JSON to check success.
 
 ### Dialog boundaries and known gaps
 
+*   An OS dialog names its requester from what the shell knows about the window. Request fields are
+    data: they are escaped or applied as properties, never written into markup or script
+    (`page_text.rs`; [dialog bridge](project/docs/architecture/design/subsystems/web-runtime/rust-shell-global-dialog-bridge.md)).
 *   **Do not classify a dialog by the `AppMageDialog` API name alone.** The
     August 24 native-only limitation no longer describes the current source:
     `bridge.rs` routes ordinary non-secret requests through the registered

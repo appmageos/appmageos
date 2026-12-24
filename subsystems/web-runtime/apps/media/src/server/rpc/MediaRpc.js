@@ -1,4 +1,5 @@
 import { BaseRpc, rpcMethod, z } from "@appmage/app-sdk/server";
+import { handedOn } from "../../../../system-ui-server/src/server/helpers/open-places.js";
 
 export default class MediaRpc extends BaseRpc {
   static ownerApps = ["org.appmage.Media"];
@@ -7,7 +8,7 @@ export default class MediaRpc extends BaseRpc {
     return this.appServer.getService("MediaService");
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "Get Media Home state including continue watching, recent items, radio highlights and library overview",
     schema: z.object({
       locale: z.string().optional()
@@ -34,7 +35,7 @@ export default class MediaRpc extends BaseRpc {
     };
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "Query indexed songs in music library",
     schema: z.object({
       artist: z.string().optional(),
@@ -51,7 +52,7 @@ export default class MediaRpc extends BaseRpc {
     return s.library.getSongs(params);
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "Query indexed music albums",
     schema: z.object({
       search: z.string().optional(),
@@ -64,7 +65,7 @@ export default class MediaRpc extends BaseRpc {
     return s.library.getAlbums(params);
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "Query indexed music artists",
     schema: z.object({
       search: z.string().optional(),
@@ -77,7 +78,7 @@ export default class MediaRpc extends BaseRpc {
     return s.library.getArtists(params);
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "Query music genres catalog",
     schema: z.object({}).optional()
   })
@@ -86,7 +87,7 @@ export default class MediaRpc extends BaseRpc {
     return s.library.getGenres();
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "Query indexed video items",
     schema: z.object({
       search: z.string().optional(),
@@ -99,7 +100,7 @@ export default class MediaRpc extends BaseRpc {
     return s.library.getVideos(params);
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ permission: "media.read", risk: "local-write", everyday: true,
     description: "Trigger asynchronous background scan of media folders",
     schema: z.object({}).optional()
   })
@@ -108,7 +109,7 @@ export default class MediaRpc extends BaseRpc {
     return s.library.scanLibrary();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { path: "read" }, permission: "system-only",
     description: "Add a folder to indexed media locations",
     schema: z.object({
       path: z.string(),
@@ -120,7 +121,7 @@ export default class MediaRpc extends BaseRpc {
     return s.library.addLibraryFolder(folderPath, kind);
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "Get list of indexed library folders",
     schema: z.object({}).optional()
   })
@@ -129,7 +130,7 @@ export default class MediaRpc extends BaseRpc {
     return s.library.getLibraryFolders();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", paths: { uri: "read" }, destinations: { uri: "fetch" }, permission: "system-only",
     description: "Resolve local file path or network URL to streaming endpoint",
     schema: z.object({
       uri: z.string()
@@ -140,7 +141,7 @@ export default class MediaRpc extends BaseRpc {
     return s.resource.resolveResource(uri);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { uri: "read" }, destinations: { uri: "fetch" }, permission: "system-only",
     risk: "read",
     description: "Parse playlist file (.m3u, .pls) into array of tracks",
     schema: z.object({
@@ -152,7 +153,7 @@ export default class MediaRpc extends BaseRpc {
     return s.resource.parsePlaylist(uri);
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "Get Radio Home station sections and user favorites",
     schema: z.object({
       locale: z.string().optional()
@@ -163,7 +164,7 @@ export default class MediaRpc extends BaseRpc {
     return s.radio.getRadioHome(locale);
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "Search radio stations by name, tag, country, or language",
     schema: z.object({
       name: z.string().optional(),
@@ -179,7 +180,7 @@ export default class MediaRpc extends BaseRpc {
     return s.radio.searchStations(params);
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "Get radio stations by category filter",
     schema: z.object({
       type: z.enum(["country", "language", "tag"]),
@@ -195,7 +196,7 @@ export default class MediaRpc extends BaseRpc {
     return [];
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "Get Radio catalog taxonomy of countries, languages, and tags",
     schema: z.object({}).optional()
   })
@@ -204,7 +205,7 @@ export default class MediaRpc extends BaseRpc {
     return s.radio.getCategories();
   }
 
-  @rpcMethod({ permission: "media.write",
+  @rpcMethod({ destinations: { "station.url": "fetch" }, permission: "media.write",
     risk: "local-write",
     description: "Add a radio station to favorites",
     schema: z.object({
@@ -216,7 +217,7 @@ export default class MediaRpc extends BaseRpc {
     return s.radio.addFavorite(station);
   }
 
-  @rpcMethod({ permission: "media.write",
+  @rpcMethod({ destinations: { "station.url": "fetch" }, permission: "media.write",
     description: "Add a radio station to favorites (alias)",
     schema: z.object({
       station: z.any()
@@ -248,7 +249,7 @@ export default class MediaRpc extends BaseRpc {
     return this.unfavoriteRadio(params);
   }
 
-  @rpcMethod({ permission: "media.write",
+  @rpcMethod({ destinations: { url: "fetch" }, permission: "media.write",
     description: "Add a manual custom radio station URL",
     schema: z.object({
       name: z.string(),
@@ -273,7 +274,7 @@ export default class MediaRpc extends BaseRpc {
     return s.radio.recordStationClick(stationuuid);
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "List all custom user playlists",
     schema: z.object({}).optional()
   })
@@ -282,7 +283,7 @@ export default class MediaRpc extends BaseRpc {
     return s.playlists.listPlaylists();
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "Get all custom user playlists (alias to listPlaylists)",
     schema: z.object({}).optional()
   })
@@ -290,7 +291,7 @@ export default class MediaRpc extends BaseRpc {
     return this.listPlaylists();
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "Get details and track items for a playlist",
     schema: z.object({
       id: z.string()
@@ -337,7 +338,7 @@ export default class MediaRpc extends BaseRpc {
     return s.playlists.deletePlaylist(id);
   }
 
-  @rpcMethod({ permission: "media.write",
+  @rpcMethod({ paths: { sourceUri: "read", artworkUri: "read" }, destinations: { sourceUri: "fetch", artworkUri: "fetch" }, permission: "media.write",
     description: "Add an item to a playlist",
     schema: z.object({
       playlistId: z.string(),
@@ -351,7 +352,7 @@ export default class MediaRpc extends BaseRpc {
   })
   async addPlaylistItem(params) {
     const s = await this.service();
-    return s.playlists.addItem(params);
+    return s.playlists.addItem({ ...params, sourceUri: await handedOn(params.sourceUri), ...(params.artworkUri ? { artworkUri: await handedOn(params.artworkUri) } : {}) });
   }
 
   @rpcMethod({ permission: "media.write",
@@ -377,7 +378,7 @@ export default class MediaRpc extends BaseRpc {
     return s.playlists.exportM3u(id);
   }
 
-  @rpcMethod({ permission: "media.write",
+  @rpcMethod({ destinations: { sourceUri: "none" }, permission: "media.write",
     description: "Record playback history entry",
     schema: z.object({
       mediaId: z.string().optional(),
@@ -395,7 +396,7 @@ export default class MediaRpc extends BaseRpc {
     return s.history.recordPlay(params);
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "Get recent playback history",
     schema: z.object({
       limit: z.number().optional()
@@ -406,7 +407,7 @@ export default class MediaRpc extends BaseRpc {
     return s.history.getRecentHistory({ limit });
   }
 
-  @rpcMethod({ permission: "media.write",
+  @rpcMethod({ destinations: { sourceUri: "none" }, permission: "media.write",
     description: "Save resume point for video or long audio",
     schema: z.object({
       sourceUri: z.string(),
@@ -421,7 +422,7 @@ export default class MediaRpc extends BaseRpc {
     return s.history.saveResumePoint(params);
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", destinations: { sourceUri: "none" }, permission: "media.read",
     description: "Get resume point for a media URI",
     schema: z.object({
       sourceUri: z.string()
@@ -432,7 +433,7 @@ export default class MediaRpc extends BaseRpc {
     return s.history.getResumePoint(sourceUri);
   }
 
-  @rpcMethod({ permission: "media.read",
+  @rpcMethod({ risk: "read", permission: "media.read",
     description: "Get continue watching video items",
     schema: z.object({
       limit: z.number().optional()
@@ -443,7 +444,7 @@ export default class MediaRpc extends BaseRpc {
     return s.history.getContinueWatching({ limit });
   }
 
-  @rpcMethod({ permission: "media.write",
+  @rpcMethod({ destinations: { sourceUri: "none" }, permission: "media.write",
     description: "Clear a resume point",
     schema: z.object({
       sourceUri: z.string()

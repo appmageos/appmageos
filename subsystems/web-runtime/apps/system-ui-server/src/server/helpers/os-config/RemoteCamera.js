@@ -5,75 +5,50 @@
 // directory 0700, socket 0600; streamd runs as this user for shadow sessions):
 //
 //   streamd -> {"t":"camera-request","sessionId":...,"codec":...}\n
-//   here    -> {"t":"allow"}\n | {"t":"deny","reason":...}\n
+//   here    -> {"t":"allow"}\n | {"t":"deny","code":...,"reason":...}\n
 //
-// The answer is the person's, from a humanOnly system dialog (the Assistant and automation
-// can't answer it; Don't allow is the default; Escape, timeout or no dialog host = deny). After
+// A paired device whose Screen and control is on Allow is not asked about again: its camera starts at once
+// (specs/device-permissions.md). For every other viewer
+// the answer is the person's, from a humanOnly system dialog (the Assistant and automation
+// can't answer it; Don't allow is the default; Escape or no answer in time = deny). After
 // "allow" the connection stays open as the lease: while it is open the panel's camera
 // indicator names the phone camera (CameraPrivacy.setRemoteCameras). When streamd closes it
 // (the phone stopped, the session ended, streamd died) the indicator goes away.
-// One question at a time; after Don't allow, 60 s of quiet answer "deny" without asking.
+// One question at a time; after Don't allow, 60 s of quiet answer "deny" without asking. A question
+// that could not be shown is no refusal: its own code, and the next request asks again.
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
 import { mkdir, chmod, rm } from "node:fs/promises";
-import { serverText } from "../../desktop/serverText.js";
+import { askPerson } from "../../desktop/PersonQuestion.js";
 
-const DEADLINE_MS = 60_000;
 const QUIET_AFTER_DENY_MS = 60_000;
 const MAX_LINE = 4096;
+const NOT_ALLOWED = { code: "CAMERA_NOT_ALLOWED", reason: "The machine did not allow the camera." };
 
 export function remoteCameraSocketPath(env = process.env, uid = process.getuid?.()) {
   const runtime = env.XDG_RUNTIME_DIR || `/run/user/${uid}`;
   return path.join(runtime, "appmage-remote-camera", "camera.sock");
 }
 
-/** The question on the machine's screen. Returns "allow" | "deny". */
+/** The question on the machine's screen. Returns "allow" | "deny"; throws when it could not be shown. */
 export function createRemoteCameraPrompter(appServer) {
-  return async ({ sessionId }) => {
-    const windows = await appServer?.getService?.("DesktopWindowService");
-    if (!windows?.openTransientSurface || !windows.awaitTransientResult) return "deny";
-    const t = await serverText(appServer);
-    const requestId = randomUUID();
-    const result = windows.awaitTransientResult(requestId);
-    try {
-      await windows.openTransientSurface({
-        requestId, component: "dialog", lane: "modal", placement: "center",
-        source: { coordinateSpace: "screen" }, anchor: {}, deadlineMs: DEADLINE_MS,
-        behavior: { keyboard: "exclusive", dismissOnEscape: true, dismissOnOutsideClick: false, dismissOnFocusLoss: false, toggle: false },
-        props: {
-          type: "choice", icon: "warning", humanOnly: true,
-          title: t("Use a phone camera as this computer's webcam?"),
-          message: [
-            t("Someone connected to this computer with MageLink (remote session {session}) wants to send their phone's camera here. Apps on this computer could then show and record it.", { session: String(sessionId || "").slice(0, 8) }),
-            t("While it is on, the camera indicator in the panel shows it. It stops when they stop it or the remote session ends."),
-          ].join(" "),
-          actions: [
-            { id: "deny", label: t("Don't allow"), primary: true },
-            { id: "allow", label: t("Allow") },
-          ],
-        },
-      });
-    } catch (error) {
-      windows.forgetTransientResult?.(requestId);
-      throw error;
-    }
-    let timer;
-    const ended = await Promise.race([result, new Promise((resolve) => { timer = setTimeout(() => resolve({ reason: "timeout" }), DEADLINE_MS + 5000); })]);
-    clearTimeout(timer);
-    windows.forgetTransientResult?.(requestId);
-    return ended?.reason === "action" && ended.action === "allow" ? "allow" : "deny";
-  };
+  return ({ sessionId }) => askPerson(appServer, (t) => ({
+    title: t("Use a phone camera as this computer's webcam?"),
+    message: [
+      t("Someone connected to this computer with MageLink (remote session {session}) wants to send their phone's camera here. Apps on this computer could then show and record it.", { session: String(sessionId || "").slice(0, 8) }),
+      t("While it is on, the camera indicator in the panel shows it. It stops when they stop it or the remote session ends."),
+    ].join(" "),
+  }));
 }
 
 export class RemoteCameraConsent {
   /**
-   * @param {{ ask: (req) => Promise<"allow"|"deny">, onChange: (cameras) => void, socketPath: string,
+   * @param {{ ask: (req) => Promise<"allow"|"deny">, allowed?: (sessionId: string) => Promise<boolean>, onChange: (cameras) => void, socketPath: string,
    *           now?: () => number, log?: object }} options
    */
-  constructor({ ask, onChange, socketPath, now = Date.now, log = null }) {
-    Object.assign(this, { ask, onChange, socketPath, now, log });
+  constructor({ ask, allowed = async () => false, onChange, socketPath, now = Date.now, log = null }) {
+    Object.assign(this, { ask, allowed, onChange, socketPath, now, log });
     this.live = new Map(); // connection -> { sessionId, since }
     this.asking = false;
     this.quietUntil = 0;
@@ -119,25 +94,42 @@ export class RemoteCameraConsent {
   async answer(conn, request) {
     const reply = (value) => { if (!conn.destroyed) conn.write(`${JSON.stringify(value)}\n`); };
     if (request?.t !== "camera-request") return reply({ t: "deny", reason: "Bad request." }), conn.end();
-    if (this.asking) return reply({ t: "deny", reason: "Someone at the machine is already being asked." }), conn.end();
-    if (this.now() < this.quietUntil) return reply({ t: "deny", reason: "The machine did not allow the camera." }), conn.end();
+    const sessionId = String(request.sessionId || "");
+    if (await this.isAllowed(sessionId)) return this.goLive(conn, sessionId, reply);
+    if (this.asking) return reply({ t: "deny", code: "CAMERA_ALREADY_ASKING", reason: "Someone at the machine is already being asked." }), conn.end();
+    if (this.now() < this.quietUntil) return reply({ t: "deny", ...NOT_ALLOWED }), conn.end();
     this.asking = true;
     let decision = "deny";
     try {
-      decision = await this.ask({ sessionId: String(request.sessionId || ""), codec: String(request.codec || "") });
+      decision = await this.ask({ sessionId, codec: String(request.codec || "") });
     } catch (error) {
       this.log?.warn?.("RemoteCamera: the question could not be shown", { error: error?.message });
+      reply({ t: "deny", code: "CAMERA_QUESTION_NOT_SHOWN", reason: "This computer could not show its question about the camera, so nobody answered it." });
+      return conn.end();
     } finally {
       this.asking = false;
     }
     if (decision !== "allow" || conn.destroyed) {
       if (decision !== "allow") this.quietUntil = this.now() + QUIET_AFTER_DENY_MS;
-      reply({ t: "deny", reason: "The machine did not allow the camera." });
+      reply({ t: "deny", ...NOT_ALLOWED });
       return conn.end();
     }
-    this.live.set(conn, { sessionId: String(request.sessionId || ""), since: new Date(this.now()).toISOString() });
+    this.goLive(conn, sessionId, reply);
+  }
+
+  /** Not knowing is no: then the person is asked. */
+  async isAllowed(sessionId) {
+    try { return await this.allowed(sessionId) === true; } catch (error) {
+      this.log?.warn?.("RemoteCamera: what this device may do could not be read; asking", { error: error?.message });
+      return false;
+    }
+  }
+
+  goLive(conn, sessionId, reply) {
+    if (conn.destroyed) return; // the phone stopped meanwhile
+    this.live.set(conn, { sessionId, since: new Date(this.now()).toISOString() });
     reply({ t: "allow" });
-    this.log?.info?.("RemoteCamera: a phone camera is live", { sessionId: request.sessionId });
+    this.log?.info?.("RemoteCamera: a phone camera is live", { sessionId });
     this.changed();
   }
 
@@ -171,6 +163,7 @@ export default class RemoteCamera {
     const service = this.service;
     const consent = new RemoteCameraConsent({
       ask: createRemoteCameraPrompter(service?.appServer),
+      allowed: async (sessionId) => (await service.appServer.getService("DeviceTrustService")).desktopIsAllowed(sessionId),
       onChange: (cameras) => service?.helpers?.CameraPrivacy?.setRemoteCameras?.(cameras),
       socketPath: remoteCameraSocketPath(),
       log: service?.log,

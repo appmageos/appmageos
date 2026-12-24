@@ -15,7 +15,7 @@ private directory that mkosi gets as --extra-search-path, so mkosi finds this
 For `build` with mkosi's --pcr-private-key, this appends a second key pair
 signed for enter-initrd only:
 
-  mkosi's pair   --phases=<all four phases>   (unchanged; .pcrpkey stays this
+  mkosi's pair   --phases=<every phase>       (.pcrpkey stays this
                                                key, so systemd-creds and other
                                                users of the booted system's
                                                signed policy keep working)
@@ -40,9 +40,32 @@ UNLOCK_CERT = HERE / "unlock.crt"
 # Release builds: the unlock key is on the hardware key; this file holds its pkcs11 URI (with a
 # pin-source=file: attribute, never the PIN) and ukify signs through mkosi's --signing-provider.
 UNLOCK_URI = HERE / "unlock.uri"
-ALL_PHASES = ("enter-initrd enter-initrd:leave-initrd enter-initrd:leave-initrd:sysinit "
-              "enter-initrd:leave-initrd:sysinit:ready")
+# "var-decided" is appmage-initrd-var-unlock's own phase, between the unlock and the first use of var.
+# Both paths are signed: a boot whose TPM came too late for that word has the path without it.
+ALL_PHASES = " ".join(":".join(path[:length]) for path in (
+    ("enter-initrd", "leave-initrd", "sysinit", "ready"),
+    ("enter-initrd", "var-decided", "leave-initrd", "sysinit", "ready"))
+    for length in range(1 if path[1] == "leave-initrd" else 2, len(path) + 1))
 UNLOCK_PHASES = "enter-initrd"
+OWN_PHASES = ("var-decided",)
+# ukify refuses a phase that systemd itself does not measure, and has no option for another one (a phase is only a
+# word that is hashed; systemd-measure takes any). So it runs from here with our words added to its list.
+RUN_WITH_OWN_PHASES = """
+import importlib.machinery, importlib.util, sys
+sys.argv = sys.argv[1:]
+own, sys.argv[1:2] = tuple(sys.argv[1].split(",")), []
+loader = importlib.machinery.SourceFileLoader("ukify", sys.argv[0])
+ukify = importlib.util.module_from_spec(importlib.util.spec_from_loader("ukify", loader))
+sys.modules["ukify"] = ukify
+loader.exec_module(ukify)
+if not isinstance(getattr(ukify, "KNOWN_PHASES", None), tuple):
+    sys.exit("ukify wrapper: this ukify keeps its phases elsewhere; update scripts/mkosi-tools/ukify")
+ukify.KNOWN_PHASES += own
+if sys.argv[1:2] == ["check-phases"]:
+    print("ukify takes", len([path for text in sys.argv[2:] for path in ukify.parse_phase_paths(text)]), "phase paths")
+else:
+    ukify.main()
+"""
 
 
 def with_unlock_signature(args):
@@ -139,9 +162,21 @@ def mkosi_public_key(args, cert_option):
     return path
 
 
+def command(args, real=REAL_UKIFY):
+    """What runs for ARGS. `check-phases` only asks the real ukify whether it takes every phase path (build-os.sh)."""
+    if args == ["check-phases"]:
+        args = ["check-phases", ALL_PHASES, UNLOCK_PHASES]
+    else:
+        signed = with_unlock_signature(args)
+        if signed == args:
+            return [sys.executable, real, *args]
+        args = signed
+    return [sys.executable, "-c", RUN_WITH_OWN_PHASES, real, ",".join(OWN_PHASES), *args]
+
+
 def main():
-    args = with_unlock_signature(sys.argv[1:])
-    os.execv(sys.executable, [sys.executable, REAL_UKIFY, *args])
+    line = command(sys.argv[1:])
+    os.execv(line[0], line)
 
 
 if __name__ == "__main__":

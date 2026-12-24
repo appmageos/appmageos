@@ -6,6 +6,7 @@ Wants=network-online.target
 [Service]
 Type=exec
 ExecStart=/usr/lib/appmage/appmage-download-worker %i
+ExecStopPost=/usr/lib/appmage/appmage-job-ended %i
 Restart=no
 # 75: the network is down or behind a sign-in page. The job record says
 # waiting-for-network and its owner starts it again when the connectivity

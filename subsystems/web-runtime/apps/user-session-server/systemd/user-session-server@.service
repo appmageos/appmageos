@@ -32,6 +32,7 @@ Environment=XDG_RUNTIME_DIR=/run/user/%i
 # The main command is spawned after it and reads the file the resolver just wrote; if the resolver
 # refuses, the ExecStartPre= fails and the unit never starts.
 ExecStartPre=+/usr/lib/appmage/appmage-user-dirs %i --env-file /run/appmage/user-dirs/%i.env
+ExecStartPre=-+/usr/lib/appmage/ensure-session-secret %i
 EnvironmentFile=-/run/appmage/user-dirs/%i.env
 Environment=APPMAGE_RUNTIME_DIR=/run/user/%i/appmage/framework
 Environment=APPMAGE_SOCKET_MODE=0600
@@ -39,9 +40,10 @@ Environment=APPMAGE_GATEWAY_USER=user-session-gateway
 # One release/deployment endpoint file configures enrollment, marketplace,
 # subsystem artifacts, and other OSPortal-owned services.
 EnvironmentFile=-/etc/appmage/endpoints.env
-# Machine-local OAuth application credentials. This file is provisioned with
-# mode 0600 by the administrator and is intentionally absent from OS images
-# and source control. systemd reads it before dropping to the session UID.
+# OAuth application credentials: root's file, mode 0600, never in source control. systemd reads it before
+# dropping to the session UID. The server moves every secret out of its environment as the first thing it
+# does (session/take-secrets.js), so no program it starts inherits one. Not LoadCredential=: a credential
+# stays a file that every program of the same account can read for as long as the service runs.
 EnvironmentFile=-/etc/appmage/online-accounts.env
 RuntimeDirectory=appmage/sessions/%i
 RuntimeDirectoryMode=0700

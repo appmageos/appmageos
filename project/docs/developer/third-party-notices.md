@@ -3,7 +3,7 @@ title: Third-Party Notices for the Source Repository
 description: Origin and licence of every third-party or generated asset kept in the AppMageOS source repository, with the attribution each one needs.
 guide: developer
 version: 0.3.0
-last_updated: 2026-12-19
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -64,6 +64,7 @@ so it can be rebuilt from upstream source (tracked by the vendor build task).
 | --- | --- | --- | --- |
 | `wakeword-server/csrc/tensorflow/` | TensorFlow Lite Micro | Apache-2.0 | Licence file present |
 | `wakeword-server/csrc/kissfft/` | KISS FFT, Mark Borgerding | BSD-3-Clause | Licence file present |
+| `mkosi.extra/usr/share/licenses/appmage-speech/` | Licence texts and `provenance.json` of what is built into `local-speech-server` and `wakeword-server` through the static package of sherpa-onnx 1.13.7: eSpeak NG, sherpa-onnx, piper-phonemize, ONNX Runtime and what its build takes in, Eigen, the Kaldi parts, OpenFst and others | eSpeak NG: GPL-3.0-or-later; the others Apache-2.0, MIT, BSD, MPL-2.0 | `scripts/check-static-library-notices.py` fails when the version changes without the notices. `scripts/fetch-sherpa-onnx.sh` compares the ready-built package with its SHA-256 before a build uses it |
 | `spice-viewer/sysroot/` | spice-gtk 0.42 headers and shared libraries, used only to link `appmage-spice-viewer` | LGPL-2.1-or-later | Its source is published with the package sources (`spice-gtk-0.42`). Better: link against the distribution package in the build container and drop the committed binaries |
 
 ## Machine-learning models
@@ -71,6 +72,7 @@ so it can be rebuilt from upstream source (tracked by the vendor build task).
 | Files | Origin | Licence | Action |
 | --- | --- | --- | --- |
 | `mkosi.extra/usr/share/appmage/models/wakeword-sherpa/` | `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01`, k2-fsa | Apache-2.0 | Keep; `MODEL.md` records the origin |
+| `silero_vad.onnx` (fetched by `scripts/fetch-silero-vad.sh` for the image, not in this repository) | Silero VAD, Silero Team | MIT | Notice in `mkosi.extra/usr/share/licenses/appmage-speech/` |
 | `mkosi.extra/usr/share/appmage/models/wakeword-mww/hey_appmage.tflite` | Our research model, trained mostly on synthetic speech from a voice whose training data allows research use only | Not cleared for redistribution | Not published until it is retrained from commercially usable data |
 
 ## Sounds and voice

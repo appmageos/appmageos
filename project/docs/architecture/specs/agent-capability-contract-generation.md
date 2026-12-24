@@ -4,7 +4,7 @@ description: Superseded. Agent capabilities are generated into one file, the age
 guide: architecture
 version: 0.4.0
 maturity: implemented
-last_updated: 2026-12-05
+last_updated: 2026-12-23
 ---
 
 # Agent capability contract generation (superseded)
@@ -23,6 +23,9 @@ are gone.
 - The rules still hold: capabilities are read from source, never by running
   app code; output is deterministic; unknowns stay explicit; guides' semantic
   command examples must name real commands (`just check-agent-docs`).
+- An RPC method that only observes says so itself: `@rpcMethod({ risk: "read" })`.
+  Generation fails on one whose name merely looks like a read, and on one marked
+  as a read whose code writes a file or a database.
 
 The design, the inference rules and the build check are in
 [Agent capability catalogue and full coverage](../design/subsystems/ai-abstraction/agent-capability-catalogue-and-full-coverage.md) (§3–§4.1).

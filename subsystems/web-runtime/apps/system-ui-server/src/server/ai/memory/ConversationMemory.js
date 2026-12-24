@@ -7,6 +7,8 @@
 // deleting a conversation deletes its vectors. Recall blocks are stored with the user message
 // (cache-safe, like the operation lookup) and never repeat what the conversation already has.
 
+import { textsIn } from "../permissions/Destinations.js";
+
 const RRF_K = 60;
 const EXCHANGE_CHARS = 1500;
 const QUERY_EMBED_TIMEOUT_MS = 2500;
@@ -161,7 +163,8 @@ export class ConversationMemory {
       const when = Number.isFinite(Number(stamped)) ? Number(stamped) : Date.parse(stamped || createdAt || "") || null;
       if (!exchange) exchange = messages.map((m) => `${m.message.role === "user" ? "User" : "Assistant"}: ${String(m.message.content || "").slice(0, 400)}`).join("\n");
       if (!title) title = (await store.getThread(row.threadId))?.title || null;
-      found.push({ score, when, user, hit: { threadId: row.threadId, title, date: dateOf(when), userSeq: row.userSeq, answerSeq: row.answerSeq, text: exchange, similarity: Number(similarity.toFixed(3)), via, untrusted: user?.source || null } });
+      found.push({ score, when, user, hit: { threadId: row.threadId, title, date: dateOf(when), userSeq: row.userSeq, answerSeq: row.answerSeq, text: exchange, similarity: Number(similarity.toFixed(3)), via, untrusted: user?.source || null,
+        own: messages.length > 0 && !textsIn(messages.map((m) => m.message)).length } });
     }
     [...found].sort((a, b) => (b.when || 0) - (a.when || 0)).forEach((f, rank) => { if (f.when) f.score += RECENCY_WEIGHT / (RRF_K + rank); });
     if (asksDecision) {
@@ -170,7 +173,7 @@ export class ConversationMemory {
     return found.sort((a, b) => b.score - a.score).slice(0, limit).map((f) => f.hit);
   }
 
-  /** The recall block stored with a user message ({ block, ids }) or null: strong matches
+  /** The recall block stored with a user message ({ block, ids, own }) or null (`own`: none of them holds somebody else's text): strong matches
    * from other conversations only, none already recalled in this one. */
   async recall(threadId, query, { exclude = new Set(), tokenBudget = RECALL_MAX_TOKENS } = {}) {
     const words = String(query || "").trim().split(/\s+/u).filter(Boolean);
@@ -190,6 +193,7 @@ export class ConversationMemory {
     const budget = Math.min(tokenBudget, RECALL_MAX_TOKENS) * CHARS_PER_TOKEN;
     const lines = [];
     const ids = [];
+    let own = true;
     let used = RECALL_HEADER.length;
     for (const h of fresh) {
       const gist = h.text.replace(/\s+/gu, " ").slice(0, 320);
@@ -197,8 +201,9 @@ export class ConversationMemory {
       if (used + line.length + 1 > budget) break;
       lines.push(line);
       ids.push(`${h.threadId}#${h.userSeq}`);
+      own &&= h.own === true;
       used += line.length + 1;
     }
-    return lines.length ? { block: `${RECALL_HEADER}\n${lines.join("\n")}`, ids } : null;
+    return lines.length ? { block: `${RECALL_HEADER}\n${lines.join("\n")}`, ids, own } : null;
   }
 }

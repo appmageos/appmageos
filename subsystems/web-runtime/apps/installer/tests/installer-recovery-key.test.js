@@ -53,7 +53,7 @@ function fixture(t) {
   app.status = { available: true, portableSetupAvailable: true };
   app.disks = [DISK]; app.ensureChoice(); app.view = "review";
   Object.assign(app.profile, { fullName: "Meera", username: "meera", computerName: "meera-pc", password: "a-long-password", timezone: "Asia/Kolkata" });
-  app.plan = { id: "11111111-1111-4111-8111-111111111111", target: { size: 512e9 }, carry: {}, recoveryKey: { revealId: "r1", mustBeSaved: true } };
+  app.plan = { id: "11111111-1111-4111-8111-111111111111", target: { size: 512e9 }, carry: {}, recoveryKey: { revealId: "recovery-key-1", mustBeSaved: true } };
   return { app, screen };
 }
 
@@ -111,7 +111,7 @@ test("Install now goes straight to the install: no recovery key screen in betwee
 
 test("a key the vault no longer has says so, translated, and never logs a key", async t => {
   const { app } = fixture(t);
-  app.plan = { ...app.plan, recoveryKey: { revealId: "r-expired", mustBeSaved: true } };
+  app.plan = { ...app.plan, recoveryKey: { revealId: "recovery-key-expired", mustBeSaved: true } };
   app.rpc = async () => { throw new Error("This recovery key is no longer available."); };
   const errors = [];
   app.showError = async message => { errors.push(message); };

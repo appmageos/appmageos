@@ -1,4 +1,5 @@
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -18,7 +19,12 @@ sys.modules.setdefault("dbus", _types.SimpleNamespace(
     exceptions=_types.SimpleNamespace(DBusException=_FakeDBusException),
 ))
 
-from appmage_dbus_server import system_update as su  # noqa: E402
+from appmage_dbus_server import signed_artifacts as sa, system_update as su  # noqa: E402
+
+
+# What every signed document carries (signed_artifacts.FIELDS).
+SIGNED = {"product": "AppMageOS", "profile": "release", "architecture": os.uname().machine,
+          "channel": "stable", "issuedAt": "2026-12-01T00:00:00Z"}
 
 
 class FakeService:
@@ -27,11 +33,9 @@ class FakeService:
         self.download_manager = mock.Mock()
         self.log = mock.Mock()
 
-    def authorize(self, *a, **k):
+    def require(self, *a, **k):
         pass
 
-    def authorize_admin(self, *a, **k):
-        pass
 
     def sender_uid(self, sender):
         return 0
@@ -67,6 +71,10 @@ class SystemUpdateTests(unittest.TestCase):
                              return_value={"removedAuto": [], "errors": []})
         self.refresh_keys = refresh.start()
         self.addCleanup(refresh.stop)
+        # Nor its boot variables (test_the_new_release_becomes_the_normal_start uses its own folder).
+        keep = mock.patch("appmage_disk_protection.remember_started_entry")
+        self.keep_entry = keep.start()
+        self.addCleanup(keep.stop)
         self.svc = FakeService()
         self.eng = su.SystemUpdateOperations(self.svc)
 
@@ -95,7 +103,7 @@ class SystemUpdateTests(unittest.TestCase):
 
         with mock.patch.object(self.eng, "_is_release_installed", return_value=True), \
              mock.patch.object(su, "_download", side_effect=fake_download), \
-             mock.patch.object(su, "_verify_signature"):
+             mock.patch.object(sa, "check_signature"):
             out = json.loads(self.eng.check_for_update(None))
         self.assertEqual(out["state"], "IDLE")
         self.assertIn("newer release was already seen", out.get("message", ""))
@@ -112,12 +120,34 @@ class SystemUpdateTests(unittest.TestCase):
         self.assertEqual(self.eng._txn()["state"], "REVERTED")
         self.assertTrue(any(k == "reverted" for k, _ in self.svc.signals))
 
+    def test_a_preview_is_never_recorded_as_taken_back(self):
+        self.eng._set_txn(state="READY_TO_RESTART", targetVersion="0.2.1", releaseSequence=21, preview=True)
+        with mock.patch.object(self.eng, "_running_version", return_value="0.2.0"):
+            self.eng.mark_boot_result(None)
+        self.assertEqual(self.eng._txn()["state"], "READY_TO_RESTART")
+
     def test_mark_boot_result_records_success(self):
         self.eng._set_txn(state="TRIAL_BOOT", targetVersion="0.2.1", releaseSequence=21)
         with mock.patch.object(self.eng, "_running_version", return_value="0.2.1"):
             self.eng.mark_boot_result(None)
         self.assertEqual(self.eng._txn()["state"], "SUCCESS")
         self.refresh_keys.assert_called_once_with()
+        self.keep_entry.assert_called_once_with("appmageos_0.2.1.efi")
+
+    def test_a_start_that_is_not_an_update_leaves_the_boot_choice_alone(self):
+        for state, running in (("TRIAL_BOOT", "0.2.0"), ("SUCCESS", "0.2.1"), ("IDLE", "0.2.1")):
+            self.eng._set_txn(state=state, targetVersion="0.2.1", releaseSequence=21)
+            with mock.patch.object(self.eng, "_running_version", return_value=running):
+                self.eng.mark_boot_result(None)
+        self.keep_entry.assert_not_called()
+
+    def test_a_boot_choice_that_cannot_be_written_is_logged_and_the_update_still_counts(self):
+        self.keep_entry.side_effect = OSError("read-only")
+        self.eng._set_txn(state="TRIAL_BOOT", targetVersion="0.2.1", releaseSequence=21)
+        with mock.patch.object(self.eng, "_running_version", return_value="0.2.1"):
+            self.eng.mark_boot_result(None)
+        self.assertEqual(self.eng._txn()["state"], "SUCCESS")
+        self.assertEqual("system_update.keep_new_release", self.svc.log.event.call_args_list[0].args[1])
 
     def test_preferences_roundtrip_defaults_preserved(self):
         self.eng.set_preferences(json.dumps({"downloadAutomatically": True}), None)
@@ -137,6 +167,7 @@ class DevImagePreviewTests(SystemUpdateTests):
     the real check, transfer and verification and stops at READY_TO_RESTART."""
 
     MANIFEST = {
+        **SIGNED, "kind": "os-manifest", "uki": {"artifact": "AppMageOS_0.2.1.efi"},
         "version": "0.2.1", "releaseSequence": 21,
         "roothash": "afa4de5c157445a7113424ba58f27bfe91ec8388c4a9e50977bf97428dae66af",
         "root": {"indexSha256": "ab" * 32, "payloadSize": 1000, "expectedPartUuid": "afa4de5c-1574-45a7-1134-24ba58f27bfe"},
@@ -161,7 +192,8 @@ class DevImagePreviewTests(SystemUpdateTests):
         super().tearDown()
 
     def _discover(self):
-        channel = {"releaseSequence": 21, "manifest": "releases/0.2.1/manifest.json"}
+        channel = {**SIGNED, "kind": "os-channel", "version": "0.2.1", "expiresAt": "2999-01-01T00:00:00Z",
+                   "releaseSequence": 21, "manifest": "releases/0.2.1/manifest.json"}
         man_text = json.dumps(self.MANIFEST)
         import hashlib
         channel["manifestSha256"] = hashlib.sha256(man_text.encode()).hexdigest()
@@ -177,7 +209,7 @@ class DevImagePreviewTests(SystemUpdateTests):
 
     def _check(self):
         with mock.patch.object(su, "_download", side_effect=self._discover()), \
-             mock.patch.object(su, "_verify_signature") as verify, \
+             mock.patch.object(sa, "check_signature") as verify, \
              mock.patch.object(su, "_portal_base", return_value="http://portal.test"), \
              mock.patch.object(self.eng, "_running_version", return_value="0.2.0"), \
              mock.patch.object(self.eng, "_estimate_download", return_value=1234):
@@ -202,7 +234,7 @@ class DevImagePreviewTests(SystemUpdateTests):
         self.assertEqual(status["state"], "IDLE")
         self.assertEqual(status["lastCheckError"], "unreachable")
         self.assertNotIn("curl", json.dumps(status))
-        message, status = self._failing_check(RuntimeError("update signature is not valid"))
+        message, status = self._failing_check(sa.SignedArtifactError("update signature is not valid"))
         self.assertEqual(status["lastCheckError"], "verify")
         message, status = self._failing_check(OSError("disk on fire"))
         self.assertEqual(status["lastCheckError"], "failed")

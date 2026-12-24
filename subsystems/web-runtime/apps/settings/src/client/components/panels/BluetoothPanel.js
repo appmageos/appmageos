@@ -1,9 +1,9 @@
-const escapeHtml = value => String(value ?? "").replace(/[&<>"]/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]);
 
 // While this panel is open and Bluetooth is on, it scans and refreshes the
 // list on its own: devices appear as BlueZ finds them, without the user
 // having to find a refresh button. Scanning stops when the panel goes away,
 // or after SCAN_DURATION_MS to save power (the refresh button restarts it).
+import { escapeHtml } from "@appmage/app-sdk";
 const REFRESH_MS = 2000;
 const SCAN_DURATION_MS = 120000;
 

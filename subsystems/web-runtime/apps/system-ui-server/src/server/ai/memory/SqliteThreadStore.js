@@ -34,6 +34,7 @@ async function fileExistsSafe(targetPath) {
   }
 }
 import path from "path";
+import { idPath, isPlainId } from "../../../../../user-session-server/src/runtime-kit/PlainId.js";
 import { AsyncSqliteDatabase } from "../../database/AsyncSqliteDatabase.js";
 
 // flag name -> column. noMemory: this conversation is not remembered in others.
@@ -69,6 +70,7 @@ function threadFromRow(r) {
 
 export class SqliteThreadStore {
   constructor(userConfigDir) {
+    // protected-place: the registered "assistant-store" of the settings folder it is given
     this.dir = path.join(userConfigDir, "ai-agent");
     this.dbPath = path.join(this.dir, "threads.db");
     this.legacyDir = path.join(this.dir, "threads"); // old JsonThreadStore layout, for one-time import
@@ -589,9 +591,10 @@ export class SqliteThreadStore {
     await this.sqlite.run("DELETE FROM threads WHERE thread_id = ?", [threadId]);
     await this.sqlite.run("DELETE FROM thread_inbox WHERE thread_id = ?", [threadId]);
     await this.sqlite.run("DELETE FROM turn_progress WHERE thread_id = ?", [threadId]);
+    if (!isPlainId(threadId)) return; // no file was ever kept under such an id
     try {
-      await rm(path.join(this.legacyDir, `${threadId}.json`), { force: true });
-      await rm(path.join(this.legacyDir, `${threadId}.archive.jsonl`), { force: true });
+      await rm(idPath(this.legacyDir, threadId, ".json"), { force: true });
+      await rm(idPath(this.legacyDir, threadId, ".archive.jsonl"), { force: true });
     } catch {
       /* ignore cleanup error */
     }

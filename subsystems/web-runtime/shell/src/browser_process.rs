@@ -162,7 +162,7 @@ thread_local! {
 pub fn start_primary(app: &Application) {
     crate::browser::set_own_web_context(own_web_context());
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data("window { background: transparent; background-color: rgba(0,0,0,0); }");
+    provider.load_from_data(&format!("window {{ {} }}", crate::bridge::CLEAR_BACKGROUND));
     if let Some(display) = gtk4::gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
@@ -172,10 +172,10 @@ pub fn start_primary(app: &Application) {
 }
 
 /// Handles one command line, local or forwarded from a launcher.
-pub fn handle(app: &Application, args: &[String], token: &str) {
+pub fn handle(app: &Application, args: &[String]) {
     match parse_command(args) {
         Command::Service => println!("[Browser] service ready"),
-        Command::Open(request) => open_window(app, &request, token),
+        Command::Open(request) => open_window(app, &request),
     }
 }
 
@@ -198,7 +198,7 @@ fn make_reporter(webview: &WebView) {
 }
 
 /// Opens window `request.window_instance`, or brings it forward when it is open.
-pub fn open_window(app: &Application, request: &OpenRequest, token: &str) {
+pub fn open_window(app: &Application, request: &OpenRequest) {
     let existing = WINDOWS.with(|w| w.borrow().get(&request.window_instance).cloned());
     if let Some((win, webview)) = existing {
         present(&win, &webview);
@@ -217,11 +217,10 @@ pub fn open_window(app: &Application, request: &OpenRequest, token: &str) {
 
     let cm = UserContentManager::new();
     bind_controller(app, &win, &cm, &id);
-    crate::bridge::inject_token(&cm, token);
+    crate::session_cookie::provide(&cm);
     crate::bridge::inject_dialog_api(&cm);
     crate::bridge::inject_loader_api(&cm);
-    crate::bridge::inject_memory_api(&cm);
-    crate::supervisor::setup_window_bridge(&cm, &win, APP_ID);
+    crate::supervisor::setup_window_bridge(&cm, &win, &crate::native_bridge::system_origins());
     // The page knows it runs in its own process and carries what the desktop page carries
     // for the shell's windows (BrowserProcessBridge.js).
     cm.add_script(&webkit6::UserScript::new(
@@ -230,21 +229,21 @@ pub fn open_window(app: &Application, request: &OpenRequest, token: &str) {
         webkit6::UserScriptInjectionTime::Start,
         &[], &[],
     ));
-    cm.register_script_message_handler("browserProcess", None);
-    cm.connect_script_message_received(Some("browserProcess"), |_, js| handle_bridge_message(&js.to_string()));
-    cm.register_script_message_handler("overlay", None);
+    let origins = crate::native_bridge::system_origins();
+    crate::native_bridge::register(&cm, "browserProcess", &origins, handle_bridge_message);
     let win_weak = win.downgrade();
-    cm.connect_script_message_received(Some("overlay"), move |_, js| {
-        let close = serde_json::from_str::<Value>(&js.to_string()).ok().is_some_and(|d| d["action"].as_str() == Some("close"));
+    crate::native_bridge::register(&cm, "overlay", &origins, move |message| {
+        let close = serde_json::from_str::<Value>(message).ok().is_some_and(|d| d["action"].as_str() == Some("close"));
         if let (true, Some(w)) = (close, win_weak.upgrade()) {
             w.close();
         }
     });
-    cm.register_script_message_handler("loader", None);
+    crate::native_bridge::register(&cm, "loader", &origins, |_| {});
 
     let policies = crate::bridge::default_website_policies();
     let webview = WebView::builder().user_content_manager(&cm).website_policies(&policies).build();
-    crate::bridge::configure_app_webview(&cm, &webview);
+    crate::bridge::configure_app_webview(&cm, &webview, crate::view_profile::Profile::System);
+    crate::bridge_policy::lock_to_first_party(&webview);
     crate::bridge::set_initial_background(&webview, true);
     webview.set_background_color(&gtk4::gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
 
@@ -259,7 +258,7 @@ pub fn open_window(app: &Application, request: &OpenRequest, token: &str) {
     });
     crate::supervisor::bind_maximize_state(&win, &webview);
     crate::bridge::setup_webview_logging(&webview);
-    crate::bridge::setup_dialog_bridge(app, &cm, &webview);
+    crate::bridge::setup_dialog_bridge(app, &cm, &webview, &crate::native_bridge::system_origins(), crate::bridge::Requester::System);
     crate::responsiveness::watch(&webview, &id, APP_ID, crate::responsiveness::Kind::App);
     crate::responsiveness::watch_window_activation(&win, &id);
     crate::file_access::install(&cm, &webview, APP_ID);
@@ -285,7 +284,7 @@ pub fn open_window(app: &Application, request: &OpenRequest, token: &str) {
     // attach_browser_engine sets the Browser's usual 1200x800; the launch size wins.
     win.set_default_size(request.width, request.height);
 
-    println!("[Browser] opening window {id}: {}", request.url);
+    println!("[Browser] opening window {id}");
     webview.load_uri(&request.url);
     WINDOWS.with(|w| w.borrow_mut().insert(id, (win.clone(), webview.clone())));
     present(&win, &webview);
@@ -393,8 +392,9 @@ pub fn bind_controller(app: &Application, win: &ApplicationWindow, cm: &UserCont
             host.remove_action(&name);
         }
     });
+    let capability = crate::page_text::js(&capability);
     cm.add_script(&webkit6::UserScript::new(
-        &format!("if (location.origin === 'http://localhost:7070' && location.pathname === '/browser') Object.defineProperty(window, '__browserControllerProof', {{value:'{capability}'}});"),
+        &format!("if (location.origin === 'http://localhost:7070' && location.pathname === '/browser') Object.defineProperty(window, '__browserControllerProof', {{value:{capability}}});"),
         webkit6::UserContentInjectedFrames::TopFrame,
         webkit6::UserScriptInjectionTime::Start,
         // WebKit match patterns use host without port. The script checks the exact origin.

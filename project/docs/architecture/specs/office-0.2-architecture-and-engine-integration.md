@@ -6,7 +6,7 @@ author: architecture-team
 date: 2026-08-26
 guide: architecture
 version: 0.2.0
-last_updated: 2026-08-26
+last_updated: 2026-12-24
 maturity: planned
 document_stage: specification
 ---
@@ -26,6 +26,12 @@ document_stage: specification
 **Collaboration:** Explicitly deferred; architecture must not prevent it later  
 
 ---
+
+> **This is a target, not the state of the app.** What Office opens, saves and warns about today is in its
+> [usage guide](../../user/apps/office/usage.md) and [development guide](../../user/apps/office/development.md).
+> In 0.3.1 Office keeps **no recovery copy** of unsaved work, and the version history of a document covers only the
+> time it is open. ODT, DOC, PPTX, PPT and ODP files aren't opened; XLS and ODS files open and are saved only as a new
+> XLSX file.
 
 # 1. Product Goal
 
@@ -1106,6 +1112,8 @@ Do not rerender the whole footer on cursor changes.
 
 # 27. Writer File Formats
 
+Target; the formats of 0.3.1 are in the [usage guide](../../user/apps/office/usage.md).
+
 0.2:
 
 ```text
@@ -1304,6 +1312,8 @@ No “XLSX complete” label without these tests.
 ---
 
 # 33. Spreadsheet File Formats
+
+Target; the formats of 0.3.1 are in the [usage guide](../../user/apps/office/usage.md).
 
 0.2:
 
@@ -2106,6 +2116,8 @@ Never silently destroy someone else's update.
 ---
 
 # 63. Autosave vs Recovery
+
+Not built in 0.3.1: Office keeps no recovery copy (see the note at the top).
 
 These are separate concepts.
 
@@ -3431,7 +3443,7 @@ New Presentation:
 
 empty slide deck.
 
-Until first Save, they exist safely in recovery storage.
+Until first Save, they are to be kept in recovery storage (not built in 0.3.1).
 
 ---
 

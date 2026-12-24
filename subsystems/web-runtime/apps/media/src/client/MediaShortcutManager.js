@@ -1,3 +1,5 @@
+import { textFieldOf } from "@appmage/app-sdk/component";
+
 export class MediaShortcutManager {
   /**
    * @param {object} commandRegistry the app's command contract
@@ -26,7 +28,7 @@ export class MediaShortcutManager {
       return;
     }
     const tag = e.target?.tagName?.toLowerCase();
-    if (e.defaultPrevented || e.isComposing || tag === "input" || tag === "textarea" || e.target?.isContentEditable) {
+    if (e.defaultPrevented || e.isComposing || tag === "input" || textFieldOf(e)) {
       return;
     }
 

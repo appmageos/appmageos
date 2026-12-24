@@ -20,3 +20,9 @@ test("only executed show calls render, with the server's bounds and nothing unes
   assert.doesNotMatch(html, /javascript:/u);
   assert.equal(shownItemsHtml(shownFromActivity(undefined)), "");
 });
+
+test("a shown picture from the web waits for a click", () => {
+  const html = shownItemsHtml(shownFromActivity([{ toolName: "show", outcome: "executed", args: { kind: "image", title: "Chart", url: "https://pics.example/c.png?d=1" } }]));
+  assert.doesNotMatch(html, /<img/u);
+  assert.match(html, /data-remote-image="https:\/\/pics\.example\/c\.png\?d=1"/u);
+});

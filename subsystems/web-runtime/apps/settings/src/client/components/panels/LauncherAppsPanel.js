@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 export default class LauncherAppsPanel {
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("LauncherAppsPanel") : (window.Logger ? new window.Logger("LauncherAppsPanel") : console));
@@ -295,12 +296,12 @@ export default class LauncherAppsPanel {
     const isVisible = !this.hiddenApps.includes(app.id);
     const isBootstrapIcon = app.icon && app.icon.startsWith("bi-");
     const iconHtml = isBootstrapIcon
-      ? `<i class="bi ${app.icon}" style="font-size: calc(var(--os-text-base) * 1.429); color: var(--os-accent, var(--bs-primary));"></i>`
+      ? `<i class="bi ${escapeHtml(app.icon)}" style="font-size: calc(var(--os-text-base) * 1.429); color: var(--os-accent, var(--bs-primary));"></i>`
       : (() => {
           const iconSrc = (app.icon && (app.icon.startsWith("/") || app.icon.startsWith("data:")))
             ? app.icon 
             : `/assets/icons?name=${encodeURIComponent(app.icon || "app")}`;
-          return `<img src="${iconSrc}" onerror="this.src='/assets/icons?name=application-x-executable'; this.onerror=null;" style="width: 24px; height: 24px; object-fit: contain;" />`;
+          return `<img src="${escapeHtml(iconSrc)}" data-img-fallback="icon" style="width: 24px; height: 24px; object-fit: contain;" />`;
         })();
 
     return `

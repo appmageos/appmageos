@@ -61,6 +61,7 @@ test("a rotating desktop's change is visible in getWallpapers (its paths stay th
     io: { emit() {} },
     getService: async (name) => name === "OSConfigurationService" ? {
       getSettings: async (key) => structuredClone(store[key] || {}), saveSettings: async (key, value) => { store[key] = structuredClone(value); },
+      loginScreen: { own: true },
       getSystemWallpaperState: async () => ({}),
     } : { getCurrentUser: () => user },
   };

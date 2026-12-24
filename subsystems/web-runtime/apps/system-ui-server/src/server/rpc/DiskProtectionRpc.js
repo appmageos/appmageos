@@ -4,8 +4,8 @@
 //
 // The recovery key is a machine secret (D3): showing it and making a new one are agent: false,
 // human-only, and need a fresh administrator approval for the "disk.recovery-key" scope, used once:
-// that approval never opens the administrator window; it becomes a one-time grant that the session
-// agent and Root1 each spend on this one action (OSElevationService.armOneTimeGrant).
+// that approval never opens the administrator window; the session agent and Root1 each spend it on
+// this one action (OSElevationService.armOneTimeGrant spends the token).
 // Root1 returns the key to this server only (session agent → Root1, polkit auth_admin); it goes
 // into the recovery-key vault and the page gets a revealId for OsRecoveryKeyReveal. The key is
 // never logged, never in argv and never in a result an agent can see.

@@ -1,4 +1,4 @@
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import os from "os";
 import path from "path";
 import { execFile, execFileSync } from "child_process";
@@ -15,9 +15,9 @@ const lookups = new Map(); // key -> { value, at, refreshing }
 
 // How lookups run their command; tests replace it (OSIdentityService.lookupRunner).
 const runner = {
-  sync: (command, args) => execFileSync(command, args, { encoding: "utf8", timeout: 10_000 }), // sync-once: first lookup per key, then cached
+  sync: (command, args) => execFileSync(command, args, { env: childEnvironment(), encoding: "utf8", timeout: 10_000 }), // sync-once: first lookup per key, then cached
   async: (command, args) => new Promise((resolve, reject) => {
-    execFile(command, args, { encoding: "utf8", timeout: 10_000 }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+    execFile(command, args, { env: childEnvironment(), encoding: "utf8", timeout: 10_000 }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
   }),
 };
 

@@ -120,7 +120,7 @@ test("meshd stopped or unreadable: said plainly, Turn on offered, no peers asked
   await panel.render(shellWith({ "MeshRpc.status": { ok: false, code: "MESH_OFF", error: "x" } }, calls, { token: "ELEV" }), container);
   const html = container.children[0].innerHTML;
   assert.match(html, />Not running</);
-  assert.match(html, /isn&#039;t running on this computer/);
+  assert.match(html, /isn&#39;t running on this computer/);
   assert.match(html, /Turn on/);
   assert.doesNotMatch(html, /mesh-leave-btn/);
   assert.deepEqual(calls.map(([m]) => m), ["MeshRpc.status", "SupernetRpc.getStatus"], "no peers asked");

@@ -1,9 +1,7 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { MachinesCapabilityBar } from "./MachinesCapabilityBar.js";
 import { formatRuntimeType } from "../views/MachinesEnvironmentView.js";
 
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
 export const METRICS_POLL_MS = 2000;
 const MIB = 1024 * 1024;
@@ -192,7 +190,7 @@ export class MachinesMetricsView {
             <strong class="metric-cpu-val" style="font-size:1.125rem; color:var(--os-text-primary);">${escapeHtml(view.cpu)}</strong>
           </div>
           <div style="width:100%; height:6px; background:var(--os-surface-2, #f1f5f9); border-radius:var(--os-radius-pill); overflow:hidden;">
-            <div class="metric-cpu-bar" style="width:${view.cpuBar ?? 0}%; opacity:${view.cpuBar === null ? 0 : 1}; height:100%; background:var(--os-accent, #6366f1); border-radius:var(--os-radius-pill);"></div>
+            <div class="metric-cpu-bar" style="width:${escapeHtml(view.cpuBar ?? 0)}%; opacity:${view.cpuBar === null ? 0 : 1}; height:100%; background:var(--os-accent, #6366f1); border-radius:var(--os-radius-pill);"></div>
           </div>
         </div>
 
@@ -205,7 +203,7 @@ export class MachinesMetricsView {
             <strong class="metric-mem-val" style="font-size:1.125rem; color:var(--os-text-primary);">${escapeHtml(view.memory)}</strong>
           </div>
           <div style="width:100%; height:6px; background:var(--os-surface-2, #f1f5f9); border-radius:var(--os-radius-pill); overflow:hidden;">
-            <div class="metric-mem-bar" style="width:${view.memoryBar ?? 0}%; opacity:${view.memoryBar === null ? 0 : 1}; height:100%; background:var(--os-info); border-radius:var(--os-radius-pill);"></div>
+            <div class="metric-mem-bar" style="width:${escapeHtml(view.memoryBar ?? 0)}%; opacity:${view.memoryBar === null ? 0 : 1}; height:100%; background:var(--os-info); border-radius:var(--os-radius-pill);"></div>
           </div>
         </div>
       </div>
@@ -241,13 +239,13 @@ export class MachinesMetricsView {
             <tr style="border-bottom:1px solid var(--machines-border);">
               <td style="padding:10px 14px; color:var(--machines-muted);">${escapeHtml(this.host.t("Allocated CPU Cores"))}</td>
               <td style="padding:6px 14px;">
-                <input type="number" id="comp-hw-cpu" class="machines-form-input" style="width:90px; padding:4px 8px; font-size:0.8125rem;" min="1" max="64" value="${hw.cpuCores ?? ""}" placeholder="${escapeHtml(this.host.t("Not set"))}" />
+                <input type="number" id="comp-hw-cpu" class="machines-form-input" style="width:90px; padding:4px 8px; font-size:0.8125rem;" min="1" max="64" value="${escapeHtml(hw.cpuCores ?? "")}" placeholder="${escapeHtml(this.host.t("Not set"))}" />
               </td>
             </tr>
             <tr>
               <td style="padding:10px 14px; color:var(--machines-muted);">${escapeHtml(this.host.t("RAM Memory (MB)"))}</td>
               <td style="padding:6px 14px;">
-                <input type="number" id="comp-hw-mem" class="machines-form-input" style="width:120px; padding:4px 8px; font-size:0.8125rem;" min="256" step="256" value="${hw.memoryMb ?? ""}" placeholder="${escapeHtml(this.host.t("Not set"))}" />
+                <input type="number" id="comp-hw-mem" class="machines-form-input" style="width:120px; padding:4px 8px; font-size:0.8125rem;" min="256" step="256" value="${escapeHtml(hw.memoryMb ?? "")}" placeholder="${escapeHtml(this.host.t("Not set"))}" />
               </td>
             </tr>
           </tbody>

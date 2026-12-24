@@ -1,11 +1,12 @@
-import { BaseRpc, rpcMethod, z, writeAtomic } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseRpc, rpcMethod, z, writeAtomic, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { parseOsRelease } from "../helpers/os-release.js";
 import { assertAvailable } from "../helpers/availability.js";
-import { exec, execFile, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { execCommand } from "../helpers/desktop-exec.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import fs, { createWriteStream, constants } from "node:fs";
-import { readFile, writeFile, readdir, mkdir, copyFile, unlink, chmod, access, stat, open, link, readlink } from "node:fs/promises";
+import { readFile, writeFile, readdir, mkdir, copyFile, unlink, chmod, access, stat, open, link } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { buildGrimArgs, runScreenshotProcess, verifyPngFile, describeCaptureGeometry, ensureOwnedOutputDirectory } from "../helpers/screenshot-capture.js";
 import { SegmentedRecording } from "../helpers/recording-segments.js";
@@ -13,7 +14,10 @@ import { nextCaptureFile, readCaptureSettings } from "../helpers/capture-files.j
 import { readUserDirectories } from "../helpers/user-dirs.js";
 import { viewForApp } from "../helpers/assistant-actions.js";
 import { ScreencastRecorder, recordArguments, recordingTarget, compactRecording, outputsFromCompositorState, verifyMp4File, RECORDER_COMMAND } from "../helpers/screencast-session.js";
+import { appExecLine, startupEntry } from "../desktop/StartupEntries.js";
+import { readSystemTimeZone } from "../helpers/system-time-zone.js";
 import { runSystemControlCommand } from "../helpers/system-control-command.js";
+import { changePrinters, discoverPrinters } from "../helpers/printers.js";
 import * as recoveryKeys from "../helpers/recovery-key-vault.js";
 import { verifyOwnPassword } from "../helpers/own-password.js";
 import { readTimezoneTable } from "../helpers/timezone-table.js";
@@ -45,10 +49,17 @@ function getTimestamp() {
   return `${dateStr}_${timeStr}`;
 }
 
+/** A person's name is shown everywhere (sign-in screen, panels, other accounts): plain characters only. */
+export const DISPLAY_NAME = /^[^<>"\p{Cc}]*$/u;
+const displayName = () => z.string().max(256).regex(DISPLAY_NAME, "A name can't contain <, >, \" or line breaks.");
 const GREETD_CONFIG_PATH = "/etc/greetd/config.toml";
 let systemControlsCache = null;
 let systemControlsPromise = null;
 const lastRadioStatus = { wifi: null, bluetooth: null };
+
+const SERVICE_NAME = /^[A-Za-z0-9_][A-Za-z0-9:_.@\\-]*\.service$/u;
+/** Without these the person's session ends or stops working, so they are not stopped or restarted from a list. */
+const NEEDED_SERVICES = /^(?:dbus|init|systemd-|wayland-|uwsm|user-session|appmage-(?:desktop|session|log-keeper))/u;
 
 export default class SystemRpc extends BaseRpc {
   static agentScope = "global";
@@ -63,7 +74,7 @@ export default class SystemRpc extends BaseRpc {
   }
 
   _execFile(command, args = [], timeout = 10000) {
-    return new Promise((resolve, reject) => execFile(command, args, { timeout }, (error, stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout.trim())));
+    return new Promise((resolve, reject) => execFile(command, args, { env: childEnvironment(), timeout }, (error, stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout.trim())));
   }
 
   _getWaylandEnv() {
@@ -74,11 +85,7 @@ export default class SystemRpc extends BaseRpc {
       waylandDisplay = "wayland-1";
     }
 
-    return {
-      ...process.env,
-      XDG_RUNTIME_DIR: runtimeDir,
-      WAYLAND_DISPLAY: waylandDisplay
-    };
+    return childEnvironment({ XDG_RUNTIME_DIR: runtimeDir, WAYLAND_DISPLAY: waylandDisplay });
   }
 
   @rpcMethod({ permission: "system-only",
@@ -91,27 +98,10 @@ export default class SystemRpc extends BaseRpc {
     await elevation.revokeAllForCurrentUser();
     // Wallet's show/copy grace ends with the session lock.
     await Promise.resolve().then(() => this.appServer.getService("KeyringService")).then((keyring) => keyring?.endRevealGrants?.("session-lock")).catch(() => {});
-    let command = "systemctl --user start os-shell-lock.service";
-    if (this.appServer) {
-      try {
-        const registry = await this.appServer.getService("DesktopAppRegistryService");
-        command = registry.buildUserCommand(command);
-      } catch (err) {
-        this.log.warn("Failed to resolve DesktopAppRegistryService for lockSession:", err);
-      }
-    }
-    this.log.info("Executing command:", command);
-
-    return new Promise((resolve) => {
-      exec(command, (err, stdout, stderr) => {
-        if (err) {
-          this.log.warn("Failed to start lock service via systemctl:", stderr);
-          resolve(true); // Fallback success for mock / test env
-        } else {
-          resolve(true);
-        }
-      });
-    });
+    const registry = await this.appServer.getService("DesktopAppRegistryService");
+    const result = await registry.runUserCommand(["systemctl", "--user", "start", "os-shell-lock.service"]);
+    if (!result.success) this.log.warn("The lock screen could not be started", { code: result.code, detail: result.stderr?.slice(0, 300) });
+    return true;
   }
 
   @rpcMethod({ permission: "system-only",
@@ -149,32 +139,11 @@ export default class SystemRpc extends BaseRpc {
     if (process.env.APPMAGE_ALLOW_UNSAFE_COMMAND_RPC !== "1") {
       throw new Error("SystemRpc.executeCommand is disabled. Use fixed OS action RPCs instead.");
     }
-    this.log.info("executeCommand triggered for:", command);
-
-    let launchCommand = command;
-    let env = process.env;
-
-    if (this.appServer) {
-      try {
-        const registry = await this.appServer.getService("DesktopAppRegistryService");
-        const resolved = registry.buildNativeLaunchCommand(command);
-        launchCommand = resolved.command;
-        env = resolved.env;
-      } catch (err) {
-        this.log.warn("Failed to resolve DesktopAppRegistryService for executeCommand:", err);
-      }
-    }
-
-    this.log.info("Executing resolved command:", launchCommand);
-
-    return new Promise((resolve) => {
-      exec(launchCommand, { env }, (err) => {
-        resolve(!err);
-      });
-    });
+    const processes = await this.appServer.getService("OSProcessService");
+    return (await processes.launchUserCommand(execCommand(command))).success;
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get Greetd autologin configuration status.",
     schema: z.object({}).optional()
   })
@@ -269,7 +238,7 @@ export default class SystemRpc extends BaseRpc {
     return root.run(["autologin-config", JSON.stringify({ enabled: false })], { domain: "Autologin" });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get the profile and details of the currently logged-in user without requiring elevation.",
     schema: z.object({}).optional()
   })
@@ -357,7 +326,7 @@ export default class SystemRpc extends BaseRpc {
   @rpcMethod({ permission: "system-only",
     description: "Update the display name or login shell of the currently logged-in user without requiring elevation.",
     schema: z.object({
-      realName: z.string().max(256).optional(),
+      realName: displayName().optional(),
       shell: z.string().optional()
     })
   })
@@ -380,7 +349,7 @@ export default class SystemRpc extends BaseRpc {
     return { success: true };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { imagePath: "read", avatarPath: "read" }, permission: "system-only",
     description: "Set or remove the profile avatar image for the currently logged-in user.",
     schema: z.object({
       imagePath: z.string().optional(),
@@ -422,7 +391,7 @@ export default class SystemRpc extends BaseRpc {
     return { success: true, hasAvatar: true, avatarPath: facePath };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ permission: "system-only", loginScreen: true,
     description: "List all regular login users on the system with admin status.",
     schema: z.object({}).optional()
   })
@@ -444,7 +413,7 @@ export default class SystemRpc extends BaseRpc {
     schema: z.object({
       username: z.string(),
       password: z.string(),
-      realName: z.string().optional(),
+      realName: displayName().optional(),
       shell: z.string().optional(),
       isAdmin: z.boolean().optional()
     })
@@ -472,7 +441,7 @@ export default class SystemRpc extends BaseRpc {
     return (await this.appServer.getService("HomedUserService")).create(username, { password, realName, shell, isAdmin, storage: "subvolume" });
   }
 
-  @rpcMethod({ permission: "system-only", agent: false, sensitive: true, risk: "privileged",
+  @rpcMethod({ permission: "system-only", loginScreen: true, agent: false, sensitive: true, risk: "privileged",
     description: "Forgot password on the login screen: set a new password for an administrator, proven by this computer's recovery key (encrypted computers only; Root1 admits only the login screen and checks the key). Human-only.",
     schema: z.object({ username: z.string(), recoveryKey: z.string().max(256), newPassword: z.string().min(1).max(4096) })
   })
@@ -593,7 +562,7 @@ export default class SystemRpc extends BaseRpc {
             members: members ? members.split(",") : []
           };
         })
-        .filter(g => g.gid >= 1000 || ["wheel", "users", "audio", "video", "input", "render"].includes(g.groupName));
+        .filter(g => g.gid >= 1000 || ["wheel", "users", "audio", "video", "render"].includes(g.groupName));
     } catch (err) {
       throw new Error(`Failed to read system groups: ${err.message}`);
     }
@@ -685,7 +654,7 @@ export default class SystemRpc extends BaseRpc {
     description: "Update user profile details (Real Name/Shell).",
     schema: z.object({
       username: z.string(),
-      realName: z.string().optional(),
+      realName: displayName().optional(),
       shell: z.string().optional()
     })
   })
@@ -732,7 +701,7 @@ export default class SystemRpc extends BaseRpc {
     return this.updateUserPassword(params, context);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ permission: "system-only", loginScreen: true,
     risk: "read",
     description: "Current system control states: volume, mic, brightness, Wi-Fi, Bluetooth, battery and power, and whether the camera or microphone is in use right now (cameraInUse/cameraUsers, microphoneInUse/microphoneCaptureSources: which apps).",
     intents: ["is my camera on", "which app is using my camera", "is anything using my microphone", "is my mic being recorded"],
@@ -821,18 +790,18 @@ export default class SystemRpc extends BaseRpc {
     const bluetoothService = await this.appServer.getService("BluetoothService");
     const audioHelper = configService.helpers?.Audio;
 
-    const runAsUser = (cmd, timeoutMs = 800) => new Promise(res => {
-      const resolved = processService.buildUserCommand(cmd);
+    const runAsUser = (argv, timeoutMs = 800) => new Promise(res => {
+      const resolved = processService.buildUserCommand(argv);
       let finished = false;
       const timer = setTimeout(() => {
         if (!finished) {
           finished = true;
-          this.log.warn(`Command timed out after ${timeoutMs}ms: ${cmd}`);
+          this.log.warn(`Command timed out after ${timeoutMs}ms: ${argv.join(" ")}`);
           res("");
         }
       }, timeoutMs);
 
-      exec(resolved.command, { env: resolved.env }, (err, out) => {
+      execFile(resolved.file, resolved.args, { env: resolved.env }, (err, out) => {
         if (!finished) {
           finished = true;
           clearTimeout(timer);
@@ -849,12 +818,12 @@ export default class SystemRpc extends BaseRpc {
       nlActive,
       briDevices
     ] = await Promise.all([
-      runAsUser("wpctl get-volume @DEFAULT_AUDIO_SINK@"),
-      runAsUser("wpctl get-volume @DEFAULT_AUDIO_SOURCE@"),
-      runAsUser("brightnessctl g"),
-      runAsUser("brightnessctl m"),
-      runAsUser("systemctl --user is-active wlsunset.service").catch(() => ""),
-      runAsUser("brightnessctl l")
+      runAsUser(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"]),
+      runAsUser(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"]),
+      runAsUser(["brightnessctl", "g"]),
+      runAsUser(["brightnessctl", "m"]),
+      runAsUser(["systemctl", "--user", "is-active", "wlsunset.service"]).catch(() => ""),
+      runAsUser(["brightnessctl", "l"])
     ]);
 
     // A failed or slow radio read must not report the radio as off: during a
@@ -962,7 +931,7 @@ export default class SystemRpc extends BaseRpc {
     };
   }
 
-  @rpcMethod({ permission: "system-only", everyday: true, risk: "local-write",
+  @rpcMethod({ returns: "own", permission: "system-only", everyday: true, risk: "local-write",
     description: "Set the volume, microphone or screen brightness to a level (value: 0-100, volume up to 150) or turn it up or down by an amount (by: +10 louder or brighter, -10 quieter or dimmer); reads the level back and returns from and to.",
     schema: z.object({ type: z.enum(["volume", "micVolume", "brightness"]), by: z.number().finite().min(-100).max(100).optional(), value: z.number().finite().min(0).max(150).optional() })
       .refine((input) => (input.by === undefined) !== (input.value === undefined), { message: "give value (a level) or by (a change)" }),
@@ -985,7 +954,7 @@ export default class SystemRpc extends BaseRpc {
     return { ok, verified: ok, type, from, to: after, asked: to, ...(ok ? {} : { error: `The ${type} is at ${after}, not ${to}.` }) };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ returns: "own", permission: "system-only",
     // "Turn my mic off" ran micMute false, which unmutes (2026-12-08 run 041554, g.ctl.mic-mute2).
     description: "Set one system control: volume, micVolume (0-150) or brightness (0-100); wifi, bluetooth, airplane, nightLight (true = on); mute and micMute are MUTE switches, so true mutes (sound or mic off) and false unmutes (on again); powerMode; categoryVolume for one sound category.",
     schema: z.discriminatedUnion("type", [
@@ -1015,8 +984,7 @@ export default class SystemRpc extends BaseRpc {
     const configService = await this.appServer.getService("OSConfigurationService");
     const quickSettings = (await configService.getSettings("quicksettings")) || {};
 
-    let cmd = "";
-    let isUserCmd = false;
+    let cmd = null;
 
     if (type === "categoryVolume") {
       const cat = category || value?.category;
@@ -1028,21 +996,16 @@ export default class SystemRpc extends BaseRpc {
       return res;
     } else if (type === "volume") {
       const val = (Math.max(0, Math.min(150, Number(value))) / 100).toFixed(2);
-      cmd = `wpctl set-volume @DEFAULT_AUDIO_SINK@ ${val}`;
-      isUserCmd = true;
+      cmd = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", val];
     } else if (type === "micVolume") {
       const val = (Math.max(0, Math.min(150, Number(value))) / 100).toFixed(2);
-      cmd = `wpctl set-volume @DEFAULT_AUDIO_SOURCE@ ${val}`;
-      isUserCmd = true;
+      cmd = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SOURCE@", val];
     } else if (type === "brightness") {
-      cmd = `brightnessctl s ${value}%`;
-      isUserCmd = true;
+      cmd = ["brightnessctl", "s", `${Number(value)}%`];
     } else if (type === "mute") {
-      cmd = `wpctl set-mute @DEFAULT_AUDIO_SINK@ ${value ? 1 : 0}`;
-      isUserCmd = true;
+      cmd = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", value ? "1" : "0"];
     } else if (type === "micMute") {
-      cmd = `wpctl set-mute @DEFAULT_AUDIO_SOURCE@ ${value ? 1 : 0}`;
-      isUserCmd = true;
+      cmd = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", value ? "1" : "0"];
     } else if (type === "wifi") {
       const enabled = Boolean(value);
       quickSettings.wifi = enabled;
@@ -1090,8 +1053,7 @@ export default class SystemRpc extends BaseRpc {
       return result;
     } else if (type === "nightLight") {
       quickSettings.nightLight = !!value;
-      cmd = value ? "systemctl --user start wlsunset.service || true" : "systemctl --user stop wlsunset.service || true; killall wlsunset 2>/dev/null || true";
-      isUserCmd = true;
+      cmd = ["sh", "-c", value ? "systemctl --user start wlsunset.service || true" : "systemctl --user stop wlsunset.service || true; killall wlsunset 2>/dev/null || true"];
     }
 
     if (type === "nightLight") {
@@ -1107,14 +1069,8 @@ export default class SystemRpc extends BaseRpc {
     }
 
     {
-      let runCmd = cmd;
-      let runEnv = process.env;
-      if (isUserCmd) {
-        const resolved = processService.buildUserCommand(cmd);
-        runCmd = resolved.command;
-        runEnv = resolved.env;
-      }
-      return runSystemControlCommand(runCmd, { env: runEnv }, async () => {
+      const resolved = processService.buildUserCommand(cmd);
+      return runSystemControlCommand([resolved.file, ...resolved.args], { env: resolved.env }, async () => {
         systemControlsCache = null;
         let categoryVolumes = null;
         try {
@@ -1134,13 +1090,13 @@ export default class SystemRpc extends BaseRpc {
     }
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List network interfaces and their configuration states.",
     schema: z.object({}).optional()
   })
   async getNetworkInterfaces() {
-    const run = (cmd) => new Promise(res => exec(cmd, (err, out) => res(err ? "" : out.trim())));
-    const listOut = await run("networkctl list --no-legend");
+    const run = (...args) => new Promise(res => execFile("networkctl", args, { env: childEnvironment() }, (err, out) => res(err ? "" : out.trim())));
+    const listOut = await run("list", "--no-legend");
     const lines = listOut.split("\n").filter(Boolean);
     const interfaces = [];
 
@@ -1155,7 +1111,7 @@ export default class SystemRpc extends BaseRpc {
 
       if (name === "lo") continue;
 
-      const statusOut = await run(`networkctl status ${name}`);
+      const statusOut = await run("status", "--", name);
       const statusLines = statusOut.split("\n");
       let address = "";
       let gateway = "";
@@ -1237,7 +1193,7 @@ export default class SystemRpc extends BaseRpc {
     return dir;
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List all startup applications.",
     ownerApps: ["org.appmage.Settings", "org.appmage.TaskManager"],
     schema: z.object({}).optional()
@@ -1284,7 +1240,7 @@ export default class SystemRpc extends BaseRpc {
     return list;
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ permission: "system-only", risk: "outward", runsCode: true, // a program that runs at every login
     description: "Add a new startup application.",
     schema: z.object({
       name: z.string(),
@@ -1300,13 +1256,7 @@ export default class SystemRpc extends BaseRpc {
     const filename = `${slug}.desktop`;
     const filePath = path.join(dir, filename);
     
-    const content = `[Desktop Entry]
-Type=Application
-Name=${name}
-Exec=${execCmd}
-Comment=${comment}
-X-GNOME-Autostart-enabled=true
-`;
+    const content = startupEntry({ name, exec: execCmd, comment });
     await writeFile(filePath, content, "utf8");
     
     try {
@@ -1323,7 +1273,7 @@ X-GNOME-Autostart-enabled=true
     })
   })
   async removeStartupApp({ id }) {
-    if (typeof id !== "string" || id.length > 248 || !/^[A-Za-z0-9][A-Za-z0-9._:-]*\.desktop$/u.test(id)) throw Object.assign(new Error("Invalid startup entry identity"), { code: "INVALID_COMMAND_INPUT" });
+    if (typeof id !== "string" || id.length > 248 || !/^[\p{L}\p{N}_][\p{L}\p{M}\p{N} ._:+@()~-]*\.desktop$/u.test(id)) throw Object.assign(new Error("Invalid startup entry identity"), { code: "INVALID_COMMAND_INPUT" });
     const dir = await this._getAutostartDir();
     const filePath = path.join(dir, id);
     
@@ -1334,7 +1284,7 @@ X-GNOME-Autostart-enabled=true
     throw new Error("Startup application not found");
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Check whether a registry app id currently has a startup-apps entry.",
     schema: z.object({ appId: z.string() })
   })
@@ -1348,7 +1298,7 @@ X-GNOME-Autostart-enabled=true
     }
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ returns: "own", permission: "system-only",
     description: "Start an app automatically when the user logs in (enable true), or stop that (enable false): its startup-apps entry. Read back with isAppAutostart.",
     schema: z.object({ appId: z.string(), enable: z.boolean() }),
     everyday: true, check: "SystemRpc.isAppAutostart",
@@ -1370,24 +1320,16 @@ X-GNOME-Autostart-enabled=true
     const app = apps.find(a => a.id === appId);
     if (!app) throw new Error(`Unknown app id: ${appId}`);
 
-    const url = registry.resolveAppRoute(app.route || "/");
-    const execCmd = registry.buildUserCommand(
-      `/usr/bin/shell --app-mode --client-decorated --app-id '${appId}' --app-url '${url}'`
-    );
-
-    const content = `[Desktop Entry]
-Type=Application
-Name=${app.name}
-Exec=${execCmd}
-Icon=${app.icon || "application-x-executable"}
-X-GNOME-Autostart-enabled=true
-`;
+    const content = startupEntry({
+      name: app.name, icon: app.icon || "application-x-executable",
+      exec: appExecLine(appId, registry.resolveAppRoute(app.route || "/"))
+    });
     await writeAtomic(filePath, content, { mode: 0o644, preserveMode: false });
 
     return { success: true, id: `${appId}.desktop` };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "The computer's timezone now (e.g. Asia/Kolkata), its UTC offset and the local date and time.",
     schema: z.object({}).optional(),
     intents: ["what time zone am I in", "which timezone is set", "what time is it here", "today's date"]
@@ -1395,8 +1337,8 @@ X-GNOME-Autostart-enabled=true
   async getTimezone() {
     // /etc/localtime is what the system clock uses; the JS runtime may have been started with
     // another TZ, so the zone name comes from the link, the offset from the zone itself.
-    const link = await readlink("/etc/localtime").catch(() => "");
-    const timezone = link.split("/zoneinfo/")[1] || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    // A link that names no zone we know falls back to the runtime's.
+    const timezone = await readSystemTimeZone() || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     const now = new Date();
     const local = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, dateStyle: "full", timeStyle: "short" }).format(now);
     const offset = new Intl.DateTimeFormat("en-US", { timeZone: timezone, timeZoneName: "longOffset" }).formatToParts(now).find((p) => p.type === "timeZoneName")?.value || "GMT";
@@ -1404,7 +1346,7 @@ X-GNOME-Autostart-enabled=true
     return { timezone, name, utcOffset: offset.replace("GMT", "UTC"), local };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List all system timezones.",
     schema: z.object({}).optional()
   })
@@ -1442,7 +1384,7 @@ X-GNOME-Autostart-enabled=true
     return { locales: await (await this.appServer.getService("RegionService")).formatLocales() };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "What the computer is using now: CPU and memory use, free disk space (the data pool and mounted drives, and whether space is low), uptime, and the apps using the most memory and CPU (what's using the most memory, what's slowing it down).",
     intents: ["what is using the most memory", "what is eating my memory", "what is using my CPU", "why is my computer slow", "how much memory is free", "which app uses the most RAM", "how much disk space is left", "is my disk full"],
     schema: z.object({}).optional()
@@ -1551,7 +1493,7 @@ X-GNOME-Autostart-enabled=true
     };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List all running system and user processes, sampled now (busiest CPU first).",
     schema: z.object({}).optional()
   })
@@ -1578,7 +1520,7 @@ X-GNOME-Autostart-enabled=true
     return (await this.appServer.getService("SystemMetricsService")).subscribe(params);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Release a shared system-metrics subscription.",
     ownerApps: ["org.appmage.Settings", "org.appmage.TaskManager"],
     schema: z.object({ consumerId: z.string().min(1).max(128) })
@@ -1587,7 +1529,7 @@ X-GNOME-Autostart-enabled=true
     return (await this.appServer.getService("SystemMetricsService")).unsubscribe(consumerId);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Return the latest shared metrics snapshot and retained summary history.",
     ownerApps: ["org.appmage.Settings", "org.appmage.TaskManager"],
     schema: z.object({}).optional()
@@ -1621,7 +1563,7 @@ X-GNOME-Autostart-enabled=true
       }
       if (expectedKey) return await new Promise((resolve, reject) => {
         execFile("/usr/bin/python3", ["/usr/lib/appmage/appmage_process_identity.py", String(pid), String(signal), expectedKey],
-          { timeout: 5000, maxBuffer: 8192 }, (error, stdout) => {
+          { env: childEnvironment(), timeout: 5000, maxBuffer: 8192 }, (error, stdout) => {
             if (error) return reject(error);
             try { resolve(JSON.parse(stdout)); } catch { reject(new Error("Invalid process helper response")); }
           });
@@ -1670,20 +1612,21 @@ X-GNOME-Autostart-enabled=true
   }
 
   @rpcMethod({ permission: "system-only", check: "SystemRpc.listServices",
-    risk: "local-write",
-    description: "Control a systemd user service state (start, stop, restart).",
+    risk: "destructive",
+    description: "Start, stop or restart one of the person's own services (scope user in listServices). Services the desktop session needs are refused. The answer says how the service stands afterwards.",
     schema: z.object({
-      name: z.string(),
+      name: z.string().max(256),
       action: z.enum(["start", "stop", "restart"])
     })
   })
   async controlService({ name, action }) {
+    if (!SERVICE_NAME.test(name)) throw Object.assign(new Error("Invalid service name"), { code: "INVALID_COMMAND_INPUT" });
+    if (NEEDED_SERVICES.test(name)) throw Object.assign(new Error("The desktop needs this service"), { code: "SERVICE_NEEDED" });
     this.log.info(`controlService name=${name} action=${action}`);
-    return new Promise((resolve) => {
-      exec(`systemctl --user ${action} ${name}`, (err) => {
-        resolve(!err);
-      });
-    });
+    try { await this._execFile("systemctl", ["--user", action, "--", name], 20_000); }
+    catch (cause) { throw Object.assign(new Error("The service did not do that", { cause }), { code: "SERVICE_CONTROL_FAILED" }); }
+    const active = await this._execFile("systemctl", ["--user", "show", "--property=ActiveState", "--value", "--", name]);
+    return { name, action, active };
   }
 
   @rpcMethod({ permission: "system-only",
@@ -1697,6 +1640,7 @@ X-GNOME-Autostart-enabled=true
       if (target === "all") {
         this.appServer.io.emit("reload-page");
       } else {
+        // events: reload-desktop, reload-login, reload-lock
         this.appServer.io.emit(`reload-${target}`);
       }
       return { success: true };
@@ -1704,7 +1648,7 @@ X-GNOME-Autostart-enabled=true
     return { success: false, error: "Socket server not initialized" };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ returns: "own", permission: "system-only",
     description: "Take a screenshot (type screen for the whole screen, window with app for one app's window, or selection with a region): saves a checked PNG in ~/Pictures/Screenshots and copies it to the clipboard.",
     everyday: true, intents: ["take a screenshot", "screenshot", "capture the screen", "grab a picture of my screen", "screenshot this window", "screenshot just the files window"],
     ownerApps: ["org.appmage.Screenshot"],
@@ -1716,13 +1660,14 @@ X-GNOME-Autostart-enabled=true
         width: z.number().int().min(1).max(1000000),
         height: z.number().int().min(1).max(1000000)
       }).optional(),
+      output: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u).optional().describe("type screen: only this monitor (its connector name, as HDMI-A-1); without it, all monitors in one picture"),
       app: z.string().min(1).max(256).optional().describe("type window: the app whose window to capture (app id or name); with neither app nor region, the window in front"),
       showCursor: z.boolean().default(false),
       copyToClipboard: z.boolean().default(true),
       notify: z.boolean().default(true).describe("false when the caller shows its own after-capture thumbnail")
     })
   })
-  async captureScreenshot({ type, region, app, showCursor, copyToClipboard = true, notify = true }) {
+  async captureScreenshot({ type, region, output, app, showCursor, copyToClipboard = true, notify = true }) {
     // A window shot names the window, like a person clicking it; its rectangle is looked up here
     // (2026-12-06: "screenshot just the files window" left the model computing the geometry).
     if (type === "window" && !region) {
@@ -1742,7 +1687,7 @@ X-GNOME-Autostart-enabled=true
     const env = this._getWaylandEnv();
     let args;
     try {
-      args = buildGrimArgs({ type, region, showCursor, filePath });
+      args = buildGrimArgs({ type, region, output, showCursor, filePath });
     } catch (error) {
       return { success: false, code: error.code || "SCREENSHOT_REGION_INVALID", error: error.message };
     }
@@ -1832,6 +1777,7 @@ X-GNOME-Autostart-enabled=true
         width: z.number().int().min(1).max(16384),
         height: z.number().int().min(1).max(16384)
       }).optional(),
+      output: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u).optional().describe("The monitor to record (its connector name, as HDMI-A-1); without it, the main one"),
       video: z.enum(["screen", "none"]).optional().describe("\"screen\" (default) or \"none\" for sound only (a voice recording)"),
       audio: z.array(z.enum(["mic", "desktop"])).max(2).optional().describe("Sound to record: \"mic\" (your voice), \"desktop\" (what the computer plays)")
     }).optional()
@@ -1868,7 +1814,7 @@ X-GNOME-Autostart-enabled=true
         const compositor = await this.appServer.getService("AppMageCompositorService");
         outputs = outputsFromCompositorState(await compositor.call("appmage/get-state"));
       }
-      const args = recordArguments({ region: video === "none" ? null : region, outputs, cursor: "embedded", fps: 60, video, audio });
+      const args = recordArguments({ region: video === "none" ? null : region, output: payload?.output, outputs, cursor: "embedded", fps: 60, video, audio });
       const started = await this._recording().start({ command: RECORDER_COMMAND, args, env: this._getWaylandEnv(), filePath });
       SystemRpc._recordingBusy(this.appServer, true);
       return { success: true, recordingId: started.recordingId, filepath: started.filepath, startedAt: started.startedAt };
@@ -1908,7 +1854,7 @@ X-GNOME-Autostart-enabled=true
     }
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Read-only state of this user's screen recording: idle, recording, paused, finished, failed or unknown; recordingNow is true only while the screen is being recorded (finished or failed is the last recording, over).",
     ownerApps: ["org.appmage.Screenshot"],
     schema: z.object({}).optional()
@@ -1956,7 +1902,7 @@ X-GNOME-Autostart-enabled=true
     }
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only", loginScreen: true,
     description: "Scan visible Wi-Fi networks.",
     schema: z.object({}).optional()
   })
@@ -1965,7 +1911,7 @@ X-GNOME-Autostart-enabled=true
     return service.scanWifiNetworks();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ permission: "system-only", loginScreen: true,
     description: "Connect to a visible Wi-Fi network (a saved one needs no password). Waits for the join, at most 30 s. Fails with a code and a plain sentence: WIFI_WRONG_PASSWORD, WIFI_PASSWORD_NEEDED, WIFI_PASSWORD_FORMAT, WIFI_TIMEOUT, WIFI_NOT_FOUND, WIFI_BUSY, WIFI_NOT_SUPPORTED, WIFI_CANCELED, WIFI_NO_ADAPTER or WIFI_FAILED.",
     schema: z.object({
       ssid: z.string(),
@@ -1986,7 +1932,7 @@ X-GNOME-Autostart-enabled=true
     return service.disconnectWifi();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only", loginScreen: true,
     description: "Wi-Fi status: { available, enabled, connected, ssid, signal, state (iwd), connecting, connectingSsid (a join in progress), failure ({ ssid, code, problem, at } of the last join that failed) }.",
     schema: z.object({}).optional()
   })
@@ -1998,7 +1944,7 @@ X-GNOME-Autostart-enabled=true
   // Retired onto the one connectivity signal: the answer is PlatformRpc.getConnectivity's
   // state plus `online` for callers that still read a boolean. "unknown" is not offline; a network
   // sign-in page ("blocked") is. New code reads PlatformRpc.getConnectivity or the client helper.
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Whether the machine can reach the internet, from the one connectivity signal: { online, state, reason, captivePortalUrl, clockSuspect, since, generation }. Prefer PlatformRpc.getConnectivity.",
     schema: z.object({}).optional()
   })
@@ -2007,7 +1953,7 @@ X-GNOME-Autostart-enabled=true
     return { online: connectivity.state !== "unavailable" && connectivity.state !== "blocked", ...connectivity };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ permission: "system-only", loginScreen: true,
     description: "Set Wi-Fi adapter power state through iwd.",
     schema: z.object({ enabled: z.boolean() })
   })
@@ -2015,7 +1961,7 @@ X-GNOME-Autostart-enabled=true
     return (await this.appServer.getService("NetworkService")).setWifiPower({ enabled });
   }
 
-  @rpcMethod({ permission: "system-only", description: "List networks persisted by iwd.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List networks persisted by iwd.", schema: z.object({}).optional() })
   async getKnownWifiNetworks() {
     return (await this.appServer.getService("NetworkService")).getKnownNetworks();
   }
@@ -2030,12 +1976,12 @@ X-GNOME-Autostart-enabled=true
     return (await this.appServer.getService("NetworkService")).setKnownNetworkAutoConnect({ ssid, enabled });
   }
 
-  @rpcMethod({ permission: "system-only", description: "Join a hidden Wi-Fi network through the iwd agent.", schema: z.object({ ssid: z.string(), password: z.string() }) })
+  @rpcMethod({ permission: "system-only", loginScreen: true, description: "Join a hidden Wi-Fi network through the iwd agent.", schema: z.object({ ssid: z.string(), password: z.string() }) })
   async connectHiddenWifi({ ssid, password }) {
     return (await this.appServer.getService("NetworkService")).connectHiddenWifi({ ssid, password });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get Bluetooth adapter status.",
     schema: z.object({}).optional()
   })
@@ -2073,7 +2019,7 @@ X-GNOME-Autostart-enabled=true
     return service.stopBluetoothDiscovery();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get discovered and paired Bluetooth devices.",
     schema: z.object({}).optional()
   })
@@ -2126,7 +2072,7 @@ X-GNOME-Autostart-enabled=true
     return service.removeBluetoothDevice({ address });
   }
 
-  @rpcMethod({ permission: "system-only", description: "List configured CUPS destinations.", ownerApps: ["org.appmage.PrintQueue", "org.appmage.Settings"], schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List configured CUPS destinations.", ownerApps: ["org.appmage.PrintQueue", "org.appmage.Settings"], schema: z.object({}).optional() })
   async getPrinters() {
     const output = await this._execFile("lpstat", ["-p", "-d"]).catch(error => error.message);
     const defaultMatch = output.match(/system default destination:\s*(\S+)/);
@@ -2136,12 +2082,12 @@ X-GNOME-Autostart-enabled=true
     });
   }
 
-  @rpcMethod({ permission: "system-only", description: "List CUPS not-completed and completed jobs with their queried category, not a terminal print outcome.", ownerApps: ["org.appmage.PrintQueue", "org.appmage.Settings"], schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List CUPS not-completed and completed jobs with their queried category, not a terminal print outcome.", ownerApps: ["org.appmage.PrintQueue", "org.appmage.Settings"], schema: z.object({}).optional() })
   async getPrintJobs() {
     return (await this._printJobSnapshot()).jobs;
   }
 
-  @rpcMethod({ permission: "system-only", description: "Read CUPS jobs with per-filter query availability for deterministic verification.", ownerApps: ["org.appmage.PrintQueue", "org.appmage.Settings"], schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Read CUPS jobs with per-filter query availability for deterministic verification.", ownerApps: ["org.appmage.PrintQueue", "org.appmage.Settings"], schema: z.object({}).optional() })
   async getPrintJobSnapshot() {
     return this._printJobSnapshot();
   }
@@ -2168,38 +2114,53 @@ X-GNOME-Autostart-enabled=true
     return { queries, jobs: [...jobs.values()] };
   }
 
-  @rpcMethod({ permission: "system-only", description: "Cancel a CUPS print job.", ownerApps: ["org.appmage.PrintQueue", "org.appmage.Settings"], schema: z.object({ id: z.string().max(255).regex(/^[^-\s/#][^\s/#]*-\d+$/u) }) })
-  async cancelPrintJob({ id }) { await this._execFile("cancel", [id]); return { success:true }; }
+  /** Whether the queue lists this job as someone else's. CUPS decides; this only picks who asks it. */
+  async _isJobOfAnotherAccount(id) {
+    const job = (await this._printJobSnapshot()).jobs.find((item) => item.id === id);
+    return Boolean(job?.owner) && job.owner !== os.userInfo().username;
+  }
 
-  @rpcMethod({ permission: "system-only", description: "Restart a retained CUPS print job.", ownerApps: ["org.appmage.PrintQueue", "org.appmage.Settings"], schema: z.object({ id:z.string().max(255).regex(/^[^-\s/#][^\s/#]*-\d+$/u) }) })
-  async retryPrintJob({ id }) { await this._execFile("lp", ["-i",id,"-H","restart"]); return { success:true }; }
+  @rpcMethod({ permission: "system-only", description: "Cancel a CUPS print job. Someone else's needs an administrator's approval.", ownerApps: ["org.appmage.PrintQueue", "org.appmage.Settings"], schema: z.object({ id: z.string().max(255).regex(/^[^-\s/#][^\s/#]*-\d+$/u) }) })
+  async cancelPrintJob({ id }, context) {
+    if (await this._isJobOfAnotherAccount(id)) return changePrinters(this.appServer, context, { action: "cancel-job", job: id }, this.log);
+    await this._execFile("cancel", [id]);
+    return { success: true };
+  }
 
-  @rpcMethod({ permission: "system-only", description: "Pause or resume a CUPS destination.", ownerApps: ["org.appmage.PrintQueue", "org.appmage.Settings"], schema: z.object({ printer:z.string().max(255).regex(/^[^-\s/#][^\s/#]*$/u), paused:z.boolean() }) })
-  async setPrinterPaused({ printer, paused }) { await this._execFile(paused ? "cupsdisable" : "cupsenable", [printer]); return { success:true }; }
+  @rpcMethod({ permission: "system-only", description: "Restart a retained CUPS print job. Someone else's needs an administrator's approval.", ownerApps: ["org.appmage.PrintQueue", "org.appmage.Settings"], schema: z.object({ id: z.string().max(255).regex(/^[^-\s/#][^\s/#]*-\d+$/u) }) })
+  async retryPrintJob({ id }, context) {
+    if (await this._isJobOfAnotherAccount(id)) return changePrinters(this.appServer, context, { action: "restart-job", job: id }, this.log);
+    await this._execFile("lp", ["-i", id, "-H", "restart"]);
+    return { success: true };
+  }
 
-  @rpcMethod({ permission: "system-only", description: "Discover local and network printer device URIs.", schema: z.object({}).optional() })
+  @rpcMethod({ permission: "system-only", description: "Pause or resume a printer for everyone on this computer. Needs an administrator's approval.", ownerApps: ["org.appmage.PrintQueue", "org.appmage.Settings"], schema: z.object({ printer: z.string().max(255).regex(/^[^-\s/#][^\s/#]*$/u), paused: z.boolean() }) })
+  async setPrinterPaused({ printer, paused }, context) {
+    return changePrinters(this.appServer, context, { action: paused ? "pause" : "resume", name: printer }, this.log);
+  }
+
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Discover local and network printer device URIs.", schema: z.object({}).optional() })
   async discoverPrinters() {
-    const output = await this._execFile("lpinfo", ["-v"], 20000).catch(() => "");
-    return output.split("\n").filter(Boolean).map(line => { const match=line.match(/^(\S+)\s+(.+)$/); return { type:match?.[1]||"unknown", uri:match?.[2]||line }; }).filter(item=>/^(direct|network)$/.test(item.type));
+    return discoverPrinters(this.appServer).catch((error) => { this.log.warn("printers.discover.failed", { error: error.message }); return []; });
   }
 
-  @rpcMethod({ permission: "system-only", description: "Add a driverless CUPS printer.", schema: z.object({ name:z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/), uri:z.string().min(3), makeDefault:z.boolean().optional() }) })
-  async addPrinter({ name, uri, makeDefault=false }) {
-    await this._execFile("lpadmin", ["-p",name,"-E","-v",uri,"-m","everywhere"]);
-    if(makeDefault) await this._execFile("lpadmin",["-d",name]);
-    return {success:true,name};
+  @rpcMethod({ destinations: { uri: "fetch" }, permission: "system-only", description: "Add a driverless printer for everyone on this computer. Needs an administrator's approval. makeDefault makes it this person's own default.", schema: z.object({ name: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/), uri: z.string().max(1024).regex(/^(?:ipps?|usb|dnssd|socket|lpd|https?):[^\s]+$/u), makeDefault: z.boolean().optional() }) })
+  async addPrinter({ name, uri, makeDefault = false }, context) {
+    await changePrinters(this.appServer, context, { action: "add", name, uri }, this.log);
+    if (makeDefault) await this.setDefaultPrinter({ name });
+    return { success: true, name };
   }
 
-  @rpcMethod({ permission: "system-only", description: "Remove a CUPS printer.", schema: z.object({ name:z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/) }) })
-  async removePrinter({name}) { await this._execFile("lpadmin",["-x",name]); return {success:true}; }
+  @rpcMethod({ permission: "system-only", description: "Remove a printer for everyone on this computer. Needs an administrator's approval.", schema: z.object({ name: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/) }) })
+  async removePrinter({ name }, context) { return changePrinters(this.appServer, context, { action: "remove", name }, this.log); }
 
-  @rpcMethod({ permission: "system-only", description: "Set the default CUPS printer.", schema: z.object({ name:z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/) }) })
-  async setDefaultPrinter({name}) { await this._execFile("lpadmin",["-d",name]); return {success:true}; }
+  @rpcMethod({ permission: "system-only", description: "Set this person's own default printer. Other accounts keep theirs.", schema: z.object({ name: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/) }) })
+  async setDefaultPrinter({ name }) { await this._execFile("lpoptions", ["-d", name]); return { success: true }; }
 
   @rpcMethod({ permission: "system-only", description: "Print the standard CUPS test page.", schema: z.object({ name:z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/) }) })
   async printTestPage({name}) { await this._execFile("lp",["-d",name,"/usr/share/cups/data/testprint"]); return {success:true}; }
 
-  @rpcMethod({ permission: "system-only", description: "Return normalized hardware and graphics inventory.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Return normalized hardware and graphics inventory.", schema: z.object({}).optional() })
   async getHardwareInventory() {
     const [pci,usb,drm,graphics] = await Promise.all([
       this._execFile("lspci",["-Dnnk"]).catch(()=>""), this._execFile("lsusb",[]).catch(()=>""),
@@ -2211,7 +2172,7 @@ X-GNOME-Autostart-enabled=true
     return { hostname:os.hostname(), kernel:os.release(), architecture:os.arch(), renderer:graphics.trim()||"Unavailable", drm:drm.split("\n").filter(Boolean).map(line=>{const [card,driver,id]=line.split("|");return{card,driver,id}}), pci:pciDevices, usb:usb.split("\n").filter(Boolean).map(line=>({description:line})) };
   }
 
-  @rpcMethod({ permission: "system-only", description: "Return accurate host and operating system information: computer model, processor (CPU), cores, memory (RAM), hostname, OS version (the release, osVersion) and build (osBuild), kernel, graphics.", schema: z.object({}).optional(),
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Return accurate host and operating system information: computer model, processor (CPU), cores, memory (RAM), hostname, OS version (the release, osVersion) and build (osBuild), kernel, graphics.", schema: z.object({}).optional(),
     intents: ["what processor do I have", "which cpu", "how much memory", "how much ram", "what is this computer called", "computer model", "graphics card"] })
   async getSystemInfo() {
     let { osName, osVersion, prettyName, osBuild } = parseOsRelease("");
@@ -2261,7 +2222,7 @@ X-GNOME-Autostart-enabled=true
     };
   }
 
-  @rpcMethod({ permission: "system-only", description: "Read user session environment overrides.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Read user session environment overrides.", schema: z.object({}).optional() })
   async getEnvironmentOverrides() {
     const file = `${os.homedir()}/.config/environment.d/90-appmage.conf`;
     const values = {};
@@ -2289,18 +2250,18 @@ X-GNOME-Autostart-enabled=true
   @rpcMethod({ permission: "system-only", check: "SystemRpc.getSystemInfo", description: "Set the static system hostname through systemd-hostnamed.", schema: z.object({ hostname: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9.-]{0,62}$/) }) })
   async setHostname({ hostname }) { return (await this.appServer.getService("SystemBusSettingsService")).setHostname(hostname); }
 
-  @rpcMethod({ permission: "system-only", description: "List SANE scanners, excluding webcam pseudo-scanners.", ownerApps: ["org.appmage.Scanner", "org.appmage.Settings"], schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List SANE scanners, excluding webcam pseudo-scanners.", ownerApps: ["org.appmage.Scanner", "org.appmage.Settings"], schema: z.object({}).optional() })
   async getScanners() {
     const output = await this._execFile("scanimage", ["-f", "%d|%v|%m|%t%n"]).catch(() => "");
     return output.split("\n").filter(Boolean).map(line => { const [device, vendor, model, type] = line.split("|"); return { device, vendor, model, type }; }).filter(scanner => !scanner.device.startsWith("v4l:"));
   }
 
-  @rpcMethod({ permission: "system-only", description: "Scan one page to the user's Pictures/Scans directory.", ownerApps: ["org.appmage.Scanner", "org.appmage.Settings"], schema: z.object({ device: z.string(), resolution: z.number().int().min(75).max(1200), mode: z.enum(["Color", "Gray", "Lineart"]) }) })
+  @rpcMethod({ permission: "system-only", risk: "local-write", description: "Scan one page to the user's Pictures/Scans directory.", ownerApps: ["org.appmage.Scanner", "org.appmage.Settings"], schema: z.object({ device: z.string(), resolution: z.number().int().min(75).max(1200), mode: z.enum(["Color", "Gray", "Lineart"]) }) })
   async scanDocument({ device, resolution, mode }) {
     return this._scanToDirectory({ device, resolution, mode }, path.join((await readUserDirectories(os.homedir())).pictures, "Scans"));
   }
 
-  @rpcMethod({ permission: "system-only", description: "Read back one Scanner-created PNG in the current user's Pictures/Scans directory.", ownerApps: ["org.appmage.Scanner", "org.appmage.Settings"], schema: z.object({ fileName: z.string().regex(/^Scan-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-[0-9a-f-]{36}\.png$/) }) })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Read back one Scanner-created PNG in the current user's Pictures/Scans directory.", ownerApps: ["org.appmage.Scanner", "org.appmage.Settings"], schema: z.object({ fileName: z.string().regex(/^Scan-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-[0-9a-f-]{36}\.png$/) }) })
   async getScanArtifactStatus({ fileName }) {
     return this._scanArtifactStatus(path.join((await readUserDirectories(os.homedir())).pictures, "Scans"), fileName);
   }
@@ -2334,7 +2295,7 @@ X-GNOME-Autostart-enabled=true
     const partialPath = `${filePath}.partial`;
     let published = false;
     try {
-      const child = spawnScan("scanimage", [`--device-name=${device}`, "--resolution", String(resolution), "--mode", mode, "--format=png"]);
+      const child = spawnScan("scanimage", [`--device-name=${device}`, "--resolution", String(resolution), "--mode", mode, "--format=png"], { env: childEnvironment() });
       const output = createWriteStream(partialPath, { mode: 0o600, flags: "wx" });
       let stderr = "";
       child.stderr?.on("data", chunk => { stderr = (stderr + String(chunk)).slice(0, 4096); });

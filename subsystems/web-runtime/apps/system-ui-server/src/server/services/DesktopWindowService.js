@@ -20,9 +20,11 @@ async function readJsonSafe(targetPath) {
   }
 }
 import os from "os";
-import net from "node:net";
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
-import { SessionLock, sessionLockedError } from "../desktop/SessionLock.js";
+import { CompositorKeys } from "../desktop/CompositorKeys.js";
+import { LockedHint } from "../desktop/LockedHint.js";
+import { SessionLock, lockedKeys, sessionLockedError } from "../desktop/SessionLock.js";
+import { askWindowBridge, openWindowStream } from "../desktop/WindowBridge.js";
 import { WindowModes } from "../desktop/WindowModes.js";
 import { windowAction } from "../desktop/WindowActions.js";
 import WindowPlaces from "../desktop/WindowPlaces.js";
@@ -38,13 +40,13 @@ import { pinScope, pinnedFor, withPinned, workspaceNumber } from "../desktop/Doc
 import { WindowLayout } from "../desktop/WindowLayout.js";
 import { isAnchor, DEFAULT_MINI_ANCHOR, MARGIN } from "../desktop/anchors.js";
 import { windowAnchorInHost } from "../desktop/TransientAnchorSpace.js";
-import { exec } from "child_process";
+import { transientPlace } from "../desktop/TransientPlace.js";
 import path from "path";
 
-const TOPLEVEL_BRIDGE_URL = process.env.APPMAGE_TOPLEVEL_BRIDGE_URL || "http://127.0.0.1:7081";
-const TOPLEVEL_BRIDGE_ADDR = new URL(TOPLEVEL_BRIDGE_URL);
 const MAX_STREAM_FRAME = 4 * 1024 * 1024;
 
+/** Longest wait for a surface that must be seen to be reported on the screen. */
+const SHOWN_WITHIN_MS = 5000;
 // Caller ids many OS clients share (not one app): transient results go to the exact connection.
 const SHARED_CALLER_IDS = new Set(["user-session-server", "os-core", "com.appmage.core", "desktop"]);
 
@@ -86,7 +88,10 @@ export default class DesktopWindowService extends BaseService {
       // Last places, grid snapping and the open apps, from the compositor's events.
       // Not in unit tests: they have no session bus and would be kept alive by it.
       if (process.env.APPMAGE_TEST_ENV !== "1" && process.env.NODE_ENV !== "test") {
-        this.sessionLock = new SessionLock({ log: this.log, onChange: (locked) => this._onSessionLock(locked) });
+        this.lockedHint = new LockedHint({ log: this.log });
+        this.sessionLock = new SessionLock({
+          log: this.log, onChange: (locked) => this._onSessionLock(locked), onLockUnit: (unit) => this.lockedHint.unitChanged(unit),
+        });
         void this.sessionLock.start();
       }
       setTimeout(() => this.windowMemory().start().catch((error) => this.log.warn(`Window memory did not start: ${error.message}`)), 1500).unref?.();
@@ -95,12 +100,38 @@ export default class DesktopWindowService extends BaseService {
 
   async isSessionLocked() { return Boolean(await this.sessionLock?.isLocked()); }
 
+  /** Volume, media, the power button and the screen reader keep working on the lock screen. */
+  async _holdLockedKeys(locked) {
+    if (!this.appServer?.getService) return;
+    this.lockedKeys ||= new CompositorKeys({
+      log: this.log,
+      socketPath: async () => (await this.appServer.getService("AppMageCompositorService"))?.ensureSocketPath?.() || null,
+    });
+    if (!locked) { await this.lockedKeys.hold([]); return; }
+    try {
+      // The person's own file: this service's XDG_CONFIG_HOME is a private folder that has none.
+      const ini = await fs.promises.readFile(path.join(process.env.HOME || os.homedir(), ".config", "wayfire.ini"), "utf8");
+      // Unlocked while the file was read: the later call lets go.
+      if (this.sessionLock && !this.sessionLock.locked) return;
+      const shortcuts = await this.appServer.getService("DesktopShortcutService");
+      await this.lockedKeys.hold(lockedKeys(ini).map(({ action, ...key }) => ({
+        ...key,
+        press: () => Promise.resolve(shortcuts?.execute(action)).catch((error) => this.log.warn("A key on the lock screen failed", { action, error: error?.message })),
+      })));
+    } catch (error) {
+      this.log.warn("No keys on the lock screen", { error: error?.message });
+    }
+  }
+
   /**
-   * Locking closes an open panel (it would keep the keyboard). An open dialog stays under the lock screen, so an
+   * Locking closes an open panel (nobody can use it). An open dialog stays under the lock screen, so an
    * unfinished answer isn't lost; dialogs that waited in the queue open after unlocking.
    */
   _onSessionLock(locked) {
+    void this._holdLockedKeys(locked);
     if (!locked) { void this.activateNextModal(); return; }
+    // Escape belongs to the lock screen, not to the Assistant's pill behind it.
+    void import("../desktop/AssistantVoiceSurface.js").then(({ holdAssistantEscape }) => holdAssistantEscape(this.appServer, false)).catch(() => {});
     for (const lane of [...this.activeTransientByLane.keys()]) {
       if (lane !== "modal") void this.dismissTransientSurface({ lane, reason: "session-lock" });
     }
@@ -177,14 +208,9 @@ export default class DesktopWindowService extends BaseService {
 
   _connectWindowStream() {
     if (this._streamDestroyed) return;
-    const host = TOPLEVEL_BRIDGE_ADDR.hostname;
-    const port = Number(TOPLEVEL_BRIDGE_ADDR.port) || 80;
-    const socket = net.createConnection({ host, port });
+    const socket = openWindowStream();
     this._streamSocket = socket;
     let buffer = Buffer.alloc(0);
-    socket.once("connect", () => {
-      socket.write(`GET /toplevels/stream HTTP/1.1\r\nHost: ${host}\r\n\r\n`);
-    });
     socket.on("data", async chunk => {
       buffer = Buffer.concat([buffer, chunk]);
       while (buffer.length >= 4) {
@@ -310,10 +336,9 @@ export default class DesktopWindowService extends BaseService {
 
   async listCompositorWindows() {
     try {
-      const response = await fetch(`${TOPLEVEL_BRIDGE_URL}/toplevels`, { signal: AbortSignal.timeout(600) });
+      const response = await askWindowBridge("/toplevels");
       if (!response.ok) return [];
-      const windows = await response.json();
-      return this.normalizeToplevelSnapshot(windows);
+      return this.normalizeToplevelSnapshot(response.value);
     } catch (err) {
       this.log.debug?.("Compositor toplevel bridge unavailable.", err);
       return [];
@@ -401,6 +426,7 @@ export default class DesktopWindowService extends BaseService {
     if (!this._windowModes) {
       this._windowModes = new WindowModes({
         compositor: () => this.appServer.getService("AppMageCompositorService"),
+        // events: desktop-window-mode-changed
         emit: (event, data) => this.appServer?.io?.emit?.(event, data),
         log: this.log,
         anchorFor: (appId) => this.miniAnchorFor(appId),
@@ -440,6 +466,7 @@ export default class DesktopWindowService extends BaseService {
       const configService = () => this.appServer.getService("OSConfigurationService");
       // Runs from compositor events, outside any request: the session's own user (this server runs as it).
       const owner = async () => { const config = await configService(); return { config, user: config.identity.getDaemonUser() }; };
+      // protected-place: where windows were last, nothing secret
       const file = async () => { const { config, user } = await owner(); return path.join(config.getCurrentUserConfigDir(user), "window-memory.json"); };
       let apps = null;
       let appsAt = 0;
@@ -524,6 +551,7 @@ export default class DesktopWindowService extends BaseService {
           return result;
         },
         appByName: (name) => appByName(apps, name),
+        // events: desktop-window-places-changed
         emit: (event, data) => this.appServer?.io?.emit?.(event, data),
         log: this.log,
       });
@@ -591,6 +619,7 @@ export default class DesktopWindowService extends BaseService {
       this._windowLayout = new WindowLayout({
         compositor: () => this.appServer.getService("AppMageCompositorService"),
         reducedMotion: () => this.prefersReducedMotion(),
+        // events: desktop-window-layout-changed
         emit: (event, data) => this.appServer?.io?.emit?.(event, data),
         log: this.log,
       });
@@ -607,14 +636,8 @@ export default class DesktopWindowService extends BaseService {
       throw new Error("Window id and action are required.");
     }
 
-    const response = await fetch(`${TOPLEVEL_BRIDGE_URL}/action`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ id, action, ...(expectedIncarnation === undefined ? {} : { expectedIncarnation }) }),
-      signal: AbortSignal.timeout(600)
-    });
-
-    const result = await response.json();
+    const response = await askWindowBridge("/action", { body: { id, action, ...(expectedIncarnation === undefined ? {} : { expectedIncarnation }) } });
+    const result = response.value;
     if (!response.ok || result.ok === false) {
       throw Object.assign(new Error(`Compositor action failed: ${result.code || response.status}`),
         { code: result.code || "COMPOSITOR_ACTION_FAILED", outcome: result.outcome });
@@ -693,7 +716,8 @@ export default class DesktopWindowService extends BaseService {
     return null;
   }
 
-  async resolveTransientAnchor(source = {}, anchor = {}) {
+  /** `found` receives the source window's monitor and unconverted rectangle: the overlay may have to move there first. */
+  async resolveTransientAnchor(source = {}, anchor = {}, found = {}) {
     const rect = {
       x: Number(anchor.x) || 0,
       y: Number(anchor.y) || 0,
@@ -728,6 +752,8 @@ export default class DesktopWindowService extends BaseService {
       }) || (source.appId ? compositorWindows.find(win => win.active) : null);
 
       if (owner) {
+        found.output = owner.output || null;
+        found.anchorSpace = { origin: { x: Number(owner.x) || 0, y: Number(owner.y) || 0 }, rect, sourceDpr: source.devicePixelRatio };
         return windowAnchorInHost({ origin: owner, insets: this.transientViewportInsets || {}, rect, sourceDpr: source.devicePixelRatio, hostScale: this.transientViewportScale });
       }
     } catch (error) {
@@ -739,6 +765,12 @@ export default class DesktopWindowService extends BaseService {
       || windows.find(win => win.active);
     if (!owner) throw new Error("TRANSIENT_SOURCE_WINDOW_NOT_FOUND");
     return windowAnchorInHost({ origin: owner, rect, sourceDpr: source.devicePixelRatio, hostScale: this.transientViewportScale });
+  }
+
+  /** The monitor an overlay opens on (TransientPlace); null leaves it where it is. */
+  async overlayPlace(source = {}, windowOutput = null) {
+    const compositor = await Promise.resolve(this.appServer?.getService?.("AppMageCompositorService")).catch(() => null);
+    return transientPlace({ source, windowOutput, compositor });
   }
 
   async openTransientSurface(request = {}, { requester = null } = {}) {
@@ -795,9 +827,11 @@ export default class DesktopWindowService extends BaseService {
     // A centered surface (a desktop dialog: logout, restart) has no anchor to place, so no window
     // needs to be open or focused for it (live 2026-12-06: with no window active the
     // dialog failed with TRANSIENT_SOURCE_WINDOW_NOT_FOUND and fell back to a native dialog).
+    const found = {};
     const resolvedAnchor = request.placement === "center"
-      ? await this.resolveTransientAnchor(request.source, request.anchor).catch(() => ({ x: 0, y: 0, width: 0, height: 0 }))
-      : await this.resolveTransientAnchor(request.source, request.anchor);
+      ? await this.resolveTransientAnchor(request.source, request.anchor, found).catch(() => ({ x: 0, y: 0, width: 0, height: 0 }))
+      : await this.resolveTransientAnchor(request.source, request.anchor, found);
+    const place = await this.overlayPlace(request.source, found.output);
     const openedAt = Date.now();
     const deadlineMs = Number(request.deadlineMs);
     if (requester) (this.transientRequesters ||= new Map()).set(requestId, requester);
@@ -807,7 +841,8 @@ export default class DesktopWindowService extends BaseService {
       ? { kind: "panel-applet", panelId: request.owner.panelId, appletId: request.owner.appletId }
       : null;
     const record = {
-      ...request, owner, requestId, generation, lane, targetRole, resolvedAnchor, openedAt,
+      ...request, owner, requestId, generation, lane, targetRole, resolvedAnchor, openedAt, place,
+      ...(found.anchorSpace ? { anchorSpace: found.anchorSpace } : {}),
       // Ordinary menus are user-owned and remain open until dismissal. A
       // deadline is an explicit caller contract for time-sensitive surfaces,
       // not a blanket auto-close timer.
@@ -827,16 +862,15 @@ export default class DesktopWindowService extends BaseService {
     ensureIdle();
     ensureController(target);
     if (this.sessionLock?.locked) throw sessionLockedError(); // locked while this was being prepared
-    if (previous && target) target.emit("transient-surface-close", { requestId: previous.requestId, generation: previous.generation, reason: "replaced" });
+    // Not recorded as open: a dialog nobody could see would hold back every later one until its deadline.
+    if (!target) throw new Error("TRANSIENT_HOST_UNAVAILABLE");
+    if (previous) target.emit("transient-surface-close", { requestId: previous.requestId, generation: previous.generation, reason: "replaced" });
     this.activeTransientByLane.set(lane, record);
     this._armTransientExpiry(record);
-    if (target) {
-      target.emit("transient-surface-open", record);
-      this.appServer?.io?.emit("transient-surface-open", record);
-      this._noteTransient("open", record);
-    } else {
-      throw new Error("TRANSIENT_HOST_UNAVAILABLE");
-    }
+    target.emit("transient-surface-open", record);
+    this.appServer?.io?.emit("transient-surface-open", record);
+    this._noteTransient("open", record);
+    this._expectShown(record);
     return { success: true, requestId, generation, lane };
   }
 
@@ -858,6 +892,31 @@ export default class DesktopWindowService extends BaseService {
     target.emit("transient-surface-open",record);
     this.appServer?.io?.emit("transient-surface-open",record);
     this._noteTransient("open", record);
+    this._expectShown(record);
+  }
+
+  /**
+   * A surface that must not be missed (a question, PersonQuestion.js) ends as "not-shown" unless the overlay reports it on
+   * the screen (noteTransientShown). Without this a question nobody saw timed out as the person's refusal.
+   */
+  _expectShown(record) {
+    if (record?.mustShow !== true) return;
+    const timer = setTimeout(() => {
+      (this.transientShownTimers ||= new Map()).delete(record.requestId);
+      this.log.warn("A surface did not reach the screen", { component: record.component, requestId: record.requestId });
+      this.closeTransientSurface({ requestId: record.requestId, generation: record.generation, reason: "not-shown" }).catch(() => {});
+    }, SHOWN_WITHIN_MS);
+    timer.unref?.();
+    (this.transientShownTimers ||= new Map()).set(record.requestId, timer);
+  }
+
+  /** The overlay host drew the surface and the shell confirmed that the overlay is on a monitor. */
+  async noteTransientShown({ requestId, generation }) {
+    const entry = [...this.activeTransientByLane.values()].find(item => item.requestId === requestId);
+    if (!entry || entry.generation !== generation) return { success: false, stale: true };
+    clearTimeout(this.transientShownTimers?.get(requestId));
+    this.transientShownTimers?.delete(requestId);
+    return { success: true };
   }
 
   /**
@@ -925,6 +984,12 @@ export default class DesktopWindowService extends BaseService {
   }
 
   async closeTransientSurface({ requestId, generation, reason = "programmatic" }) {
+    const waiting = this.transientModalQueue?.findIndex(item => item.requestId === requestId && item.generation === generation) ?? -1;
+    if (waiting >= 0) { // a dialog behind another one: it never opens
+      this.transientModalQueue.splice(waiting, 1);
+      this.emitTransientResult({ requestId, generation, reason });
+      return { success: true };
+    }
     const entry = [...this.activeTransientByLane.values()].find(item => item.requestId === requestId);
     if (!entry || entry.generation !== generation) return { success: false, stale: true };
     this.activeTransientByLane.delete(entry.lane);
@@ -957,8 +1022,10 @@ export default class DesktopWindowService extends BaseService {
 
   /** Every transient request ends here (action, close, timeout, replaced, host gone). */
   emitTransientResult(result) {
+    clearTimeout(this.transientShownTimers?.get(result?.requestId));
+    this.transientShownTimers?.delete(result?.requestId);
     this._noteTransient("end", result);
-    // Every client learns that a surface ended, by its ids only (never what was chosen): the panel
+    // The person's own surfaces (event-topics.js) learn that a surface ended, by its ids only (never what was chosen): the panel
     // that opened a menu keeps it as "open" until told, and "transient-surface-close" goes to the
     // overlay host alone. A quick-settings menu closed with Escape left the panel thinking it was
     // open, so the next click toggled it "closed" and nothing opened (s10 on a test laptop, 2026-12-11).
@@ -1150,10 +1217,6 @@ export default class DesktopWindowService extends BaseService {
     const match = trimmed.match(/^"([^"]+)"|^'([^']+)'|^(\S+)/);
     const executable = match?.[1] || match?.[2] || match?.[3] || "";
     return path.basename(executable);
-  }
-
-  shellQuote(value) {
-    return `'${String(value).replace(/'/g, "'\\''")}'`;
   }
 
   async requestContextMenu(payload) {

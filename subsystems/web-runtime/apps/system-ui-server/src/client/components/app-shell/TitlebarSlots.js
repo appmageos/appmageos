@@ -20,6 +20,7 @@
 // → items move into ⋯ (lowest priority first; priority >= 90 never does) → the title shrinks
 // (never below 120 px on desktop, 64 px on a phone). Spec: app-spec.md, "Title bar".
 
+import { escapeHtml } from "../../core/Security.js";
 export const TITLEBAR_KINDS = Object.freeze(["button", "toggle", "search", "segmented", "menu", "account", "status"]);
 export const TITLEBAR_LIMITS = Object.freeze({ leading: 3, center: 1, trailing: 3 });
 /** Items at or above this priority stay in the bar down to phone width. */
@@ -76,7 +77,7 @@ export function titlebarClicks(spec, { query = "probe" } = {}) {
   }
   return out;
 }
-const icon = (name) => (name ? `<i class="bi bi-${String(name).replace(/[^a-z0-9-]/giu, "")}" aria-hidden="true"></i>` : "");
+const icon = (name) => (name ? `<i class="bi bi-${escapeHtml(String(name).replace(/[^a-z0-9-]/giu, ""))}" aria-hidden="true"></i>` : "");
 
 /**
  * Places a menu as a dropdown anchored to its button, inside the window, at every width
@@ -365,6 +366,7 @@ export class AppTitlebar {
       button.addEventListener("click", (event) => { event.stopPropagation(); this.choose(item, option.value); });
       return button;
     });
+    // not-a-text-field: the group holds buttons only
     group.addEventListener("keydown", (event) => {
       const keys = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
       if (!(event.key in keys)) return;
@@ -467,7 +469,7 @@ export class AppTitlebar {
     item.toggle.title = query ? `${name}: ${query}` : item.shortcut ? `${name} (${item.shortcut})` : name;
   }
 
-  escape(value) { const node = document.createElement("span"); node.textContent = String(value ?? ""); return node.innerHTML; }
+  escape(value) { return escapeHtml(value); }
 
   /** Changes declared fields at runtime: this.titlebar.update({ title: { text }, items: { "settings.apply": { hidden: !dirty } } }). */
   update({ title, items } = {}) {
@@ -582,6 +584,7 @@ export class AppTitlebar {
     anchor.setAttribute("aria-expanded", "true");
     this.popover = menu;
     this.popoverAnchor = anchor;
+    // not-a-text-field: the menu holds menu items only
     menu.addEventListener("keydown", (event) => {
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
       const rows = [...menu.querySelectorAll("[role^='menuitem']:not([disabled])")];

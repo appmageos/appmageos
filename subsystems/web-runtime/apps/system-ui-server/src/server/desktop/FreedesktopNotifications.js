@@ -14,6 +14,7 @@
 // - A dismissal by the person is reason 2, CloseNotification is reason 3, a record dropped because
 //   the centre is full is reason 1 (expired).
 import dbus from "../helpers/dbus.js";
+import { closeBus, openBus, sessionBus } from "../helpers/system-bus.js";
 
 export const CLOSE_REASON = Object.freeze({ EXPIRED: 1, DISMISSED: 2, CLOSED_BY_CALL: 3, UNDEFINED: 4 });
 export const DEFAULT_ACTION = "default";
@@ -51,7 +52,7 @@ export function normalizeDbusNotify(data = {}) {
       ? data.expireTimeout : -1,
     title: clip(data.title ?? data.summary, 300),
     text: String(data.text ?? data.body ?? "").slice(0, 2000),
-    appName: clip(data.appName, 120) || desktopEntry || "System",
+    appName: clip(data.appName, 120) || desktopEntry,
     icon: clip(data.icon, 300),
     actions,
     desktopEntry: desktopEntry || null,
@@ -66,26 +67,26 @@ export function normalizeDbusNotify(data = {}) {
 export class DbusNotificationSignals {
   constructor({ busFactory = null, log = null } = {}) {
     this.log = log;
-    this.busFactory = busFactory || (() => {
-      const runtimeDir = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`;
-      return dbus.sessionBus({ busAddress: process.env.DBUS_SESSION_BUS_ADDRESS || `unix:path=${runtimeDir}/bus` });
-    });
-    this.bus = null;
+    this.busFactory = busFactory || (() => sessionBus());
+    this.bus = this.opening = null;
   }
 
-  _bus() {
-    this.bus ||= this.busFactory();
-    return this.bus;
+  async _bus() {
+    if (this.bus) return this.bus;
+    // Signals sent at the same moment share the connection that is being opened.
+    const opening = this.opening ||= openBus(this.busFactory, () => { if (this.opening === opening) this.disconnect(); });
+    const bus = await opening;
+    if (this.opening !== opening) { closeBus(bus); throw new Error("disconnected"); }
+    return this.bus = bus;
   }
 
   async _call(member, signature, body) {
     try {
-      await this._bus().call(new dbus.Message({ destination: CONTROL_DEST, path: CONTROL_PATH, interface: CONTROL_IFACE, member, signature, body }));
+      await (await this._bus()).call(new dbus.Message({ destination: CONTROL_DEST, path: CONTROL_PATH, interface: CONTROL_IFACE, member, signature, body }));
       return true;
     } catch (error) {
       // A dead bus connection is dropped so the next signal reconnects.
-      try { this.bus?.disconnect?.(); } catch {}
-      this.bus = null;
+      this.disconnect();
       this.log?.warn?.("Notification signal not delivered", { member, error: error?.message });
       return false;
     }
@@ -101,7 +102,7 @@ export class DbusNotificationSignals {
   }
 
   disconnect() {
-    try { this.bus?.disconnect?.(); } catch {}
-    this.bus = null;
+    closeBus(this.bus);
+    this.bus = this.opening = null;
   }
 }

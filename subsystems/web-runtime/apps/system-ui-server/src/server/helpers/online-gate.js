@@ -5,9 +5,14 @@
 // offline: a machine whose state is not known yet keeps polling as before.
 //
 // Fed by PlatformCapabilityService (the in-process "connectivity-changed" event and one initial
-// getConnectivity()). Without that service (the machine agent's own small app server, tests) the
-// state stays unknown and the gate never pauses anything.
-import { CONNECTIVITY_EVENT, isOffline } from "../services/PlatformCapabilityService.js";
+// getConnectivity()). Without that service the state stays unknown and the gate never pauses anything.
+//
+// "Offline" is never final. While the gate holds an offline state, or still owes its poller the
+// wake after one, it asks the signal itself for the real state about every 45 s
+// (PlatformCapabilityService.recheckConnectivity: Root1 looks at link, route and DNS first, then
+// probes). A missed event, a silent watcher or a stale state is therefore corrected within about a
+// minute, for every user of the gate, with no timer or online check in the pollers themselves.
+import { CONNECTIVITY_EVENT, NETWORK_CHANGED_EVENT, isOffline } from "../services/PlatformCapabilityService.js";
 
 export { isOffline };
 
@@ -36,39 +41,111 @@ export function withDeadline(promise, ms, what = "request") {
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
 
+/** How often a gate that says offline asks for the real state (jittered 85-115%). */
+export const OFFLINE_RECHECK_MS = 45_000;
+const RECHECK_DEADLINE_MS = 40_000;
+
 export class OnlineGate {
   /**
    * @param {object} appServer the session app server (getEventManager, getService)
-   * @param {{ onOnline?: Function, onOffline?: Function, log?: object }} handlers
+   * @param {{ onOnline?: Function, onOffline?: Function, onImproved?: Function, onNetworkChange?: Function, log?: object }} handlers
+   *   onImproved: degraded -> available (our portal answers again), where onOnline does not run;
+   *   onNetworkChange: another network or address while not offline. For a long-lived connection
+   *   whose backoff grew on the state before.
    */
-  constructor(appServer, { onOnline = null, onOffline = null, log = null } = {}) {
+  constructor(appServer, { onOnline = null, onOffline = null, onImproved = null, onNetworkChange = null, log = null, recheckMs = OFFLINE_RECHECK_MS } = {}) {
     this.appServer = appServer;
     this.onOnline = onOnline;
     this.onOffline = onOffline;
+    this.onImproved = onImproved;
+    this.onNetworkChange = onNetworkChange;
     this.log = log;
+    this.recheckMs = recheckMs;
     this.state = null;
+    /** Settles when the first state is known (or can't be read); start() sets it. */
+    this.ready = Promise.resolve();
+    this._stopped = false;
+    this._wakeOwed = false; // offline was seen and onOnline has not run since
+    this._recheckTimer = null;
     this._listener = (connectivity) => this.accept(connectivity);
+    this._networkListener = (change) => { if (!this.offline) this._call(this.onNetworkChange, change); };
     this._local = null;
   }
 
   /** Subscribes and reads the current state once; returns this. Never throws. */
   start() {
     if (this._local) return this;
+    this._stopped = false;
     try {
       const local = this.appServer?.getEventManager?.()?.local;
-      if (local?.on) { local.on(CONNECTIVITY_EVENT, this._listener); this._local = local; }
+      if (!local?.on) this.log?.error?.("OnlineGate: this host's app server has no event bus; connectivity changes are only seen by the re-check");
+      else { local.on(CONNECTIVITY_EVENT, this._listener); local.on(NETWORK_CHANGED_EVENT, this._networkListener); this._local = local; }
     } catch {}
-    Promise.resolve()
+    this.ready = Promise.resolve()
       .then(() => this.appServer?.getService?.("PlatformCapabilityService"))
       .then((platform) => platform?.getConnectivity?.())
-      .then((connectivity) => { if (!this.state) this.accept(connectivity); })
+      .then((connectivity) => { if (!this.state && !this._stopped) this.accept(connectivity); })
       .catch(() => {});
     return this;
   }
 
+  /**
+   * Settles once the first real answer is in (anything but "unknown"), the signal can't be read, or
+   * after ms. For a first attempt at boot, which would only fail on a resolver that isn't up yet.
+   */
+  async whenKnown(ms) {
+    const known = new Promise((resolve) => { this._known = resolve; });
+    if (this.state && this.state.state !== "unknown") return;
+    const unreadable = this.ready.then(() => (this.state ? known : undefined));
+    await withDeadline(Promise.race([known, unreadable]), ms, "first connectivity state").catch(() => {});
+  }
+
   stop() {
+    this._known?.();
     this._local?.off?.(CONNECTIVITY_EVENT, this._listener);
+    this._local?.off?.(NETWORK_CHANGED_EVENT, this._networkListener);
     this._local = null;
+    this._stopped = true;
+    clearTimeout(this._recheckTimer);
+    this._recheckTimer = null;
+  }
+
+  /**
+   * Ask the signal for the real state now and take the answer, also when no event came with it.
+   * Returns the state. Never throws and always ends (the read has a deadline).
+   */
+  async recheck() {
+    const before = this.stateName;
+    try {
+      const platform = await this.appServer?.getService?.("PlatformCapabilityService");
+      const read = platform?.recheckConnectivity ? platform.recheckConnectivity() : platform?.getConnectivity?.();
+      const connectivity = await withDeadline(Promise.resolve(read), RECHECK_DEADLINE_MS, "connectivity recheck");
+      if (this._stopped) return this.state;
+      this.accept(connectivity);
+      // Checked twice and still not known: unknown is not offline, so the poller goes on.
+      if (this._wakeOwed && before === "unknown" && this.stateName === "unknown") this._wake(this.state);
+    } catch (error) {
+      this.log?.debug?.("Connectivity recheck failed", { error: error?.message });
+    }
+    return this.state;
+  }
+
+  _armRecheck() {
+    if (this._stopped || !this._wakeOwed || this._recheckTimer) return;
+    const timer = setTimeout(async () => {
+      await this.recheck();
+      if (this._recheckTimer === timer) this._recheckTimer = null;
+      this._armRecheck();
+    }, Math.round(this.recheckMs * (0.85 + Math.random() * 0.3)));
+    timer.unref?.();
+    this._recheckTimer = timer;
+  }
+
+  _wake(connectivity) {
+    this._wakeOwed = false;
+    clearTimeout(this._recheckTimer);
+    this._recheckTimer = null;
+    this._call(this.onOnline, connectivity);
   }
 
   /** True only while the signal says "no internet" or "sign in to this network". */
@@ -81,14 +158,18 @@ export class OnlineGate {
     if (!connectivity || typeof connectivity.state !== "string") return;
     const previous = this.state;
     this.state = connectivity;
+    if (connectivity.state !== "unknown") this._known?.();
     const wasReachable = previous && (previous.state === "available" || previous.state === "degraded");
     if (isOffline(connectivity)) {
+      this._wakeOwed = true;
+      this._armRecheck();
       if (!isOffline(previous)) this._call(this.onOffline, connectivity);
       return;
     }
     // Wake once on the change to reachable: from offline, or from a first "unknown" (a boot whose
     // first attempts failed before the probe answered). Not on degraded <-> available flips.
-    if (previous && !wasReachable && connectivity.state !== "unknown") this._call(this.onOnline, connectivity);
+    if (previous && !wasReachable && connectivity.state !== "unknown") this._wake(connectivity);
+    else if (previous?.state === "degraded" && connectivity.state === "available") this._call(this.onImproved, connectivity);
   }
 
   _call(fn, connectivity) {

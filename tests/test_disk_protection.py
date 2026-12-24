@@ -201,6 +201,32 @@ class VarContainer(unittest.TestCase):
         self.assertIn("PermissionError errno=13", logs.output[1])
 
 
+class CopyView(unittest.TestCase):
+    def test_the_new_var_is_open_whatever_the_installers_umask_is(self):
+        """systemd-repart gives the new partition's root the mode of its source, here the overlay's top folder."""
+        from tests.test_install_time_home import INSTALLER
+        self.assertIn("UMask=0077", INSTALLERD_UNIT.read_text())
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        source = root / "source"
+        source.mkdir()
+        (source / "run").symlink_to("../run")
+        modes = {}
+
+        def mount(command, **_):
+            if command[0] == "mount":
+                mask = pathlib.Path(command[5].split("lowerdir=")[1].split(":")[0])
+                modes.update({folder.name: stat.S_IMODE(folder.stat().st_mode) for folder in (mask, pathlib.Path(command[6]))})
+            return subprocess.CompletedProcess(command, 0)
+
+        self.addCleanup(os.umask, os.umask(0o077))
+        with mock.patch.object(INSTALLER.disk_protection, "SCRATCH_ROOT", root / "scratch"), \
+                mock.patch.object(INSTALLER.os, "mknod"), mock.patch.object(INSTALLER.subprocess, "run", side_effect=mount):
+            with INSTALLER.repart_copy_view(source):
+                pass
+        self.assertEqual({"mask": 0o755, "view": 0o755}, modes)
+
+
 class StoredKeyAndState(unittest.TestCase):
     """§5.8: the root-only copy and state.json, on the encrypted volume."""
 
@@ -263,6 +289,10 @@ class Reseal(unittest.TestCase):
         self.pub.write_text("pub")
         self.tool = load_script(RESEAL_TOOL, "appmage_disk_protection_tool")
         self.unlock = self.var / "var-unlock.json"
+        self.efivars = self.var / "efivars"
+        self.efivars.mkdir()
+        (self.efivars / f"StubDevicePartUUID-{disk.LOADER_GUID}").write_bytes(
+            b"\6\0\0\0" + "0f1e2d3c-1111-2222-3333-444455556666\0".encode("utf-16-le"))
 
     def boot(self, method, state, enroll_rc=0, enroll_writes=True):
         disk.write_state(self.var, state)
@@ -286,6 +316,7 @@ class Reseal(unittest.TestCase):
             return done("", enroll_rc, "failed")
         with mock.patch.object(disk, "VAR_UNLOCK_RESULT", self.unlock), \
                 mock.patch.object(disk, "PCR_PUBLIC_KEY_PATHS", (self.pub,)), \
+                mock.patch.object(disk, "EFIVARS", self.efivars), \
                 mock.patch.object(disk, "LOG"), mock.patch.object(self.tool, "LOG"):
             rc = self.tool.boot(str(self.var), run, now=7, lock_dir=self.var / "lock")
         return rc, calls, disk.read_state(self.var)
@@ -297,6 +328,8 @@ class Reseal(unittest.TestCase):
         rc, calls, state = self.boot("tpm2", disk.installed_state(True, now=1))
         self.assertEqual((rc, self.enrolls(calls)), (0, []))
         self.assertTrue(state["firstBootResealDone"])
+        # An install made before this record existed gets it at its next start.
+        self.assertEqual([p.read_bytes() for p in self.efivars.glob(f"{disk.ENCRYPTED_INSTALL_VARIABLE}-*")], [b"\7\0\0\0en"])
 
     def test_a_recovery_boot_reseals_with_the_stored_key_file_and_records_it(self):
         rc, calls, state = self.boot("recovery", {**disk.installed_state(True, now=1), "firstBootResealDone": True})
@@ -504,7 +537,8 @@ class InitrdUnlock(unittest.TestCase):
         self.stub("udevadm", "true")
         self.stub("sleep", f'echo slept >> {self.work}/sleeps')
         fake_uuid = f'boot_partuuid() {{ echo {uuid}; }}' if uuid else 'boot_partuuid() { return 1; }'
-        return self.bash(f'{fake_uuid}\nDEVICE_WAIT_S=1\nresolve_var', env)
+        # The script counts whole seconds: a wait of 1 can end at once when the second changes, a wait of 2 lasts at least 1 s.
+        return self.bash(f'{fake_uuid}\nDEVICE_WAIT_S=2\nresolve_var', env)
 
     def test_var_comes_from_the_boot_disk(self):
         env = self.fake_disks()
@@ -556,9 +590,22 @@ class InitrdUnlock(unittest.TestCase):
         self.assertIn("/usr/lib/systemd/systemd-pcrextend", script)
         self.assertLess(script.index("  ensure_enter_initrd_measured\n"), script.index("systemd-cryptsetup attach"))
 
+    def test_the_initrd_is_not_finished_before_its_own_units_are(self):
+        """A target doesn't wait for a unit with DefaultDependencies=no that it pulls in, unless the unit says Before=.
+        The initrd then counted as finished during the unlock, "leave-initrd" was measured, and the TPM slot stayed shut."""
+        directory = INITRD / "systemd/system"
+        units = {path.name: path.read_text() for path in directory.glob("*.service")}
+        self.assertIn(UNLOCK_UNIT.name, units)
+        for link in [*directory.glob("*.requires/*"), *directory.glob("*.wants/*")]:
+            pulled, by = link.name, link.parent.name.rsplit(".", 1)[0]
+            with self.subTest(unit=pulled, by=by):
+                before = " ".join(line.split("=", 1)[1] for line in units[pulled].splitlines() if line.startswith("Before="))
+                self.assertIn(by, before.split())
+                self.assertIn("initrd-root-fs.target", before.split())
+
     def test_the_unit_orders_before_etc_setup_and_never_times_out(self):
         unit = UNLOCK_UNIT.read_text()
-        for line in ("DefaultDependencies=no", "Before=appmage-initrd-etc-setup.service initrd-switch-root.target",
+        for line in ("DefaultDependencies=no", "Before=appmage-initrd-etc-setup.service initrd-root-fs.target initrd-switch-root.target",
                      "TimeoutStartSec=infinity", "RequiredBy=appmage-initrd-etc-setup.service"):
             self.assertIn(line, unit)
         link = INITRD / "systemd/system/appmage-initrd-etc-setup.service.requires/appmage-initrd-var-unlock.service"
@@ -619,7 +666,7 @@ class UkifyWrapper(unittest.TestCase):
         self.assertEqual(out[:len(args)], args)
         tail = out[len(args):]
         phases = [a for a in tail if a.startswith("--phases=")]
-        self.assertEqual(phases[0].count(":ready"), 1, "mkosi's key keeps all four phases")
+        self.assertEqual(phases[0].count(":ready"), 2, "mkosi's key signs every phase, with and without var-decided")
         self.assertEqual(phases[1], "--phases=enter-initrd")
         self.assertIn("--pcrpkey=/tmp/mkosi.pub", tail, ".pcrpkey stays mkosi's key")
         self.assertEqual(tail[tail.index("--pcr-private-key") + 1], str(self.dir / "unlock.key"))
@@ -628,6 +675,32 @@ class UkifyWrapper(unittest.TestCase):
     def test_everything_else_passes_through(self):
         for args in (["--version"], ["build", "--linux", "k"], ["inspect", "x.efi"]):
             self.assertEqual(self.wrap(args), args)
+
+    def run_command(self, real, args):
+        with mock.patch.object(self.wrapper, "with_unlock_signature", side_effect=lambda given: [*given, "--phases=x"]):
+            return subprocess.run(self.wrapper.command(args, str(real)), capture_output=True, text=True)
+
+    def test_the_real_ukify_gets_our_phase_and_its_own_arguments(self):
+        real = self.dir / "ukify"
+        real.write_text("import sys\nKNOWN_PHASES = ('enter-initrd',)\n"
+                        "def main():\n    print(KNOWN_PHASES, sys.argv[1:], __name__ in sys.modules)\n")
+        run = self.run_command(real, ["build", "--linux", "k"])
+        self.assertEqual(run.stdout.strip(), "('enter-initrd', 'var-decided') ['build', '--linux', 'k', '--phases=x'] True", run.stderr)
+        real.write_text("def main():\n    print('signed without our phase')\n")
+        run = self.run_command(real, ["build"])
+        self.assertNotEqual(run.returncode, 0)
+        self.assertNotIn("signed", run.stdout)
+
+    def test_the_ukify_of_the_build_takes_every_phase_path(self):
+        real = next((p for p in (ROOT / "mkosi.tools/usr/bin/ukify", pathlib.Path("/usr/bin/ukify")) if p.is_file()), None)
+        if real is None or not importlib.util.find_spec("pefile"):
+            self.skipTest("no ukify here; the image build asks it (scripts/build-os.sh)")
+        run = subprocess.run(self.wrapper.command(["check-phases"], str(real)), capture_output=True, text=True)
+        self.assertEqual((run.returncode, run.stdout.strip()), (0, "ukify takes 9 phase paths"), run.stderr)
+
+    def test_the_build_asks_ukify_before_it_makes_the_image(self):
+        text = (ROOT / "scripts/build-os.sh").read_text()
+        self.assertLess(text.index('ukify" check-phases'), text.index('sudo "$MKOSI_BIN"'))
 
     def test_a_missing_key_fails_the_build(self):
         (self.dir / "unlock.key").unlink()
@@ -682,6 +755,37 @@ class LoaderEditorOff(unittest.TestCase):
         self.assertEqual(conf.read_text(), "timeout 0\nconsole-mode keep\neditor no\n")
         installer.ensure_loader_editor_off(conf)
         self.assertEqual(conf.read_text().count("editor"), 1)
+
+
+class NormalStartAfterAnUpdate(unittest.TestCase):
+    """systemd-boot does not remember an entry it started once (LoaderEntryOneShot): the new release writes the
+    remembered entry itself, or the next plain start goes back to the previous release."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.vars = pathlib.Path(temp.name)
+
+    def variable(self, name):
+        return self.vars / f"{name}-{disk.LOADER_GUID}"
+
+    def put(self, name, entry, attributes):
+        self.variable(name).write_bytes(attributes.to_bytes(4, "little") + (entry + "\0").encode("utf-16-le"))
+
+    def test_the_started_entry_replaces_the_previous_release(self):
+        self.put("LoaderEntrySelected", "appmageos_0.3.1.efi", 6)
+        for before in (None, "appmageos_0.3.0.efi", "appmageos_0.3.1.efi"):
+            if before:
+                self.put("LoaderEntryLastBooted", before, 7)
+            disk.remember_started_entry("appmageos_0.3.1.efi", self.vars)
+            self.assertEqual((7).to_bytes(4, "little") + "appmageos_0.3.1.efi\0".encode("utf-16-le"),
+                             self.variable("LoaderEntryLastBooted").read_bytes()[:4 + 2 * 20])
+
+    def test_another_entry_than_the_update_is_not_remembered(self):
+        self.put("LoaderEntrySelected", "appmageos_0.3.0.efi", 6)
+        with self.assertRaises(RuntimeError):
+            disk.remember_started_entry("appmageos_0.3.1.efi", self.vars)
+        self.assertFalse(self.variable("LoaderEntryLastBooted").exists())
 
 
 class PlymouthPromptLayout(unittest.TestCase):

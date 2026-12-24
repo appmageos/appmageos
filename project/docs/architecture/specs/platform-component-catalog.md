@@ -3,7 +3,7 @@ title: Platform Component Catalog
 description: Canonical inventory of AppMageOS services, agents, helpers, build tools, and operational processes, with their purpose and integration boundaries.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-19
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -68,7 +68,7 @@ Full contract: [Privilege Elevation and Root Execution](privilege-elevation-and-
 | `appmage-desktop-shell.service` | Starts the Wayfire/native web desktop and anchors graphical-session lifetime. | Wants `appmage-session-agent.service`; logs to memory, copied to the user's `shell-desktop.log`. |
 | `appmage-log-keeper.service` | Copies the session logs from `$XDG_RUNTIME_DIR/appmage-log` to the disk, so that no session program waits for the disk to log. | Wanted by the desktop shell, the Browser and Wayfire; started by the session scripts. |
 | `appmage-app-host@.service` | Runs isolated built-in app hosts without duplicating the whole backend. | Instantiated per hosted application and connected to the user runtime. |
-| `os-shell-lock.service` | Owns the lock-screen shell lifecycle. | User unit activated by desktop lock flows. |
+| `os-shell-lock.service` | The lock screen, holding the compositor's session lock. | User unit activated by desktop lock flows; ready once the screen is locked, ends only with the right password. |
 | `org.freedesktop.secrets.service` | Provides AppMage's session secrets implementation on demand. | D-Bus user service tied to the user session. |
 | `appmage-cliphist.service` / `appmage-clipboard-sync.service` | Maintains local history and policy-controlled remote clipboard synchronization. | User services; remote sync follows shadow/private consent policy. |
 | Native Rust shell | GTK4/WebKitGTK Layer Shell surfaces for desktop, panel, launcher, overlays, and dialogs. | Source: `subsystems/web-runtime/shell`; built dynamically by `build-os.sh`. |

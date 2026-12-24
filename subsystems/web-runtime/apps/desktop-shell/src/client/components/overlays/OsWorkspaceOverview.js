@@ -1,4 +1,5 @@
-import { DesktopComponentBase } from "@appmage/app-sdk/component";
+import { escapeHtml } from "@appmage/app-sdk";
+import { DesktopComponentBase, fieldOwnsKey } from "@appmage/app-sdk/component";
 import { wallpaperBackground } from "../../DesktopWallpaperBackground.js";
 import { WorkspaceSwipe } from "./WorkspaceSwipe.js";
 import { mirrorRect, cssPerLogicalOf } from "./PreviewMirrorRect.js";
@@ -270,7 +271,7 @@ export class OsWorkspaceOverview extends DesktopComponentBase {
       const label = this.workspaceLabel(index, target);
       const sketch = this.workspaceSketch(target, output, { windows: !current });
       return `<div class="wo-card${current ? " current" : " neighbour"}" data-index="${index}" role="button" tabindex="-1" aria-label="${this.escape(label)}"
-        style="${box(rect)};background:${bg || "var(--wo-fallback-bg)"}">${sketch}</div>`;
+        style="${escapeHtml(box(rect))};background:${escapeHtml(bg || "var(--wo-fallback-bg)")}">${sketch}</div>`;
     }).join("");
     // The thumbnail's button is its picture plus a frame: the compositor draws the live picture over the picture's
     // rectangle only (a mirror ignores CSS), so the frame, the current workspace's accent and the name under it
@@ -279,29 +280,29 @@ export class OsWorkspaceOverview extends DesktopComponentBase {
     const thumbs = geo.thumbs.map((rect, index) => {
       const target = this.targets[index];
       return `<button type="button" class="wo-thumb${target?.current ? " current" : ""}" data-index="${index}" aria-label="${this.escape(this.workspaceLabel(index, target))}"
-        aria-current="${target?.current ? "true" : "false"}" style="${framed(rect)}"><span class="wo-thumb-picture" style="background:${bg || "var(--wo-fallback-bg)"}">${this.workspaceSketch(target, output, { windows: true, widgets: false })}</span><span class="wo-thumb-label"><span data-i18n-skip>${this.escape(this.workspaceName(index, target))}</span></span></button>`;
+        aria-current="${target?.current ? "true" : "false"}" style="${escapeHtml(framed(rect))}"><span class="wo-thumb-picture" style="background:${escapeHtml(bg || "var(--wo-fallback-bg)")}">${this.workspaceSketch(target, output, { windows: true, widgets: false })}</span><span class="wo-thumb-label"><span data-i18n-skip>${this.escape(this.workspaceName(index, target))}</span></span></button>`;
     }).join("");
-    const add = geo.add ? `<button type="button" class="wo-new" style="${framed(geo.add)}"><span class="wo-thumb-picture"><i class="bi bi-plus-lg" aria-hidden="true"></i></span><span class="wo-thumb-label"><span>${this.t("New workspace")}</span></span></button>` : "";
+    const add = geo.add ? `<button type="button" class="wo-new" style="${escapeHtml(framed(geo.add))}"><span class="wo-thumb-picture"><i class="bi bi-plus-lg" aria-hidden="true"></i></span><span class="wo-thumb-label"><span>${this.t("New workspace")}</span></span></button>` : "";
     const nav = [["prev", -1, "chevron-left", this.t("Previous workspace")], ["next", 1, "chevron-right", this.t("Next workspace")]]
       .filter(([key]) => geo[key])
-      .map(([key, dir, icon, label]) => `<button type="button" class="wo-nav" data-dir="${dir}" aria-label="${this.escape(label)}" title="${this.escape(label)}" style="${box(geo[key])}"><i class="bi bi-${icon}" aria-hidden="true"></i></button>`)
+      .map(([key, dir, icon, label]) => `<button type="button" class="wo-nav" data-dir="${dir}" aria-label="${this.escape(label)}" title="${this.escape(label)}" style="${escapeHtml(box(geo[key]))}"><i class="bi bi-${icon}" aria-hidden="true"></i></button>`)
       .join("");
     // An empty workspace says so, under its picture (the picture covers anything drawn on the card).
-    const caption = windows.length ? "" : `<div class="wo-caption" style="${box(geo.caption)}">${this.t("No windows")}</div>`;
+    const caption = windows.length ? "" : `<div class="wo-caption" style="${escapeHtml(box(geo.caption))}">${this.t("No windows")}</div>`;
     const wins = windows.map((item, i) => {
       const icon = this.iconUrl(item.appId);
       const appName = this.appName(item.appId) || item.appId;
       const s = item.slot;
-      return `<button type="button" class="wo-window${i === this.selected ? " selected" : ""}" data-window="${i}" data-view="${item.viewId}"
-          aria-label="${this.escape(appName && appName !== item.title ? `${item.title}, ${appName}` : item.title)}" style="${box(s)}">
-          <img class="wo-window-placeholder" alt="" src="${icon}" onerror="this.onerror=null;this.src='/assets/icons?name=application-x-executable'">
+      return `<button type="button" class="wo-window${i === this.selected ? " selected" : ""}" data-window="${i}" data-view="${escapeHtml(item.viewId)}"
+          aria-label="${this.escape(appName && appName !== item.title ? `${item.title}, ${appName}` : item.title)}" style="${escapeHtml(box(s))}">
+          <img class="wo-window-placeholder" alt="" src="${icon}" data-img-fallback="icon">
         </button>
-        <div class="wo-window-label" data-window="${i}" style="left:${s.x + s.width / 2}px;top:${s.y + s.height + 6}px;max-width:${Math.max(120, s.width + 40)}px">
-          <img alt="" src="${icon}" onerror="this.onerror=null;this.src='/assets/icons?name=application-x-executable'"><span data-i18n-skip>${this.escape(item.title)}</span>
+        <div class="wo-window-label" data-window="${i}" style="left:${escapeHtml(s.x + s.width / 2)}px;top:${escapeHtml(s.y + s.height + 6)}px;max-width:${Math.max(120, s.width + 40)}px">
+          <img alt="" src="${icon}" data-img-fallback="icon"><span data-i18n-skip>${this.escape(item.title)}</span>
         </div>`;
     }).join("");
     this.element.innerHTML = `
-      <div class="wo-search" style="${box(geo.search)}"><i class="bi bi-search" aria-hidden="true"></i>
+      <div class="wo-search" style="${escapeHtml(box(geo.search))}"><i class="bi bi-search" aria-hidden="true"></i>
         <input type="search" class="wo-search-input" placeholder="${this.t("Type to search")}" aria-label="${this.t("Search windows, apps and files")}" value="${this.escape(this.query)}"></div>
       <div class="wo-thumbs" role="group" aria-label="${this.t("Workspaces")}">${thumbs}${add}</div>
       <div class="wo-stage">${cards}
@@ -353,7 +354,7 @@ export class OsWorkspaceOverview extends DesktopComponentBase {
   widgetPreview(widget, width, height) {
     const [icon, fallback] = WIDGET_META[widget.type] || ["grid", widget.type || "Widget"];
     const color = widget.type === "notes" ? (widget.color || "yellow") : "glass";
-    return `<span class="wo-mini-widget widget-${this.escape(color)}" style="${this.boxStyle(widget, width, height)}"><i class="bi bi-${icon}"></i><b>${this.escape(widget.title || fallback)}</b></span>`;
+    return `<span class="wo-mini-widget widget-${this.escape(color)}" style="${this.boxStyle(widget, width, height)}"><i class="bi bi-${escapeHtml(icon)}"></i><b>${this.escape(widget.title || fallback)}</b></span>`;
   }
 
   boxStyle(item, width, height) {
@@ -723,7 +724,7 @@ export class OsWorkspaceOverview extends DesktopComponentBase {
       if (next >= 0 && next < this.targets.length) this.switchWorkspace(next);
       return;
     }
-    if (["ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown"].includes(event.key) && !(inSearch && this.query)) {
+    if (["ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown"].includes(event.key) && !(fieldOwnsKey(event) && (event.target.value || event.shiftKey || event.ctrlKey))) {
       event.preventDefault();
       this.step(["ArrowRight", "ArrowDown"].includes(event.key) ? 1 : -1);
     }
@@ -738,9 +739,7 @@ export class OsWorkspaceOverview extends DesktopComponentBase {
     return undefined;
   }
 
-  escape(value) {
-    return String(value ?? "").replace(/[&<>"']/gu, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
-  }
+  escape(value) { return escapeHtml(value); }
 
   applyStyles() {
     if (document.getElementById("OsWorkspaceOverview-style")) return;

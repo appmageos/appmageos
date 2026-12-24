@@ -93,6 +93,8 @@ defects along the way, not just replaying steps.
    already succeeded before it.
 
 7. **Distinguish managed ordinary dialogs from protected native dialogs.**
+   An OS dialog names its requester from what the shell knows about the window. Request
+   fields are data: they are escaped or applied as properties, never written into markup or script.
    Current `AppMageDialog.request` can route non-secret requests through
    `shell:system_overlay`; file selection uses its managed `resource_picker`.
    Inspect the installed surface first: source alone does not prove that path

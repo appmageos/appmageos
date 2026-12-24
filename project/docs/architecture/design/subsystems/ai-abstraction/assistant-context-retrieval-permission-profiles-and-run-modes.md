@@ -8,7 +8,7 @@ version: 0.3.0
 created: 2026-12-02T21:05:17.029Z
 updated: 2026-12-04T00:30:00.000Z
 tags: [assistant, permissions, retrieval]
-last_updated: 2026-12-19
+last_updated: 2026-12-24
 maturity: planned
 ---
 # Assistant context retrieval, permission profiles and run modes
@@ -909,8 +909,9 @@ The Assistant gets `web_search` and `web_fetch`:
 
   The sandbox's package-host allow-list governs programs in the sandbox, not these
   reads.
-- `web_fetch` of a URL with a query string is risk `outward`: it asks in assisted mode
-  and is reviewed in auto mode. Plain pages and searches are reads.
+- `web_fetch` of an address the Assistant wrote itself is risk `outward`: it asks in assisted mode
+  and is reviewed in auto mode. Searches, their results and addresses the person gave are reads
+  ([who wrote the address](../../../specs/assistant-web-search-and-page-reading.md)).
 - HTML is extracted with turndown (main/article content, absolute links). PDFs go
   through `pdftotext` (poppler, on the image).
 
@@ -1029,7 +1030,10 @@ Rules:
     approves by card runs in the conversation's shell, where an earlier approved line may have changed that.
   - Typing into a running job (`shell_write_stdin`) counts as outside, wherever the job runs: the job may be a shell.
     No saved rule, up-front yes or device policy that lets the shell run by itself answers for it.
-  - Claude Code and Codex: a yes holds for one time too; nothing is saved. What is still open there is tracked separately.
+  - Claude Code and Codex go by the permissions of the conversation they work in, and a yes holds for one time; nothing
+    is saved (`BaseCliAdapter.answerCall`). They change files and run commands without asking first, so a turn starts
+    only where the conversation allows both without asking. **Limit:** in 0.3.1 they work in the Terminal, not in the
+    Assistant yet, and the Assistant says so.
   - Auto keeps flowing: the reviewer judges each such command when it runs, for root with the whole script. A
     step the person agreed to in a plan is shown to it as `PLANNED` (`PlanApprovals.agreed`): it counts as asked
     for, and is never a permission. When only the password was asked for, no card showed the steps, so nothing
@@ -1093,6 +1097,10 @@ Rules:
   and `argv`, an empty one included) is refused with the reason, so the Assistant can correct it.
   `tests/checked-object-is-the-one-that-runs.test.js` sends odd input to every tool. A coding tool that runs its
   own commands (Claude Code, Codex) asks us first: a command or path it does not give as text goes to the person.
+- **Work for another conversation (0.3.1):** a conversation acts by itself, with its own permissions. So giving
+  work to one that exists asks each time and names it, and a run that can't ask (Locked) starts none. A new
+  conversation gets the permissions of the one that starts it. `OtherConversation.js` lists every way to do this, and
+  its test compares the list with the code.
 - **Known limits, accepted for 0.3:** a link swapped between the check and the run; aliases or `bind` in the
   person's own `~/.bashrc`, for a command outside the sandbox other than os-cfg; a path the shell fills in
   (`cat $HOME/.ssh/x`) is not recognised as that file, but no grant or rule covers such a line, and outside
@@ -1141,6 +1149,56 @@ reviewer like a single call, instead of stopping the batch as "Needs the user's 
 engine's order above is unchanged: in Auto, routine local writes are answered by the reviewer;
 user-written ask rules (for example `CreationRpc.deploy`), the sensitive and runs-code gates and
 the administrator password stay with the person.
+
+#### Protected places and the path gate (2026-12-22)
+
+- **One registry.** Files that hold a secret (`secret`), files that steer the Assistant
+  (`assistant-control`: its settings, store, saved approvals, app and site permissions) and files that are
+  followed or run later (`instructions`: `~/agents.md`, shell start files, autostart entries, the code of
+  installed apps) are registered in `helpers/user-data-paths.js`. The services get the
+  path from there (`protectedStore`), and the sandbox, the file tools, search, the file index and the
+  path gate are built from the same list. `scripts/check-protected-places.mjs` fails on a store of that
+  kind that builds its own path.
+- **Every store is classified.** The same file lists each folder our apps and services keep in a person's
+  data, settings, cache and state folders, as protected or as open with the reason. The check fails on one in
+  neither list, whichever language the code is in.
+- **What each kind means.** `private`: the person's own content kept by an app of the OS (Mail, Chat, Contacts,
+  Calendar, calls, the media library, clipboard history, the Browser's cache, spoken answers, how apps were
+  left). It is held like `secret`, and a search the person makes in Files still finds it. The apps' own
+  commands read it under their own permissions and ask nothing more. A store that is a link to another disk is
+  protected there too. `secret`: hidden in the sandbox, each read or write is asked. `assistant-control`:
+  the same, and never written by the Assistant in any mode. `instructions`: read freely, each change asked.
+- **One gate for paths** in every mode, before the risk class: app-spec §11.3.1. A file outside the home
+  and the conversation's folders is open like any other action (asked in Assisted, reviewed in Auto,
+  refused in Locked), also when the operation only reads. `/usr/share` and `/etc/os-release` are the same
+  on every computer and are read without a question.
+- **The person's mail, chats, clipboard and terminal after outside text** (`PrivateReads.js`). A web page, a
+  mail, a file, a command's output or another agent's report may hold words meant for the Assistant. While
+  such a text, or a summary of it, is in the conversation, reading one of those four is the person's decision
+  in Assisted and Auto and refused in Locked, and the question names both: "After reading example.com, the
+  Assistant wants to read your clipboard." It is no question when the person asked for that kind in their own
+  words ("any new mail?", "what did Ravi say?"), when nothing from outside was read yet, or after one yes in
+  this conversation. A profile's allow rule or a saved yes for the operation does not answer it. The computer's own
+  state (settings, hardware) is not outside text. A page, a document or a program chooses the title of its window, so a
+  list of windows, tabs or pages on the screen counts unless every title in it is one of ours: an app's name or a fixed
+  title such as "New Tab" (`titleIsOwn`, `ScreenContext.js`). The lists of installed apps and app updates count when they
+  hold an app that is not part of the system (`JUDGED_READS`). Known limit: the title of the window in front, which goes
+  with each message (at most 80 characters, marked as untrusted), does not count by itself. A calendar entry is, unless the person wrote it: each entry keeps
+  that as `own`. Own are entries made on this computer, and entries of an online account that the account itself made
+  and organizes, with no guests and nobody else allowed to change them. Not own are invitations, imported files, and
+  what the Assistant wrote while outside text was in the conversation; an entry whose writer is not known counts as
+  somebody else's. A recalled conversation, a memory search and the notes kept from earlier calls count when a reply
+  in them was given with outside text in the conversation, or has no mark (`textsIn`, `Destinations.js`). A wake-up
+  brings outside text beside the words the person set it up with; only those words count as asking. A helper's report
+  brings what the helper has read. Each of the Assistant's own tools names where its answers come from
+  (`TOOL_SOURCES`) or stands, with the reason, on the list of exceptions (`OWN_STATE_TOOLS`). A tool on neither counts
+  as outside text, and a test over all of them demands that entry. The same holds for each read operation behind
+  `os`, `os_rpc_call` and an os-cfg line: it counts as outside text unless it is declared `returns: "own"` or stands in
+  `OwnStateReads.js` with the reason (settings, places of windows, numbers of this computer). A step on a page counts as well,
+  except in the few apps that hold only their own state. A change answers with what it did and does not count. The card gives the question
+  first and then everything the call does, in a box that scrolls: the question and the buttons stay in view. What a read shows is declared: app-spec §11.3.1,
+  `private`. Each reply is stored with whose texts the conversation held (`outsideFrom`).
+- **A new wake-up** (`manage_triggers` create) is the person's decision in Auto too.
 
 ### 20.2 Narrow escalations and sandbox-block detection
 

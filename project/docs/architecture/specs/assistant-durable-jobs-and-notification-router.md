@@ -96,7 +96,7 @@ restore runs at the next login):
 - **Presence** is event-driven: each Assistant window reports its conversation, visibility and
   focus (`AiAgentRpc.reportViewing`, from `AgentPresence.js`), and its connection closing removes
   it. `SessionPresenceSource` adds the session's own state from D-Bus signals: **locked** when
-  `os-shell-lock.service` is active or logind's `LockedHint` is set, **idle** from logind's
+  `os-shell-lock.service` is active (logind's `LockedHint` only while that is unknown), **idle** from logind's
   `IdleHint` (the person's Display session, found with `Manager.GetUser(uid)`; `user/self` does
   not resolve from `user@.service`). `Presence.state()` is `active`, `idle` or `locked`; away
   (idle or locked) reorders channels (the first that reaches them elsewhere first).

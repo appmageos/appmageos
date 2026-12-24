@@ -7,6 +7,7 @@ export function permissionLabel(t, kind) {
     camera: t("use your camera"),
     microphone: t("use your microphone"),
     "screen-share": t("share your screen"),
+    "web-content": t("load content from the web"),
     geolocation: t("know your location"),
     notifications: t("show notifications"),
     clipboard: t("access the clipboard"),

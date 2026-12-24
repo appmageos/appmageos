@@ -7,7 +7,7 @@ export default class ChatRpc extends BaseRpc {
     return this.appServer.getService("UnifiedChatService");
   }
 
-  @rpcMethod({ permission: "messages.read",
+  @rpcMethod({ private: "none", risk: "read", permission: "messages.read",
     description: "List configured chat sources and online account channels",
     schema: z.object({}).optional()
   })
@@ -65,7 +65,7 @@ export default class ChatRpc extends BaseRpc {
     return s.resyncSourceFromStart(sourceId);
   }
 
-  @rpcMethod({ permission: "messages.read",
+  @rpcMethod({ risk: "read", permission: "messages.read",
     description: "List conversations with multi-dimensional filtering, searching, and provider routing",
     schema: z.object({
       isArchived: z.boolean().nullish(),
@@ -88,7 +88,7 @@ export default class ChatRpc extends BaseRpc {
     return s.getConversations(query);
   }
 
-  @rpcMethod({ permission: "messages.read",
+  @rpcMethod({ risk: "read", permission: "messages.read",
     description: "Get specific conversation details",
     schema: z.object({
       conversationId: z.string()
@@ -99,7 +99,7 @@ export default class ChatRpc extends BaseRpc {
     return s.getConversation(conversationId);
   }
 
-  @rpcMethod({ permission: "messages.read",
+  @rpcMethod({ risk: "read", permission: "messages.read",
     description: "Get message stream for a specific conversation with optional pagination",
     schema: z.object({
       conversationId: z.string(),
@@ -113,7 +113,7 @@ export default class ChatRpc extends BaseRpc {
     return s.getMessages(payload.conversationId, payload);
   }
 
-  @rpcMethod({ permission: "messages.send",
+  @rpcMethod({ destinations: { media: "fetch" }, paths: { "media[].filePath": "read", "media[].path": "read" }, permission: "messages.send",
     description: "Send a chat message across provider bridges (WhatsApp, Signal, Telegram, Teams)",
     schema: z.object({
       conversationId: z.string(),
@@ -147,7 +147,7 @@ export default class ChatRpc extends BaseRpc {
     return s.requestConversationAvatar(conversationId);
   }
 
-  @rpcMethod({ permission: "messages.read",
+  @rpcMethod({ private: "none", risk: "read", permission: "messages.read",
     description: "Resolve a placeholder-titled conversation's real display name via the provider (business profile / verified name), fired on conversation open",
     schema: z.object({ conversationId: z.string() })
   })
@@ -179,7 +179,7 @@ export default class ChatRpc extends BaseRpc {
     return s.deleteMessage(messageId);
   }
 
-  @rpcMethod({ permission: "messages.write",
+  @rpcMethod({ risk: "outward", permission: "messages.write",
     description: "Add an emoji reaction to a message",
     schema: z.object({
       messageId: z.string(),
@@ -226,7 +226,7 @@ export default class ChatRpc extends BaseRpc {
     return s.setConversationPinned(conversationId, isPinned);
   }
 
-  @rpcMethod({ permission: "messages.read",
+  @rpcMethod({ risk: "read", permission: "messages.read",
     description: "Get all pinned messages in a conversation",
     schema: z.object({
       conversationId: z.string()
@@ -343,7 +343,7 @@ export default class ChatRpc extends BaseRpc {
     return s.createGroupConversation(payload);
   }
 
-  @rpcMethod({ permission: "messages.read",
+  @rpcMethod({ risk: "read", permission: "messages.read",
     description: "Get draft message for a conversation",
     schema: z.object({
       conversationId: z.string()
@@ -354,7 +354,7 @@ export default class ChatRpc extends BaseRpc {
     return s.getDraft(conversationId);
   }
 
-  @rpcMethod({ permission: "messages.write",
+  @rpcMethod({ destinations: { text: "none", attachments: "none" }, paths: { "attachments[].filePath": "read", "attachments[].path": "read" }, permission: "messages.write",
     description: "Save or clear draft message for a conversation",
     schema: z.object({
       conversationId: z.string(),
@@ -368,7 +368,7 @@ export default class ChatRpc extends BaseRpc {
     return s.saveDraft(conversationId, text || "", replyToMessageId || null, attachments || []);
   }
 
-  @rpcMethod({ permission: "messages.read",
+  @rpcMethod({ risk: "read", permission: "messages.read",
     description: "Full-text search across chat messages and attachments",
     schema: z.object({
       query: z.string(),
@@ -412,7 +412,7 @@ export default class ChatRpc extends BaseRpc {
     return { success: true };
   }
 
-  @rpcMethod({ permission: "messages.read",
+  @rpcMethod({ permission: "messages.read", risk: "outward", evidence: "result",
     description: "Verify if a phone number or contact exists on WhatsApp",
     schema: z.object({
       phone: z.string(),
@@ -425,7 +425,7 @@ export default class ChatRpc extends BaseRpc {
     return bm?.onWhatsApp(targetAccount, { phone });
   }
 
-  @rpcMethod({ permission: "messages.write",
+  @rpcMethod({ risk: "outward", permission: "messages.write",
     description: "Create a new group chat",
     schema: z.object({
       subject: z.string(),

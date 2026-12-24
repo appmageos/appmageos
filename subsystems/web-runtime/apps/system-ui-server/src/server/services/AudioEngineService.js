@@ -1,4 +1,4 @@
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { spawn, execFile } from "child_process";
 import { promisify } from "node:util";
 import fs from "fs/promises";
@@ -136,10 +136,7 @@ export default class AudioEngineService extends BaseService {
       const effectiveVol = (this.mediaVolume * targetRatio).toFixed(2);
       const child = spawn("wpctl", ["set-volume", "-p", String(this.mediaProcess.pid), effectiveVol], {
         stdio: ["ignore", "ignore", "ignore"],
-        env: {
-          ...process.env,
-          XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() || 1000}`
-        }
+        env: childEnvironment({ XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() || 1000}` })
       });
       child.on("error", (err) => {
         this.log.debug("wpctl duck media error:", err);
@@ -174,8 +171,7 @@ export default class AudioEngineService extends BaseService {
 
     // Initialize media category from current PipeWire sink volume
     try {
-      const { exec } = await import("child_process");
-      exec("wpctl get-volume @DEFAULT_AUDIO_SINK@", (err, stdout) => {
+      execFile("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"], { env: childEnvironment() }, (err, stdout) => {
         if (!err && stdout) {
           const match = stdout.match(/Volume:\s+([\d.]+)/i);
           if (match) {
@@ -232,7 +228,7 @@ export default class AudioEngineService extends BaseService {
   async _setCategorySinkVolume(value) {
     await execFileAsync("wpctl", ["set-volume", "@DEFAULT_AUDIO_SINK@", (value / 100).toFixed(2)], {
       timeout: 5000, maxBuffer: 65536,
-      env: { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}` }
+      env: childEnvironment({ XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}` })
     });
   }
 
@@ -408,7 +404,7 @@ export default class AudioEngineService extends BaseService {
     try {
       const { stdout } = await execFileAsync("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"], {
         timeout: 1000, maxBuffer: 4096,
-        env: { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}` }
+        env: childEnvironment({ XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}` })
       });
       muted = /\[MUTED\]/u.test(String(stdout));
     } catch { /* no PipeWire answer: play, the person hears or not */ }
@@ -477,7 +473,7 @@ export default class AudioEngineService extends BaseService {
       if (role === "Voice" && !isUrl) {
         child = this.spawn("paplay", voicePlayerArgs({ filePath, volume: clampedVolume, nodeName }), {
           stdio: ["ignore", "ignore", "pipe"],
-          env: process.env
+          env: childEnvironment()
         });
         onStarted = () => {
           const s = this.activeSessions.get(sessionId);
@@ -496,11 +492,7 @@ export default class AudioEngineService extends BaseService {
         ];
         child = spawn("gst-play-1.0", args, {
           stdio: ["ignore", "ignore", "pipe"],
-          env: {
-            ...process.env,
-            PIPEWIRE_MEDIA_ROLE: role,
-            PIPEWIRE_NODE_NAME: nodeName
-          }
+          env: childEnvironment({ PIPEWIRE_MEDIA_ROLE: role, PIPEWIRE_NODE_NAME: nodeName })
         });
       } else {
         // Use native pw-play for uncompressed/WAV
@@ -512,7 +504,7 @@ export default class AudioEngineService extends BaseService {
         ];
         child = spawn("pw-play", args, {
           stdio: ["ignore", "ignore", "pipe"],
-          env: process.env
+          env: childEnvironment()
         });
       }
 
@@ -718,7 +710,7 @@ export default class AudioEngineService extends BaseService {
 
     const child = spawn("pw-play", args, {
       stdio: ["pipe", "ignore", "pipe"],
-      env: process.env
+      env: childEnvironment()
     });
 
     const session = {

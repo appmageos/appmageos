@@ -73,6 +73,22 @@ export class BrowserTabLifecycle {
 // TODO: pass this value to browser.rs instead of duplicating the native routes.
 export const NEW_TAB_PAGE_URL = "http://localhost:7070/desktop?overlay=OsBrowserNewTab";
 
+/** Whether a tab address is our New Tab page: compared by origin, path and parameter, never by text inside it. */
+export function isNewTabUrl(address) {
+  if (!address || address === "about:newtab" || address === "about:blank") return true;
+  let url;
+  try { url = new URL(address); } catch { return false; }
+  const page = new URL(NEW_TAB_PAGE_URL);
+  const overlays = url.searchParams.getAll("overlay");
+  return url.origin === page.origin && url.pathname === page.pathname && overlays.length === 1 && overlays[0] === page.searchParams.get("overlay");
+}
+
+/** The address a Browser window starts on, from its own address; null for script and inline documents. */
+export function startAddress(value) {
+  const address = String(value || "").trim();
+  return address && !/^(?:javascript|vbscript|data|blob|filesystem|view-source):/iu.test(address) ? address : null;
+}
+
 export class BrowserNewTabSpare {
   constructor(browser) {
     this.browser = browser;

@@ -13,6 +13,7 @@ const MAX_PROFILES = 50;
 export class PermissionProfileStore extends BaseClass {
   constructor(userConfigDir, appServer = null) {
     super(appServer);
+    // protected-place: the registered "assistant-store" of the settings folder it is given
     this.file = path.join(userConfigDir, "ai-agent", "permission-profiles.json");
   }
 

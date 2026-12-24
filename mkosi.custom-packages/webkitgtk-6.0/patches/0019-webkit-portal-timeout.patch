@@ -1,0 +1,16 @@
+Wait up to 1 s, not 10 ms, for the desktop portal to answer. On a loaded computer an answer took 12 to 14 ms,
+and a page then found no camera; sharing the screen uses the same waits. The calls run in the web process.
+Upstream still waits 10 ms (main, 2026-12-23).
+--- a/Source/WebCore/platform/mediastream/gstreamer/DesktopPortal.cpp
++++ b/Source/WebCore/platform/mediastream/gstreamer/DesktopPortal.cpp
+@@ -39,7 +39,9 @@
+ 
+ namespace WebCore {
+ 
+-static const Seconds s_dbusCallTimeout = 10_ms;
++// These calls answer without waiting for the person. On a loaded machine the portal needs more than 10 ms, and a call given up on
++// leaves the page without a camera or a screen. They hold up only the web process, and only while the portal does not answer.
++static const Seconds s_dbusCallTimeout = 1_s;
+ 
+ static GRefPtr<GDBusProxy> createDBusProxy(ASCIILiteral interfaceName)
+ {

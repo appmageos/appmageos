@@ -1,3 +1,8 @@
+import { escapeHtml, renderUntrusted } from "./Security.js";
+
+/** A message can hold simple formatting; a name or an answer inside it never becomes more than that. */
+const messageHtml = (text) => (/<[a-z]/iu.test(String(text ?? "")) ? renderUntrusted(text, { format: "html" }) : escapeHtml(text));
+
 // framework/client/core/Notifier.js
 
 export class Notifier {
@@ -449,13 +454,13 @@ export class Notifier {
     if (title) {
       headerHTML = `
         <div class="modal-header">
-          <h5 class="modal-title">${iconHTML}${this.t(title)}</h5>
+          <h5 class="modal-title">${iconHTML}${escapeHtml(this.t(title))}</h5>
           <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="${this.t("Close")}"></button>
         </div>`;
     }
     const cancelButtonHTML = showCancel ? `
       <button type="button" class="btn btn-secondary" id="${id}-cancel">
-        ${this.t(cancelButtonText)}
+        ${escapeHtml(this.t(cancelButtonText))}
       </button>` : "";
     // Set a size class and max-width on the dialog (for example, "sm" is 300px wide)
     const sizeClass = size ? `modal-${size}` : "";
@@ -469,14 +474,14 @@ export class Notifier {
     }
     // The modal-content gets a max-height (with scrollable content) so it doesn’t fill the viewport vertically.
     const modalHTML = `
-      <div class="modal-dialog modal-dialog-centered ${sizeClass}" role="document" style="${modalDialogStyle}">
+      <div class="modal-dialog modal-dialog-centered ${escapeHtml(sizeClass)}" role="document" style="${modalDialogStyle}">
         <div class="modal-content" style="max-height: calc(100vh - 3rem); overflow-y: auto;">
           ${headerHTML}
-          <div class="modal-body">${this.t(message)}</div>
+          <div class="modal-body">${messageHtml(this.t(message))}</div>
           <div class="modal-footer">
             ${cancelButtonHTML}
-            <button type="button" class="btn btn-${bootstrapType}" id="${id}-ok">
-              ${this.t(okButtonText)}
+            <button type="button" class="btn btn-${escapeHtml(bootstrapType)}" id="${id}-ok">
+              ${escapeHtml(this.t(okButtonText))}
             </button>
           </div>
         </div>
@@ -513,13 +518,13 @@ export class Notifier {
     if (title) {
       headerHTML = `
         <div class="modal-header">
-          <h5 class="modal-title">${iconHTML}${this.t(title)}</h5>
+          <h5 class="modal-title">${iconHTML}${escapeHtml(this.t(title))}</h5>
           <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="${this.t("Close")}"></button>
         </div>`;
     }
     const cancelButtonHTML = `
       <button type="button" class="btn btn-secondary" id="${id}-cancel">
-        ${this.t(cancelButtonText)}
+        ${escapeHtml(this.t(cancelButtonText))}
       </button>`;
     const sizeClass = size ? `modal-${size}` : "";
     let modalDialogStyle = "";
@@ -532,17 +537,17 @@ export class Notifier {
     }
     // The modal body contains the message along with an input field.
     const modalHTML = `
-      <div class="modal-dialog modal-dialog-centered ${sizeClass}" role="document" style="${modalDialogStyle}">
+      <div class="modal-dialog modal-dialog-centered ${escapeHtml(sizeClass)}" role="document" style="${modalDialogStyle}">
         <div class="modal-content" style="max-height: calc(100vh - 3rem); overflow-y: auto;">
           ${headerHTML}
           <div class="modal-body">
-            <div>${this.t(message)}</div>
-            <input type="${inputType}" id="${id}-input" class="form-control mt-2" value="${defaultValue}"/>
+            <div>${messageHtml(this.t(message))}</div>
+            <input type="${escapeHtml(inputType)}" id="${id}-input" class="form-control mt-2" value="${escapeHtml(defaultValue)}"/>
           </div>
           <div class="modal-footer">
             ${cancelButtonHTML}
-            <button type="button" class="btn btn-${bootstrapType}" id="${id}-ok">
-              ${this.t(okButtonText)}
+            <button type="button" class="btn btn-${escapeHtml(bootstrapType)}" id="${id}-ok">
+              ${escapeHtml(this.t(okButtonText))}
             </button>
           </div>
         </div>
@@ -572,7 +577,7 @@ export class Notifier {
   _createToast(title, message, type, customClass, showIcon) {
     const bootstrapType = this._mapButtonType(type);
     const toastEl = document.createElement("div");
-    toastEl.className = ["toast", `notifier-toast-${bootstrapType}`, customClass].filter(Boolean).join(" ");
+    toastEl.className = ["toast", `notifier-toast-${escapeHtml(bootstrapType)}`, customClass].filter(Boolean).join(" ");
     toastEl.setAttribute("role", bootstrapType === "danger" ? "alert" : "status");
     toastEl.setAttribute("aria-atomic", "true");
     const header = document.createElement("div");
@@ -629,8 +634,8 @@ export class Notifier {
           <div class="progress-overlay-body">
             <div class="progress-spinner mb-3"><div class="spinner-border text-primary" role="status"><span class="visually-hidden">${this.t("Loading...")}</span></div></div>
             <div class="progress" style="display: none;"><div class="progress-bar" role="progressbar" style="width: 0%;" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100">0%</div></div>
-            <h5 class="progress-title mt-2">${this.t(title)}</h5>
-            <p class="progress-message text-muted mb-0">${this.t(message)}</p>
+            <h5 class="progress-title mt-2">${escapeHtml(this.t(title))}</h5>
+            <p class="progress-message text-muted mb-0">${messageHtml(this.t(message))}</p>
           </div>
         </div>`;
     } else {
@@ -638,14 +643,14 @@ export class Notifier {
       this.progressElement.className = 'progress-widget-container';
       this.progressElement.innerHTML = `
         <div class="progress-widget-header">
-          <h6 class="progress-widget-title">${this.t(title)}</h6>
+          <h6 class="progress-widget-title">${escapeHtml(this.t(title))}</h6>
           <div class="progress-widget-controls d-flex gap-1">
             <button class="os-icon-btn os-icon-btn-sm text-secondary" id="progress-minimize-btn" title="${this.t('Minimize')}" aria-label="${this.t('Minimize')}"><i class="bi bi-dash-lg"></i></button>
             <button class="os-icon-btn os-icon-btn-sm text-danger" id="progress-close-btn" title="${this.t('Close')}" aria-label="${this.t('Close')}"><i class="bi bi-x-lg"></i></button>
           </div>
         </div>
         <div class="progress-widget-body">
-          <p class="progress-message text-muted mb-2">${this.t(message)}</p>
+          <p class="progress-message text-muted mb-2">${messageHtml(this.t(message))}</p>
           <div class="progress-spinner mb-2" style="text-align: center;"><div class="spinner-border spinner-border-sm text-primary" role="status"></div></div>
           <div class="progress" style="display: none;"><div class="progress-bar" role="progressbar" style="width: 0%;" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100">0%</div></div>
         </div>`;

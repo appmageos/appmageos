@@ -86,11 +86,13 @@ test("state is bounded and private by default; list pages and detail reads are e
   const fixture = await build();
   await fixture.seed("Ada Lovelace", { phones: [{ value: "+44 20 7946 0000" }], emails: [{ value: "ada@example.org" }], notes: SECRET_NOTE });
   await fixture.store.refreshContacts(false);
-  const json = JSON.stringify(fixture.commands.read("contacts.state", {}));
+  // numbers are blanked first: a phone is a string, and a timestamp such as refresh.at can contain its digits (1797946910884)
+  const textOnly = value => JSON.stringify(value, (key, item) => typeof item === "number" ? 0 : item);
+  const json = textOnly(fixture.commands.read("contacts.state", {}));
   assert.ok(!json.includes("Ada") && !json.includes("7946") && !json.includes(SECRET_NOTE) && !json.includes("ada@"), "state carries no contact content");
   const list = fixture.commands.read("contacts.list", {}).value;
   assert.deepEqual([list.total, list.rows[0].displayName, list.rows[0].hasPhone, list.rows[0].hasEmail], [1, "Ada Lovelace", true, true]);
-  assert.ok(!JSON.stringify(list).includes(SECRET_NOTE) && !JSON.stringify(list).includes("7946"), "list rows are minimal");
+  assert.ok(!textOnly(list).includes(SECRET_NOTE) && !textOnly(list).includes("7946"), "list rows are minimal");
   assert.throws(() => fixture.commands.read("contacts.list", { limit: 51 }), code("INVALID_COMMAND_INPUT"));
   const detail = (await fixture.commands.execute("contacts.contact.read", { contactId: list.rows[0].id })).result;
   assert.equal(detail.notes, SECRET_NOTE);

@@ -210,8 +210,28 @@ for (const profile of ["ubuntu", "arch"]) {
   });
 }
 
-test("Ubuntu upgrades an older explicit package and clears its App Center update", {
-  skip: !store, timeout: 300000
+// Each installs an inert older version of its package, in the worker.
+const olderPackages = {
+  ubuntu: { name: "hello", version: "0.1", install: `mkdir -p /tmp/test/DEBIAN
+cat >/tmp/test/DEBIAN/control <<'EOF'
+Package: hello
+Version: 0.1
+Architecture: amd64
+Maintainer: Test <test@example.invalid>
+Description: Upgrade test
+EOF
+dpkg-deb --build /tmp/test /tmp/old.deb
+dpkg -i /tmp/old.deb
+rm -r /tmp/test /tmp/old.deb` },
+  arch: { name: "tree", version: "0.1-1", install: `mkdir /tmp/test
+cd /tmp/test
+printf '%s\\n' 'pkgname = tree' 'pkgbase = tree' 'pkgver = 0.1-1' 'pkgdesc = Upgrade test' 'arch = any' 'size = 1' >.PKGINFO
+bsdtar -czf /tmp/old.pkg.tar.gz .PKGINFO
+pacman -U --noconfirm /tmp/old.pkg.tar.gz` }
+};
+
+for (const [profile, { name, version, install }] of Object.entries(olderPackages)) test(profile + " upgrades an older explicit package, clears its App Center update and removes it", {
+  skip: !store, timeout: 360000
 }, async t => {
   const { default: AppCenterService } = await import("../../system-ui-server/src/server/services/AppCenterService.js");
   const baseDir = await mkdtemp(store + "/upgrade-metadata-");
@@ -254,58 +274,51 @@ test("Ubuntu upgrades an older explicit package and clears its App Center update
     }
     await rm(baseDir, { recursive: true, force: true });
   });
-  box = await manager.action("create", { profile: "ubuntu", name: "upgrade-test" });
+  box = await manager.action("create", { profile, name: "upgrade-test" });
   // Seed an inert lower version locally. Only the reviewed repository
-  // transaction supplies the executable, through the real APT worker.
+  // transaction supplies the executable, through the real worker.
   const packageImage = await runtime.stagePackages(box, async worker => {
-    await runtime.run(["exec", worker, "sh", "-ec", `mkdir -p /tmp/test/DEBIAN
-cat >/tmp/test/DEBIAN/control <<'EOF'
-Package: hello
-Version: 0.1
-Architecture: amd64
-Maintainer: Test <test@example.invalid>
-Description: Upgrade test
-EOF
-dpkg-deb --build /tmp/test /tmp/old.deb
-dpkg -i /tmp/old.deb
-rm -r /tmp/test /tmp/old.deb`]);
+    await runtime.run(["exec", worker, "sh", "-ec", install]);
     const { stdout } = await runtime.run(["commit", "--quiet", "--format", "oci",
-      "--change", "LABEL io.appmage.packages=" + box.id, "--change", "LABEL io.appmage.profile=ubuntu", worker]);
+      "--change", "LABEL io.appmage.packages=" + box.id, "--change", "LABEL io.appmage.profile=" + profile, worker]);
     return stdout.trim().replace(/^sha256:/, "");
   });
   await runtime.replaceStopped({ ...box, packageImage }, runtime);
   await manager.saveBox(await manager.find(box.id), { packageImage,
-    packages: { hello: { version: "0.1", commands: [], repository: "fixture" } } });
-  const provider = center.providers.get("ubuntu");
+    packages: { [name]: { version, commands: [], repository: "fixture" } } });
+  const provider = center.providers.get(profile);
   const [offer] = await provider.updates();
-  assert.equal(offer.id, "hello@" + box.id);
-  assert.equal(offer.installedVersion, "0.1");
-  const plan = await center.planInstall("ubuntu", offer.id, undefined, undefined, "update");
-  const change = plan.transaction.changes.find(entry => entry.name === "hello");
-  assert.equal(change.previous, "0.1");
-  const receipt = await center.update("ubuntu", offer.id, { destination: plan.box.id, approved: plan.transaction.digest });
+  assert.equal(offer.id, name + "@" + box.id);
+  assert.equal(offer.installedVersion, version);
+  const plan = await center.planInstall(profile, offer.id, undefined, undefined, "update");
+  const change = plan.transaction.changes.find(entry => entry.name === name);
+  assert.equal(change.previous, version);
+  const receipt = await center.update(profile, offer.id, { destination: plan.box.id, approved: plan.transaction.digest });
   const done = await finished.promise;
   assert.equal(done.id, receipt.taskId);
   assert.equal(done.status, "completed", done.error);
   assert.equal(done.type, "app-update");
   assert.equal(done.appId, offer.id);
-  assert.equal(done.providerId, "ubuntu");
+  assert.equal(done.providerId, profile);
   assert.equal(done.progress, 100);
-  assert.deepEqual(refreshes, [["ubuntu", change.version]]);
+  assert.deepEqual(refreshes, [[profile, change.version]]);
   const download = events.filter(event => event.phase === "download");
   assert.equal(download[0].metadata.downloadedBytes, 0);
   assert.equal(download.at(-1).metadata.downloadedBytes, plan.transaction.downloadBytes);
   assert.ok(events.some(event => event.phase === "install"));
-  assert.deepEqual(await center.listUpdates("ubuntu"), []);
+  assert.deepEqual(await center.listUpdates(profile), []);
   clearTimeout(runner.persistTimer);
   await runner.persistTasks();
   const reopened = new TaskRunnerService(server, { statePath: runner.statePath });
   await reopened.initialize();
   assert.equal(reopened.getTask(receipt.taskId).status, "completed");
   const id = await runtime.start(box);
-  await runtime.run(["exec", id, "/usr/bin/hello", "--version"]);
+  await runtime.run(["exec", id, "/usr/bin/" + name, "--version"]);
   await runtime.stop(box);
-  t.diagnostic("Ubuntu hello 0.1 to " + change.version);
+  const removal = { profile, name, operation: "uninstall" };
+  const { transaction } = await manager.changePackage(box.id, removal);
+  assert.deepEqual((await manager.changePackage(box.id, { ...removal, approved: transaction.digest })).packages, {});
+  t.diagnostic([profile, name, version, "to", change.version, "with", plan.transaction.changes.length, "packages"].join(" "));
 });
 
 test("distribution updates are strictly newer per Box, including epochs and revisions", async () => {
@@ -323,6 +336,31 @@ test("distribution updates are strictly newer per Box, including epochs and revi
     const updates = await center.providers.get(profile).updates();
     assert.deepEqual(updates.map(x => [x.boxId, x.installedVersion, x.version]), [["0", older, candidate]]);
   }
+});
+
+test("an update of a package without content of its own doesn't stop an installation", async () => {
+  const { packageTransaction } = await import("../src/server/services/machines/boxes/BoxPackages.js");
+  const box = { id: "e8a65ca4-30d5-4319-8470-638a686e7203", profile: "arch", isDefault: true };
+  const packages = [["base", "2-1", 1500, "core", "a"], ["tree", "3-1", 5, "extra", "b"]];
+  const plan = baseSize => packageTransaction({
+    inspect: async () => ({ running: false }),
+    stagePackages: (_box, op) => op("worker"),
+    run: async args => {
+      const cmd = args.slice(args.indexOf("worker") + 1);
+      if (cmd[0] === "pacman" && cmd[1] === "-Q") return { stdout: "base 1-1\n" };
+      if (cmd[0] === "pacman" && cmd[1] === "-Sy") return { stdout: "" };
+      if (cmd[0] === "pacman" && cmd.includes("--print")) return { stdout: packages
+        .map(([name, version, size, repo, digest]) => [name, version, size, repo, digest.repeat(64)].join(" ")).join("\n") };
+      if (cmd[0] === "bsdtar") return { stdout: packages.filter(([, , , repo]) => cmd[2].endsWith("/" + repo + ".db"))
+        .map(([name, , , , digest]) => "%FILENAME%\n" + name + "\n\n" + (name === "base" ? baseSize : "%ISIZE%\n100\n\n") +
+          "%SHA256SUM%\n" + digest.repeat(64) + "\n").join("\n") };
+      assert.fail("unexpected command " + cmd.join(" "));
+    }
+  }, box, { name: "tree", operation: "install" });
+  const { changes, installedBytes } = await plan("%ISIZE%\n0\n\n");
+  assert.deepEqual(changes.map(item => [item.name, item.installedBytes]), [["base", 0], ["tree", 100]]);
+  assert.equal(installedBytes, 100);
+  for (const unknown of ["", "%ISIZE%\n\n\n", "%ISIZE%\n-1\n\n", "%ISIZE%\n1e30\n\n"]) await assert.rejects(plan(unknown), /no valid size for base/);
 });
 
 test("review rejects a solver downgrade of the target or any dependency before a download", async () => {

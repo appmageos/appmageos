@@ -23,7 +23,14 @@ class FakeDBusException(Exception):
 
 
 def fake_dbus_module():
-    return types.SimpleNamespace(exceptions=types.SimpleNamespace(DBusException=FakeDBusException))
+    """The errors are a stand-in; the values are the real types, which the stand-ins of real_dbus.py need."""
+    try:
+        import _dbus_bindings as real
+        values = {name: getattr(real, name) for name in ("Array", "Boolean", "Dictionary", "Int32", "Signature", "String",
+                                                         "Struct", "UInt32", "UInt64")}
+    except ImportError:
+        values = {}
+    return types.SimpleNamespace(exceptions=types.SimpleNamespace(DBusException=FakeDBusException), **values)
 
 
 def isolate(patches, fake=None):

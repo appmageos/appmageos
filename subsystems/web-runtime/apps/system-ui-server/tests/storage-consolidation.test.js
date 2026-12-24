@@ -284,32 +284,51 @@ print("RESTIC_REPO_ISOLATION_OK")
   assert.equal(result.trim(), "RESTIC_REPO_ISOLATION_OK");
 });
 
-test("Stage 5: Storage subprocess invocation uses standard Popen with target UID/GID and no secrets in argv", async () => {
+test("Stage 5: a storage program on a person's folder runs as that person, never as root, with no secrets in argv", async () => {
   const pythonCode = `
-import sys, json, os, subprocess
+import json, os, pathlib, types
 from unittest.mock import patch
+from appmage_storage_server import tool_unit, worker_handlers as worker
 
-# Verify Popen identity arguments in worker handlers
-with patch("subprocess.Popen") as mock_popen:
-    mock_popen.return_value.poll.return_value = 0
-    mock_popen.return_value.returncode = 0
-    mock_popen.return_value.stderr.readlines.return_value = []
+PERSON = types.SimpleNamespace(pw_uid=1000, pw_gid=1000, pw_name="ravi", pw_dir="/home/ravi")
+SOURCE = pathlib.Path("/home/ravi/Documents")
 
-    from appmage_storage_server.worker_handlers import _run
-    _run(["rclone", "version"], lambda: False, target_uid=1000)
+def started(assigned, owner=1000):
+    policy = {"sourceKind": "user-home", "assignedUid": assigned, "ownerUid": owner}
+    run, own = worker._sync_place(policy, SOURCE, pathlib.Path("/var/lib/appmage/storage/sync/x"), pathlib.Path("/run/appmage/storage/x.conf"), None, None)
+    with patch.object(worker.subprocess, "Popen", side_effect=InterruptedError) as popen, patch.object(tool_unit.pwd, "getpwuid", return_value=PERSON):
+        try: run(["rclone", "copy", "remote:", str(SOURCE), "--config", "/run/appmage/storage/x.conf"], lambda: False)
+        except InterruptedError: pass
+    return own, popen.call_args.args[0]
 
-    assert mock_popen.called
-    call_kwargs = mock_popen.call_args[1]
-    # Check that subprocess.Popen is called with standard user/group identity when target_uid is provided
-    assert "user" in call_kwargs or "umask" in call_kwargs
+# The person's own folder: systemd starts the tool with that person's user and group, from the start.
+own, command = started(1000)
+assert own and command[0] == "systemd-run", command
+assert "--uid=1000" in command and "--gid=1000" in command, command
+assert command.index("--uid=1000") < command.index("--") < command.index("rclone"), command
+# The account's keys reach it as a credential; the arguments name no file that holds them for root.
+assert command[command.index("--config") + 1].startswith("/run/credentials/"), command
 
-print("POPEN_IDENTITY_OK")
+# Another person's account, whose keys the person must not get: root, and it sees that home folder only.
+own, command = started(1001)
+assert not own and not any(part.startswith("--uid") for part in command), command
+assert "TemporaryFileSystem=/:ro" in command, command
+
+# Nothing turns into root by leaving something out.
+for wrong in ({"as_uid": 1000}, {"as_uid": 0}):
+    with patch.object(worker.subprocess, "Popen") as popen:
+        try: worker._run(["rclone", "version"], lambda: False, **wrong)
+        except ValueError: pass
+        else: raise AssertionError(wrong)
+        assert not popen.called
+print("STORAGE_IDENTITY_OK")
 `;
 
   const result = execFileSync("python3", ["-c", pythonCode], {
     cwd: APP_MAGE_DIR,
     encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
   });
-  assert.equal(result.trim(), "POPEN_IDENTITY_OK");
+  assert.equal(result.trim(), "STORAGE_IDENTITY_OK");
 });
 

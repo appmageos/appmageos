@@ -3,7 +3,28 @@ import dbus
 from .schemas import account_request, s3_request
 from .store import AccountStore
 from .secrets import SecretStore
+from appmage_dbus_server import owner_identity
 from appmage_dbus_server.auth import Subject, Resource, Context, authorize, enforce_authorization
+
+
+def account_resource(record):
+    return Resource(
+        kind="storage.account",
+        id=record["accountId"],
+        scope=record.get("scope", "user"),
+        owner_id=record.get("ownerId"),
+        owner_uid=record.get("ownerUid"),
+        owner_uuid=record.get("ownerUuid"),
+    )
+
+
+def use_account(store, account_id, subject):
+    """The account a new drive, sync policy or backup names. Someone else's is the same ValueError
+    as one that does not exist."""
+    account = store.get(account_id)
+    if not owner_identity.owns(account, subject.uid, subject.account_uuid, resolved=True):
+        raise ValueError("invalid account identifier")
+    return account
 
 
 class AccountOperations:
@@ -14,15 +35,7 @@ class AccountOperations:
     @staticmethod
     def public(record): return dict(record)
 
-    def _resource(self, record):
-        return Resource(
-            kind="storage.account",
-            id=record["accountId"],
-            scope=record.get("scope", "user"),
-            owner_id=record.get("ownerId"),
-            owner_uid=record.get("ownerUid"),
-            owner_uuid=record.get("ownerUuid"),
-        )
+    def _resource(self, record): return account_resource(record)
 
     def list(self, sender):
         subject = Subject(self.service.sender_uid(sender), sender)
@@ -74,11 +87,18 @@ class AccountOperations:
             "ownerUid": subject.uid,
             "ownerId": f"user:{subject.uid}",
         }
-        record = self.store.create(record_data)
+        # Settings mirrors an Online Account under its own identifier; any other gets a new one.
+        account_id = record_data.pop("accountId", None)
+        renewed = next((item for item in self.store.list() if item["accountId"] == account_id), None)
+        try:
+            record = self.store.create_with_id(record_data, account_id) if account_id else self.store.create(record_data)
+        except ValueError as error:
+            raise dbus.exceptions.DBusException(str(error), name="org.appmage.Root1.Error.InvalidArgument")
         try:
             self.secrets.put(record["accountId"], secret)
         except Exception:
-            self.store.delete(record["accountId"])
+            if renewed: self.store.restore(renewed)
+            else: self.store.delete(record["accountId"])
             raise dbus.exceptions.DBusException("Credential encryption failed.", name="org.appmage.Root1.Error.OperationFailed")
         
         job = self.service.jobs.start(
@@ -161,7 +181,8 @@ class AccountOperations:
             payload = json.loads(str(payload_json))
             account_id = str(payload.get("accountId", ""))
             action = str(payload.get("action", ""))
-        except (ValueError, json.JSONDecodeError, TypeError) as error:
+            if action not in {"paused", "resumed", "removed"}: raise ValueError("unknown account state")
+        except (ValueError, AttributeError, TypeError) as error:
             raise dbus.exceptions.DBusException(str(error), name="org.appmage.Root1.Error.InvalidArgument")
 
         from .drives import DriveStore
@@ -172,9 +193,15 @@ class AccountOperations:
         sync_store = SyncPolicyStore(self.root)
         backup_store = BackupStore(self.root)
 
-        drives = drive_store.references(account_id)
-        syncs = sync_store.references(account_id)
-        backups = backup_store.references(account_id)
+        # An Online Account without a mirror here has no record of its own; what names it still counts.
+        mirrored = [item for item in self.store.list() if item["accountId"] == account_id]
+        if any(not authorize(subject, "suspend", self._resource(item)).is_allowed() for item in mirrored):
+            raise dbus.exceptions.DBusException("Account not found.", name="org.appmage.Root1.Error.NotAuthorized")
+        # Only the caller's own; an administrator is not needed for a drive the owner shares.
+        def own(store):
+            return [item for item in store.references(account_id)
+                    if subject.is_root or owner_identity.owns(item, subject.uid, subject.account_uuid, resolved=True)]
+        drives, syncs, backups = own(drive_store), own(sync_store), own(backup_store)
 
         if action == "paused":
             for drive in drives:

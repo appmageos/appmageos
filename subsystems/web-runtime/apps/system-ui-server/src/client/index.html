@@ -3,6 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <!-- The page's content policy, before anything it governs. The hashes are this file's own inline scripts:
+       after changing one, run `node scripts/check-page-policy.mjs --write` (build and sync check it). -->
+  <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-eval' 'sha256-X918tLB17w+bs9o2gfSE+zVUqLXENBMOz1bgk5oGYM0=' 'sha256-YxcAdB5xifwvSv7fVlXsivR4HuZ+9P41zyCOdqX3H0U=' 'sha256-AV/a14n8uUJFe/uCWbIKEXeNjJHUFVR4sJM231vpru8=' 'sha256-/lDx3Ru2W/HgKWH0BP6W5/v7+Fidx73VNUfbjjY/jPo=' 'sha256-omnU4AKsnPWB2OGQloVORJCBCVNflIjun8g2qlwcRu0=' 'sha256-gKDozW8yE/csLYwd6CMKjN8RMi10mgmL+g8ZS385TpE='; script-src-attr 'none'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-src 'self'">
   <title>AppMageOS</title>
 
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
@@ -326,9 +329,10 @@
           container.innerHTML = `
             <div style="padding: 20px; color: #f87171; font-family: monospace; background:#000; min-height:100vh;">
               <h2>Application Error</h2>
-              <pre>${error.stack || error.message}</pre>
+              <pre></pre>
             </div>
           `;
+          container.querySelector("pre").textContent = error.stack || error.message;
         }
       }
     }

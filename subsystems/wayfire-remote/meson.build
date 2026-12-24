@@ -15,9 +15,13 @@ sources = [
   'src/switcher/appmage-switcher.cpp',
   'src/mirror/mirror-manager.cpp',
   'src/events/event-stream.cpp',
+  'src/input/touchpad-gestures.cpp',
+  'src/outputs/mirror-shape.cpp',
+  'src/outputs/window-return.cpp',
 ]
 
 shared_module('appmage-remote', sources,
+  cpp_args: '-DAPPMAGE_SHELL_PATH="' + get_option('shell_path') + '"',
   dependencies: wayfire,
   install: true,
   install_dir: wayfire.get_variable(pkgconfig: 'plugindir'))

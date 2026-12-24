@@ -12,6 +12,7 @@
 // completion, gets the real goal (persistent cwd/env across calls) without that.
 import { spawn } from "child_process";
 import crypto from "crypto";
+import { childEnvironment } from "../../../../../user-session-server/src/runtime-kit/index.js";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 200_000; // guard against a runaway command flooding memory
@@ -23,7 +24,7 @@ export class PersistentShellSession {
     const [file, ...argv] = command || ["/bin/bash", "--noprofile", "--norc"];
     this.child = spawn(file, argv, {
       cwd,
-      env: { ...process.env, ...env, PS1: "" },
+      env: childEnvironment({ ...env, PS1: "" }),
       stdio: ["pipe", "pipe", "pipe"],
       // Its own process group -- a timed-out or killed command (e.g. `sleep 100`)
       // spawned BY this shell is bash's child, not this session's direct child, so

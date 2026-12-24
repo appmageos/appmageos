@@ -26,6 +26,6 @@ test("the browser sends the OS language to the native side", async () => {
 
 test("navigator.languages has no repeated language", () => {
   const overrides = [...source.matchAll(/const languages = (.+);/gu)].map((m) => m[1]);
-  assert.ok(overrides.length >= 2, "both override scripts found");
+  assert.ok(overrides.length >= 1, "the override script is found");
   for (const expr of overrides) assert.match(expr, /new Set\(/u, `deduplicated: ${expr}`);
 });

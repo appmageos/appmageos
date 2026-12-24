@@ -833,7 +833,7 @@ test("selection coordinates are converted from overlay space to output space and
       await assert.rejects(instance.triggerCapture({ type: "selection", region: { x: 10, y: 10, width: 50, height: 50 } }), { code: "GEOMETRY_UNAVAILABLE" }, label);
       assert.equal(rpcCalls.some(call => call.method === "SystemRpc.captureScreenshot"), false, `${label}: nothing is captured at a guessed position`);
     }
-    displays = [{ enabled: true, position: "0,0" }, { enabled: true, position: "1536,0" }];
+    displays = [{ enabled: true, name: "eDP-1", position: "0,0" }, { enabled: true, name: "DP-1", position: "1536,0" }];
     const multi = build({ top: 48, bottom: 0, left: 0, right: 0 });
     multi.model.active = true;
     await assert.rejects(multi.triggerCapture({ type: "selection", region: { x: 10, y: 10, width: 50, height: 50 } }), { code: "GEOMETRY_UNAVAILABLE" });

@@ -63,16 +63,16 @@ test("uninstalling an extension takes its widgets off the desktop", async () => 
   } finally { owner.applicationContract.destroy(); }
 });
 
-test("the frame is sandboxed without same-origin and carries the server's markup", async () => {
+test("the frame is sandboxed without same-origin and loads the server's page", async () => {
   const attributes = {};
   const frame = { dataset: {}, style: {}, setAttribute: (k, v) => { attributes[k] = v; }, addEventListener: (_e, fn) => queueMicrotask(fn) };
   globalThis.document = { createElement: () => frame, documentElement: { dataset: { theme: "dark" }, classList: { contains: () => false } } };
   globalThis.getComputedStyle = () => ({ getPropertyValue: (name) => (name === "--os-text-primary" ? "#fff" : "") });
   const calls = [];
-  const { loaded } = await createExtensionFrame(async (method, params) => { calls.push([method, params]); return { extension: { name: "Pomodoro" }, srcdoc: "<p>hi</p>" }; }, "pomodoro");
+  const { loaded } = await createExtensionFrame(async (method, params) => { calls.push([method, params]); return { extension: { name: "Pomodoro" }, url: "/api/extensions/frame?id=pomodoro" }; }, "pomodoro");
   await loaded;
   assert.equal(attributes.sandbox, "allow-scripts", "scripts only: never allow-same-origin");
-  assert.equal(frame.srcdoc, "<p>hi</p>");
+  assert.equal(frame.src, "/api/extensions/frame?id=pomodoro");
   assert.equal(calls[0][0], "UserExtensionRpc.read");
   assert.match(calls[0][1].themeCss, /--os-text-primary:#fff/u);
   assert.equal(extensionId("ext:pomodoro"), "pomodoro");

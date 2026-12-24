@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 
 export class MediaApplet extends DesktopComponentBase {
@@ -98,9 +99,9 @@ export class MediaApplet extends DesktopComponentBase {
     const artist = this.mediaState.artist ? ` • ${this.mediaState.artist}` : "";
 
     this.element.innerHTML = `
-      <div class="os-media-pill" style="display: flex; align-items: center; gap: 6px; background: color-mix(in srgb, var(--os-text-primary) 8%, transparent); padding: 2px 8px; border-radius: var(--os-radius-md); font-size: var(--os-text-2xs); cursor: pointer; border: 1px solid color-mix(in srgb, var(--os-text-primary) 12%, transparent); max-width: 220px; backdrop-filter: blur(8px);" title="${title}${artist} (Click to open Media Player)">
+      <div class="os-media-pill" style="display: flex; align-items: center; gap: 6px; background: color-mix(in srgb, var(--os-text-primary) 8%, transparent); padding: 2px 8px; border-radius: var(--os-radius-md); font-size: var(--os-text-2xs); cursor: pointer; border: 1px solid color-mix(in srgb, var(--os-text-primary) 12%, transparent); max-width: 220px; backdrop-filter: blur(8px);" title="${escapeHtml(title)}${escapeHtml(artist)} (Click to open Media Player)">
         <i class="bi ${isPlaying ? "bi-soundwave" : "bi-music-note-beamed"}" style="color: ${isPlaying ? "#38bdf8" : "inherit"}; font-size: var(--os-text-sm);"></i>
-        <span class="os-media-ticker" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 130px; font-weight: 500;">${title}</span>
+        <span class="os-media-ticker" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 130px; font-weight: 500;">${escapeHtml(title)}</span>
         <button type="button" class="os-media-btn-toggle" style="background: none; border: none; color: inherit; cursor: pointer; padding: 0 2px; font-size: var(--os-text-base);" title="Play / Pause" data-i18n-title="Play / Pause">
           <i class="bi ${playIcon}"></i>
         </button>

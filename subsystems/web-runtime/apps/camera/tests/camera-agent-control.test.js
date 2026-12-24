@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { OsCameraApp } from "../src/client/components/OsCameraApp.js";
 import { CameraModel, MAX_RECORDING_BYTES, RESOLUTIONS, TIMER_CHOICES, describeCameraError, isCameraInput } from "../src/client/CameraModel.js";
+import { CameraCloser } from "../src/client/CameraCloser.js";
 import { cameraComponent } from "./helpers/camera-component-fixture.js";
 import { UiController } from "../../system-ui-server/src/client/core/UiController.js";
 import { agentSourceSync } from "../../../../../scripts/lib/agent-catalogue-sources.mjs";
@@ -941,4 +942,110 @@ test("Camera's title bar fits at 1200 and 400 px, in both directions", { timeout
     for (const [width, result] of [...Object.entries(ltr), ["400-rtl", rtl[400]]]) assert.deepEqual(layoutProblems(result, parseInt(width, 10)), [], `${width}: ${JSON.stringify(result)}`);
     assert.deepEqual(ltr[1200].steps, []);
   } finally { fixture.app.destroy(); }
+});
+
+// A phone camera that was connected but sent no picture (2026-12-23): every control of the window answered
+// COMMAND_BUSY, and nothing said what was wrong.
+test("A camera that never answers gets a deadline and a plain message; a late stream is turned off", async () => {
+  let answer;
+  const fixture = build({ gate: () => new Promise(resolve => { answer = resolve; }) });
+  fixture.host.openTimeoutMs = 30;
+  const result = await Promise.race([fixture.domain.startCamera("cam-1"), tick(1000).then(() => "hung")]);
+  assert.notEqual(result, "hung");
+  assert.equal(result.ready, false);
+  assert.equal(fixture.domain.snapshot().opening, false);
+  assert.equal(fixture.domain.snapshot().error.code, "CAMERA_BUSY");
+  answer();
+  await tick(20);
+  assert.equal(fixture.state.streams[0].track.stopped, true, "nothing keeps filming");
+});
+
+test("While a dead camera is still opening, settings work and Switch camera goes to the other one", async () => {
+  const fixture = build({ gate: request => (request.video?.deviceId?.exact === "cam-1" ? new Promise(() => {}) : null) });
+  fixture.host.openTimeoutMs = 5000;
+  const dead = fixture.registry.execute("camera.select-device", { deviceId: "cam-1" });
+  dead.catch(() => { /* superseded below */ });
+  await tick(20);
+  assert.equal((await fixture.registry.execute("camera.settings.set", { mode: "video" })).verification.passed, true);
+  const switched = await fixture.registry.execute("camera.next-device");
+  assert.equal(switched.result.deviceId, "cam-2", "on from the camera being opened, not back to it");
+  assert.equal(fixture.domain.cameraReady(), true);
+});
+
+test("A picture that freezes is noticed: the recording is kept and the camera reopened", async () => {
+  const fixture = build();
+  let shown = 0;
+  let flowing = true;
+  fixture.host.stallTimeoutMs = 60;
+  fixture.host.frameCount = () => (flowing ? ++shown : shown);
+  await fixture.domain.startCamera("cam-1");
+  await tick(150);
+  assert.equal(fixture.state.streams.length, 1, "a flowing picture is left alone");
+  await fixture.domain.startRecording();
+  await tick();
+  flowing = false;
+  await tick(150);
+  assert.equal(fixture.domain.isRecording(), false);
+  assert.equal(fixture.files.size, 1, "what was recorded is saved");
+  assert.ok(fixture.state.streams.length >= 2, "the camera is reopened");
+  fixture.domain.destroy();
+});
+
+test("When the phone's camera goes away the window says so, turns on no other camera, and takes the phone back", async () => {
+  const phone = ["phone", "Pixel 9 camera"];
+  const webcam = ["webcam", "HD User Facing"];
+  const fixture = deviceFixture([phone, webcam]);
+  let shown = 0;
+  let flowing = true;
+  fixture.host.stallTimeoutMs = 40;
+  fixture.host.frameCount = () => (flowing ? ++shown : shown);
+  assert.equal((await fixture.domain.open()).deviceId, "phone");
+  fixture.devices.list = [webcam];
+  flowing = false;
+  await tick(120);
+  await fixture.fire();
+  assert.equal(fixture.domain.snapshot().error?.code, "CAMERA_DISCONNECTED");
+  assert.equal(fixture.requests.length, 1, "the computer's own camera stays off");
+  flowing = true;
+  fixture.devices.list = [webcam, ["phone-2", "Pixel 9 camera"]];
+  await fixture.fire();
+  assert.equal(fixture.domain.cameraReady(), true);
+  assert.equal(fixture.domain.snapshot().selectedDeviceId, "phone-2", "the same phone in a new session");
+  fixture.domain.destroy();
+});
+
+// WebKit stands still for up to 30 s when a camera is turned off before its first picture (measured 2026-12-23).
+test("Switching before the first picture opens the new camera at once and turns the old one off after its first picture", async () => {
+  const shown = [];
+  const document = {
+    createElement: () => ({ style: {}, readyState: 0, videoWidth: 0, setAttribute() {}, remove() { this.removed = true; } }),
+    body: { append: element => shown.push(element) }
+  };
+  const fixture = build();
+  fixture.host.closer = new CameraCloser({ document });
+  fixture.host.video.readyState = 0;
+  const first = fixture.domain.startCamera("cam-1");
+  await tick(20);
+  const second = fixture.domain.startCamera("cam-2");
+  assert.equal((await first).superseded, true);
+  fixture.host.video.readyState = 4;
+  assert.equal((await second).deviceId, "cam-2", "the old camera does not hold up the new one");
+  const [old, current] = fixture.state.streams;
+  assert.ok(!old.track.stopped, "not turned off before its first picture");
+  assert.equal(shown.length, 1);
+  Object.assign(shown[0], { readyState: 2, videoWidth: 1280 });
+  await tick(60);
+  assert.equal(old.track.stopped, true);
+  assert.equal(shown[0].removed, true, "nothing stays in the document");
+  fixture.domain.releaseStream();
+  await tick(5);
+  assert.equal(current.track.stopped, true, "a camera that has shown a picture is turned off at once");
+  assert.equal(shown.length, 1);
+});
+
+test("A camera that never shows a picture is turned off once PipeWire has given up on it", async () => {
+  const document = { createElement: () => ({ style: {}, readyState: 0, videoWidth: 0, setAttribute() {}, remove() {} }), body: { append() {} } };
+  let stopped = false;
+  await new CameraCloser({ document, neverStartedMs: 40 }).close({ getTracks: () => [{ stop: () => { stopped = true; } }] });
+  assert.equal(stopped, true);
 });

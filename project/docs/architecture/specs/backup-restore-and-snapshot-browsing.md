@@ -3,7 +3,7 @@ title: Backup Restore and Snapshot Browsing
 description: Restic-backed state backup, retention, verification, browsing and controlled restore.
 guide: architecture
 version: 0.2.0
-last_updated: 2026-12-19
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -242,6 +242,23 @@ A usable account supplies a repository transport. Root1 owns repository
 initialization, password material, policy revisions, scheduling, retention,
 verification and restore. Restic receives a private password file and fixed
 arguments through a one-shot systemd worker.
+
+### Whose rights a backup has
+
+A plan with only the owner's home and Boxes is read as that person, in the same kind of unit as a sync
+([General Path Sync](general-path-sync.md)). A plan with system folders, Android data, the shared folder or
+somebody else's home is read by root in a unit that sees only the folders of the plan; the log gives the
+reason. Repositories, snapshot paths and restores are the same for both, and plans made before 0.3.1 continue
+in their repository.
+
+A file the person cannot read is left out. The backup still counts as made, and Settings says that some files
+are missing. Work on the repository alone (list, check, retention, recovery key) and a restore into root's
+own staging folder run in the job itself.
+
+**An administrator for everything else.** The owner alone decides about a plan that holds only their own home and
+Boxes. When a plan holds anything more (shared folder, system folders, another person's data), Root1 asks for an
+administrator to make it, add its recovery passphrase, stage or put back a restore, apply its retention or delete
+it. Root1 decides this from the plan itself, whatever the page asked (`own_data_only`).
 
 ## Restore and browsing
 

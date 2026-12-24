@@ -36,8 +36,15 @@ class DetectPartitionOsTest(unittest.TestCase):
             child = {"fstype": fstype, "parttype": "8300", "path": "/dev/vda2"}
             with mock.patch.object(MODULE, "detect_linux_os", return_value={"name": "Linux"}) as detect:
                 result = MODULE.detect_partition_os(child)
-            detect.assert_called_once_with("/dev/vda2")
+            detect.assert_called_once_with("/dev/vda2", fstype)
             self.assertEqual(result, {"name": "Linux"})
+
+    def test_looking_never_replays_a_journal(self):
+        """"ro" alone writes to a file system that wasn't closed cleanly."""
+        for fstype, option in (("ext4", "noload"), ("ext3", "noload"), ("xfs", "norecovery"), ("btrfs", "rescue=nologreplay")):
+            with mock.patch.object(MODULE.subprocess, "run", return_value=mock.Mock(returncode=1)) as run:
+                MODULE.detect_partition_os({"fstype": fstype, "parttype": "8300", "path": "/dev/vda2"})
+            self.assertIn(option, run.call_args_list[0].args[0][2].split(","), fstype)
 
     def test_unrecognized_filesystem_is_not_identified(self):
         child = {"fstype": "swap", "parttype": "8200", "path": "/dev/vda4"}

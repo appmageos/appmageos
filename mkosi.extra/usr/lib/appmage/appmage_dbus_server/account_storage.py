@@ -57,7 +57,7 @@ SUFFIXES = {"{username}.home": ".image", "{username}": ".folder", "{username}.id
 # file would otherwise act for the next account with the UID.
 SHARED = ("lib/appmage/machines", "lib/appmage/machines/users", "lib/appmage/cache/mesa", "lib/appmage/linked-logins")
 # Where the login repair puts other accounts' entries it found under a UID's name.
-FOREIGN = "lib/appmage/machines/users/.foreign"
+FOREIGN = tuple(f"lib/appmage/{place}/.foreign" for place in ("machines/users", "cache/mesa", "linked-logins"))
 
 
 class Busy(Exception):
@@ -238,7 +238,7 @@ def _sweep(stack, record, uid, named):
         return []
     ranges = account_runtime.id_ranges(uid, record["username"])
     found = []
-    for relative in (*SHARED, FOREIGN):
+    for relative in (*SHARED, *FOREIGN):
         parent = _parent(stack, relative, True)
         if parent is None:
             continue

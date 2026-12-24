@@ -1,7 +1,7 @@
 // Administrator changes to the mesh on this computer (spec §7.2, privilege-elevation checklist):
 // the Settings unlock's elevation token must carry `mesh.manage`; the session agent forwards only
 // the typed verbs `mesh-set-enabled on|off` and `mesh-leave`; Root1 MeshSetEnabled / MeshLeave
-// check org.appmage.mesh.manage with authorize_admin and tell appmage-meshd as uid 0.
+// check org.appmage.mesh.manage in Root1's authorization table and tell appmage-meshd as uid 0.
 export const MESH_SCOPE = "mesh.manage";
 export const SETTINGS_APP = "org.appmage.Settings";
 

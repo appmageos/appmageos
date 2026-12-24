@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { getEffectivePanelSettings, getEffectiveDockSettings, presetChoices } from "@appmage/app-sdk/presets";
 
 const BUILT_IN_APPLETS = [
@@ -41,7 +42,7 @@ export default class DockPanel {
 
   /** One option per OS preset (OS_PRESETS), translated, the default first. */
   presetOptions(presetMode) {
-    const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[c]);
+    const esc = escapeHtml;
     return presetChoices().map((p) => `<option value="${esc(p.id)}" title="${esc(this.t(p.description))}" ${presetMode === p.id ? "selected" : ""}>${esc(this.t(p.name))}</option>`).join("\n            ");
   }
 
@@ -177,8 +178,8 @@ export default class DockPanel {
         <div class="settings-row" id="row-dock-icon-size">
           <span>${this.t("Dock Icon Size")}</span>
           <div style="display: flex; align-items: center; gap: 12px; flex: 1; max-width: 240px;">
-            <input type="range" min="24" max="64" step="2" class="settings-slider" id="slider-dock-icon-size" value="${dockSettings.iconSize !== undefined ? dockSettings.iconSize : 36}" style="flex: 1;">
-            <span id="label-dock-icon-size" style="font-size: var(--os-text-sm); font-weight: 600; min-width: 36px; text-align: end;">${dockSettings.iconSize !== undefined ? dockSettings.iconSize : 36}px</span>
+            <input type="range" min="24" max="64" step="2" class="settings-slider" id="slider-dock-icon-size" value="${escapeHtml(dockSettings.iconSize !== undefined ? dockSettings.iconSize : 36)}" style="flex: 1;">
+            <span id="label-dock-icon-size" style="font-size: var(--os-text-sm); font-weight: 600; min-width: 36px; text-align: end;">${escapeHtml(dockSettings.iconSize !== undefined ? dockSettings.iconSize : 36)}px</span>
           </div>
         </div>
       </div>
@@ -320,8 +321,8 @@ export default class DockPanel {
 
       const posName = p.position.charAt(0).toUpperCase() + p.position.slice(1);
       btn.innerHTML = `
-        <span>Panel (${posName})</span>
-        <span style="font-size: var(--os-text-2xs); opacity: 0.6;">${p.height}px</span>
+        <span>Panel (${escapeHtml(posName)})</span>
+        <span style="font-size: var(--os-text-2xs); opacity: 0.6;">${escapeHtml(p.height)}px</span>
       `;
 
       btn.addEventListener("click", () => {
@@ -389,7 +390,7 @@ export default class DockPanel {
       item.style.fontSize = "var(--os-text-xs)";
 
       item.innerHTML = `
-        <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 80px;" title="${id}">${name}</span>
+        <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 80px;" title="${escapeHtml(id)}">${escapeHtml(name)}</span>
         <div style="display: flex; gap: 2px;">
           <button class="btn-reorder-up" style="background: transparent; border: none; padding: 2px; color: inherit; cursor: pointer;" title="${this.t("Move Up")}"><i class="bi bi-chevron-up"></i></button>
           <button class="btn-reorder-down" style="background: transparent; border: none; padding: 2px; color: inherit; cursor: pointer;" title="${this.t("Move Down")}"><i class="bi bi-chevron-down"></i></button>

@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=Mail
 Comment=AppMageOS Unified Fast Native Mail Client
-Exec=appmage-desktop-launch org.appmage.Mail
+Exec=/usr/bin/os-app-launch org.appmage.Mail
 Icon=appmage-mail
 Terminal=false
 Type=Application

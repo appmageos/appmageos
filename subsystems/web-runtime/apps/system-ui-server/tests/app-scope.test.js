@@ -84,6 +84,61 @@ test("a site's own scope comes from the app_scope member of its web manifest", a
   assert.equal(await discoverScope("https://b.example.org/", { fetchImpl: broken.fetchImpl }), null, "a malformed app_scope is ignored");
 });
 
+const answer = (status, body, headers = {}) => new Response(body, { status, headers });
+const pages = (table) => { const asked = []; return { asked, fetchImpl: async (url) => { asked.push(String(url)); return table[String(url)]?.() || answer(404, ""); } }; };
+
+test("a site that answers from another address is judged by the address that answered", async () => {
+  const { vettedFetch } = await import("../src/server/helpers/vetted-fetch.js");
+  const lookup = async () => [{ address: "93.184.216.34", family: 4 }];
+  const { fetchImpl } = pages({
+    "https://notes.example.org/": () => answer(301, null, { location: "https://notes.example.org/app/" }),
+    "https://notes.example.org/app/": () => answer(200, '<link rel="manifest" href="m.json">'),
+    "https://notes.example.org/app/m.json": () => answer(200, JSON.stringify({ app_scope: { scope: ["/app"] } })),
+  });
+  const load = (url, init) => vettedFetch(url, init, { lookup, fetchImpl });
+  const page = await load("https://notes.example.org/");
+  assert.equal(page.url, "https://notes.example.org/app/");
+  assert.equal(page.redirected, true);
+  assert.equal((await load("https://notes.example.org/app/")).redirected, false);
+  assert.deepEqual((await discoverScope("https://notes.example.org/", { fetchImpl: load }))?.scope, ["/app"], "the manifest's link is read from there");
+});
+
+test("a device of the home network is reached at the address that is allowed", async () => {
+  const { vetAddress } = await import("../src/server/helpers/vetted-fetch.js");
+  const at = (...addresses) => async () => addresses.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }));
+  for (const list of [["fe80::1", "192.168.1.20"], ["192.168.1.20", "169.254.3.4"]]) assert.equal((await vetAddress("http://box.local/", { reach: "network", lookup: at(...list) })).pin.address, "192.168.1.20");
+  const refused = [["box.local", "network", ["fe80::1"]], ["box.local", "network", ["192.168.1.20", "127.0.0.1"]], ["box.local", "public", ["93.184.216.34", "fe80::1"]], ["box.example.org", "network", ["192.168.1.20", "fe80::1"]], ["box.example.org", "public", ["93.184.216.34", "192.168.1.20"]]];
+  for (const [host, reach, list] of refused) await assert.rejects(vetAddress(`http://${host}/`, { reach, lookup: at(...list) }), /local or private/u, `${host} ${list}`);
+});
+
+test("an app the person installed from this machine keeps its scope and window options; no other does", async () => {
+  const http = await import("node:http");
+  const { installedLocalOrigin } = await import("../src/server/creations/AppScope.js");
+  const asked = [];
+  const listen = (body) => new Promise((done) => { const server = http.createServer((req, res) => { asked.push(`${server.address().port}${req.url}`); body(req, res); }); server.listen(0, "127.0.0.1", () => done(server)); });
+  const other = await listen((req, res) => res.end("other"));
+  const own = await listen((req, res) => {
+    if (req.url === "/away") { res.writeHead(302, { location: `http://127.0.0.1:${other.address().port}/` }); res.end(); } else if (req.url === "/m.json") res.end(JSON.stringify({ app_scope: { scope: ["/app"] } })); else res.end('<link rel="manifest" href="/m.json">');
+  });
+  try {
+    const url = `http://127.0.0.1:${own.address().port}/`;
+    const app = { id: "local.sample.Notes", name: "Notes", launchMode: "web", url, userInstalled: true, trust: "side-loaded" };
+    const registry = Object.create(DesktopAppRegistryService.prototype);
+    registry.appServer = { getService: async () => null };
+    registry.log = { info() {}, warn() {}, error() {} };
+    registry.appScopeOverride = async () => null;
+    for (const change of [{ trust: "store" }, { userInstalled: false }, { trust: undefined }]) {
+      assert.equal(installedLocalOrigin({ ...app, ...change }), null);
+      assert.deepEqual((await registry.webAppScope({ ...app, ...change })).scope.include, ["/"]);
+    }
+    assert.deepEqual(asked, [], "nothing on this machine was asked for them");
+    assert.deepEqual((await registry.webAppScope(app)).scope.include, ["/app"], "asked although another app at this address was not");
+    assert.equal(installedLocalOrigin({ ...app, url: "https://notes.example.org/" }), null);
+    await registry.webAppScope({ ...app, id: "local.sample.Away", url: `${url}away` });
+    assert.ok(!asked.some((entry) => entry.startsWith(String(other.address().port))), "a redirect to another port of this machine is not followed");
+  } finally { own.close(); other.close(); }
+});
+
 test("launching a web app sends the shell its scope and start page", async () => {
   const emitted = [];
   const registry = Object.create(DesktopAppRegistryService.prototype);

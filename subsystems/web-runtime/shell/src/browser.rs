@@ -1,6 +1,7 @@
 use crate::browser_fullscreen::{escape_action, BrowserFullscreen, EscapeAction};
 use crate::browser_profile::BrowserProfile;
 use crate::network_notice::PageEnd;
+use crate::tab_policy::{is_gateway_address, is_new_tab, tab_answer, LoadStart, TabAnswer};
 use gtk4::prelude::*;
 use gtk4::{ApplicationWindow, Box as GtkBox, Label, Orientation, Overlay, Stack};
 use serde_json::Value;
@@ -93,6 +94,10 @@ struct BrowserTab {
     /// out of memory (test-laptop corpus run 2026-12-07: 30+ orphaned "Aw, snap" processes).
     stopped_by_browser: Rc<Cell<bool>>,
     retain_document: Rc<Cell<bool>>,
+    /// Set while the Browser itself opens this tab's New Tab page (tab_policy.rs).
+    own_page: Rc<Cell<bool>>,
+    /// Set just before one of our error pages is loaded for a failed address.
+    error_page_commit: Rc<Cell<bool>>,
     /// The navigator.language override script, replaced on a language change. Only this one is
     /// swapped: the tab's other scripts (TLS proceed, passwords, tab lifecycle) must stay.
     language_script: RefCell<webkit6::UserScript>,
@@ -137,6 +142,7 @@ fn reload_failed_tabs(state: &BrowserState) {
 struct BrowserState {
     recent_hints: RefCell<HashMap<String, std::time::Instant>>,
     profile: BrowserProfile,
+    local_pages: crate::local_pages::LocalPages,
     tabs: RefCell<HashMap<String, BrowserTab>>,
     _active_tab_id: RefCell<Option<String>>,
     session: RefCell<Option<webkit6::NetworkSession>>,
@@ -316,6 +322,10 @@ fn wire_download_manager(
         if !state.tabs.borrow().values().any(|tab| tab.webview == source) {
             return;
         }
+        if download.request().and_then(|request| request.uri()).is_some_and(|uri| is_gateway_address(&uri)) {
+            download.cancel();
+            return;
+        }
         let dir = state.downloads_dir.borrow().clone().unwrap_or_else(crate::browser_downloads::default_dir);
         let chrome = chrome.clone();
         let window_profile = profile.clone();
@@ -343,11 +353,26 @@ fn website_data_belongs_to(origin: &str, name: &str) -> bool {
 /// Whether a page at `source` may have the Browser open `target` in a new tab or window
 /// (B-SEC-2). A page cannot navigate its own tab to these either; WebKit refuses that itself.
 fn page_may_open_in_new_tab(source: &str, target: &str) -> bool {
+    if is_gateway_address(target) {
+        return false;
+    }
     let scheme = |url: &str| url.trim_start().split(':').next().unwrap_or_default().to_ascii_lowercase();
     match scheme(target).as_str() {
         "data" | "javascript" | "vbscript" => false,
         "file" => scheme(source) == "file",
         _ => true,
+    }
+}
+
+/// Who started a navigation, for tab_policy.rs. `own_page`: the Browser announced its New Tab page.
+/// `on_error_page`: the tab shows one of our error pages, whose "Back to safety" is our own link.
+fn load_start(own_page: bool, kind: webkit6::NavigationType, redirect: bool, on_error_page: bool) -> LoadStart {
+    match kind {
+        _ if redirect => LoadStart::Page,
+        webkit6::NavigationType::BackForward | webkit6::NavigationType::Reload => LoadStart::History,
+        webkit6::NavigationType::LinkClicked if on_error_page => LoadStart::ErrorPageLink,
+        _ if own_page => LoadStart::Browser,
+        _ => LoadStart::Page,
     }
 }
 
@@ -481,11 +506,26 @@ fn flush_pending_tab_events(chrome_ptr: usize) {
     dispatch_browser_event_now(&chrome, &batch);
 }
 
+/// What `navigator.language` and `navigator.languages` say in every frame of a tab.
+fn language_script(language: &str) -> String {
+    let language = crate::page_text::js(language);
+    format!(
+        r#"(() => {{
+  try {{
+    const lang = {language};
+    const languages = [...new Set([lang, lang.split("-")[0], "en-US", "en"])];
+    Object.defineProperty(navigator, 'language', {{ get: () => lang, configurable: true }});
+    Object.defineProperty(navigator, 'languages', {{ get: () => languages, configurable: true }});
+  }} catch (e) {{}}
+}})();"#
+    )
+}
+
 fn dispatch_browser_event_now(chrome: &WebView, events: &[(String, Value)]) {
     let mut script = String::new();
     for (event, detail) in events {
-        let event_json = serde_json::to_string(event).unwrap_or_else(|_| "\"browser:error\"".to_string());
-        let detail_json = serde_json::to_string(detail).unwrap_or_else(|_| "{}".to_string());
+        let event_json = crate::page_text::js(event);
+        let detail_json = crate::page_text::js(detail);
         script.push_str(&format!(
             "window.dispatchEvent(new CustomEvent({event_json}, {{ detail: {detail_json} }}));"
         ));
@@ -622,6 +662,54 @@ fn repaint_browser_pages(state: &BrowserState) {
     }
 }
 
+/// Opens an address the Browser itself chose (typed, restored, a bookmark, a new tab) in a tab:
+/// the only way browser.rs starts a load. The New Tab page is announced to the navigation policy;
+/// any other address of the gateway shows the "can't open in a tab" page instead (tab_policy.rs).
+fn open_in_tab(state: &BrowserState, chrome: &WebView, tab_id: &str, view: &WebView, own_page: &Cell<bool>, error_page_commit: &Cell<bool>, address: &str) {
+    let new_tab = state.profile.new_tab_url();
+    let blank = matches!(address, "" | "about:newtab" | "about:blank");
+    let address = if blank { new_tab.as_str() } else { address };
+    let ours = is_new_tab(address, &new_tab);
+    if !ours && is_gateway_address(address) {
+        show_reserved_page(state, chrome, tab_id, view, error_page_commit, address);
+        return;
+    }
+    own_page.set(ours);
+    state.local_pages.chosen.replace(Some(address.to_string()));
+    view.load_uri(address);
+}
+
+/// Puts the filter for pages from files (local_pages.rs) on this window's tabs, then runs `done`.
+fn refresh_local_pages(state: &Rc<BrowserState>, done: impl FnOnce(&BrowserState) + 'static) {
+    let weak = Rc::downgrade(state);
+    state.local_pages.compile(move |compiled| {
+        let Some(state) = weak.upgrade() else { return };
+        let tabs: Vec<_> = state.tabs.borrow().values().filter_map(|tab| tab.webview.user_content_manager()).collect();
+        state.local_pages.apply(compiled, &tabs);
+        done(&state);
+    });
+}
+
+/// Asks the person whether the file shown in this tab may load content from the web.
+fn ask_for_web_content(state: &BrowserState, chrome: &WebView, tab_id: &str, uri: &str, hosts: &[String]) {
+    let Some(request_id) = state.local_pages.ask(tab_id, uri) else { return };
+    dispatch_browser_event(chrome, "tab:permission-request", serde_json::json!({
+        "tabId": tab_id, "requestId": request_id, "kind": "web-content",
+        "origin": crate::local_pages::page_of(uri), "hosts": hosts
+    }));
+}
+
+/// The page for an address that belongs to the system. Its content has no address of its own, so it
+/// is never part of the system origin; the address bar and Back keep the address that was asked for.
+fn show_reserved_page(state: &BrowserState, chrome: &WebView, tab_id: &str, view: &WebView, error_page_commit: &Cell<bool>, address: &str) {
+    let html = crate::network_notice::reserved_page(&state.network_notice.borrow(), address, &state.profile.new_tab_url());
+    state.failed_loads.borrow_mut().insert(tab_id.to_string(), (address.to_string(), false));
+    error_page_commit.set(true);
+    paint_page_background(state, view, address, true);
+    view.load_alternate_html(&html, address, Some("about:blank"));
+    dispatch_browser_event(chrome, "tab:load-error", serde_json::json!({ "tabId": tab_id, "url": address, "cause": crate::network_notice::Cause::Reserved.as_str() }));
+}
+
 fn create_content_tab(
     state_clone: &Rc<BrowserState>,
     chrome_wv_clone: &WebView,
@@ -636,16 +724,9 @@ fn create_content_tab(
 ) -> WebView {
 
                 let content_cm = UserContentManager::new();
-                // Scoped to our own localhost overlay pages (e.g. the New
-                // Tab page) only -- confirmed live 2026-08-26 this was
-                // missing entirely, which left those pages' ApplicationClient
-                // bootstrap (AuthRpc.getClientConfig over the authenticated
-                // socket) hanging for a full 60s timeout with nothing ever
-                // rendered. Must NOT be unscoped like chrome_cm's: this
-                // manager also loads arbitrary external tab content, and an
-                // unrestricted injection would leak the OS session
-                // token/cookie to every website the user visits.
-                crate::bridge::inject_token_scoped(&content_cm, &["http://localhost:7070/*"]);
+                // Never a session token here: a tab shows websites. The New Tab page needs none (it
+                // skips the ApplicationClient bootstrap, index.html).
+                let own_page: Rc<Cell<bool>> = Rc::new(Cell::new(false));
 
                 // Chrome/Firefox let a user click through a bad-certificate
                 // warning ("Advanced" -> "Proceed anyway"); WebKitGTK gives
@@ -671,6 +752,7 @@ fn create_content_tab(
                 let _ = content_cm.register_script_message_handler("tls_bypass", Some(PAGE_WORLD));
                 content_cm.add_script(&webkit6::UserScript::for_world(
                     r##"document.addEventListener("click", (event) => {
+                        if (!event.isTrusted) return;
                         const button = event.target && event.target.closest && event.target.closest("#appmage-tls-proceed");
                         if (button) window.webkit.messageHandlers.tls_bypass.postMessage(String(button.dataset.nonce || ""));
                     }, true);"##,
@@ -695,20 +777,28 @@ fn create_content_tab(
                     &[],
                 ));
 
+                state_clone.local_pages.attach(&content_cm);
+                {
+                    let (state, chrome, tab) = (Rc::downgrade(state_clone), chrome_wv_clone.downgrade(), tab_id.clone());
+                    content_cm.connect_script_message_received(Some("web_content"), move |_, message| {
+                        let (Some(state), Some(chrome)) = (state.upgrade(), chrome.upgrade()) else { return };
+                        let Some(uri) = state.tabs.borrow().get(&tab).and_then(|tab| tab.webview.uri()) else { return };
+                        let hosts: Vec<String> = serde_json::from_str(&message.to_string()).unwrap_or_default();
+                        ask_for_web_content(&state, &chrome, &tab, &uri, &hosts);
+                    });
+                }
+                let _ = content_cm.register_script_message_handler("web_content", Some(PAGE_WORLD));
+                content_cm.add_script(&webkit6::UserScript::for_world(
+                    crate::local_pages::REMOTE_CONTENT_SCRIPT,
+                    webkit6::UserContentInjectedFrames::TopFrame,
+                    webkit6::UserScriptInjectionTime::End,
+                    PAGE_WORLD,
+                    &[],
+                    &[],
+                ));
+
                 let lang = state_clone.current_language.borrow().clone();
-                let override_js = format!(
-                    r#"
-                    (() => {{
-                        try {{
-                            const lang = "{}";
-                            const languages = [...new Set([lang, lang.split("-")[0], "en-US", "en"])];
-                            Object.defineProperty(navigator, 'language', {{ get: () => lang, configurable: true }});
-                            Object.defineProperty(navigator, 'languages', {{ get: () => languages, configurable: true }});
-                        }} catch (e) {{}}
-                    }})();
-                    "#,
-                    lang
-                );
+                let override_js = language_script(&lang);
                 let user_script = webkit6::UserScript::new(
                     &override_js,
                     webkit6::UserContentInjectedFrames::AllFrames,
@@ -928,7 +1018,6 @@ fn create_content_tab(
                 content_wv.set_visible(true);
                 content_wv.add_css_class("browser-content-view");
                 crate::bridge::set_initial_background(&content_wv, false);
-                crate::bridge::setup_webview_logging(&content_wv);
 
                 {
                     let pending = pending_tls_bypass.clone();
@@ -1000,7 +1089,7 @@ fn create_content_tab(
                     if let Some(chrome) = chrome_weak.upgrade() {
                         let mut title = wv.title().unwrap_or_default().to_string();
                         if let Some(uri) = wv.uri() {
-                            if uri.contains("OsBrowserNewTab") || uri == "about:newtab" || uri == "about:blank" {
+                            if crate::browser_background::is_browser_page(&uri) {
                                 title = "New Tab".to_string();
                             }
                         }
@@ -1425,9 +1514,11 @@ fn create_content_tab(
                 let emit_favicon_on_finish = emit_favicon.clone();
                 let navigation_veto = retain_document.clone();
                 let committed_error_page = error_page_commit.clone();
+                let committed_own_page = own_page.clone();
                 let committed_state = Rc::downgrade(state_clone);
                 content_wv.connect_load_changed(move |wv, event| {
                     if event == webkit6::LoadEvent::Committed {
+                        committed_own_page.set(false);
                         navigation_veto.set(!veto_registered);
                         let error_commit = committed_error_page.replace(false);
                         // The background this page needs before its first frame: theme for our
@@ -1565,7 +1656,61 @@ fn create_content_tab(
                 let chrome_weak_policy = chrome_wv_clone.downgrade();
                 let state_policy = state_clone.clone();
                 let tab_policy = tab_id.clone();
+                let own_page_policy = own_page.clone();
+                let error_commit_policy = error_page_commit.clone();
                 content_wv.connect_decide_policy(move |_wv, decision, decision_type| {
+                    // What a tab may show from this computer's gateway (tab_policy.rs), for every
+                    // frame, redirect and new window, before anything else can let the load through.
+                    let new_tab = state_policy.profile.new_tab_url();
+                    let answer = if let Some(response) = decision.downcast_ref::<webkit6::ResponsePolicyDecision>() {
+                        // The navigation was allowed already; a page must still be the one that was.
+                        let uri = response.request().and_then(|request| request.uri()).unwrap_or_default();
+                        tab_answer(&uri, &new_tab, LoadStart::History)
+                    } else if let Some(mut action) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>().and_then(|navigation| navigation.navigation_action()) {
+                        let uri = action.request().and_then(|request| request.uri()).unwrap_or_default();
+                        let current = _wv.uri().unwrap_or_default();
+                        let on_error_page = state_policy.failed_loads.borrow().get(&tab_policy).is_some_and(|(failed, _)| *failed == current);
+                        let start = load_start(own_page_policy.get(), action.navigation_type(), action.is_redirect(), on_error_page);
+                        tab_answer(&uri, &new_tab, start)
+                    } else {
+                        TabAnswer::Load
+                    };
+                    match answer {
+                        TabAnswer::Load => {}
+                        TabAnswer::OpenNewTab => {
+                            decision.ignore();
+                            let (state, chrome, view) = (Rc::downgrade(&state_policy), chrome_weak_policy.clone(), _wv.downgrade());
+                            let (tab, own_page, error_commit) = (tab_policy.clone(), own_page_policy.clone(), error_commit_policy.clone());
+                            // After this answer: WebKit is still inside the refused load here.
+                            gtk4::glib::idle_add_local_once(move || {
+                                let (Some(state), Some(chrome), Some(view)) = (state.upgrade(), chrome.upgrade(), view.upgrade()) else { return };
+                                open_in_tab(&state, &chrome, &tab, &view, &own_page, &error_commit, &new_tab);
+                            });
+                            return true;
+                        }
+                        TabAnswer::Refuse => {
+                            eprintln!("[Browser] refused a page's load of a system address");
+                            decision.ignore();
+                            return true;
+                        }
+                    }
+                    if let Some(mut action) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>().and_then(|navigation| navigation.navigation_action()) {
+                        let target = action.request().and_then(|request| request.uri()).unwrap_or_default();
+                        if state_policy.local_pages.hold(&target, decision) { return true; }
+                        let shown = _wv.uri().unwrap_or_default();
+                        let history = matches!(action.navigation_type(), webkit6::NavigationType::BackForward | webkit6::NavigationType::Reload);
+                        let chosen = state_policy.local_pages.chosen.borrow().clone();
+                        if !state_policy.local_pages.is_allowed(&shown)
+                            && crate::local_pages::leaves_by_itself(&shown, &target, action.is_user_gesture(), action.is_redirect(), history, chosen.as_deref())
+                        {
+                            decision.ignore();
+                            if let Some(chrome) = chrome_weak_policy.upgrade() {
+                                let host = url::Url::parse(&target).ok().and_then(|url| url.host_str().map(str::to_string));
+                                ask_for_web_content(&state_policy, &chrome, &tab_policy, &shown, host.as_slice());
+                            }
+                            return true;
+                        }
+                    }
                     if let Some(handled) = crate::browser_downloads::decide_response(decision) {
                         return handled;
                     }
@@ -1707,13 +1852,23 @@ fn create_content_tab(
                 let create_tab_stack = tab_stack_clone.clone();
                 let create_window = browser_window_clone.clone();
                 let create_fullscreen = fullscreen.clone();
-                let popup_handler = content_wv.connect_create(move |opener_wv, nav_action| {
+                // connect_local, not connect_create: only that can answer "no window"
+                // (`window.open` then returns null, as with a pop-up blocker).
+                let popup_handler = content_wv.connect_local("create", false, move |values| {
+                    let opener = values.first()?.get::<WebView>().ok()?;
+                    let opener_wv = &opener;
+                    let url = values
+                        .get(1)
+                        .and_then(|value| value.get::<webkit6::NavigationAction>().ok())
+                        .and_then(|mut action| action.request())
+                        .and_then(|request| request.uri())
+                        .map(|uri| uri.to_string());
+                    let target = url.as_deref().unwrap_or_default();
+                    if is_gateway_address(target) || !page_may_open_in_new_tab(&opener.uri().unwrap_or_default(), target) {
+                        eprintln!("[Browser] refused a page's new window");
+                        return Some(None::<gtk4::Widget>.to_value());
+                    }
                     let popup_tab_id = format!("tab_popup_{}", uuid::Uuid::new_v4());
-                    let mut nav_action = nav_action.clone();
-                    let url = nav_action
-                        .request()
-                        .and_then(|r| r.uri())
-                        .map(|u| u.to_string());
                     let popup_is_incognito = opener_wv
                         .network_session()
                         .is_some_and(|s| s.is_ephemeral());
@@ -1738,7 +1893,7 @@ fn create_content_tab(
                             "disposition": "foreground_tab"
                         }),
                     );
-                    new_wv.upcast::<gtk4::Widget>()
+                    Some(new_wv.upcast::<gtk4::Widget>().to_value())
                 });
 
                 // Native WebKit/GTK context menus are never shown. Capture the
@@ -1819,6 +1974,7 @@ fn create_content_tab(
                 let notice_state = Rc::downgrade(state_clone);
                 let notice_new_tab = state_clone.profile.new_tab_url();
                 let failed_commit = error_page_commit.clone();
+                let failed_own_page = own_page.clone();
                 let failed_chrome = chrome_wv_clone.downgrade();
                 let failed_tab_id = tab_id.clone();
                 content_wv.connect_load_failed(move |wv, _event, uri, error| {
@@ -1826,6 +1982,14 @@ fn create_content_tab(
                         // A real in-progress load was superseded by another
                         // navigation (new URL typed, link clicked, tab
                         // closed) -- not a user-facing failure.
+                        return true;
+                    }
+                    failed_own_page.set(false);
+                    if error.matches(webkit6::PolicyError::FrameLoadInterruptedByPolicyChange) && is_gateway_address(uri) {
+                        // A redirect to a system address, refused by the policy above.
+                        if let (Some(state), Some(chrome)) = (notice_state.upgrade(), failed_chrome.upgrade()) {
+                            show_reserved_page(&state, &chrome, &failed_tab_id, wv, &failed_commit, uri);
+                        }
                         return true;
                     }
                     if error.matches(webkit6::PolicyError::FrameLoadInterruptedByPolicyChange) {
@@ -1850,13 +2014,13 @@ fn create_content_tab(
                     let notice = state.network_notice.borrow().clone();
                     // Blocked by a network sign-in page: say so and link to it.
                     // Otherwise the cause in plain words, translated, and Try again;
-                    // offline when the connectivity signal says so. The raw library message
-                    // goes to the log only (First-Run spec §4).
+                    // offline when the connectivity signal says so. The raw library message names
+                    // the site, so it goes nowhere (First-Run spec §4).
                     let cause = notice.cause_for(crate::network_notice::classify(error), uri);
                     let html = crate::network_notice::error_page(&notice, crate::network_notice::Failure::Load, uri, &notice_new_tab)
                         .unwrap_or_else(|| crate::network_notice::load_failed_page(&notice, cause, uri));
                     let cause_name = if notice.blocked && notice.portal_url.is_some() { "network-sign-in" } else { cause.as_str() };
-                    eprintln!("[Browser] Load failed ({cause_name}): {}", error.message());
+                    eprintln!("[Browser] Load failed ({cause_name})");
                     // load_alternate_html for the failed address, as Epiphany does: Back/Forward
                     // and the address bar keep the real address; Try again and the reload on
                     // reconnect load it again in place.
@@ -1963,11 +2127,10 @@ fn create_content_tab(
                 // separate ad hoc deferred-load mechanism. Every tab always
                 // eagerly loads its real URL at creation again, regardless
                 // of `activate`.
-                if raw_url == "about:newtab" || raw_url == "about:blank" || raw_url.is_empty() {
-                    content_wv.load_uri(&state_clone.profile.new_tab_url());
+                if related_view.is_some() && matches!(raw_url.as_str(), "" | "about:blank") {
+                    // `window.open()` without an address: the opener's script fills the window.
                 } else {
-                    println!("[Browser] Loading URI '{}' in tab '{}'", raw_url, tab_id);
-                    content_wv.load_uri(&raw_url);
+                    open_in_tab(state_clone, chrome_wv_clone, &tab_id, &content_wv, &own_page, &error_page_commit, &raw_url);
                 }
 
                 tab_stack_clone.add_named(&content_wv, Some(&tab_id));
@@ -2005,6 +2168,8 @@ fn create_content_tab(
                     process_group,
                     stopped_by_browser,
                     retain_document,
+                    own_page,
+                    error_page_commit,
                     language_script: RefCell::new(user_script),
                 };
 
@@ -2150,7 +2315,7 @@ fn chrome_shortcut_script(key_name: &str, ctrl: bool, shift: bool, alt: bool) ->
                 handled = true;
             }
             "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
-                js_to_eval = format!("window.dispatchEvent(new KeyboardEvent('keydown', {{ key: '{}', ctrlKey: true, bubbles: true }}))", key_name);
+                js_to_eval = format!("window.dispatchEvent(new KeyboardEvent('keydown', {{ key: {}, ctrlKey: true, bubbles: true }}))", crate::page_text::js(&key_name));
                 handled = true;
             }
             _ => {}
@@ -2335,7 +2500,7 @@ pub fn attach_browser_engine(
     let Some(profile) = BrowserProfile::parse(route) else {
         return Overlay::new();
     };
-    crate::bridge::configure_app_webview(chrome_cm, chrome_webview);
+    crate::bridge::configure_app_webview(chrome_cm, chrome_webview, crate::view_profile::Profile::System);
     window.set_default_size(1200, 800);
     window.set_size_request(640, 450);
 
@@ -2545,35 +2710,12 @@ pub fn attach_browser_engine(
 
     // Built once, shared by every content tab -- see BrowserState::settings.
     let settings = webkit6::Settings::new();
-    settings.set_hardware_acceleration_policy(webkit6::HardwareAccelerationPolicy::Always);
-    settings.set_enable_developer_extras(true);
-    settings.set_allow_file_access_from_file_urls(false);
-    settings.set_allow_universal_access_from_file_urls(false);
-    settings.set_enable_webgl(true);
-    settings.set_enable_page_cache(std::env::var("APPMAGE_BROWSER_PAGE_CACHE").as_deref() != Ok("0"));
-    settings.set_enable_dns_prefetching(true);
-    settings.set_enable_smooth_scrolling(true);
-    settings.set_enable_media(true);
-    settings.set_media_playback_allows_inline(true);
-    // Hidden tabs: growing timer throttling on top of WebKit's default (tab_lifecycle.rs).
-    crate::tab_lifecycle::enable_hidden_page_features(&settings);
-    // navigator.storage (estimate/persist): WebKit lists StorageAPI and
-    // StorageAPIEstimate as "stable" but this GTK build ships them off, so
-    // sites that feature-detect quota (Docs offline, PWAs, editors) see no
-    // navigator.storage at all (measured 2026-12-08, browser-engine-review).
-    if let Some(features) = webkit6::Settings::all_features() {
-        for i in 0..features.length() {
-            if let Some(feature) = features.get(i) {
-                if matches!(feature.identifier().as_deref(), Some("StorageAPI" | "StorageAPIEstimate")) {
-                    settings.set_feature_enabled(&feature, true);
-                }
-            }
-        }
-    }
+    crate::view_profile::apply_settings(&settings, crate::view_profile::Profile::Tab);
 
     let state = Rc::new(BrowserState {
         recent_hints: RefCell::new(HashMap::new()),
         profile,
+        local_pages: Default::default(),
         tabs: RefCell::new(HashMap::new()),
         _active_tab_id: RefCell::new(None),
         session: RefCell::new(None),
@@ -2597,6 +2739,8 @@ pub fn attach_browser_engine(
         link_status_label: link_status_label.clone(),
     });
 
+    refresh_local_pages(&state, |_| {});
+
     // Closing a native window is the authoritative lifecycle boundary. Widget
     // destruction can be delayed by retained references after the compositor
     // has already unmapped the window, so tear down page processes first.
@@ -2612,8 +2756,6 @@ pub fn attach_browser_engine(
     root.connect_destroy(move |_| {
         terminate_browser_tabs(&state_for_destroy);
     });
-
-    let _ = chrome_cm.register_script_message_handler("browser", None);
 
     // Resize-flicker fix: GtkStack only size-allocates its *visible* child,
     // so a background tab's WebView can be sized for a stale window size
@@ -2635,13 +2777,12 @@ pub fn attach_browser_engine(
     let window_weak = window.downgrade();
     let header = header_row.downgrade();
 
-    chrome_cm.connect_script_message_received(Some("browser"), move |_, js_res| {
+    crate::native_bridge::register(chrome_cm, "browser", &crate::native_bridge::system_origins(), move |raw_str| {
         if state_clone.is_closing.get() { return; }
         let Some(tab_stack_clone) = stack_weak.upgrade() else { return };
         let Some(chrome_wv_clone) = chrome_weak.upgrade() else { return };
         let Some(browser_window_clone) = window_weak.upgrade() else { return };
-        let raw_str = js_res.to_string();
-        let parsed = serde_json::from_str::<Value>(&raw_str);
+        let parsed = serde_json::from_str::<Value>(raw_str);
         let data = match parsed {
             Ok(Value::String(s)) => serde_json::from_str::<Value>(&s).unwrap_or(Value::Null),
             Ok(v) => v,
@@ -2776,6 +2917,13 @@ pub fn attach_browser_engine(
                         } else {
                             request.deny();
                         }
+                    } else if let Some((tab, page)) = state_clone.local_pages.answer(request_id, data["allow"].as_bool() == Some(true)) {
+                        refresh_local_pages(&state_clone, move |state| {
+                            let view = state.tabs.borrow().get(&tab).map(|tab| tab.webview.clone());
+                            if let Some(view) = view.filter(|view| view.uri().is_some_and(|uri| crate::local_pages::page_of(&uri) == page)) {
+                                view.reload();
+                            }
+                        });
                     }
                 }
                 refocus_active_tab(&state_clone, &browser_window_clone);
@@ -2986,12 +3134,9 @@ pub fn attach_browser_engine(
             }
             "navigate" => {
                 if let (Some(tab_id), Some(url)) = (data["tabId"].as_str(), data["url"].as_str()) {
-                    if let Some(tab) = state_clone.tabs.borrow().get(tab_id) {
-                        if url == "about:newtab" || url == "about:blank" {
-                            tab.webview.load_uri(&state_clone.profile.new_tab_url());
-                        } else {
-                            tab.webview.load_uri(url);
-                        }
+                    let parts = state_clone.tabs.borrow().get(tab_id).map(|tab| (tab.webview.clone(), tab.own_page.clone(), tab.error_page_commit.clone()));
+                    if let Some((view, own_page, error_page_commit)) = parts {
+                        open_in_tab(&state_clone, &chrome_wv_clone, tab_id, &view, &own_page, &error_page_commit, url);
                     }
                 }
             }
@@ -3124,19 +3269,7 @@ pub fn attach_browser_engine(
                     // fresh here, which was never confirmed to be the same
                     // object our views use at all.
                     state_clone.web_context.set_preferred_languages(&[lang, "en-US", "en"]);
-                    let override_js = format!(
-                        r#"
-                        (() => {{
-                            try {{
-                                const lang = "{}";
-                                const languages = [...new Set([lang, lang.split("-")[0], "en-US", "en"])];
-                                Object.defineProperty(navigator, 'language', {{ get: () => lang, configurable: true }});
-                                Object.defineProperty(navigator, 'languages', {{ get: () => languages, configurable: true }});
-                            }} catch (e) {{}}
-                        }})();
-                        "#,
-                        lang
-                    );
+                    let override_js = language_script(lang);
                     let new_user_script = webkit6::UserScript::new(
                         &override_js,
                         webkit6::UserContentInjectedFrames::AllFrames,
@@ -3403,7 +3536,7 @@ pub fn attach_browser_engine(
                 }
             }
             "download_uri" => {
-                if let (Some(tab_id), Some(uri)) = (data["tabId"].as_str(), data["uri"].as_str()) {
+                if let (Some(tab_id), Some(uri)) = (data["tabId"].as_str(), data["uri"].as_str().filter(|uri| !is_gateway_address(uri))) {
                     if let Some(tab) = state_clone.tabs.borrow().get(tab_id) {
                         tab.webview.download_uri(uri);
                     }
@@ -3426,7 +3559,7 @@ pub fn attach_browser_engine(
             "load_html" => {
                 if let (Some(tab_id), Some(html)) = (data["tabId"].as_str(), data["html"].as_str()) {
                     if let Some(tab) = state_clone.tabs.borrow().get(tab_id) {
-                        tab.webview.load_html(html, data["baseUri"].as_str());
+                        tab.webview.load_html(html, data["baseUri"].as_str().filter(|base| !is_gateway_address(base)));
                     }
                 }
             }
@@ -3627,7 +3760,7 @@ mod browser_pass_tests {
             ("a\\..\\b.txt", "b.txt"),
             ("", "download"),
             ("..", "download"),
-            (".bashrc", ".bashrc"),
+            (".bashrc", "bashrc"),
         ] {
             let got = download_destination(dir, suggested, none);
             assert_eq!(got, dir.join(expected), "{suggested:?}");

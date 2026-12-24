@@ -17,52 +17,26 @@ import pwd
 import sys
 import tempfile
 import time
-import types
 import unittest
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "mkosi.extra/usr/lib/appmage"))
-
-
-class FakeDBusException(Exception):
-    def __init__(self, message="", name=None):
-        super().__init__(message)
-        self.name = name
-
-    def get_dbus_name(self):
-        return self.name
-
-
-sys.modules.setdefault("dbus", types.SimpleNamespace(exceptions=types.SimpleNamespace(DBusException=FakeDBusException)))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from dbus_isolation import fake_dbus_module  # noqa: E402
+sys.modules.setdefault("dbus", fake_dbus_module())
 import dbus  # noqa: E402
 from appmage_dbus_server import machine_agent  # noqa: E402
+from root1_call import Root, denied  # noqa: E402
 
 
 class Service:
     def __init__(self, uid=1000, agent=True, window=False):
-        self.uid, self.agent, self.window = uid, agent, window
-        self.commands, self.checks = [], []
+        self.root = Root(uid=uid, agent=agent, window=window)
+        self.commands, self.sender_uid = [], self.root.sender_uid
 
     def run_command(self, argv, timeout=None):
         self.commands.append(argv)
-
-    def is_session_agent(self, _sender):
-        return self.agent
-
-    def sender_uid(self, _sender):
-        return self.uid
-
-    def session_elevation_active(self, _uid):
-        return self.window
-
-    def authorize_admin(self, sender, action):
-        self.checks.append(("admin", action))
-        if not self.window:
-            raise dbus.exceptions.DBusException("Administrator authentication is required.", name="org.appmage.Root1.Error.NotAuthorized")
-
-    def authorize(self, sender, action, session_agent=False):
-        self.checks.append(("agent" if session_agent else "polkit", action))
 
 
 PORTAL = "https://portal.example"
@@ -102,7 +76,9 @@ class InstallJoinApproval(unittest.TestCase):
         os.chmod(self.approval, mode)
 
     def enroll_install(self, service=None, config=CONFIG):
-        return machine_agent.MachineAgentOperations(service or Service()).enroll_install(json.dumps(config), "agent-token", ":1.5")
+        service = service or Service()
+        return service.root.call("RemoteAgentEnrollInstall", machine_agent.MachineAgentOperations(service).enroll_install,
+                                 json.dumps(config), "agent-token")
 
     def joined(self):
         return (self.base / "machine-agent/agent-config.json").exists()
@@ -112,17 +88,17 @@ class InstallJoinApproval(unittest.TestCase):
         service = Service()
         result = json.loads(self.enroll_install(service))
         self.assertEqual(result["approvedBy"], "installation")
-        self.assertIn(("agent", machine_agent.ACCOUNT_ACTION), service.checks, "the session agent's polkit detail is still checked")
-        self.assertNotIn(("admin", machine_agent.ACCOUNT_ACTION), service.checks)
+        self.assertEqual([(machine_agent.ACCOUNT_ACTION, True)], service.root.asked, "the session agent's polkit detail is still checked")
         self.assertTrue(self.joined())
         self.assertFalse(self.approval.exists(), "used once")
 
     def test_only_the_dedicated_verb_accepts_it(self):
         self.approve()
-        with self.assertRaises(dbus.exceptions.DBusException):
-            machine_agent.MachineAgentOperations(Service()).enroll(json.dumps(CONFIG), "agent-token", ":1.5")
+        with self.assertRaises(denied(dbus)):
+            service = Service()
+            service.root.call("RemoteAgentEnroll", machine_agent.MachineAgentOperations(service).enroll, json.dumps(CONFIG), "agent-token")
         self.assertFalse(self.joined())
-        with self.assertRaises(dbus.exceptions.DBusException):
+        with self.assertRaises(denied(dbus)):
             self.enroll_install(Service(agent=False))
 
     def test_another_person_account_portal_an_old_or_loose_approval_is_refused_and_spent(self):
@@ -137,7 +113,7 @@ class InstallJoinApproval(unittest.TestCase):
                 self.approval.symlink_to(target)
             else:
                 self.approve(**(case if isinstance(case, dict) else {}))
-            with self.assertRaises(dbus.exceptions.DBusException, msg=str(case)):
+            with self.assertRaises(denied(dbus), msg=str(case)):
                 self.enroll_install()
             self.assertFalse(self.joined(), case)
             self.assertFalse(self.approval.exists() and not self.approval.is_symlink(), f"spent on the first attempt: {case}")
@@ -151,13 +127,13 @@ class InstallJoinApproval(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.enroll_install()
         self.assertFalse(self.approval.exists())
-        with self.assertRaises(dbus.exceptions.DBusException):
+        with self.assertRaises(denied(dbus)):
             self.enroll_install()
 
     def test_the_agent_manager_must_be_the_portals_own(self):
         for manager in ["https://evil.example/agent", "http://portal.example/agent", "https://portal.example.evil.test/agent", "ftp://portal.example"]:
             self.approve()
-            with self.assertRaises(dbus.exceptions.DBusException, msg=manager):
+            with self.assertRaises(denied(dbus), msg=manager):
                 self.enroll_install(config={**CONFIG, "agentManagerUrl": manager})
             self.assertFalse(self.joined(), manager)
         ok = machine_agent.agent_manager_belongs_to_portal
@@ -170,7 +146,7 @@ class InstallJoinApproval(unittest.TestCase):
         (self.base / "machine-agent").mkdir(parents=True, exist_ok=True)
         (self.base / "machine-agent/agent-config.json").write_text(json.dumps({"subscriptionId": "sub-other"}))
         self.approve()
-        with self.assertRaises(dbus.exceptions.DBusException):
+        with self.assertRaises(denied(dbus)):
             self.enroll_install()
 
     def test_an_administrator_join_and_leaving_remove_it(self):

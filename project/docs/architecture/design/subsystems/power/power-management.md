@@ -3,7 +3,7 @@ title: Power Management
 description: "Settings > Power: power mode, idle timers, automatic suspend, lid and power button, Allow suspend and keep-awake during remote sessions; who owns idle state and where each decision is made."
 guide: architecture
 version: 0.3.0
-last_updated: 2026-12-16
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -38,12 +38,36 @@ Two consumers act on that one state, both written from the `power` group by `Pow
   file and loads the plugin when it changes.
 - **Dim, lock, idle suspend, logind IdleHint**: `swayidle -w -C $XDG_RUNTIME_DIR/appmage/idle.conf`
   in a transient user unit `appmage-idle`. Dimming starts 30 s before the screen turns off
-  (40% of the current brightness, restored on activity); locking 5 s after it turns off and
-  before sleep (`before-sleep`); `idlehint` mirrors the first idle stage into logind. The idle
+  (40% of the current brightness, restored on activity); locking 5 s after it turns off; `idlehint` mirrors the first idle stage into logind. The idle
   suspend is never a bare `systemctl suspend`: it posts `idle_suspend` to the session's shortcut
   endpoint and `PowerService.idleSuspend` decides (Allow suspend, a remote session, any other
   logind `sleep`/`idle` block inhibitor). On a power-source change the config is rewritten and
   swayidle restarted (timers start again).
+
+**A remote viewer wakes the screens.** A screen that is off has no picture, so a capture of it fails. Before
+`appmage-streamd` starts the capture of a desktop it looks for a lit monitor, and when there is none it asks the
+compositor (`appmage/wake-screens` of our Wayfire plugin) to act as if somebody had moved the mouse, then waits up to
+4 s for the first one. The lock stays, and the screens sleep again after the usual time. The plugin gives the sign
+twice: Wayfire's `idle` plugin only lights the screens at the first one and starts its timer at the next.
+`just test-monitor-plugin` checks it.
+
+**Locked before they wake.** Waking counts as input, so the timer that locks after the screens turn off starts again.
+A viewer who stays connected would put the lock off for ever. So when "Lock when the screen turns off" is on, the
+stream starts `os-shell-lock.service` first and wakes the screens only once the lock holds. If it can't lock, the
+screens stay off.
+
+**Locked before sleep.** The screen locks before every sleep, whoever asked for it: a menu, the lid,
+the power button, the idle timer, logind or a command. It does not depend on the screen-off time or
+on Allow suspend. Only the person's own `lockAfterScreenOff: false` ("Lock when the screen turns
+off", which also covers suspend and stays available when the screen never turns off) turns it off.
+A closed lid that does not suspend follows the person's lid choice: Lock locks, Do nothing does not.
+What does it is a swayidle of its own (user unit `appmage-sleep-lock`, `before-sleep` and nothing else). It runs from
+login on and is never restarted for a change: not for another power source, other timers or a new start of the session
+server, because a sleep in such a moment would find nobody who locks. Nothing else may go into its config.
+It holds logind's sleep delay while it starts `os-shell-lock.service`, which is ready only once
+the compositor holds the lock. logind waits at most `InhibitDelayMaxSec` (15 s here, `logind.conf.d/50-appmage-lock-before-sleep.conf`; the start limit of the lock screen). After that
+the computer sleeps anyway, because a closed laptop that stays awake can overheat; the lock that is
+still starting then takes hold on waking.
 
 swayidle is in `mkosi.conf` (Arch `extra`, pinned snapshot). Without it the screen still turns off;
 `getState().idle.available` reports false and the service logs it once.
@@ -94,7 +118,7 @@ becomes Ask.
 `connected`; on otherwise. The person's explicit `allowSuspend` wins; "Use the default" removes the
 key. When not allowed: `getSessionState().canSuspend` and `getSystemControls().canSuspend` are
 false (Quick Settings hides Suspend), `DesktopSessionService` refuses with `SUSPEND_NOT_ALLOWED`
-(both at the gate and in `performAction`), and the swayidle config has no suspend or before-sleep line.
+(both at the gate and in `performAction`), and the swayidle config has no idle suspend. It still locks before a sleep that something else starts.
 
 ## One answer for "can Suspend be offered"
 
@@ -137,19 +161,22 @@ restored when plugged in); a notification at 10% and a critical one at 5%.
 
 - The portal's view of a sleeping computer needs the portal side (MageLink)
   to show "asleep/unreachable" from the agent's last-seen time; not in this change.
-- The power button's Ask while the screen is locked opens Quick Settings behind the lock screen.
+- The power button's Ask opens nothing while the screen is locked.
 - Wake-on-LAN is deliberately absent (a product decision).
 
 ## While the screen is locked
 
-The lock screen (`os-shell-lock.service`) is a layer window, so anything opened after it on the same layer would
-show above it. `SessionLock.js` in the session server follows the lock by D-Bus events and nothing is polled:
+The compositor holds the lock (see [Lock Screen App](../web-runtime/apps/lock-screen-app.md)): it shows only the
+lock screen and gives it all input. `SessionLock.js` in the session server follows the lock by D-Bus events, nothing
+is polled, and keeps the session quiet behind it:
 
 - `DesktopWindowService.openTransientSurface` refuses every panel and dialog with `SESSION_LOCKED`. Permission and
   pairing questions count as not allowed. Dialogs already queued open after unlocking.
 - Locking closes an open panel. An open dialog stays under the lock screen, so an unfinished answer isn't lost.
 - `DesktopShortcutService` acts only on sound, media, power button, idle suspend, lock and screen reader keys. A new
   shortcut is refused unless it is added to `WHILE_LOCKED`.
-- If the lock screen ends with an error, systemd starts it again at once. Unlocking ends it with 0.
-
-Moving to the compositor's own session lock is tracked separately.
+- The compositor runs none of its own key bindings while locked. The session server holds the allowed keys itself for
+  that time (`lockedKeys` in `SessionLock.js`, held through `CompositorKeys.js`), read from the person's
+  `wayfire.ini`. They end with the lock, or with the server.
+- `systemctl --user start os-shell-lock.service` returns once the screen is locked, so a suspend that waits for it
+  never sleeps with the desktop visible.

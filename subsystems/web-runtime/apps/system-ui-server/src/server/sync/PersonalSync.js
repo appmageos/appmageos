@@ -217,8 +217,8 @@ export function wifiAdapter({ network, secrets }) {
       if (!offered.length) return null;
       const status = await network.getWifiStatus().catch(() => null);
       if (!status || status.connected || status.enabled === false) return null;
-      const visible = new Set(((await network.getOrderedNetworks(false).catch(() => [])) || []).map((n) => n.ssid));
-      const pick = offered.find((o) => !o.hidden && visible.has(o.ssid));
+      const visible = (await network.getOrderedNetworks(false).catch(() => [])) || [];
+      const pick = offered.find((o) => !o.hidden && visible.some((n) => n.ssid === o.ssid && n.type === o.type));
       if (!pick) return null;
       return (await this.join(pick.ssid).catch(() => null)) ? pick.ssid : null;
     },
@@ -228,7 +228,7 @@ export function wifiAdapter({ network, secrets }) {
       const entry = saved[ssid];
       if (!entry) throw Object.assign(new Error(`${ssid} is not one of your synced networks.`), { code: "WIFI_NOT_SYNCED" });
       const password = entry.type === "psk" ? entry.secret : undefined;
-      const result = entry.hidden ? await network.connectHiddenWifi({ ssid, password }) : await network.connectWifi({ ssid, password });
+      const result = entry.hidden ? await network.connectHiddenWifi({ ssid, password }) : await network.connectWifi({ ssid, password, security: entry.type });
       return result?.success !== false;
     },
   };

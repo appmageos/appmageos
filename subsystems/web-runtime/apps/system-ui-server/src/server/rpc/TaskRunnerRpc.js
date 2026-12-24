@@ -22,7 +22,7 @@ export default class TaskRunnerRpc extends BaseRpc {
     return { record, local, localService, rootService };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     // A test VM, 2026-12-18: "what is getting installed right now?" took nine steps and missed the running install.
     intents: ["what is getting installed right now", "is anything installing or downloading", "how far is the installation"],
     description: "List all background tasks (app installs, removals, updates, downloads, copies) in queue and history with status and progress, or only the one with taskId (its ID or a prefix of 8+ characters).",
@@ -108,10 +108,10 @@ export default class TaskRunnerRpc extends BaseRpc {
     return target.local ? target.localService.removeTask(id, expected) : target.rootService.removeTask(id, expected);
   }
 
-  @rpcMethod({ permission: "system-only", description:"List durable decision requests for the authenticated user.",schema:z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description:"List durable decision requests for the authenticated user.",schema:z.object({}).optional() })
   async listInteractions(){return (await this.appServer.getService("RootInteractionService")).list();}
 
-  @rpcMethod({ permission: "system-only", description: "Read one decision owned by the authenticated user, including its resolved state for verification.", schema: z.object({ id: z.string().uuid() }).strict() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Read one decision owned by the authenticated user, including its resolved state for verification.", schema: z.object({ id: z.string().uuid() }).strict() })
   async getInteraction({ id }) { return (await this.appServer.getService("RootInteractionService")).get(id); }
 
   @rpcMethod({ permission: "system-only", risk: "privileged",description:"Resolve a current typed backend decision request.",schema:z.object({id:z.string().uuid(),generation:z.number().int().min(1),action:z.enum(["quarantine","delete","keep-blocked","ignore-once","cancel","confirm","retry","reauthenticate"])})})

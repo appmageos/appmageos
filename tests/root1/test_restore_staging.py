@@ -80,7 +80,7 @@ class StageWorkerTests(unittest.TestCase):
             stack.enter_context(patch.object(worker, "RESTORES", restores))
             stack.enter_context(patch("appmage_storage_server.backup.BackupStore", lambda: store))
             stack.enter_context(patch("appmage_storage_server.backup.backup_secret_store", lambda: types.SimpleNamespace(get=lambda _i: {})))
-            stack.enter_context(patch("appmage_storage_server.store.AccountStore", lambda: types.SimpleNamespace(get=lambda _i: {"health": "usable", "accountId": ACCOUNT})))
+            stack.enter_context(patch("appmage_storage_server.store.AccountStore", lambda: types.SimpleNamespace(get=lambda _i: {"health": "usable", "accountId": ACCOUNT, "ownerUid": 1000})))
             stack.enter_context(patch("appmage_storage_server.secrets.SecretStore", lambda: types.SimpleNamespace(get=lambda _i: {})))
             stack.enter_context(patch.object(worker, "_backup_context", lambda *a: (pathlib.Path(tempfile.mkdtemp(dir=tmp)), {}, ["restic"])))
             stack.enter_context(patch.object(worker, "_restic", restic))

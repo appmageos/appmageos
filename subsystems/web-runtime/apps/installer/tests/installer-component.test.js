@@ -115,7 +115,7 @@ test("The progress is the daemon's one number, capped at 100, and a standstill i
   assert.match(show({ idleSeconds: 9, activity: "writing" }), /installer-standstill[\s\S]*take more data/);
   assert.match(show({ idleSeconds: 9, activity: "flushing" }), /finish writing/);
   const long = show({ idleSeconds: 185, activity: "working" });
-  assert.match(long, /Its progress can(&#39;|&#039;|'|&apos;)t be measured/); assert.match(long, /No change for (3|\{minutes\}) minutes/);
+  assert.match(long, /Its progress can(&#39;|'|&apos;)t be measured/); assert.match(long, /No change for (3|\{minutes\}) minutes/);
   assert.match(long, /— 41%/, "the number itself never moves on its own");
   // Before the work is known there is no number at all.
   assert.doesNotMatch(show({ stepIndex: 0, stepTotal: 0, percent: 0 }), /installer-progress-bar-fill/);
@@ -164,7 +164,7 @@ test("No answer about a running installation says it is checking, never a setup 
   assert.equal(app.resumedExecution, true); assert.match(app.renderAvailable(), /— 42%/); assert.equal(app.renderNavigation(), "");
   app.checkingInstall = "checking"; assert.match(app.renderCheckingInstall(), /Checking whether an installation/);
   assert.doesNotMatch(app.renderCheckingInstall(), /Continue|Check again/);
-  app.checkingInstall = "late"; assert.match(app.renderCheckingInstall(), /isn(&#39;|&#039;|'|&apos;)t answering yet[\s\S]*Check again/);
+  app.checkingInstall = "late"; assert.match(app.renderCheckingInstall(), /isn(&#39;|'|&apos;)t answering yet[\s\S]*Check again/);
 });
 
 test("A window reopened while the installer doesn't answer is shown and says it is checking (test VM, 2026-12-17)", async t => {

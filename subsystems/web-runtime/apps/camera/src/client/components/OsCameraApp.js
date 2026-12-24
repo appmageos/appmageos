@@ -1,5 +1,6 @@
 import { OsAppShellBase, command, state, escapeHtml } from "@appmage/app-sdk";
 import { CameraModel, RESOLUTIONS, TIMER_CHOICES, isCameraInput, pathBasename } from "../CameraModel.js";
+import { CameraCloser } from "../CameraCloser.js";
 
 const empty = { type: "object", additionalProperties: false };
 const pathProp = { type: "string", maxLength: 4096 };
@@ -77,7 +78,7 @@ export class OsCameraApp extends OsAppShellBase {
   }, () => this.model.snapshot());
 
   listDevices = command({
-    id: "camera.list-devices", risk: "read",
+    id: "camera.list-devices", overlaps: true, risk: "read",
     description: "Refresh and list the currently connected cameras (webcams and the MageLink phone camera; screen casts are not cameras). Verified by re-enumerating devices.",
     inputSchema: empty,
     verify: async (_payload, result) => {
@@ -87,7 +88,7 @@ export class OsCameraApp extends OsAppShellBase {
   }, async () => this.model.loadDevices());
 
   selectDevice = command({
-    id: "camera.select-device", risk: "local-write",
+    id: "camera.select-device", overlaps: true, risk: "local-write",
     description: "Select one currently discovered camera for the live preview; it is remembered for the next opening. Verified by a live track on that device attached to the preview.",
     inputSchema: selectDeviceSchema,
     timeoutMs: 20_000,
@@ -99,7 +100,7 @@ export class OsCameraApp extends OsAppShellBase {
   }, async (payload) => this.model.selectDevice(payload.deviceId));
 
   nextDevice = command({
-    id: "camera.next-device", risk: "local-write",
+    id: "camera.next-device", overlaps: true, risk: "local-write",
     description: "Switch the preview to the next connected camera (the switch-camera button). Verified by a live preview on a camera.",
     inputSchema: empty,
     timeoutMs: 20_000,
@@ -108,7 +109,7 @@ export class OsCameraApp extends OsAppShellBase {
   }, async () => this.model.nextDevice());
 
   restartCamera = command({
-    id: "camera.restart", risk: "local-write",
+    id: "camera.restart", overlaps: true, risk: "local-write",
     description: "Try again: reopen the current camera, or the remembered or first camera when none is open. Use after camera.state reports an error the person has fixed. Verified by a live preview.",
     inputSchema: empty,
     timeoutMs: 25_000,
@@ -117,7 +118,7 @@ export class OsCameraApp extends OsAppShellBase {
   }, async () => this.model.restart());
 
   setSettings = command({
-    id: "camera.settings.set", risk: "local-write",
+    id: "camera.settings.set", overlaps: true, risk: "local-write",
     description: "Change camera settings: mode (photo or video), timerSeconds (0, 3 or 10, used by the shutter), mirror (preview only), grid (rule-of-thirds lines), resolution (auto, 480p, 720p, 1080p, 1440p, 2160p; reopens the camera) and shutterSound. Remembered between openings. Verified by reading the settings back.",
     inputSchema: settingsSchema,
     timeoutMs: 25_000,
@@ -129,7 +130,7 @@ export class OsCameraApp extends OsAppShellBase {
   }, async (payload) => this.model.setSettings(payload));
 
   takePhoto = command({
-    id: "camera.take-photo", risk: "local-write",
+    id: "camera.take-photo", risk: "local-write", paths: { filePath: "write" },
     description: "Capture a still photo from the live preview and store it durably (default the Camera folder in Pictures). delaySeconds (0-10) counts down first, as the self-timer does. An explicit filePath must not already exist. Confirmed by reading the stored file's digest back.",
     inputSchema: photoSchema,
     enabled: () => this.model.cameraReady() && !this.model.countdown,
@@ -138,7 +139,7 @@ export class OsCameraApp extends OsAppShellBase {
   }, async (payload) => { const { filePath, sha256, bytes, width, height, deviceId } = await this.model.takePhoto(payload); return { filePath, sha256, bytes, width, height, deviceId }; });
 
   cancelTimer = command({
-    id: "camera.timer.cancel", risk: "local-write",
+    id: "camera.timer.cancel", overlaps: true, risk: "local-write",
     description: "Cancel a self-timer countdown before the photo is taken. Verified by no countdown running.",
     inputSchema: empty,
     verify: () => ({ passed: this.model.countdown === 0 })
@@ -154,7 +155,7 @@ export class OsCameraApp extends OsAppShellBase {
   }, async () => this.model.toggleRecording());
 
   recordVideo = command({
-    id: "camera.record-video", risk: "local-write",
+    id: "camera.record-video", risk: "local-write", paths: { filePath: "write" },
     description: "Record a WebM clip of 100 ms to 20 s from the live preview and store it durably (default the Camera folder in Videos). An explicit filePath must not already exist. Confirmed by reading the stored file's digest back.",
     inputSchema: recordSchema,
     enabled: () => this.model.cameraReady() && !this.model.isRecording(),
@@ -163,7 +164,7 @@ export class OsCameraApp extends OsAppShellBase {
   }, async (payload) => this.model.recordVideo(payload));
 
   openCapture = command({
-    id: "camera.capture.open", risk: "local-write",
+    id: "camera.capture.open", risk: "local-write", paths: { filePath: "read" },
     description: "Open a photo or video this app took (the newest when filePath is omitted) in its default app, such as Photos. Verified by the open request being accepted.",
     inputSchema: captureSchema,
     enabled: () => this.model.recent.length > 0,
@@ -171,7 +172,7 @@ export class OsCameraApp extends OsAppShellBase {
   }, async (payload) => this.model.openCapture(payload?.filePath));
 
   copyCapture = command({
-    id: "camera.capture.copy", risk: "local-write",
+    id: "camera.capture.copy", risk: "local-write", paths: { filePath: "read" },
     description: "Copy a photo (as a picture) or video (as a file) this app took to the clipboard, to paste into a chat, an email or Files; the newest when filePath is omitted. The clipboard reads it back.",
     inputSchema: captureSchema,
     enabled: () => this.model.recent.length > 0,
@@ -179,7 +180,7 @@ export class OsCameraApp extends OsAppShellBase {
   }, async (payload) => this.model.copyCapture(payload?.filePath));
 
   showCaptureInFiles = command({
-    id: "camera.capture.show-in-files", risk: "local-write",
+    id: "camera.capture.show-in-files", risk: "local-write", paths: { filePath: "read" },
     description: "Show the folder of a photo or video this app took in Files (the newest when filePath is omitted). Verified by the launch request being accepted.",
     inputSchema: captureSchema,
     enabled: () => this.model.recent.length > 0,
@@ -187,7 +188,7 @@ export class OsCameraApp extends OsAppShellBase {
   }, async (payload) => this.model.showInFiles(payload?.filePath));
 
   trashCapture = command({
-    id: "camera.capture.trash", risk: "local-write",
+    id: "camera.capture.trash", risk: "local-write", paths: { filePath: "write" },
     description: "Move a photo or video this app took to the Trash (restorable from Files); the newest when filePath is omitted. Verified by the file no longer being at its path.",
     inputSchema: captureSchema,
     enabled: () => this.model.recent.length > 0,
@@ -200,7 +201,7 @@ export class OsCameraApp extends OsAppShellBase {
 
   // The title bar's Camera settings toggle, and the same panels the keys and the gallery button open.
   setPanel = command({
-    id: "camera.panel.set", risk: "local-write",
+    id: "camera.panel.set", overlaps: true, risk: "local-write",
     description: "Show one panel over the preview: settings (resolution, shutter sound), keys (keyboard shortcuts) or gallery (recent photos and videos); none closes it. Verified by the panel shown.",
     inputSchema: { type: "object", properties: { panel: { type: "string", enum: ["none", "settings", "keys", "gallery"] } }, required: ["panel"], additionalProperties: false },
     verify: (payload) => ({ passed: (this.openPanel || "none") === payload.panel, panel: this.openPanel || "none" })
@@ -341,9 +342,21 @@ export class OsCameraApp extends OsAppShellBase {
         tick: seconds => this.countdownFeedback(seconds),
         createCanvas: () => document.createElement("canvas"),
         MediaRecorder: globalThis.MediaRecorder,
+        frameCount: () => this.shownFrames(),
+        closer: new CameraCloser(),
         t: message => this.t(message)
       }
     });
+  }
+
+  /**
+   * How many preview pictures have been shown, or null when that says nothing about the camera: a hidden
+   * window shows none.
+   */
+  shownFrames() {
+    if (globalThis.document?.visibilityState === "hidden" || !this.video?.isConnected) return null;
+    const total = this.video.getVideoPlaybackQuality?.()?.totalVideoFrames;
+    return Number.isFinite(total) ? total : null;
   }
 
   async initialize() {
@@ -610,7 +623,7 @@ export class OsCameraApp extends OsAppShellBase {
 
   countdownFeedback(seconds) {
     const box = this.q("[data-countdown]");
-    if (box) { box.hidden = false; box.innerHTML = `<span>${seconds}</span>`; }
+    if (box) { box.hidden = false; box.innerHTML = `<span>${escapeHtml(seconds)}</span>`; }
     if (this.model.settings.shutterSound) this.playTone("tick");
   }
 

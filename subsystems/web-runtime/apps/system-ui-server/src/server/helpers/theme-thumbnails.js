@@ -17,6 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { userCacheHome } from "./user-data-paths.js";
 import { sendPicture } from "./default-wallpaper.js";
+import { childEnvironment } from "../../../../user-session-server/src/runtime-kit/ChildEnvironment.js";
 
 /** The derivative's width in pixels (2x the 320 px preview; the height keeps the aspect). */
 export const THUMB_WIDTH = 640;
@@ -95,6 +96,7 @@ export const SCREEN_WIDTHS = Object.freeze([1280, 1920, 2560]);
 
 /** Where generated derivatives live: <cache>/appmage/theme-thumbs/<theme id>/ (screen copies: theme-screens/<width>/). */
 export function thumbCacheRoot(env = process.env, subdir = "theme-thumbs") {
+  // protected-place: "theme-thumbs" or "theme-screens/<width>" only, both open stores
   return path.join(userCacheHome(env), "appmage", ...subdir.split("/"));
 }
 
@@ -116,7 +118,7 @@ export function makeThumbnail(source, dest, { ffmpeg = "ffmpeg", timeoutMs = MAK
     const child = spawn(ffmpeg, ["-nostdin", "-v", "error", "-y", "-i", source,
       "-vf", `scale='min(${width},iw)':-2:flags=lanczos`, "-frames:v", "1",
       "-c:v", "libwebp", "-quality", String(quality), "-compression_level", "4", "-f", "webp", temp],
-    { stdio: ["ignore", "ignore", "pipe"] });
+    { env: childEnvironment(), stdio: ["ignore", "ignore", "pipe"] });
     try { os.setPriority(child.pid, 15); } catch { /* best effort */ }
     let err = "";
     child.stderr.on("data", (chunk) => { if (err.length < 2000) err += chunk; });

@@ -6,6 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import * as fork from "@jellybrick/dbus-next";
 import dbus, { useDbusLibrary } from "../src/server/helpers/dbus.js";
@@ -137,7 +138,7 @@ test("Wi-Fi: iwd agent exported and registered on the system bus; power is a boo
   assert.equal(bus.disconnected, true);
 });
 
-test("Bluetooth: adapter found, pairing agent exported and registered, state signals matched, power Variant", async () => {
+test("Bluetooth: adapter found, pairing agent exported and registered, state signals matched, power Variant", async (t) => {
   const agentCalls = [];
   const sets = [];
   const buses = mockBus({ objects: {
@@ -155,7 +156,11 @@ test("Bluetooth: adapter found, pairing agent exported and registered, state sig
   } });
   const { default: BluetoothService, BluetoothPairingAgent } = await import("../src/server/services/BluetoothService.js");
   const service = new BluetoothService(appServer({ io: { emit() {} } }));
+  service.hasBluetoothHardware = async () => true; // whatever machine the test runs on
   service.getBluetoothStatus = async () => ({ available: true, enabled: true, connectedDevices: [] });
+  service.sysClassBluetooth = await fs.mkdtemp(path.join(os.tmpdir(), "bluetooth-class-")); // a controller, also where the tests run without one
+  t.after(() => fs.rm(service.sysClassBluetooth, { recursive: true, force: true }));
+  await fs.mkdir(path.join(service.sysClassBluetooth, "hci0"));
   await service.initialize();
   const [bus] = buses;
   assert.equal(bus.kind, "system");

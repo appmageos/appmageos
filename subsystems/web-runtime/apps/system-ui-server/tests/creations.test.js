@@ -1,6 +1,7 @@
 // Everything the Assistant builds is a project, checked (per kind) and reviewed before
 // it is deployed; a deploy is atomic and keeps the previous version; app packages carry a trust
 // the installer sets and a data folder that survives updates.
+import { installPackage } from "./helpers/folder-installed-app.js"; // as an earlier release left it
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
@@ -9,7 +10,7 @@ import path from "node:path";
 import ThemeService from "../src/server/services/ThemeService.js";
 import CreationService from "../src/server/services/CreationService.js";
 import { runCheck } from "../src/server/creations/CreationChecks.js";
-import { checkManifest, installPackage, listPackages, rollbackPackage, uninstallPackage, appDataFolder, registryEntries } from "../src/server/creations/AppPackages.js";
+import { checkManifest, listPackages, rollbackPackage, uninstallPackage, appDataFolder, registryEntries } from "../src/server/creations/AppPackages.js";
 import { parseReview, CreationReviewer } from "../src/server/creations/CreationReview.js";
 import { lintText } from "../src/server/creations/UiKitLint.js";
 import { fullAppStarter } from "../src/server/creations/AppStarters.js";
@@ -226,6 +227,9 @@ test("a package can't declare its own trust; session backends and start-at-login
   assert.match(checkManifest({ id: "org.appmage.Files", kind: "web", name: "F", url: "https://x.example.org/" }).errors.join(" "), /reserved/u);
   assert.match(checkManifest({ id: "local.me.A4", kind: "web", name: "A", url: "http://x.example.org/" }).errors.join(" "), /https/u);
   assert.match(checkManifest({ id: "local.me.A5", kind: "web", name: "A", url: "https://x.example.org/", permissions: ["root"] }).errors.join(" "), /"root" is not a permission/u);
+  const web = (permissions) => checkManifest({ id: "local.me.A5", kind: "web", name: "A", url: "https://x.example.org/", permissions }).errors.join(" ");
+  assert.match(web(["network"]), /name each site the app connects to/u);
+  assert.equal(web(["network:api.example.org", "settings.read:display"]), "");
   assert.deepEqual(checkManifest({ id: "local.me.A6", kind: "web", name: "A", url: "https://x.example.org/" }).manifest.permissions, []);
 });
 
@@ -570,7 +574,7 @@ test("a passing check tells the Assistant to deploy now, not to ask first", asyn
 });
 
 test("signed desktop content binds the installed target to its package and keeps two homes independent", async t => {
-  const { buildPackage, findMkfs, verifyPackage } = await import("../src/server/creations/AppImage.js");
+  const { buildPackage, findMkfs, verifyBody, verifyPackage } = await import("../src/server/creations/AppImage.js");
   if (!await findMkfs().catch(() => null)) return t.skip("requires erofs-utils");
   const { generateKeyPairSync } = await import("node:crypto");
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -606,6 +610,10 @@ test("signed desktop content binds the installed target to its package and keeps
           if (disabled) throw Object.assign(new Error("private"), { code: "PRIVATE_ONLY" });
           const file = path.join(svc.dataHome(), "appmage/store/assets", payload.generation, "payload");
           assert.equal(await fsverityDigestOfFile(file), payload.verityDigest);
+          // Root1 publishes only a file of a signed package: the description lies beside it.
+          const { body, signature } = JSON.parse(await readFile(path.join(path.dirname(file), "package.json"), "utf8"));
+          assert.ok(verifyBody(body, signature) && body.id === payload.id && body.kind === payload.assetKind);
+          assert.ok(body.files.some(([, sha256, size]) => sha256 === payload.sha256 && size === payload.size));
           bodies.set(payload.sha256, await readFile(file));
           pins.set(payload.generation, { svc, payload });
           if (lostReply) throw new Error("response lost");
@@ -699,9 +707,9 @@ test("signed desktop content binds the installed target to its package and keeps
       assert.equal(await readFile(path.join(copy, "desk.html"), "utf8"), await read(first));
       const { default: UserExtensionRpc } = await import("../src/server/rpc/UserExtensionRpc.js.transpiled.mjs");
       const rpc = new UserExtensionRpc({}, { getService: async name => name === "CreationService" ? first : { requireCurrentUser: () => ({ home: first.home() }) } });
-      const { srcdoc } = await rpc.read({ id });
-      assert.match(srcdoc, /Content-Security-Policy/u);
-      assert.ok(srcdoc.includes(await read(first)));
+      const { html, url } = await rpc.read({ id });
+      assert.match(url, /^\/api\/extensions\/frame\?id=/u);
+      assert.ok(html.includes(await read(first)));
       await writeFile(b, "personal");
       assert.equal(await read(second), "personal");
     }
@@ -714,7 +722,8 @@ test("signed desktop content binds the installed target to its package and keeps
     assert.equal(pins.size, 1);
     if (kind !== "theme") assert.equal(await read(second), "personal");
     else assert.deepEqual(await read(second), theme.tokens);
-    await install(second, tiny);
+    await assert.rejects(install(second, tiny), { code: "OLDER_VERSION" });
+    await install(second, await build(kind, id, "1.1", {}, true));
     assert.equal(pins.size, 0);
     assert.ok((await stat(b)).isFile());
     await second.uninstallInstalled({ kind, id });

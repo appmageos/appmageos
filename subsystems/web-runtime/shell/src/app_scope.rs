@@ -19,6 +19,12 @@
 //!    its opener), so `window.open` sign-in flows return. A blank pop-up (filled in by script)
 //!    opens the same way.
 //! 7. Anything else opens in the Browser (or is refused when the app says `open_external: deny`).
+//!
+//! An installed app (`installed`) is stricter, before the rules above: its pages reach the network
+//! only through the app's backend and what the person allowed, so a script never loads a page
+//! outside the app's own origin into the window, sign-in pages included. Such a page loads when the
+//! person really clicks a link to it; a new window for one goes to the Browser, and only on a click
+//! or key press. Once the window is on a sign-in page the person opened, that page's own steps stay.
 
 use serde_json::Value;
 
@@ -61,6 +67,8 @@ pub struct AppScope {
     pub exclude: Vec<String>,
     pub sign_in: Vec<String>,
     pub open_external: OpenExternal,
+    /// An installed (.appmage) app's window, not a website's.
+    pub installed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +102,8 @@ pub struct Navigation<'a> {
     pub kind: NavKind,
     /// The person clicked or typed (a link click always counts).
     pub user_initiated: bool,
+    /// The person really clicked a link: a link click with a user gesture, not `link.click()`.
+    pub real_click: bool,
 }
 
 /// `scheme://host[:port]` lowercased, default ports dropped; None for anything but http(s).
@@ -156,7 +166,7 @@ pub fn pattern_matches(pattern: &str, url: &str) -> bool {
 impl AppScope {
     /// The whole origin of `url`: the default for a web app whose manifest names no scope.
     pub fn whole_origin(url: &str) -> Option<Self> {
-        Some(Self { origin: origin_of(url)?, include: vec!["/".into()], exclude: Vec::new(), sign_in: Vec::new(), open_external: OpenExternal::Browser })
+        Some(Self { origin: origin_of(url)?, include: vec!["/".into()], exclude: Vec::new(), sign_in: Vec::new(), open_external: OpenExternal::Browser, installed: false })
     }
 
     /// The scope a window was created with: `scope` in the `create_window` message (the
@@ -183,6 +193,11 @@ impl AppScope {
         Some(scope)
     }
 
+    /// Nothing from this computer's gateway but the app's own host (tab_policy.rs).
+    pub fn may_load(&self, url: &str) -> bool {
+        crate::tab_policy::app_window_may_load(url, &self.origin)
+    }
+
     pub fn is_app_origin(&self, url: &str) -> bool {
         origin_of(url).as_deref() == Some(self.origin.as_str())
     }
@@ -207,9 +222,30 @@ impl AppScope {
         }
     }
 
+    /// What an installed app may not do; None: the rules every window follows decide.
+    fn installed_refusal(&self, nav: &Navigation, target: &str) -> Option<Decision> {
+        if target.starts_with("data:") || (nav.kind == NavKind::NewWindow && !nav.user_initiated) {
+            return Some(Decision::Block);
+        }
+        if origin_of(nav.target).is_none() || self.is_app_origin(nav.target) {
+            return None;
+        }
+        let away = nav.current.is_some_and(|current| origin_of(current).is_some() && !self.is_app_origin(current));
+        match nav.kind {
+            NavKind::NewWindow => Some(self.leave()),
+            NavKind::Navigate if !away && !nav.real_click => Some(Decision::Block),
+            NavKind::Navigate | NavKind::Redirect => None,
+        }
+    }
+
     /// The navigation decision (the rule at the top of this file).
     pub fn decide(&self, nav: &Navigation) -> Decision {
         let lower = nav.target.trim().to_ascii_lowercase();
+        if self.installed {
+            if let Some(refused) = self.installed_refusal(nav, &lower) {
+                return refused;
+            }
+        }
         if lower.starts_with("about:") || lower.starts_with("blob:") || lower.starts_with("data:") {
             return if nav.kind == NavKind::NewWindow { Decision::Popup } else { Decision::Stay };
         }
@@ -259,7 +295,39 @@ mod tests {
     }
 
     fn nav<'a>(target: &'a str, current: Option<&'a str>, kind: NavKind, user: bool) -> Navigation<'a> {
-        Navigation { target, current, kind, user_initiated: user }
+        Navigation { target, current, kind, user_initiated: user, real_click: user }
+    }
+
+    #[test]
+    fn a_script_in_an_installed_app_loads_only_the_apps_own_pages() {
+        let app = "http://notes.apps.localhost:7780";
+        let mut s = AppScope::whole_origin(&format!("{app}/")).unwrap();
+        s.installed = true;
+        let page = format!("{app}/index.html");
+        let here = Some(page.as_str());
+        let google = "https://accounts.google.com/o/oauth2/v2/auth?x=1";
+        for target in ["https://example.com/?note=text", google, "http://other.apps.localhost:7780/", "data:text/html,hello"] {
+            assert_eq!(s.decide(&nav(target, here, NavKind::Navigate, false)), Decision::Block, "{target}");
+            assert_eq!(s.decide(&nav(target, None, NavKind::Navigate, false)), Decision::Block, "{target} in a blank pop-up");
+            assert_eq!(s.decide(&nav(target, here, NavKind::NewWindow, false)), Decision::Block, "{target} in a new window");
+            // `link.click()` or `location = ...` while a button is pressed is no click on a link.
+            let scripted = Navigation { target, current: here, kind: NavKind::Navigate, user_initiated: true, real_click: false };
+            assert_eq!(s.decide(&scripted), Decision::Block, "{target} from a button's script");
+        }
+        // The app's own pages, and what the person does.
+        assert_eq!(s.decide(&nav(&format!("{app}/list"), here, NavKind::Navigate, false)), Decision::Stay);
+        assert_eq!(s.decide(&nav("about:blank", here, NavKind::Navigate, false)), Decision::Stay);
+        assert_eq!(s.decide(&nav(&format!("{app}/print"), here, NavKind::NewWindow, true)), Decision::Popup);
+        assert_eq!(s.decide(&nav("https://example.com/", here, NavKind::Navigate, true)), Decision::Browser);
+        assert_eq!(s.decide(&nav("https://example.com/", here, NavKind::NewWindow, true)), Decision::Browser);
+        assert_eq!(s.decide(&nav(google, here, NavKind::NewWindow, true)), Decision::Browser, "a sign-in window opens in the Browser");
+        // A sign-in page the person opened keeps working, with its own steps and the way back.
+        assert_eq!(s.decide(&nav(google, here, NavKind::Navigate, true)), Decision::Stay);
+        assert_eq!(s.decide(&nav("https://accounts.youtube.com/accounts/SetSID", Some(google), NavKind::Navigate, false)), Decision::Stay);
+        assert_eq!(s.decide(&nav(&page, Some(google), NavKind::Navigate, false)), Decision::Stay);
+        // The same script in a web app's window is decided as before.
+        s.installed = false;
+        assert_eq!(s.decide(&nav(google, here, NavKind::Navigate, false)), Decision::Stay);
     }
 
     #[test]

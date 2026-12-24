@@ -11,13 +11,13 @@ export default class MachinesWorkloadRpc extends BaseRpc {
     return await this.appServer.getService("MachinesService");
   }
 
-  @rpcMethod({ permission: "system-only", description: "List workloads for an environment", schema: z.object({ environmentId: machineId.optional(), scope: MachineScope.optional() }).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List workloads for an environment", schema: z.object({ environmentId: machineId.optional(), scope: MachineScope.optional() }).optional() })
   async list(params = {}) {
     const s = await this.service();
     return await s.workloadManager.listWorkloads(params.environmentId, params.scope || "user", this.context?.uid);
   }
 
-  @rpcMethod({ permission: "system-only", description: "Get workload by ID", schema: z.object({ id: machineId, scope: MachineScope.optional() }) })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get workload by ID", schema: z.object({ id: machineId, scope: MachineScope.optional() }) })
   async get(params) {
     const s = await this.service();
     return await s.workloadManager.getWorkload(params.id, params.scope || "user", this.context?.uid);

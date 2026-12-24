@@ -1,10 +1,9 @@
-import { exec } from "child_process";
 import { applyColorScheme } from "../helpers/os-config/ColorScheme.js";
 import { DEFAULT_THEME_ID } from "../../client/core/ThemeUx.js";
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 export default class ThemeRpc extends BaseRpc {
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only", loginScreen: true,
     description: "Zero-dependency round-trip probe (no getService, no I/O) -- used to measure real client-perceived interactivity (message send -> response received), independent of any specific service's readiness. See index.html's post-first-paint interactive-probe mark.",
     schema: z.object({})
   })
@@ -12,7 +11,7 @@ export default class ThemeRpc extends BaseRpc {
     return { ok: true, t: Date.now() };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only", loginScreen: true,
     description: "Which shell surfaces (desktop, panel, ...) have already reached their own first-paint, per OSDesktopInitService's tracking. A direct request/response instead of the 'shell-surface-ready' live broadcast + connect-time replay (index.html) -- that push-based approach had an unclosable race (the replay fires on raw socket connect, before the client's own listener is necessarily registered) that made a symmetric reveal gate (panel waiting on desktop, or vice versa) always fall through to its timeout instead of the fast path. A synchronous-feeling RPC has no such race.",
     schema: z.object({}).optional(),
   })
@@ -21,7 +20,7 @@ export default class ThemeRpc extends BaseRpc {
     return { surfaces: [...(desktopInit?.getReadySurfaces?.() ?? [])] };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get a list of all installed themes.",
     schema: z.object({})
   })
@@ -30,7 +29,7 @@ export default class ThemeRpc extends BaseRpc {
     return service.listThemes();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only", loginScreen: true,
     description: "Get detail values and tokens for a specific theme.",
     schema: z.object({
       id: z.string()
@@ -52,7 +51,7 @@ export default class ThemeRpc extends BaseRpc {
     return service.listWallpaperSets({ activeId: appearance.themeId || DEFAULT_THEME_ID });
   }
 
-  @rpcMethod({ permission: "system-only", risk: "read", everyday: true,
+  @rpcMethod({ destinations: { themeData: "none" }, permission: "system-only", risk: "read", everyday: true,
     description: "Check a theme before installing it, writing nothing: a new id (not one that comes with the system), a name, light and dark token sets with the required tokens, safe values, and readable text (primary text 4.5:1, secondary 3:1 against --os-surface-0). Returns errors, warnings and the measured contrast. Start from ThemeRpc.getTheme of the theme it should resemble.",
     intents: ["check my theme", "is this theme readable", "validate the theme"],
     example: { themeData: { id: "sunset", name: "Sunset", tokens: { light: { "--os-surface-0": "#fff8f0" }, dark: { "--os-surface-0": "#1c1410" } } } },
@@ -88,7 +87,7 @@ export default class ThemeRpc extends BaseRpc {
   }
 
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { wallpaperPath: "read" }, permission: "system-only",
     description: "Sync system theme colors from a wallpaper using Matugen.",
     schema: z.object({
       wallpaperPath: z.string()
@@ -97,26 +96,9 @@ export default class ThemeRpc extends BaseRpc {
   async syncTheme({ wallpaperPath }) {
     this.log.info(`Generating colors for wallpaper ${wallpaperPath} using Matugen...`);
 
-    let command = `matugen image "${wallpaperPath}" -m dark`;
-    if (this.appServer) {
-      try {
-        const registry = await this.appServer.getService("DesktopAppRegistryService");
-        command = registry.buildUserCommand(command);
-      } catch (err) {
-        this.log.warn("Failed to resolve DesktopAppRegistryService for syncTheme:", err);
-      }
-    }
-    this.log.info("Executing command:", command);
-
-    return new Promise((resolve) => {
-      exec(command, (err, stdout, stderr) => {
-        if (err) {
-          this.log.warn("Matugen execution bypassed (mocking success for VM compatibility):", stderr);
-          resolve(true);
-        } else {
-          resolve(true);
-        }
-      });
-    });
+    const registry = await this.appServer.getService("DesktopAppRegistryService");
+    const result = await registry.runUserCommand(["matugen", "image", wallpaperPath, "-m", "dark"]);
+    if (!result.success) this.log.warn("Colours could not be made from the wallpaper", { code: result.code, detail: result.stderr?.slice(0, 300) });
+    return true;
   }
 }

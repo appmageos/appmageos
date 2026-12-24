@@ -2,15 +2,20 @@
 en	title	Enter this computer's recovery key
 en	help	The drive didn't unlock by itself. This can happen after a firmware update or a repair. The key is 64 letters and numbers in 8 groups.
 en	wrong	That key didn't work. Check it and try again.
+en	replaced	The encrypted storage of this computer is missing or was replaced, so startup stopped. Turn the computer off and check its drive, or start it from AppMageOS installation media.
 es	title	Introduce la clave de recuperación de este ordenador
 es	help	La unidad no se ha desbloqueado sola. Puede pasar después de una actualización del firmware o de una reparación. La clave tiene 64 letras y números en 8 grupos.
 es	wrong	Esa clave no ha funcionado. Revísala e inténtalo de nuevo.
+es	replaced	Falta el almacenamiento cifrado de este ordenador o ha sido sustituido, por lo que se ha detenido el arranque. Apaga el ordenador y revisa la unidad, o arráncalo desde el medio de instalación de AppMageOS.
 ar	title	أدخل مفتاح الاسترداد لهذا الكمبيوتر
 ar	help	لم يُفتح المحرك تلقائيًا. قد يحدث هذا بعد تحديث البرنامج الثابت أو بعد إصلاح. يتكون المفتاح من 64 حرفًا ورقمًا في 8 مجموعات.
 ar	wrong	لم يعمل هذا المفتاح. تحقق منه وحاول مرة أخرى.
+ar	replaced	وحدة التخزين المشفرة لهذا الكمبيوتر مفقودة أو تم استبدالها، لذلك توقف بدء التشغيل. أوقف تشغيل الكمبيوتر وافحص محرك الأقراص، أو شغّله من وسيط تثبيت AppMageOS.
 hi	title	इस कंप्यूटर की रिकवरी कुंजी डालें
 hi	help	ड्राइव अपने आप अनलॉक नहीं हुई। ऐसा फ़र्मवेयर अपडेट या मरम्मत के बाद हो सकता है। कुंजी में 8 समूहों में 64 अक्षर और अंक होते हैं।
 hi	wrong	यह कुंजी काम नहीं आई। इसे जाँचें और फिर से कोशिश करें।
+hi	replaced	इस कंप्यूटर का एन्क्रिप्टेड स्टोरेज नहीं मिला या बदल दिया गया है, इसलिए स्टार्टअप रोक दिया गया। कंप्यूटर बंद करके उसकी ड्राइव जाँचें, या उसे AppMageOS इंस्टॉलेशन मीडिया से शुरू करें।
 ta	title	இந்தக் கணினியின் மீட்பு விசையை உள்ளிடவும்
 ta	help	டிரைவ் தானாகத் திறக்கவில்லை. ஃபர்ம்வேர் புதுப்பிப்பு அல்லது பழுதுபார்ப்புக்குப் பிறகு இது நடக்கலாம். விசையில் 8 குழுக்களாக 64 எழுத்துகளும் எண்களும் உள்ளன.
 ta	wrong	அந்த விசை வேலை செய்யவில்லை. சரிபார்த்து மீண்டும் முயலவும்.
+ta	replaced	இந்தக் கணினியின் குறியாக்கப்பட்ட சேமிப்பகம் காணவில்லை அல்லது மாற்றப்பட்டுள்ளது, எனவே தொடக்கம் நிறுத்தப்பட்டது. கணினியை அணைத்து அதன் டிரைவைச் சரிபார்க்கவும், அல்லது AppMageOS நிறுவல் ஊடகத்திலிருந்து தொடங்கவும்.

@@ -33,9 +33,9 @@ RUN printf 'Server = https://archive.archlinux.org/repos/2026/11/30/$repo/os/$ar
     useradd -m -u 1000 builder && chown -R builder:builder /build
 USER builder
 ENV SOURCE_DATE_EPOCH=1795037120 CMAKE_BUILD_PARALLEL_LEVEL=16
-COPY 0001-webkit-rice-sockets.patch 0002-webkit-rice-runloops.patch 0003-webkit-reload-expired.patch 0004-webkit-h2-scheduling.patch 0005-webkit-browser-warmup.patch 0006-webkit-turn-transport.patch 0007-webkit-turn-pairs.patch 0008-webkit-turn-policy.patch 0009-webkit-turn-close.patch 0010-webkit-turn-recv-component.patch 0011-webkit-fullscreen-button.patch 0012-webkit-styled-select.patch 0014-webkit-localstorage-checkpoints.patch 0015-webkit-msaa-canvas-only.patch 0016-webkit-tile-height.patch 0017-webkit-msaa-probe-purge.patch 0018-webkit-hidden-page-memory.patch /opt/
+COPY 0001-webkit-rice-sockets.patch 0002-webkit-rice-runloops.patch 0003-webkit-reload-expired.patch 0004-webkit-h2-scheduling.patch 0005-webkit-browser-warmup.patch 0006-webkit-turn-transport.patch 0007-webkit-turn-pairs.patch 0008-webkit-turn-policy.patch 0009-webkit-turn-close.patch 0010-webkit-turn-recv-component.patch 0011-webkit-fullscreen-button.patch 0012-webkit-styled-select.patch 0014-webkit-localstorage-checkpoints.patch 0015-webkit-msaa-canvas-only.patch 0016-webkit-tile-height.patch 0017-webkit-msaa-probe-purge.patch 0018-webkit-hidden-page-memory.patch 0019-webkit-portal-timeout.patch 0020-webkit-mediastream-player.patch 0021-webkit-portal-instance.patch 0022-webkit-portal-error.patch /opt/
 COPY webkit-container.sh /usr/local/bin/webkit-container.sh
 CMD ["bash","/usr/local/bin/webkit-container.sh"]
 FROM dependencies AS standalone
 RUN bash /usr/local/bin/webkit-container.sh
-CMD ["tar","-cf","-","webkitgtk-6.0-2.54.5-1.1-x86_64.pkg.tar.zst","appmage-librice-0.4.3-3-x86_64.pkg.tar.zst","libsoup3-3.8.1-1.1-x86_64.pkg.tar.zst","CMakeCache.txt","PKGBUILD","SHA256SUMS"]
+CMD ["tar","-cf","-","webkitgtk-6.0-2.54.5-1.4-x86_64.pkg.tar.zst","appmage-librice-0.4.3-3-x86_64.pkg.tar.zst","libsoup3-3.8.1-1.1-x86_64.pkg.tar.zst","CMakeCache.txt","PKGBUILD","SHA256SUMS"]

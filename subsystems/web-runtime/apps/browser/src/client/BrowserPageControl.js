@@ -120,7 +120,7 @@ function pageAction(args) {
   // A secret field is one marked as such (type, autocomplete) or named like one; once
   // seen it stays secret, so a page's "show password" toggle (type=text) never unlocks it. A
   // postal "PIN code" is an address field, not a secret.
-  const SECRET_WORDS = /pass(word|wd|code|phrase)|\bpin\b|one[ -]?time|\botp\b|verification code|security code|\bcvv\b|\bcvc\b|card ?number|\bcc-?num|two[ -]?factor|\b2fa\b/i;
+  const SECRET_WORDS = /pass(word|wd|code|phrase)|\bpin\b|one[ -]?time|\botp\b|verification code|security code|\bcvv\b|\bcvc\b|card ?number|name on (the )?card|card ?holder|\bexpir(y|ation)( date)?\b|\biban\b|bank account|sort code|routing number|\bcc-?num|two[ -]?factor|\b2fa\b/i;
   const secret = (el) => {
     if (el.getAttribute("data-appmage-secret") === "1") return true;
     const type = (el.getAttribute("type") || "").toLowerCase();
@@ -239,12 +239,13 @@ function pageAction(args) {
     if (!/^(https?|file):/i.test(href || "")) return { ok: false, code: "NOT_A_LINK", error: "That is not an ordinary link; use browser.page.click." };
     return { ok: true, href, text: textOf(found.el), ambiguous: found.ambiguous };
   }
-  const SECRET_REFUSED = "Passwords, card numbers and codes are typed by the person, never by the Assistant. A password they gave or copied is filled with secret_fill (its typed-… reference, or clipboard); a saved one by its name.";
+  const SECRET_REFUSED = "Passwords, payment details and codes are typed by the person, never by the Assistant. A password they gave or copied is filled with secret_fill (its typed-… reference, or clipboard); a saved one by its name.";
   const sameWords = (a, b) => { const n = (t) => clean(t, 400).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim(); return Boolean(n(a)) && Boolean(n(b)) && (n(a).includes(n(b)) || n(b).includes(n(a))); };
   // Puts one value into one element as a person would, and reads it back. Text into a field, an
   // option into a list, true/false into a box or a radio choice.
   const setValue = (el, value, guessed) => {
     if (secret(el)) return { ok: false, code: "SECRET_FIELD", error: SECRET_REFUSED };
+    if (el.tagName === "INPUT" && el.type === "file") return { ok: false, code: "HUMAN_ONLY", error: "The person chooses which file goes to a page. Ask them to choose it." };
     // Resolve refs first. A login field remains protected even when a page
     // relabels it, or it was guessed as the only editable text field.
     if (args.loginGuard && (args.loginGuard.protected || location.origin !== args.loginGuard.origin) && el.tagName === "INPUT") {

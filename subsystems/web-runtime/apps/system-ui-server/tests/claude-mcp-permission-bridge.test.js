@@ -7,6 +7,7 @@ import path from "path";
 import os from "os";
 import { spawn } from "child_process";
 import { ClaudeCodeAdapter } from "../src/server/ai/runtimes/ClaudeCodeAdapter.js";
+import { BUILT_IN_PROFILES } from "../src/server/ai/permissions/PermissionProfiles.js";
 import { AgentPermissionService } from "../src/server/ai/permissions/AgentPermissionService.js";
 
 describe("Claude Code Streaming Turn & Permission Bridge", () => {
@@ -31,7 +32,8 @@ describe("Claude Code Streaming Turn & Permission Bridge", () => {
       await fs.promises.mkdir(d, { recursive: true });
     }
 
-    permService = new AgentPermissionService(null);
+    permService = new AgentPermissionService(null, {
+      policyOf: async () => ({ profile: BUILT_IN_PROFILES[0] }), homeOf: () => os.homedir(), approvalsPath: path.join(tempBase, "approvals.json") });
 
     // Create a mock executable that outputs NDJSON stream and responds to permission prompt
     mockClaudeScript = path.join(tempBase, "mock-claude.js");
@@ -78,6 +80,7 @@ rl.on('line', (line) => {
         return spawn(mockClaudeScript, argv.slice(4), options);
       }
     });
+    adapter.assertMayStart = async () => {}; // where it may start: runtime-permissions.test.js
   });
 
   afterEach(async () => {

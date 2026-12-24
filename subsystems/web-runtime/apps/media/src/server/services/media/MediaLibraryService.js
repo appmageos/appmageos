@@ -1,4 +1,4 @@
-import { Logger, readUserDirectories } from "@appmage/app-sdk/server";
+import { Logger, readUserDirectories, childEnvironment } from "@appmage/app-sdk/server";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -264,7 +264,7 @@ export class MediaLibraryService {
     try {
       const { stdout } = await execFileAsync(
         "ffprobe", ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", `file:${filePath}`],
-        { timeout: 3000, maxBuffer: 4 * 1024 * 1024 }
+        { env: childEnvironment(), timeout: 3000, maxBuffer: 4 * 1024 * 1024 }
       );
       const data = JSON.parse(stdout);
       // Ogg/Opus keep their tags on the audio stream, not the container.
@@ -323,7 +323,7 @@ export class MediaLibraryService {
           const seekPos = Math.min(2, Math.max(0.5, (meta.duration || 10) * 0.1));
           await execFileAsync(
             "ffmpeg", ["-y", "-ss", String(seekPos), "-i", `file:${filePath}`, "-frames:v", "1", "-update", "1", "-q:v", "3", "-s", "480x270", thumbPath],
-            { timeout: 6000 }
+            { env: childEnvironment(), timeout: 6000 }
           ).catch((err) => {
             this.log.warn?.(`[MediaLibraryService] ffmpeg thumbnail failed: ${err.message}`);
           });

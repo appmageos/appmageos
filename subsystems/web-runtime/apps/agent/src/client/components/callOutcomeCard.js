@@ -2,6 +2,8 @@
 // §4.1 step 11): a status chip, the facts it got, what it agreed to, what it kept off the line,
 // and its suggested follow-ups. A follow-up only fills the message box: the person sends it, and
 // the normal permission rules apply (the call agent never runs follow-ups itself).
+import { escapeHtml as esc } from "@appmage/app-sdk";
+
 const STATUS = Object.freeze({
   achieved: { icon: "bi-check-circle-fill", tone: "success" },
   partial: { icon: "bi-circle-half", tone: "warning" },
@@ -20,7 +22,6 @@ const labels = (t) => ({
   "voicemail-left": t("Left a voicemail"), refused: t("Refused"), "handed-to-person": t("You took over"), failed: t("Failed"),
 });
 
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const strings = (v, max) => (Array.isArray(v) ? v : []).map((x) => String(x ?? "").trim().slice(0, 200)).filter(Boolean).slice(0, max);
 
 /** The outcome as stored with the message, bounded and cleaned; null when it is not one. */
@@ -45,9 +46,9 @@ export function callOutcomeHtml(raw, t = (s) => s) {
   const s = STATUS[o.status];
   const minutes = o.durationSec ? `${Math.floor(o.durationSec / 60)}:${String(o.durationSec % 60).padStart(2, "0")}` : "";
   const meta = [minutes, o.attempts > 1 ? t("{count} attempts").replace("{count}", String(o.attempts)) : ""].filter(Boolean).join(" · ");
-  return `<figure class="aga-call-outcome" data-status="${o.status}">
+  return `<figure class="aga-call-outcome" data-status="${esc(o.status)}">
     <figcaption><i class="bi bi-telephone-outbound"></i><span class="aga-call-target">${esc(o.target)}</span>
-      <span class="aga-call-status text-bg-${s.tone}"><i class="bi ${s.icon}"></i>${esc(labels(t)[o.status])}</span>${meta ? `<span class="aga-call-meta">${esc(meta)}</span>` : ""}</figcaption>
+      <span class="aga-call-status text-bg-${esc(s.tone)}"><i class="bi ${esc(s.icon)}"></i>${esc(labels(t)[o.status])}</span>${meta ? `<span class="aga-call-meta">${esc(meta)}</span>` : ""}</figcaption>
     ${o.summary ? `<p>${esc(o.summary)}</p>` : ""}
     ${o.facts.length ? `<dl>${o.facts.map((f) => `<dt>${esc(f.label || t("Note"))}</dt><dd>${esc(f.value)}</dd>`).join("")}</dl>` : ""}
     ${o.commitments.length ? `<p class="aga-call-agreed"><strong>${esc(t("Agreed for you"))}:</strong> ${o.commitments.map(esc).join("; ")}</p>` : ""}

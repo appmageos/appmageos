@@ -3,7 +3,7 @@ title: Universal Background Tasks and Interaction Requests
 description: One durable Tasks UI for local and privileged work plus trusted, correlated human-decision requests rendered by the cached system overlay.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-08-24
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -57,6 +57,16 @@ The implemented adapter merges Root1 jobs into `TaskRunnerRpc.listTasks` but
 does not turn desired-state daemons or mounted Cloud Drives into permanent
 rows. Root interaction changes arrive through one D-Bus signal watcher per
 session and a socket event; the cached overlay performs no periodic polling.
+
+## Notifications
+
+A stored action (a notification button, a reply target, a trigger) records who created it and runs only with that
+creator's rights. Apps supply a title and a text; the system supplies everything else.
+
+`OSNotificationService` keeps the creator in `from`: `system`, `app` (`addAppNotification`: the app's own name, no
+buttons) or `bus` (a program on the desktop bus: its buttons only report back to that program). Only a `system`
+notification runs an action, takes a reply or opens at a place inside an app. `app-notification-identity.test.js`
+goes through every action a button can run.
 
 ## Interaction request contract
 

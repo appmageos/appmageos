@@ -1,4 +1,4 @@
-import { DesktopComponentBase } from "@appmage/app-sdk/component";
+import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk/component";
 import { cleanWindowTitle } from "./WorkspaceOverviewLayout.js";
 import { mirrorRect, cssPerLogicalOf } from "./PreviewMirrorRect.js";
 
@@ -90,7 +90,7 @@ export class OsWindowPreview extends DesktopComponentBase {
     this.element.innerHTML = this.windows.map((win, index) => `
       <div class="wp-tile${win.active ? " active" : ""}${win.minimized ? " minimized" : ""}" role="option" tabindex="-1" data-index="${index}" aria-selected="${Boolean(win.active)}">
         <div class="wp-head">
-          <img class="wp-icon" alt="" src="/assets/icons?name=${encodeURIComponent(props.icon || props.appId || "application-x-executable")}" onerror="this.onerror=null;this.src='/assets/icons?name=application-x-executable'">
+          <img class="wp-icon" alt="" src="/assets/icons?name=${encodeURIComponent(props.icon || props.appId || "application-x-executable")}" data-img-fallback="icon">
           <span class="wp-title" data-i18n-skip>${this.escape(this.cleanTitle(win.title) || props.appName || this.t("Window"))}</span>
           <button type="button" class="wp-close" data-close="${index}" aria-label="${this.t("Close window")}"><i class="bi bi-x-lg"></i></button>
         </div>
@@ -332,9 +332,7 @@ export class OsWindowPreview extends DesktopComponentBase {
     return cleanWindowTitle(title);
   }
 
-  escape(value) {
-    return String(value ?? "").replace(/[&<>"']/gu, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
-  }
+  escape(value) { return escapeHtml(value); }
 
   applyStyles() {
     if (document.getElementById("OsWindowPreview-style")) return;

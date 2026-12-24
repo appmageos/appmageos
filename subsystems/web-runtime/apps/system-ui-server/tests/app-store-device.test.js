@@ -25,7 +25,7 @@ const standInVerity = { enable: (file) => fsverityDigestOfFile(file), measure: (
 const hasErofs = await findMkfs().then(() => true, () => false);
 const skip = hasErofs ? false : "mkfs.erofs (erofs-utils) is not installed";
 const ID = "local.test.StoreWater";
-const BASE = "http://portal.test:4035";
+const BASE = "https://portal.test:4035";
 
 function keyPair(name = "Tester") {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -864,13 +864,17 @@ test("publish follow-up: submissions carry the fix as next steps, and the fix re
   assert.match(fix.request, /Reviewer: Screenshots show another app\./u);
   // Fix with the Assistant: the conversation starts with that request and the Assistant opens on it.
   const conversed = [], launched = [];
-  const services = { AIAgentService: { converse: async (threadId, text) => { conversed.push({ threadId, text }); } },
+  const services = { AIAgentService: { converse: async (threadId, text, options) => { conversed.push({ threadId, text, options }); } },
     DesktopAppRegistryService: { launchApp: async (appId, options) => { launched.push({ appId, options }); return { success: true }; } } };
   const realGet = store.appServer.getService;
   store.appServer.getService = async (name) => services[name] || realGet(name);
   const started = await store.fixWithAssistant({ submissionId: "s9" });
   assert.equal(conversed[0].threadId, started.threadId);
-  assert.equal(conversed[0].text, fix.request);
+  assert.equal(conversed[0].text, fix.task);
+  assert.match(fix.task, /app-store-water/u);
+  assert.doesNotMatch(fix.task, /Screenshots show|Write a one-line/u, "the store's words are not the person's");
+  assert.deepEqual(conversed[0].options.outsideText, { source: "store", text: fix.findings });
+  assert.match(fix.findings, /Reviewer: Screenshots show another app\./u);
   assert.deepEqual(launched, [{ appId: "org.appmage.Agent", options: { threadId: started.threadId } }]);
   store.appServer.getService = realGet;
   assert.equal(await store.chooseVersion(ID, "/nonexistent", "2.0.0"), "2.0.0");
@@ -1328,7 +1332,9 @@ test("Store RPC uses the same App Center tasks and preserves permission prompts"
     return { ok: true, to: "2" };
   };
   assert.equal((await rpc.install({ appId: ID })).version, "1");
-  assert.deepEqual((await rpc.update({ appId: ID })).added, ["notifications"]);
+  const refused = await rpc.update({ appId: ID });
+  assert.deepEqual(refused.added, ["notifications"]);
+  assert.deepEqual(refused.asksFor, [{ value: "notifications", label: "show notifications", scope: null, asks: false }]);
   assert.equal((await rpc.update({ appId: ID, acceptPermissions: true })).to, "2");
   assert.deepEqual(tasks.map(item => item.status), ["completed", "failed", "completed"]);
 });

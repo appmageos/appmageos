@@ -1,21 +1,34 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
+import path from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { windowBridgePath } from "../src/server/desktop/WindowBridge.js";
 import DesktopWindowService from "../src/server/services/DesktopWindowService.js";
 
-test("window actions forward the native lock and retain typed native failures", async () => {
-  const prior = globalThis.fetch;
+test("window actions forward the native lock and retain typed native failures", async (t) => {
+  const folder = await mkdtemp(path.join(tmpdir(), "windows-"));
+  const prior = process.env.XDG_RUNTIME_DIR;
+  let sent, answer = [409, { ok: false, code: "STALE_TARGET" }];
+  const shell = http.createServer(async (request, response) => {
+    let text = "";
+    for await (const part of request) text += part;
+    sent = JSON.parse(text);
+    response.writeHead(answer[0]).end(JSON.stringify(answer[1]));
+  });
+  t.after(async () => {
+    if (prior === undefined) delete process.env.XDG_RUNTIME_DIR; else process.env.XDG_RUNTIME_DIR = prior;
+    shell.close();
+    await rm(folder, { recursive: true, force: true });
+  });
+  process.env.XDG_RUNTIME_DIR = folder;
+  await new Promise((resolve) => shell.listen(windowBridgePath(), resolve));
   const service = Object.create(DesktopWindowService.prototype);
-  let sent;
-  try {
-    globalThis.fetch = async (_url, options) => {
-      sent = JSON.parse(options.body);
-      return { ok: false, status: 409, json: async () => ({ ok: false, code: "STALE_TARGET" }) };
-    };
-    await assert.rejects(service.performWindowAction({ id: "native", action: "close", expectedIncarnation: "prior" }), { code: "STALE_TARGET" });
-    assert.deepEqual(sent, { id: "native", action: "close", expectedIncarnation: "prior" });
-    globalThis.fetch = async () => ({ ok: true, json: async () => ({ ok: true, phase: "dispatched", verified: false }) });
-    assert.deepEqual(await service.performWindowAction({ id: "native", action: "maximize" }), { ok: true, phase: "dispatched", verified: false });
-  } finally { globalThis.fetch = prior; }
+  await assert.rejects(service.performWindowAction({ id: "native", action: "close", expectedIncarnation: "prior" }), { code: "STALE_TARGET" });
+  assert.deepEqual(sent, { id: "native", action: "close", expectedIncarnation: "prior" });
+  answer = [200, { ok: true, phase: "dispatched", verified: false }];
+  assert.deepEqual(await service.performWindowAction({ id: "native", action: "maximize" }), { ok: true, phase: "dispatched", verified: false });
 });
 
 test("only compositor-observed Browser focus survives a switch to Assistant and expires on replacement", async () => {

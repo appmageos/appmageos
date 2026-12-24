@@ -38,7 +38,7 @@ export const REMOTE_METHODS = Object.freeze({
   // converse; steer joins a running turn at its next step, as in the Assistant window.
   "AiAgentRpc.chat": {
     schema: z.object({ threadId, message: z.string().min(1).max(20000), steer: z.boolean().optional() }),
-    run: (svc, { threadId: t, message, steer }) => svc.converse(t, message, steer ? { steer: true } : {}),
+    run: (svc, { threadId: t, message, steer }, { origin } = {}) => svc.converse(t, message, { ...(steer ? { steer: true } : {}), origin }),
     long: true,
   },
   "AiAgentRpc.stopTurn": {

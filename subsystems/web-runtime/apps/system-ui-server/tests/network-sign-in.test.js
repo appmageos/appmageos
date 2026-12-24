@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { NetworkSignInNotice, NETWORK_SIGN_IN_NOTICE_ID, networkSignInNotice } from "../src/server/desktop/NetworkSignInNotice.js";
 import PlatformCapabilityService from "../src/server/services/PlatformCapabilityService.js";
-import OSNotificationService from "../src/server/services/OSNotificationService.js";
+import OSNotificationService, { SENDER } from "../src/server/services/OSNotificationService.js";
 
 const conn = (state, generation, extra = {}) => ({ state, reason: `${state}-reason`, captivePortalUrl: null, clockSuspect: false, since: 1, generation, ...extra });
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -78,18 +78,19 @@ test("the notification's action is allowed and runs openNetworkSignIn", async ()
   let calls = 0;
   const service = Object.create(OSNotificationService.prototype);
   service.appServer = { getService: async (name) => (name === "PlatformCapabilityService" ? { openNetworkSignIn: async () => { calls++; return { opened: true }; } } : null) };
-  assert.deepEqual(await service._callRpc("PlatformRpc.openNetworkSignIn", {}), { opened: true });
-  assert.equal(calls, 1);
-  await assert.rejects(service._callRpc("PlatformRpc.refreshConnectivity", {}), /not allowed/u);
+  assert.deepEqual(await service._callRpc("PlatformRpc.openNetworkSignIn", {}, SENDER.SYSTEM), { opened: true });
+  for (const from of [SENDER.APP, SENDER.BUS, undefined]) await assert.rejects(service._callRpc("PlatformRpc.openNetworkSignIn", {}, from), { code: "PERMISSION_DENIED" });
+  assert.equal(calls, 1, "only the system's own notification runs it");
+  await assert.rejects(service._callRpc("PlatformRpc.refreshConnectivity", {}, SENDER.SYSTEM), /not allowed/u);
 });
 
 test("Cancel and Try again on an app window's download reach the desktop", async () => {
   const sent = [];
   const service = Object.create(OSNotificationService.prototype);
   service.appServer = { io: { emit: (...event) => sent.push(event) } };
-  await service._callRpc("AppDownloadRpc.cancel", { downloadId: "dl_1" });
-  await service._callRpc("AppDownloadRpc.retry", { downloadId: "dl_1" });
+  await service._callRpc("AppDownloadRpc.cancel", { downloadId: "dl_1" }, SENDER.SYSTEM);
+  await service._callRpc("AppDownloadRpc.retry", { downloadId: "dl_1" }, SENDER.SYSTEM);
   assert.deepEqual(sent, [["app-download:control", { op: "cancel", downloadId: "dl_1" }], ["app-download:control", { op: "retry", downloadId: "dl_1" }]]);
-  await assert.rejects(service._callRpc("AppDownloadRpc.start", { downloadId: "dl_1" }), /not allowed/u);
-  await assert.rejects(service._callRpc("AppDownloadRpc.cancel", {}), /download id/u);
+  await assert.rejects(service._callRpc("AppDownloadRpc.start", { downloadId: "dl_1" }, SENDER.SYSTEM), /not allowed/u);
+  await assert.rejects(service._callRpc("AppDownloadRpc.cancel", {}, SENDER.SYSTEM), /download id/u);
 });

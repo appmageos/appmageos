@@ -1,4 +1,5 @@
 import { esc, safeUrl } from "../escape.js";
+import { guestMailNote, guestMailOf, guestMailOptions } from "../guest-mail.js";
 /**
  * EventEditorModal
  * Create / Edit event modal dialog for AppMageOS Calendar.
@@ -153,6 +154,12 @@ export class EventEditorModal {
               <div id="contacts-suggestions" style="position:absolute; top:calc(100% + 4px); left:0; right:0; background:var(--os-surface-overlay, #1c1c28); border:1px solid var(--os-border-color, rgba(255,255,255,0.14)); border-radius:var(--os-radius-sm); max-height:160px; overflow-y:auto; z-index:100; box-shadow:0 12px 30px color-mix(in srgb, var(--os-shadow-color) 50%, transparent); display:none; flex-direction:column;"></div>
             </div>
           </div>
+          <!-- Whether the account mails the guests -->
+          <div id="guest-mail-wrapper" style="display:none;">
+            <label for="event-guest-mail" style="display:block; font-size:var(--os-text-2xs); font-weight:600; text-transform:uppercase; letter-spacing:0.5px; color:var(--os-text-secondary, #94a3b8); margin-bottom:6px;" data-i18n="Email guests">Email guests</label>
+            <select id="event-guest-mail" style="width:100%; height:34px; padding:0 10px; background:var(--os-surface-2, #20202c); border:1px solid var(--os-border-color, rgba(255,255,255,0.12)); border-radius:var(--os-radius-sm); color:var(--os-on-color); font-size:var(--os-text-sm); outline:none; box-sizing:border-box;"></select>
+            <div id="guest-mail-note" role="status" style="color:var(--os-text-muted, #94a3b8); font-size:var(--os-text-2xs); margin-top:4px;"></div>
+          </div>
           <!-- Reminders -->
           <div>
             <label style="display:block; font-size:var(--os-text-2xs); font-weight:600; text-transform:uppercase; letter-spacing:0.5px; color:var(--os-text-secondary, #94a3b8); margin-bottom:6px;" data-i18n="Reminder">Reminder</label>
@@ -217,8 +224,31 @@ export class EventEditorModal {
     const contactsDropdown = backdrop.querySelector("#contacts-suggestions");
     let currentAttendees = (initialData.attendees || []).map(a => ({
       email: a.email || a.value || "",
-      displayName: a.displayName || a.name || a.email?.split("@")[0] || ""
+      displayName: a.displayName || a.name || a.email?.split("@")[0] || "",
+      isSelf: a.isSelf === true
     })).filter(a => a.email);
+    // The choice follows the guests and the calendar: shown only when somebody could be mailed.
+    const guestMailWrapper = backdrop.querySelector("#guest-mail-wrapper");
+    const guestMailSelect = backdrop.querySelector("#event-guest-mail");
+    const guestMailNoteEl = backdrop.querySelector("#guest-mail-note");
+    const calendarSelect = backdrop.querySelector("#event-calendar");
+    const translate = (key) => globalThis.window?.appClient?.t?.(key) ?? key;
+    let guestMail = "all";
+    const involved = () => [...(initialData.id ? initialData.attendees || [] : []), ...currentAttendees]; // somebody taken off is told too
+    const guestNotices = () => guestMailOf(store.state.calendars, { calendarId: initialData.id ? initialData.calendarId : calendarSelect.value, attendees: involved() });
+    const renderGuestMail = () => {
+      const notices = guestNotices();
+      const guests = involved().some(a => a.isSelf !== true);
+      guestMailWrapper.style.display = guests ? "block" : "none";
+      guestMailSelect.style.display = notices ? "block" : "none";
+      if (notices) {
+        guestMailSelect.innerHTML = guestMailOptions(notices).map(({ value, label }) => `<option value="${esc(value)}" ${value === guestMail ? "selected" : ""}>${esc(translate(label))}</option>`).join("");
+        guestMailSelect.value = guestMail;
+      }
+      guestMailNoteEl.textContent = translate(guestMailNote({ notices, choice: guestMail, guests }));
+    };
+    guestMailSelect.onchange = () => { guestMail = guestMailSelect.value; renderGuestMail(); };
+    calendarSelect.onchange = renderGuestMail;
     const renderAttendeeChips = () => {
       attendeeBox.innerHTML = currentAttendees.map((a, idx) => `
         <div style="display:inline-flex; align-items:center; gap:6px; background:color-mix(in srgb, var(--os-accent) 15%, transparent); border:1px solid color-mix(in srgb, var(--os-accent) 30%, transparent); color:var(--os-accent); padding:3px 8px; border-radius:var(--os-radius-md); font-size:var(--os-text-xs);">
@@ -233,6 +263,7 @@ export class EventEditorModal {
           renderAttendeeChips();
         };
       });
+      renderGuestMail();
     };
     renderAttendeeChips();
     const addAttendee = (email, name = "") => {
@@ -266,7 +297,7 @@ export class EventEditorModal {
             contactsDropdown.style.display = "flex";
             contactsDropdown.innerHTML = contacts.map(c => {
               const primaryEmail = c.emails?.[0]?.value || c.email || "";
-              const name = c.displayName || `${esc(c.givenName || '')} ${esc(c.familyName || '')}`.trim() || primaryEmail;
+              const name = c.displayName || [c.givenName, c.familyName].filter(Boolean).join(' ') || primaryEmail;
               return `
                 <div class="contact-suggestion-item" data-email="${esc(primaryEmail)}" data-name="${esc(name)}" style="padding:8px 12px; cursor:pointer; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid color-mix(in srgb, var(--os-text-primary) 5%, transparent);">
                   <div style="display:flex; flex-direction:column;">
@@ -366,8 +397,8 @@ export class EventEditorModal {
         const [eh, emin] = eTime.split(":").map(Number);
         endAtUtc = new Date(ey, em - 1, ed, eh, emin, 0).toISOString();
       }
-      // The same verified command an agent runs. The form is the human's deliberate act, so it acknowledges remote writes and keeps the
-      // provider's default attendee notification; an agent must opt in to both.
+      // The same verified command an agent runs. The form is the human's deliberate act, so it acknowledges remote writes and says
+      // whether the guests are mailed; an agent must opt in to both.
       const fields = {
         title,
         description: description || "",
@@ -380,7 +411,7 @@ export class EventEditorModal {
         attendees: currentAttendees.map(item => ({ email: item.email, ...(item.displayName ? { displayName: item.displayName } : {}) })),
         reminderMinutes: Number.isFinite(reminderMin) ? reminderMin : 10,
         acknowledgeRemoteWrite: true,
-        notifyAttendees: "default"
+        notifyAttendees: guestNotices() ? guestMail : "none"
       };
       const saveError = backdrop.querySelector("#event-save-error") || (() => {
         const el = document.createElement("div");

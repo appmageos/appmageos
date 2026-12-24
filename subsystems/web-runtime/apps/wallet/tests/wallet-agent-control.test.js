@@ -61,7 +61,7 @@ const secretItem = (extra = {}) => ({ id: "s1", label: `Mail ${HOSTILE_IMG}`, se
 test("escapeHtml neutralizes markup, attribute breakouts, quotes and backticks, and tolerates non-strings", () => {
   assert.equal(escapeHtml(HOSTILE_IMG), "&lt;img src=x onerror=&quot;globalThis.__pwned=1&quot;&gt;");   // the shared client helper the Wallet uses
   assert.ok(!escapeHtml(HOSTILE_ATTR).includes('"'));
-  assert.equal(escapeHtml("a&b'c"), "a&amp;b&#039;c");
+  assert.equal(escapeHtml("a&b'c"), "a&amp;b&#39;c");
   assert.equal(escapeHtml(null), "");
   assert.equal(escapeHtml(undefined), "");
   assert.equal(escapeHtml(42), "42");

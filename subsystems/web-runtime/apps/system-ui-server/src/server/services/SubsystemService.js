@@ -9,7 +9,7 @@ const execFileAsync = promisify(execFile);
 const VALID_ID = /^[a-z0-9][a-z0-9-]*$/;
 const retiredBoxIds = new Set(["android", "windows"]);
 const supportedId = id => typeof id === "string" && VALID_ID.test(id) && !retiredBoxIds.has(id);
-const PRIVILEGED_COMMANDS = new Set(["install", "update", "uninstall", "enable", "disable", "reset", "kill-process", "kill-process-verified", "agent-terminal", "agent-terminal-signal"]);
+const PRIVILEGED_COMMANDS = new Set(["install", "update", "uninstall", "enable", "disable", "start", "stop", "reset", "kill-process", "kill-process-verified", "agent-terminal", "agent-terminal-signal"]);
 
 export default class SubsystemService extends BaseService {
   constructor(appServer, config = {}) {
@@ -92,8 +92,7 @@ export default class SubsystemService extends BaseService {
       try {
         taskRunner.updateTask(task, { message: `Downloading, verifying, and activating ${id} subsystem...`, progress: 10 });
         taskRunner.broadcastTasks();
-        const updateUrl = await this.resolveUpdateUrl();
-        await this.run(["install", id, updateUrl], 31 * 60 * 1000);
+        await this.run(["install", id], 31 * 60 * 1000);
 
         const initial = await this.status(id);
         this.log.info(`[subsystem:${id}] post-install status: ready=${initial.runtimeReady} reason=${initial.runtimeReason}`);
@@ -197,8 +196,7 @@ export default class SubsystemService extends BaseService {
       try {
         taskRunner.updateTask(task, { message: `Downloading, verifying, and updating ${id} subsystem...`, progress: 10 });
         taskRunner.broadcastTasks();
-        const updateUrl = await this.resolveUpdateUrl();
-        await this.run(["update", id, updateUrl], 31 * 60 * 1000);
+        await this.run(["update", id], 31 * 60 * 1000);
 
         // See install()'s matching comment: generic across every subsystem
         // that ships a runtime helper, skipped entirely for one that doesn't.
@@ -311,6 +309,8 @@ export default class SubsystemService extends BaseService {
     return { success: true, taskId: task.id };
   }
 
+  // For showing what exists only: Root1 takes the address from its own configuration and installs
+  // nothing but a signed extension.
   async discoverAvailableSubsystems() {
     const updateUrl = await this.resolveUpdateUrl();
     const manifestUrl = `${updateUrl.replace(/\/$/, "")}/manifest.json`;

@@ -14,6 +14,115 @@ for why these are kept separate.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-24
+
+### Added
+
+- **A phone can be a touchpad and keyboard without streaming the desktop.** This computer then captures, encodes and sends nothing, and the phone connects sooner. A remote view of the desktop can run beside it.
+- **Pair a phone once, for everything.** The first time a device wants to use this computer, the computer asks "Pair this device?", with a switch for each thing it may do. After that the desktop, the controls, the phone's camera as a webcam, your virtual machines and the Assistant start without a question. Settings > Paired devices, until now Connected devices, has Allow, Ask or Off for each device. A paired phone's camera now starts without a question on this computer, also for phones allowed before. The panel shows a sign while it is on. To be asked again, set Screen and control to Ask for that device.
+
+### Changed
+
+- **Before you update a computer you use from far away:** a remote desktop now needs a yes at the computer itself. A phone you allowed there before keeps working with a current MageLink. Every other device, a web browser too, needs one yes on the computer's screen the first time; an older MageLink, or a browser that keeps no data such as a private window, needs it each time. Without an answer the desktop doesn't open. A new private desktop still opens from anywhere with the computer's password, and you can change the setting there: Settings > Paired devices > "Devices this computer can't recognise" > Allow.
+- **A remote desktop needs a yes at the computer.** A device you pair, a phone or a web browser, is asked about once. Pair your phone while you are at the computer. The same goes for seeing, starting and stopping your virtual machines from another device. For a computer nobody sits at, set "Devices this computer can't recognise" to Allow; then anyone signed in to your account can open its desktop and use its virtual machines.
+- **Pictures from the web wait for a click.** In Assistant replies, shown items, Markdown previews and store descriptions, a picture from the web shows as "Load image from" and the site's name.
+- **Reply and forward keep a quoted mail's text, formatting and links.** Its pictures and page styling are left out of the draft.
+- **The Assistant and web addresses.** Addresses you write, search results and links on pages it found open without a question. An address it puts together itself after reading your mail, files or a page asks first. Everyday requests such as "open Gmail" don't ask, in every interface language, and neither does noting or copying a link.
+- **The Assistant and files.** Every file an action names is checked at its real location, in every permission mode. A link to a protected place is refused and the real path is named.
+- **Apps and the internet.** An installed app names each site it uses and asks before its first request. An app from 0.3.0 that only asks for `network`, without naming sites, keeps running but has no internet access until its maker publishes an update.
+- **Installed apps and your files.** No permission lets an app read or change passwords and keys, other apps' files, or files that start programs by themselves.
+- **Your mail, chats, contacts, calendar and calls are reached through their apps.** The Assistant asks before it opens the files behind them, and an installed app can't open them. The same goes for clipboard history, the Browser's cache and what you played. Asking the Assistant about your mail or calendar works as before.
+- **Approvals.** Only you can answer one: from the Assistant's window, a notification or your phone, never a program. A request that a notification can't show in full, such as the text of a file to be written, opens in the Assistant's window. A yes to use a saved password lasts for the current task. The Assistant also asks before it shares a Studio preview with other computers, before it trims a recording, before it installs, updates or removes an app, and before it trusts a new source of apps.
+- **Reminders and jobs** do what you approved when you set them up, and ask for anything beyond that. Those made before this version ask once more often.
+- **Forms on web pages.** The Assistant fills in ordinary fields on a site you named or had open. On another site it asks first. Payment details and the choice of a file to upload stay yours, as passwords and codes already did.
+- **Pages opened from a file** load nothing from the web until you allow it. The Browser names the file and the sites.
+- **Unsigned apps** are installed only by you, in App Center > My creations, after a warning each time. The setting that allowed them in general is gone. An older version no longer replaces a newer one; use roll back.
+- **Experiences ask** before they use the camera, the microphone or your location.
+- **Quick settings shows a track's cover only from this computer.** A cover or station logo on the web shows as an icon there.
+- **The app store** is reached over `https` only.
+- **Large downloads** go to a folder of your own account, have a size limit and leave free space for the system. A finished file nobody used for a day is removed. They come from the internet or the portal this computer uses, not from an address of this computer or its local network.
+- **Names of people** can't contain `<`, `>`, `"` or line breaks.
+- App and Store icons given as a web address load over `https` only. An app that names an `http://` icon shows the standard icon until its address is updated.
+- A Studio preview link plays in Studio, or on another computer when shared on the local network. A Browser tab no longer opens the link of this session.
+- Reloading an app window no longer repeats the file, folder or command it was opened with.
+- **Guests of an event.** Calendar asks whether to email the guests when you save or delete an event, and the account follows the choice. Moving an event by dragging and importing an `.ics` file email nobody.
+
+- **System packages come from one dated Arch Linux snapshot, 2026-12-20.** A rebuild of the same version now gets the same packages, and the build stops when one comes from elsewhere. 0.3.0 had the newest packages of its build day.
+- **Printers need an administrator.** Adding, removing or pausing a printer changes it for everyone, so it asks for an administrator's approval. Printing, your own jobs and your own default printer don't. CUPS' web page can no longer change printers.
+- **The firewall drops what nobody asked for.** Connections from the network reach only the ports the system itself needs. If you run a server that other computers use, such as a web or game server, allow its port in Settings > Firewall.
+- **Questions before something is gone.** Clearing a conversation with the Assistant, removing an app in App Center and emptying the Trash in Settings > Storage ask first. Ctrl+L no longer clears a conversation.
+- **System updates need an administrator.** Downloading or cancelling an update, and starting or stopping a subsystem, ask for an administrator's approval. Restarting into a downloaded update asks only when someone else is signed in. Checking for updates stays open to everyone, and automatic updates go on without a question.
+
+### Fixed
+
+- **An encrypted computer opens by itself again.** The start went on while the security chip was still opening the
+  personal partition. With a slow chip the key then no longer fitted, and the computer asked for the recovery key or
+  stood still at the start picture. The start now waits for the chip.
+- **An updated computer stays on the new version.** After an update, the first start was the new version and the next one the old version again.
+- **An account keeps its number when its record changes.** After a change of its groups, or a name with letters outside English, the system could refuse the account's record and give the account a new number at the next sign-in, without its settings.
+- **The Screenshot tool opens again after a recording.** After a video, or a photo with a timer, it opened invisibly over the whole screen.
+- **A computer's load, memory and disk use show in the account again.** They were blank for every computer.
+- **Removing a computer from the account removes it on the computer too.** Its remote sessions close, its enrolment is deleted and it doesn't connect again. Files and sign-ins on the computer stay.
+- **A Box with shared folders starts after a restart of the computer.** It could refuse with "Folder changed since access was granted", every time, although nothing had changed. A Box from 0.3.0 works again without a change.
+- **Chats are deleted only when you remove their account.** An account list that was empty or couldn't be read deleted the chats, unsent messages and drafts of the missing accounts.
+- **Deleting or changing one event of a series never touches the others, and invitations keep their guests.** Saving an event no longer removes guests somebody else added.
+- **Office saves the whole document or says why it can't.** Save in the question about unsaved changes could write an empty file, and formats Office can't write got its internal data. Spreadsheets can be saved, and a file Office can't write is left as it was.
+- **A virtual machine keeps its disk when it stops.** New ones were deleted at the first stop unless you chose otherwise. Existing ones are corrected when Machines first starts in this version, so copy files out of a running virtual machine before you restart into this update. A throwaway machine is now an explicit choice, and Stop asks before it goes.
+- **Escape and Cancel in a question never mean yes.** In the question about unsaved changes they closed the window.
+- **Text and attached files in Chat stay with the conversation you added them in.** Files followed you to the next conversation and could be sent there.
+- **Save on closing keeps the document when it can't be saved.** After a failed or cancelled save the tab or window closed anyway, and saving a new document that wasn't on screen could write another one's text into it.
+- **Text Editor no longer damages files that aren't UTF-8.** They open for reading only.
+- **Draw's Clear waits for your answer**, and a toolbar button acts once.
+- **Browser: deleting the last hour keeps older history.** It deleted all of it.
+- **Mail's composer shows exactly who and what a mail goes to and carries.** Removing a person twice could take the wrong one off.
+- **A deleted synced contact stays deleted.**
+- **Draw leaves files it can't read alone.** It opened them as an empty page, and saving replaced them. Drawings made by Excalidraw can't be opened yet.
+- **Mail is sent only from the account you chose.** If that account is no longer connected, the mail stays in Drafts.
+- **Qwen3 models of 4B and larger download again.** Their file names in the catalogue were wrong.
+- **One slow system request no longer holds up the others.** Checking for updates or changing disks could make unrelated settings wait. So could starting a download without a network, or removing a sync that was running.
+- **Cancelling the installation of an AI model, or a full disk, is told as such**, not as a missing file.
+- **Cancelling a download or a background task always ends it**, for every account, and it shows as cancelled instead of failed. A paused download can be cancelled too. A task that a power cut ended no longer shows as running.
+- **Remote desktop connects again through an `https` portal.** In 0.3.0 the streaming program was built without TLS, so every such session failed to start. The build now refuses a Rust program that opens web addresses without TLS.
+- **A remote session that hangs while closing no longer blocks the next one.** Its worker ends within seconds.
+- **A remote session of a kind this version doesn't know is refused.** It used to open a private desktop instead.
+- **A phone is told when this computer waits for someone's answer.** When the question about a new phone or its camera can't be shown, for example on a locked screen, that no longer counts as Don't allow, and the phone can ask again at once. On a locked screen the phone says that the computer is locked.
+- **A dialog that could not be shown no longer holds back the next ones.**
+- **The phone touchpad moves the pointer smoothly on a weak network.** A lost message no longer holds up the ones after it, and slow movement keeps its fractions.
+- **Two-finger scrolling from a phone is as smooth as on a laptop touchpad.** It is no longer cut into wheel steps, and pages keep gliding when the fingers lift.
+- **Three-finger swipes and pinches on a phone work as on a laptop touchpad**, after the next login: moving between workspaces, and zooming in apps.
+- **Three or four fingers up on a touchpad open the workspace overview**, after the next login. This worked only on touch screens.
+- **Monitors keep their arrangement after sleep.** When all of them had gone to sleep, the laptop's own screen could come back at 100 % and the other monitor stay off.
+- **A remote desktop connects when the screens are asleep.** A computer left alone for a few minutes could not show its desktop to a remote viewer: there was no picture to send. Its screens now wake first, and the lock stays on.
+- **An update that was taken back is shown as such.** When a new version didn't start and the computer went back to the one before, Settings kept showing the new one as being tried.
+- **A monitor that drops out while it wakes comes back to its place.** The two could end up on top of each other until the arrangement was set again. Monitors found like that are put side by side.
+- **Panel and menus missing with some two-monitor arrangements.** They now appear however the monitors are arranged.
+- **Remote desktop with several monitors** shows the main monitor, and clicks land where you make them.
+- **Mirroring keeps the picture's shape**, and windows return to a monitor that is plugged in again.
+- **Screenshot of an area** works on any monitor.
+- **Remote desktop shows the screen at once**, also when nothing on it moves, and closes within a second.
+- **A question that could not be shown is no longer taken as "Don't allow".** It is asked again next time.
+- **Installed apps no longer disappear from the launcher after you allow a new publisher.** They were never deleted and are back after this update.
+- **Apps you set to start at login now really start.** "Start at login" from the dock had no effect before, so after this update apps you chose earlier may open when you sign in. Turn each one off in Settings > Startup Applications.
+- **Settings > Startup Applications lists the apps that start at login.** It always said there were none.
+
+### Security
+
+- The remote desktop session key is left out of the log and out of web addresses.
+- Logs name no web address or file you opened.
+- A program started from the desktop gets only the environment variables it needs, and a start-at-login entry holds only the command. Entries written by 0.3.0 are rewritten at sign-in.
+- First-party pages carry a content policy, and text that comes from outside is shown through one shared renderer.
+- Files that hold secrets or steer the Assistant are listed in one registry that the permission checks, the sandbox and the file tools share.
+- The Assistant's file and web address checks judge the operation a call really runs, and a sub-agent follows what its conversation has read. An operation started through another one, a shortcut or a command line asks like the operation itself.
+- **Allow my own devices** in Settings > Paired devices also compares the AppMage user, not only the email and account. Without a recorded user the computer asks; signing in to the account again records it.
+- Notification buttons can be pressed only by the person. Creating or changing an event with guests asks like sending a message.
+- Sync and backup of your own folders run with your rights instead of the system's. Shared folders and system backups run in a sandbox that sees only those folders. Existing syncs, backups and restores continue; files a sync downloaded earlier now belong to you.
+- A backup that can't read some files finishes and says so.
+- Downloaded AI models are checked against the hash in the catalogue before they are installed.
+- Update information dated in the future is refused, like expired information.
+- Only the system adds to the AI models and assets that all accounts use, after checking each file's hash. Those from 0.3.0 are checked once in the background after the update. One that doesn't match is removed and can be downloaded again.
+- **A large file saved over an existing one keeps its permissions.**
+- **Other programs can open web links, folders, pictures, text files and system apps again.** The programs their desktop entries start were missing from the image or could not be run.
+
 ## [0.3.0] - 2026-12-19
 
 0.3 supersedes 0.2 and is not backward compatible. A 0.2 computer cannot

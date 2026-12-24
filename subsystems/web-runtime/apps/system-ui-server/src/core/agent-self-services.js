@@ -41,6 +41,16 @@ export function isAssistantSelfService(name) {
   return ASSISTANT_SELF_SERVICES.test(text) || SECRET_BEARING.test(text) || PAGE_SCRIPT.test(text);
 }
 
+// What the os-cfg commands that the Assistant may run (`os-cfg web`, `agents`, `triggers`, `avatar`,
+// `permissions show`) call. The command was checked against the conversation's permissions before it ran.
+const BEHIND_COMMANDS = new Set(["cancelTrigger", "controlAvatar", "controlSubAgent", "getThreadPermissionState", "getWebToolsStatus",
+  "listPermissionProfiles", "listSubAgents", "listTriggers", "webFetch", "webSearch"].map((name) => `AiAgentRpc.${name}`));
+
+/** True for a method that a program started by the Assistant or an automation never reaches on the session's socket. */
+export function refusedForMarkedProgram(method) {
+  return isAssistantSelfService(method) && !BEHIND_COMMANDS.has(String(method));
+}
+
 // Keyring methods that return, take or unlock secret values. The Assistant uses
 // secrets only by name (secret_list / secret_generate / secret_fill / secret_type / secret_show),
 // so a value never reaches the model; these stay with the Wallet and the OS prompts.

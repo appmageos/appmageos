@@ -1,7 +1,5 @@
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
+import { escapeHtml } from "@appmage/app-sdk";
 /**
  * MachinesHeader — Unified Context Bar
  * Features Scope Combobox, Quick Switcher, Universal Dropdowns, and New Resource Triggers.

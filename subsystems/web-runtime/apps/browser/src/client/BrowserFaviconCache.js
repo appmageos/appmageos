@@ -65,6 +65,14 @@ export class BrowserFaviconCache {
     }
   }
 
+  /** Drops the icons of sites whose visits were removed, except those still in history. */
+  forget(removedUrls, keptUrls = []) {
+    const kept = new Set(keptUrls.map(BrowserFaviconCache.origin));
+    const icons = this.#read();
+    for (const origin of removedUrls.map(BrowserFaviconCache.origin)) if (origin && !kept.has(origin)) delete icons[origin];
+    try { this.storage.setItem(BrowserFaviconCache.STORAGE_KEY, JSON.stringify(icons)); } catch {}
+  }
+
   clear() {
     try { this.storage.removeItem(BrowserFaviconCache.STORAGE_KEY); } catch {}
   }

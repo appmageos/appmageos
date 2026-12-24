@@ -1,6 +1,7 @@
 import { DesktopComponentBase, command, state } from "@appmage/app-sdk/component";
 import { fullscreenCovers } from "../../FullscreenWindows.js";
 import { ISLAND_ANCHOR_KEY, ISLAND_REQUEST_KEY, ISLAND_STATE_KEY, LONG_PRESS_MS, OrbPress, VOICE_PILL_EVENT, onIsland, readIsland, writeIsland } from "@appmage/app-sdk/voice";
+import { shellSurfaceId } from "../../ShellSurface.js";
 
 /**
  * AgentTriggerApplet -- the Assistant's orb in the panel (design: mini-mode-and-one-assistant-surface.md §2).
@@ -286,8 +287,9 @@ export class AgentTriggerApplet extends DesktopComponentBase {
     this._lastRequestId = id;
     const anchor = this._publishAnchor() || this._anchor || null;
     const at = Date.now();
-    writeIsland(ISLAND_REQUEST_KEY, { action, source: "panel", id, at, anchor });
-    this.rpc?.("RealtimeAiRpc.openVoiceCard", { action, view: "panel", source: "panel", requestId: id, ...(anchor ? { anchor } : {}) })
+    const surface = shellSurfaceId();
+    writeIsland(ISLAND_REQUEST_KEY, { action, source: "panel", id, at, anchor, surface });
+    this.rpc?.("RealtimeAiRpc.openVoiceCard", { action, view: "panel", source: "panel", surface, requestId: id, ...(anchor ? { anchor } : {}) })
       ?.catch?.((e) => this.log?.warn?.("The orb's press did not reach the pill", { operation: action, error: e?.message }));
     return id;
   }

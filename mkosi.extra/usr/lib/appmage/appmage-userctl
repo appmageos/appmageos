@@ -6,6 +6,7 @@ username="${2:-}"
 
 validate_name() { [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || { echo "Invalid username" >&2; exit 2; }; }
 validate_name "$username"
+allowed_groups() { python3 -I /usr/lib/appmage/appmage_dbus_server/account_groups.py "$@"; }
 
 # The payload of these two goes straight from our stdin to Python's: never
 # read into a shell variable, never a here-string (bash spills a large one to
@@ -59,6 +60,7 @@ case "$action" in
     [[ "$group" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || { echo "Invalid group" >&2; exit 2; }
     current="$(homectl inspect "$username" --json=short --export-format=minimal)"
     if [[ "$enabled" == true ]]; then
+      [[ -n "$(allowed_groups "$group")" ]] || { echo "This group is not for people: $group" >&2; exit 2; }
       updated="$(jq --arg group "$group" '.memberOf = ((.memberOf // []) + [$group] | unique)' <<<"$current")"
     else
       updated="$(jq --arg group "$group" '.memberOf = ((.memberOf // []) - [$group])' <<<"$current")"

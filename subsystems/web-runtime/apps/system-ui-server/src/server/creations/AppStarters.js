@@ -96,8 +96,8 @@ export function fullAppStarter({ id, name, description, shell = "single", comman
 
   const manifest = {
     schemaVersion: 1, id, kind: "app", name, version: "1.0.0", description: appDescription, category: "productivity", icon: "icon.svg",
-    // settings.read: the OS look (theme tokens) through the SDK. Add others only when used.
-    permissions: ["settings.read"],
+    // None needed: the SDK applies the OS look by itself. Add one only when the app uses it.
+    permissions: [],
     launch: { mode: "component", component: { module: `src/client/components/${root}.js`, export: root }, window: { modes: { normal: { width: 760, height: 600 } } } },
     backend: { mode: "proxy", entry: "src/server/main.js" },
     commands: [...backend, filter],
@@ -266,7 +266,7 @@ ${otherBlocks}
   return { deleted, count: 0 };
 });`;
     if (c.risk === "outward") return `app.command(${js(c.id)}, async () => {
-  // It leaves this computer: write it (with the network:<host> permission) before it is used.
+  // It leaves this computer: write it (app.fetch, with a network:<host> permission for each site) before it is used.
   throw Object.assign(new Error(${js(`${c.title} is not written yet.`)}), { code: "NOT_IMPLEMENTED" });
 });`;
     return `app.command(${js(c.id)}, async (${c.input ? "input" : ""}) => {

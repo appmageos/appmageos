@@ -1,7 +1,8 @@
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { IncusProvider } from "./machines/providers/IncusProvider.js";
 import os from "node:os";
-import { readFile, writeFile, rename, mkdir } from "node:fs/promises";
+import path from "node:path";
+import { readFile, writeFile, rename, mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { ensureIsolatedNetwork, networkIsolation, bindInstance, assertAdmission, cutInstance, hostAddressesFrom, IsolationError } from "./machines/network-isolation.js";
 import { withNetworkFileLock, NETWORK_LOCK_DIR } from "./machines/network-lock.js";
 
@@ -19,6 +20,8 @@ export const JOB_OPERATIONS = Object.freeze([
   "stream.start", "stream.stop", "system.info", "system.users.list", "system.oscfg.exec", "system.console.status",
   "system.console.switch-user", "system.console.logout", "system.console.lock", "system.power.reboot", "system.power.shutdown",
 ]);
+/** What reaches into a virtual machine from outside: only with this computer's own yes (DeviceDesktopGate.job). */
+export const MACHINE_JOBS = Object.freeze(["create", "start", "stop", "restart", "config", "destroy"].map((step) => `machines.instance.${step}`));
 const AUDITED = /^(machines\.(instance\.(create|start|stop|restart|config|destroy)|network\.(ensure|resolve)|image\.pull)|system\.(power|console|oscfg))/u;
 
 /**
@@ -66,6 +69,23 @@ export default class CommandExecutionService extends BaseService {
     return this.remoteRootClient;
   }
 
+  /**
+   * One of the console and power actions, done by root. A call that failed is a failed job, never
+   * an "ok": whoever asked would believe the computer restarted or locked. The reason goes to our log.
+   */
+  async _rootAction(operation, method, words, message) {
+    let problem = null;
+    try {
+      const result = await (await this._getRemoteRootClient())[method]();
+      if (result?.ok === false) problem = result.error || result.message || "refused";
+    } catch (err) { problem = err.message || String(err); }
+    if (problem) {
+      this.log.error(`${operation} failed`, { error: problem });
+      throw Object.assign(new Error(`This computer could not ${words}.`), { code: "ROOT_CALL_FAILED" });
+    }
+    return { ok: true, message };
+  }
+
   async _findOsCfgPath() {
     const { access, constants } = await import("node:fs/promises");
     for (const p of ["/usr/bin/os-cfg", "/usr/local/bin/os-cfg"]) {
@@ -88,7 +108,7 @@ export default class CommandExecutionService extends BaseService {
     const { stdout } = await execFileAsync(binary, args, {
       timeout: 20_000,
       encoding: "utf8",
-      env: { ...process.env, ...env }
+      env: childEnvironment(env)
     });
     return stdout.trim();
   }
@@ -254,9 +274,46 @@ export default class CommandExecutionService extends BaseService {
     }
   }
 
+  /** Everyone with an account here, homed or classic: [{username, uid}]. Throws when that can't be read. */
+  async accounts() { return (await this._listSystemUsers({ everyone: true })).map(({ username, uid }) => ({ username, uid })); }
+
+  /**
+   * The engine's names of one person's machines; throws when their list can't be read. The screen and the jobs act on
+   * the engine's name, and the name a machine is shown by can be another person's engine name.
+   */
+  async machinesOf(uid) {
+    const list = await this._runOsCfgJson(["machines", "component", "list"], { APPMAGE_UID: String(uid) });
+    if (!Array.isArray(list)) throw new Error("The list of machines could not be read");
+    return list.map((machine) => machine.runtimeName || machine.name);
+  }
+
+  /** In whose account a job would create a machine: a name, or null when that is nobody's (a service account). */
+  async accountOf(payload) {
+    const uid = await this._jobUid(payload);
+    return (await this.accounts()).find((account) => account.uid === uid)?.username || null;
+  }
+
   async _jobUid(payload) {
     if (payload.ownerUser) return this._resolveUserUid(payload.ownerUser, { required: true });
-    return this._resolveUserUid(payload.username || os.userInfo().username);
+    return payload.username ? this._resolveUserUid(payload.username) : process.getuid(); // our own, never the desktop's
+  }
+
+  /**
+   * A new private folder for one image download. Its name can't be known before, so nobody can prepare
+   * the folder or its files, and what is imported is what was downloaded.
+   */
+  async _newImageFolder(places = this.imagePlaces || ["/var/lib/appmage/machine-agent/images", "/var/lib/appmage/images"]) {
+    for (const place of places) {
+      try {
+        await mkdir(place, { recursive: true });
+        for (const name of await readdir(place)) { // left by a download that was killed
+          const old = name.startsWith("download-") && await stat(path.join(place, name)).catch(() => null);
+          if (old && Date.now() - old.mtimeMs > 86_400_000) await rm(path.join(place, name), { recursive: true, force: true }).catch(() => {});
+        }
+        return await mkdtemp(path.join(place, "download-"));
+      } catch { /* not ours to write */ }
+    }
+    return mkdtemp(path.join(os.tmpdir(), "appmage-image-"));
   }
 
   async _ensureAppMageOsImage(reference = "appmageos-dev", options = {}) {
@@ -323,101 +380,81 @@ export default class CommandExecutionService extends BaseService {
     const fs = await import("node:fs");
     const { pipeline } = await import("node:stream/promises");
     const { Readable } = await import("node:stream");
-    const path = await import("node:path");
     const { execFile } = await import("node:child_process");
     const { promisify } = await import("node:util");
     const execFileAsync = promisify(execFile);
 
-    // Pick writable work directory (prefer StateDirectory /var/lib/appmage/machine-agent/images, /var/lib/appmage/images, or /tmp)
-    let workDir = null;
-    for (const candidate of [
-      "/var/lib/appmage/machine-agent/images",
-      "/var/lib/appmage/images",
-      "/tmp/appmageos-incus-cache"
-    ]) {
-      try {
-        await fs.promises.mkdir(candidate, { recursive: true });
-        await fs.promises.access(candidate, fs.constants.W_OK);
-        workDir = candidate;
-        break;
-      } catch {}
-    }
-    if (!workDir) {
-      workDir = "/tmp";
-    }
-
-    const tmpMetadata = path.join(workDir, `metadata-${cleanRef}.tar.xz`);
-    const tmpQcow2 = path.join(workDir, `disk-${cleanRef}.qcow2`);
-
-    const downloadFile = async (url, destPath) => {
-      this.log.info(`Downloading ${url} -> ${destPath}...`);
-      // Try curl first for robust streaming and low memory footprint
-      try {
-        await execFileAsync("curl", [
-          "-f", "-L",
-          "--retry", "3",
-          "--retry-delay", "2",
-          "-s", "-S",
-          "-o", destPath,
-          url
-        ], { timeout: 600_000 });
-        this.log.info(`Downloaded ${destPath} via curl.`);
-        return;
-      } catch (curlErr) {
-        this.log.warn(`curl download failed (${curlErr.message}), falling back to fetch stream...`);
-      }
-
-      const resp = await fetch(url);
-      if (!resp.ok) {
-        throw new Error(`Failed to download ${url}: HTTP ${resp.status} ${resp.statusText}`);
-      }
-      if (!resp.body) {
-        throw new Error(`Empty response body from ${url}`);
-      }
-      const fileStream = fs.createWriteStream(destPath);
-      const nodeStream = Readable.fromWeb ? Readable.fromWeb(resp.body) : Readable.from(resp.body);
-      await pipeline(nodeStream, fileStream);
-      this.log.info(`Downloaded ${destPath} via fetch stream.`);
-    };
-
-    // Download metadata & qcow2
-    await downloadFile(metadataUrl, tmpMetadata);
-    await downloadFile(qcow2Url, tmpQcow2);
-
-    // A digest from the caller is checked before anything is imported.
-    if (wantSha256) {
-      const { createHash } = await import("node:crypto");
-      const hash = createHash("sha256");
-      for await (const chunk of fs.createReadStream(tmpQcow2)) hash.update(chunk);
-      const got = hash.digest("hex");
-      if (got !== wantSha256) {
-        await fs.promises.unlink(tmpMetadata).catch(() => {});
-        await fs.promises.unlink(tmpQcow2).catch(() => {});
-        throw new Error(`Image digest mismatch for '${cleanRef}': expected ${wantSha256}, got ${got}`);
-      }
-      this.log.info(`Image digest verified for '${cleanRef}'`);
-    }
-
-    // 5. Import into Incus
-    this.log.info(`Importing downloaded image into Incus with alias '${cleanRef}'...`);
+    const workDir = await this._newImageFolder();
     try {
-      const { stdout, stderr } = await execFileAsync("incus", [
-        "image", "import",
-        tmpMetadata,
-        tmpQcow2,
-        "--alias", cleanRef
-      ], {
-        timeout: 600_000,
-        env: { ...process.env, PATH: `/usr/bin:/usr/local/bin:${process.env.PATH || ""}` }
-      });
-      this.log.info(`Incus image import succeeded for '${cleanRef}': ${stdout || stderr}`);
-    } catch (importErr) {
-      this.log.error(`incus image import failed: ${importErr.message}`);
-      throw new Error(`Failed to import Incus image '${cleanRef}': ${importErr.message}`);
+      const tmpMetadata = path.join(workDir, `metadata-${cleanRef}.tar.xz`);
+      const tmpQcow2 = path.join(workDir, `disk-${cleanRef}.qcow2`);
+
+      const downloadFile = async (url, destPath) => {
+        this.log.info(`Downloading ${url} -> ${destPath}...`);
+        // Try curl first for robust streaming and low memory footprint
+        try {
+          await execFileAsync("curl", [
+            "-f", "-L",
+            "--retry", "3",
+            "--retry-delay", "2",
+            "-s", "-S",
+            "-o", destPath,
+            url
+          ], { env: childEnvironment(), timeout: 600_000 });
+          this.log.info(`Downloaded ${destPath} via curl.`);
+          return;
+        } catch (curlErr) {
+          this.log.warn(`curl download failed (${curlErr.message}), falling back to fetch stream...`);
+        }
+
+        const resp = await fetch(url);
+        if (!resp.ok) {
+          throw new Error(`Failed to download ${url}: HTTP ${resp.status} ${resp.statusText}`);
+        }
+        if (!resp.body) {
+          throw new Error(`Empty response body from ${url}`);
+        }
+        const fileStream = fs.createWriteStream(destPath);
+        const nodeStream = Readable.fromWeb ? Readable.fromWeb(resp.body) : Readable.from(resp.body);
+        await pipeline(nodeStream, fileStream);
+        this.log.info(`Downloaded ${destPath} via fetch stream.`);
+      };
+
+      // Download metadata & qcow2
+      await downloadFile(metadataUrl, tmpMetadata);
+      await downloadFile(qcow2Url, tmpQcow2);
+
+      // A digest from the caller is checked before anything is imported.
+      if (wantSha256) {
+        const { createHash } = await import("node:crypto");
+        const hash = createHash("sha256");
+        for await (const chunk of fs.createReadStream(tmpQcow2)) hash.update(chunk);
+        const got = hash.digest("hex");
+        if (got !== wantSha256) {
+          throw new Error(`Image digest mismatch for '${cleanRef}': expected ${wantSha256}, got ${got}`);
+        }
+        this.log.info(`Image digest verified for '${cleanRef}'`);
+      }
+
+      // 5. Import into Incus
+      this.log.info(`Importing downloaded image into Incus with alias '${cleanRef}'...`);
+      try {
+        const { stdout, stderr } = await execFileAsync("incus", [
+          "image", "import",
+          tmpMetadata,
+          tmpQcow2,
+          "--alias", cleanRef
+        ], {
+          timeout: 600_000,
+          env: childEnvironment({ PATH: `/usr/bin:/usr/local/bin:${process.env.PATH || ""}` })
+        });
+        this.log.info(`Incus image import succeeded for '${cleanRef}': ${stdout || stderr}`);
+      } catch (importErr) {
+        this.log.error(`incus image import failed: ${importErr.message}`);
+        throw new Error(`Failed to import Incus image '${cleanRef}': ${importErr.message}`);
+      }
     } finally {
-      // Clean up temporary files to avoid disk exhaustion
-      await fs.promises.unlink(tmpMetadata).catch(() => {});
-      await fs.promises.unlink(tmpQcow2).catch(() => {});
+      await rm(workDir, { recursive: true, force: true }).catch(() => {}); // whatever happened, the disk is not left full
     }
 
     return {
@@ -637,7 +674,7 @@ export default class CommandExecutionService extends BaseService {
           const cfgEnv = { APPMAGE_UID: String(uid) };
           const all = await this._runOsCfgJson(["machines", "comp", "list", "--scope", scope], cfgEnv);
           const match = Array.isArray(all)
-            ? all.find(c => c.runtimeName === payload.name || c.name === payload.name)
+            ? all.find(c => (c.runtimeName || c.name) === payload.name)
             : null;
           if (match?.id) {
             await this._runOsCfg(["machines", "component", "delete", match.id, "--scope", scope], cfgEnv);
@@ -902,6 +939,7 @@ export default class CommandExecutionService extends BaseService {
         const { promisify } = await import("node:util");
         const execFileAsync = promisify(execFile);
         const { stdout } = await execFileAsync("/usr/bin/bun", ["src/bin/os-cfg.js", subcmd, ...args], {
+          env: childEnvironment(),
           cwd: "/usr/share/appmage/system-ui-server",
           timeout: 10_000,
           encoding: "utf8"
@@ -940,70 +978,20 @@ export default class CommandExecutionService extends BaseService {
         };
       }
 
-      case "system.console.switch-user": {
-        try {
-          const rootClient = await this._getRemoteRootClient();
-          await rootClient.switchConsoleUser();
-        } catch (err) {
-          this.log.warn(`system.console.switch-user root delegation failed: ${err.message}`);
-        }
-        return {
-          ok: true,
-          message: "Console returned to login screen"
-        };
-      }
+      case "system.console.switch-user":
+        return this._rootAction(operation, "switchConsoleUser", "return to the login screen", "Console returned to login screen");
 
-      case "system.console.logout": {
-        try {
-          const rootClient = await this._getRemoteRootClient();
-          await rootClient.logoutConsoleUser();
-        } catch (err) {
-          this.log.warn(`system.console.logout root delegation failed: ${err.message}`);
-        }
-        return {
-          ok: true,
-          message: "Console user logged out"
-        };
-      }
+      case "system.console.logout":
+        return this._rootAction(operation, "logoutConsoleUser", "log out the signed-in person", "Console user logged out");
 
-      case "system.console.lock": {
-        try {
-          const rootClient = await this._getRemoteRootClient();
-          await rootClient.lockConsole();
-        } catch (err) {
-          this.log.warn(`system.console.lock root delegation failed: ${err.message}`);
-        }
-        return {
-          ok: true,
-          message: "Console lock requested"
-        };
-      }
+      case "system.console.lock":
+        return this._rootAction(operation, "lockConsole", "lock its screen", "Console lock requested");
 
-      case "system.power.reboot": {
-        try {
-          const rootClient = await this._getRemoteRootClient();
-          await rootClient.reboot();
-        } catch (err) {
-          this.log.warn(`system.power.reboot root delegation failed: ${err.message}`);
-        }
-        return {
-          ok: true,
-          message: "System reboot initiated"
-        };
-      }
+      case "system.power.reboot":
+        return this._rootAction(operation, "reboot", "restart", "System reboot initiated");
 
-      case "system.power.shutdown": {
-        try {
-          const rootClient = await this._getRemoteRootClient();
-          await rootClient.poweroff();
-        } catch (err) {
-          this.log.warn(`system.power.shutdown root delegation failed: ${err.message}`);
-        }
-        return {
-          ok: true,
-          message: "System shutdown initiated"
-        };
-      }
+      case "system.power.shutdown":
+        return this._rootAction(operation, "poweroff", "shut down", "System shutdown initiated");
 
       default:
         throw new Error(`Unsupported or untrusted remote operation: '${operation}'`);
@@ -1028,7 +1016,8 @@ export default class CommandExecutionService extends BaseService {
     return adminUsers;
   }
 
-  async _listSystemUsers() {
+  /** The homed accounts, or the classic ones when there are none; `everyone`: both, and not knowing throws. */
+  async _listSystemUsers({ everyone = false } = {}) {
     const { execFile } = await import("node:child_process");
     const { promisify } = await import("node:util");
     const { readFile } = await import("node:fs/promises");
@@ -1037,12 +1026,13 @@ export default class CommandExecutionService extends BaseService {
     // Administrators are root and members of wheel/sudo/admin, for homed and classic accounts alike.
     const adminUsers = await this._adminUserNames(execFileAsync, readFile);
 
+    const homed = [];
     // 1. Check systemd-homed accounts first (native AppMageOS user accounts)
     try {
       const { stdout } = await execFileAsync("homectl", ["list", "--json=short"], { timeout: 3000, encoding: "utf8" });
       const homeUsers = JSON.parse(stdout.trim() || "[]");
       if (Array.isArray(homeUsers) && homeUsers.length > 0) {
-        return homeUsers.map(u => ({
+        homed.push(...homeUsers.map(u => ({
           username: u.name,
           uid: u.uid,
           gid: u.gid,
@@ -1050,7 +1040,8 @@ export default class CommandExecutionService extends BaseService {
           shell: u.shell || "",
           gecos: u.realname || "",
           isAdmin: adminUsers.has(u.name)
-        }));
+        })));
+        if (!everyone) return homed;
       }
     } catch {}
 
@@ -1064,6 +1055,7 @@ export default class CommandExecutionService extends BaseService {
       try {
         passwdContent = await readFile("/etc/passwd", "utf8");
       } catch (err) {
+        if (everyone) throw err;
         this.log.warn(`Failed to read passwd: ${err.message}`);
         return [];
       }
@@ -1073,7 +1065,7 @@ export default class CommandExecutionService extends BaseService {
       "nobody", "greeter", "appmage", "appmage-agent", "user-session-gateway",
       "daemon", "bin", "root", "systemd-coredump", "systemd-network", "systemd-resolve"
     ]);
-    const users = [];
+    const users = homed;
     for (const line of passwdContent.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith("#")) continue;
@@ -1085,7 +1077,7 @@ export default class CommandExecutionService extends BaseService {
       if (shellName === "nologin" || shellName === "false") continue;
 
       // Regular human desktop users (UID >= 1000 and < 65534, excluding live installer account)
-      if (uid >= 1000 && uid < 65534 && username !== "appmage") {
+      if (uid >= 1000 && uid < 65534 && username !== "appmage" && !homed.some((user) => user.uid === uid)) {
         users.push({
           username,
           uid,

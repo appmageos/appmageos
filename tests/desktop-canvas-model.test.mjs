@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DESKTOP_URI_MIME, PORTAL_TRANSFER_MIME, parseFileUriList, snapDesktopPoint } from "../subsystems/web-runtime/apps/system-ui-server/src/client/core/DesktopCanvasModel.js";
+import { DESKTOP_URI_MIME, PORTAL_TRANSFER_MIME, parseFileUriList, snapDesktopPoint } from "../subsystems/web-runtime/apps/desktop-shell/src/client/DesktopCanvasModel.js";
 
 test("desktop drag contract uses standard MIME types", () => {
   assert.equal(DESKTOP_URI_MIME, "text/uri-list");

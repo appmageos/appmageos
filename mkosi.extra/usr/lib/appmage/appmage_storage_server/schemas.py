@@ -256,6 +256,12 @@ def backup_sources(sources):
         seen.add(identity);normalized.append({"classId":class_id,"assignedUid":uid,"relativePath":relative,**extra})
     return normalized
 
+def own_data_only(sources, owner_uid):
+    """Whether a backup plan holds nothing but its owner's own home and own Box homes."""
+    return bool(sources) and all(source.get("classId") in ("user-home", "box-home")
+                                 and source.get("assignedUid") == owner_uid for source in sources)
+
+
 def recovery_passphrase(value):
     """A person-held backup recovery passphrase (claude-crypt's recovery screen makes it)."""
     if not isinstance(value,str) or not 12<=len(value)<=1024 or any(ch in value for ch in "\0\r\n"):

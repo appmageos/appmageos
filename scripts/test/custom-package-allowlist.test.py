@@ -87,7 +87,7 @@ class CommittedAllowlistTest(unittest.TestCase):
         admission = load("admission", REPO / "scripts/just/webkit-admission.py")
         listed = {e["file"]: e["sha256"] for e in ALLOWLIST["packages"]
                   if e["name"] in ("webkitgtk-6.0", "appmage-librice", "libsoup3")}
-        self.assertEqual(set(listed), {"webkitgtk-6.0-2.54.5-1.1-x86_64.pkg.tar.zst",
+        self.assertEqual(set(listed), {"webkitgtk-6.0-2.54.5-1.4-x86_64.pkg.tar.zst",
                                        "libsoup3-3.8.1-1.1-x86_64.pkg.tar.zst",
                                        "appmage-librice-0.4.3-3-x86_64.pkg.tar.zst"})
         self.assertEqual(listed, admission.PINS)

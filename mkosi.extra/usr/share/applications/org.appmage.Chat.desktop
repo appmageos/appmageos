@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=Chat
 Comment=AppMageOS Unified Messaging and Chat
-Exec=appmage-desktop-launch org.appmage.Chat
+Exec=/usr/bin/os-app-launch org.appmage.Chat
 Icon=appmage-chat
 Terminal=false
 Type=Application

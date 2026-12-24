@@ -1,11 +1,20 @@
 import crypto from "node:crypto";
 import { Logger } from "@appmage/app-sdk/server";
+import { wouldLoseDisk } from "@appmage/app-sdk/compute";
 import { assertUserScope } from "./ScopeGuard.js";
 
 /** True only for the provider's authoritative "no such instance" answer; a socket or transport failure is NOT absence. */
 export function isProviderNotFound(error) {
   return error?.statusCode === 404 || error?.notFound === true;
 }
+
+const onIncus = (comp) => comp?.runtimeType === "incus-vm" || comp?.runtimeType === "incus-container";
+
+/** Somebody chose to have this one erased when it stops. A record that is only `ephemeral` comes from an old default. */
+const isThrowaway = (comp) => comp?.throwaway === true;
+
+/** What the engine creates for a record: erased when it stops only if somebody chose a throwaway, never from an old default. */
+const engineSpec = (comp) => ({ ...comp, ephemeral: isThrowaway(comp), name: comp.runtimeName });
 
 /** Merge a size patch so the patched field wins and a stale companion (bytes vs text) cannot override it. */
 function mergeSized(current = {}, patch = {}) {
@@ -103,7 +112,9 @@ export class ComponentManager {
       mounts: data.mounts || [],
       usbDevices: data.usbDevices || [],
       sysexts: data.sysexts || [],
+      // Asking for an ephemeral instance is the explicit choice of a throwaway one.
       ephemeral: Boolean(data.ephemeral),
+      throwaway: Boolean(data.ephemeral) && onIncus(data),
       networkMode: data.networkMode,
       security: data.security || {},
       devices: data.devices || [],
@@ -161,10 +172,7 @@ export class ComponentManager {
           this.taskRunner.broadcastTasks();
         }
 
-        await provider.createInstance({
-          ...saved,
-          name: runtimeName
-        });
+        await provider.createInstance(engineSpec(saved));
         this._leases.delete(saved.id);
         this.stateStore.updateComponentLive(saved.id, { health: "stopped" });
 
@@ -254,10 +262,7 @@ export class ComponentManager {
         const exists = await instanceExists(provider, comp.runtimeName);
         if (!exists) {
           this.log.info(`Incus instance '${comp.runtimeName}' not found in daemon (ephemeral or destroyed). Re-provisioning before start...`);
-          await provider.createInstance({
-            ...comp,
-            name: comp.runtimeName
-          });
+          await provider.createInstance(engineSpec(comp));
         }
       }
 
@@ -270,11 +275,18 @@ export class ComponentManager {
     }
   }
 
+  /** Stopping a throwaway erases it, so that is a deletion: only deleteComponent, which is always asked about, does it. */
+  assertStopKeepsDisk(comps) {
+    const names = comps.filter(isThrowaway).map(comp => `'${comp.name}'`);
+    if (names.length) throw Object.assign(new Error(`${names.join(", ")} would be erased by stopping (throwaway). Nothing was stopped. Delete it instead if that is wanted.`), { code: "THROWAWAY_STOP" });
+  }
+
   async stopComponent(id, force = false, scope = "user", uid) {
     assertUserScope(scope);
     this._assertSettled(id);
     const comp = await this._managedComponent(id, scope, uid);
     if (!comp) throw new Error(`Component ${id} not found`);
+    this.assertStopKeepsDisk([comp]);
 
     const provider = this._getProvider(comp.runtimeType);
     this.stateStore.updateComponentLive(id, { health: "stopping" });
@@ -303,10 +315,7 @@ export class ComponentManager {
         const exists = await instanceExists(provider, comp.runtimeName);
         if (!exists) {
           this.log.info(`Incus instance '${comp.runtimeName}' not found in daemon. Re-provisioning before restart...`);
-          await provider.createInstance({
-            ...comp,
-            name: comp.runtimeName
-          });
+          await provider.createInstance(engineSpec(comp));
           await provider.startInstance(comp.runtimeName);
           this.stateStore.updateComponentLive(id, { health: "running" });
           return true;
@@ -353,7 +362,13 @@ export class ComponentManager {
     if (!comp) throw new Error(`Component ${id} not found`);
 
     const provider = this._getProvider(comp.runtimeType);
-    if (provider.resetInstance) {
+    if (onIncus(comp)) {
+      // Only a throwaway has a clean base to go back to: it is made again from its image. A kept disk is never discarded here.
+      if (!isThrowaway(comp)) throw Object.assign(new Error(`'${comp.name}' keeps its disk, so it can't be reset. Nothing was changed.`), { code: "RESET_KEEPS_DISK" });
+      if (await instanceExists(provider, comp.runtimeName)) await provider.deleteInstance(comp.runtimeName);
+      await provider.createInstance(engineSpec(comp));
+      await provider.startInstance(comp.runtimeName);
+    } else if (provider.resetInstance) {
       await provider.resetInstance(comp.runtimeName);
     } else {
       await provider.stopInstance(comp.runtimeName, true).catch(() => {});
@@ -361,6 +376,28 @@ export class ComponentManager {
     }
     this.stateStore.updateComponentLive(id, { health: "running" });
     return true;
+  }
+
+  /**
+   * VMs made while the create dialog marked every new VM ephemeral would be erased at their next stop. Make each one keep its
+   * disk, then correct its record. INSTANCES is what Incus just listed; one that is gone is left to the reaper. A failure is
+   * retried at the next listing, and the provider refuses to stop the instance until it worked.
+   */
+  async keepDisks(instances, components, uid) {
+    for (const comp of components) {
+      if (comp.box || !onIncus(comp) || !comp.ephemeral || isThrowaway(comp) || this.isLeased(comp.id)) continue;
+      const instance = (instances || []).find(inst => inst.name === comp.runtimeName);
+      if (!instance) continue;
+      try {
+        if (wouldLoseDisk(instance)) await this.incusProvider.keepDisk(comp.runtimeName);
+        const current = await this.metadataStore.getComponent(comp.id, "user", uid);
+        if (!current) continue;   // deleted meanwhile
+        const saved = await this.metadataStore.saveComponent({ ...current, ephemeral: false }, "user", uid);
+        this.stateStore.setComponentIntent(saved);
+      } catch (error) {
+        this.log.warn(`'${comp.runtimeName}' could not be made to keep its disk yet`, { code: error.code, error: error.message });
+      }
+    }
   }
 
   /**
@@ -468,6 +505,7 @@ export class ComponentManager {
       const [podman, incus] = await Promise.all([listOf(this.podmanProvider, true), listOf(this.incusProvider, shouldQueryIncus)]);
       const podmanList = podman.list;
       const incusList = incus.list;
+      if (incus.ok) await this.keepDisks(incusList, diskList, uid);
 
       // An unsettled creation lease is released only on authoritative evidence: the instance exists and the daemon has no
       // running operation touching it. A timed-out observation never clears a lease.

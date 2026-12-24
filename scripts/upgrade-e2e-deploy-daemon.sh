@@ -29,7 +29,8 @@ for f in appmage-dbus-server.py appmage-download-worker appmage-os-update-finali
   ( cd "$ROOT_DIR" && just write --instance "$N" "$O/bin/$f" "$X/$f" ) >/dev/null
 done
 for u in appmage-download-worker@.service appmage-os-update-check.service appmage-os-update-check.timer \
-         appmage-os-update-finalize@.service appmage-os-update-postboot.service; do
+         appmage-os-update-finalize@.service appmage-os-update-postboot.service \
+         appmage-os-update-went-back.service; do
   ( cd "$ROOT_DIR" && just write --instance "$N" "/etc/systemd/system/$u" "$U/$u" ) >/dev/null
 done
 

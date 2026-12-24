@@ -42,7 +42,7 @@ export default class TerminalRpc extends BaseRpc {
     return service.attachSession(user, this.socket?.id, sessionId);
   }
 
-  @rpcMethod({ permission: "system-only", description: "List PTYs owned by the current Unix user.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List PTYs owned by the current Unix user.", schema: z.object({}).optional() })
   async listSessions() {
     const { service, user } = await this.serviceAndUser();
     return service.listSessions(user);
@@ -56,7 +56,7 @@ export default class TerminalRpc extends BaseRpc {
     return service.writeInput(user, sessionId, data);
   }
 
-  @rpcMethod({ permission: "system-only", description: "Read a bounded recent output/status snapshot from an owned PTY; output may contain ANSI escapes and private terminal data.", schema: z.object({
+  @rpcMethod({ private: "terminal", risk: "read", permission: "system-only", description: "Read a bounded recent output/status snapshot from an owned PTY; output may contain ANSI escapes and private terminal data.", schema: z.object({
     sessionId: z.string().uuid(), maxBytes: z.number().int().min(256).max(16384).optional()
   }) })
   async readOutputSnapshot({ sessionId, maxBytes }) {
@@ -64,7 +64,7 @@ export default class TerminalRpc extends BaseRpc {
     return service.readOutputSnapshot(user, sessionId, maxBytes);
   }
 
-  @rpcMethod({ permission: "system-only", description: "List available local terminal profiles.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List available local terminal profiles.", schema: z.object({}).optional() })
   async listProfiles() {
     const { service, user } = await this.serviceAndUser();
     return service.listProfiles(user);
@@ -90,7 +90,7 @@ export default class TerminalRpc extends BaseRpc {
     return service.setSessionTitle(user, sessionId, { title, locked });
   }
 
-  @rpcMethod({ permission: "system-only", description: "Get safe terminal restore descriptors.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get safe terminal restore descriptors.", schema: z.object({}).optional() })
   async getRestoreState() {
     const { service, user } = await this.serviceAndUser();
     return service.getRestoreState(user);
@@ -106,7 +106,7 @@ export default class TerminalRpc extends BaseRpc {
     return service.saveRestoreOrder(user, params);
   }
 
-  @rpcMethod({ permission: "system-only", description: "Get terminal preferences.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get terminal preferences.", schema: z.object({}).optional() })
   async getSettings() {
     const { service, user } = await this.serviceAndUser();
     return service.getSettings(user);

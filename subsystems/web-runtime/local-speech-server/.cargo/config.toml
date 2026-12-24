@@ -1,0 +1,4 @@
+# The checked sherpa-onnx libraries (scripts/fetch-sherpa-onnx.sh). Without this the crate's build script would
+# download them itself, without a check.
+[env]
+SHERPA_ONNX_LIB_DIR = { value = "../../../.runtime/sherpa-onnx/1.13.7/lib", relative = true, force = true }

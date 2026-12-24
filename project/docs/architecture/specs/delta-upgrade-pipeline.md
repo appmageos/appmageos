@@ -3,7 +3,7 @@ title: Delta Upgrade Pipeline
 description: How AppMageOS ships OS upgrades as small, resumable, verifiable deltas instead of full-image redownloads, using systemd-sysupdate against our erofs/UKI/GPT/dm-verity architecture.
 guide: architecture
 version: 0.2.0
-last_updated: 2026-12-15
+last_updated: 2026-12-24
 maturity: preview
 document_stage: draft
 ---
@@ -259,6 +259,13 @@ the spec-defined, upstream-maintained answer instead of inventing one.
   set-oneshot`/`set-sysfail`) -- a new slot that fails to reach a
   healthy boot automatically falls back to the previous one on its own,
   no custom rollback logic for us to write.
+- The other half is ours: systemd-boot does not remember an entry that it
+  started through `set-oneshot`, so `default @saved` would start the
+  previous release again at the next plain start. After its first good
+  boot the new release writes `LoaderEntryLastBooted` itself
+  (`mark_boot_result` -> `appmage_disk_protection.remember_started_entry`).
+  It runs in the new release, so updates staged by 0.3.0 are covered. An
+  entry picked in the boot menu later is remembered as before.
 
 ### casync -- the efficient transport underneath it
 

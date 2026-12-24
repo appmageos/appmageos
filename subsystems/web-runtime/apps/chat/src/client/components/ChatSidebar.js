@@ -73,7 +73,7 @@ export class ChatSidebar {
                 <i class="bi bi-envelope-fill"></i>
                 <span data-i18n="Unread">Unread</span>
               </div>
-              ${unreadTotal > 0 ? `<span class="os-sidebar-badge chat-nav-badge unread">${unreadTotal}</span>` : ''}
+              ${unreadTotal > 0 ? `<span class="os-sidebar-badge chat-nav-badge unread">${escapeHtml(unreadTotal)}</span>` : ''}
             </button>
 
             <button class="os-sidebar-item chat-nav-item ${activeFilter === 'pinned' ? 'active' : ''}" data-filter="pinned">
@@ -101,13 +101,13 @@ export class ChatSidebar {
               const iconClass = src.providerType === 'whatsapp' ? 'bi-whatsapp' : src.providerType === 'telegram' ? 'bi-telegram' : 'bi-hdd-fill';
               const iconColor = src.providerType === 'whatsapp' ? '#25d366' : src.providerType === 'telegram' ? '#0088cc' : '#3b82f6';
               return `
-                <button class="os-sidebar-item chat-nav-item ${activeSourceId === src.id ? 'active' : ''}" data-source="${src.id}">
+                <button class="os-sidebar-item chat-nav-item ${activeSourceId === src.id ? 'active' : ''}" data-source="${escapeHtml(src.id)}">
                   <div class="chat-nav-item-left">
                     <i class="bi ${iconClass}" style="color:${iconColor};"></i>
                     <span>${escapeHtml(src.displayName || src.providerType)}</span>
                   </div>
                 </button>
-                ${src.capabilities?.fullResync ? `<button class="chat-source-resync-btn" data-resync-source="${src.id}" title="Clear local cache and resync from provider" data-i18n-title="Clear local cache and resync from provider"><i class="bi bi-arrow-repeat"></i></button>` : ''}
+                ${src.capabilities?.fullResync ? `<button class="chat-source-resync-btn" data-resync-source="${escapeHtml(src.id)}" title="Clear local cache and resync from provider" data-i18n-title="Clear local cache and resync from provider"><i class="bi bi-arrow-repeat"></i></button>` : ''}
               `;
             }).join('') : `
               <button class="os-sidebar-item chat-nav-item ${activeSourceId === 'source_local_default' ? 'active' : ''}" data-source="source_local_default">

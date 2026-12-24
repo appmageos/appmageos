@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 // Language & Region: the interface language, the regional formats (dates,
 // numbers, currency and units, `locale.formats`, the same choice as the installer's "Formats") and
 // the keyboard layout.
@@ -61,7 +62,7 @@ export default class LanguagePanel {
             <span class="row-desc" style="font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color));" data-i18n="Select the language and layout direction for the desktop shell and applications">${shell.t("Select the language and layout direction for the desktop shell and applications")}</span>
           </div>
           <select class="settings-select form-select" id="desktop-language-select" style="max-width: 220px;">
-            ${availableLanguages.map(l => `<option value="${l.code}" ${l.code === currentLang ? "selected" : ""}>${l.name} (${l.code}) ${l.dir === "rtl" ? "— RTL" : ""}</option>`).join("")}
+            ${availableLanguages.map(l => `<option value="${escapeHtml(l.code)}" ${l.code === currentLang ? "selected" : ""}>${escapeHtml(l.name)} (${escapeHtml(l.code)}) ${l.dir === "rtl" ? "— RTL" : ""}</option>`).join("")}
           </select>
         </div>
       </div>

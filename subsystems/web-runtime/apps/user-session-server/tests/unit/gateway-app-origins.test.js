@@ -8,14 +8,19 @@ import { createServer } from "node:net";
 import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHmac } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { AppRegistry } from "../../src/gateway/AppRegistry.js";
 import { CapabilityVerifier } from "../../src/gateway/CapabilityVerifier.js";
 import { GatewayServer } from "../../src/gateway/GatewayServer.js";
 import { SessionRouter, forwardHeaders } from "../../src/gateway/SessionRouter.js";
-import { InstalledApps, appHostLabel, appOrigin, classifyHost, connectSourcesFor } from "../../src/gateway/AppOrigins.js";
+import { OwnFiles } from "../../src/session/OwnFiles.js";
+import { OWN_FILES_PATH } from "../../src/shared/own-files.js";
+import { sessionAnswering } from "../support/account-files.js";
+import { appHostLabel, appOrigin, classifyHost, connectSourcesFor } from "../../src/gateway/AppOrigins.js";
 import { authenticateGatewayIdentity, authenticateGatewayRequest } from "../../src/session/main.js";
+import { account } from "../account.js";
 
-const me = os.userInfo();
+const me = account();
 const NOTES = "org.example.Notes";
 const TIMER = "org.example.Timer";
 let root;
@@ -59,14 +64,13 @@ beforeAll(async () => {
   sessions = new SessionRouter({ socketRoot: join(root, "sessions"), passwdPath: join(root, "passwd"), authenticate: token => verifier.verify(token) });
   sessions.verifier = verifier;
   await sessions.activateCapability({ uid: me.uid, sessionId: "login-1" });
+  const ownFiles = sessionAnswering(new OwnFiles({ dataHome: join(root, "data"), uid: me.uid, appMounts: join(root, "run", "appmage", "apps"), mountOwner: me.uid }));
   gateway = new GatewayServer({
     coreAssets: join(root, "assets"),
     registry: new AppRegistry(),
     sessions,
-    installedApps: new InstalledApps({ dataHomeFor: () => join(root, "data") }),
-    // The resolver's answer for this account (appmage_user_dirs.py): its data home.
-    userDataHomes: { dataHome: async () => join(root, "data") },
     proxy: async (request, endpoint, identity) => {
+      if (new URL(request.url).pathname.startsWith(OWN_FILES_PATH)) return ownFiles(request, endpoint, identity);
       const body = new URL(request.url).pathname === "/rpc" ? await request.clone().json().catch(() => null) : null;
       if (body?.method === "CreationRpc.openAppRoot") {
         rootCalls.push({ appId: body.params.appId, as: identity.appId, trust: identity.trust ?? null });
@@ -316,6 +320,34 @@ describe("installed app files come from the session's mounted app root", () => {
     gateway.installedApps.cache.clear();
     expect(await (await get("/src/client/components/WaterTrackerApp.js")).text()).toContain("// v2");
     expect(rootCalls.length).toBeGreaterThanOrEqual(1);
+  });
+
+  test("the session names a version, never a place: a folder it names is not served", async () => {
+    const water = await appToken(WATER);
+    const elsewhere = join(root, "elsewhere");
+    await mkdir(join(elsewhere, "src", "client"), { recursive: true });
+    await writeFile(join(elsewhere, "src", "client", "x.js"), "not the app");
+    for (const answer of [{ ok: true, root: elsewhere, version: 1, image: false }, { ok: true, root: elsewhere, version: "../../elsewhere", image: true }]) {
+      sessionRoots.set(WATER, answer);
+      gateway.appRoots.clear();
+      const res = await call(`http://${hostOf(WATER)}/src/client/x.js`, { headers: { cookie: `appmage_app=${water.token}` } });
+      expect(res.status).toBeGreaterThanOrEqual(400);
+    }
+  });
+
+  test("a folder install's files are opened as the account's own, never through a link", async () => {
+    const FOLDER = "local.me.Folder";
+    await installApp(FOLDER, { files: { "src/client/ok.js": "mine" } });
+    const base = join(root, "data", "appmage", "apps", FOLDER, "versions", "1", "src", "client");
+    await writeFile(join(root, "outside.js"), "not served");
+    await symlink(join(root, "outside.js"), join(base, "out.js"));
+    execFileSync("mkfifo", [join(base, "pipe.js")]);
+    gateway.installedApps.cache.clear();
+    const app = await appToken(FOLDER);
+    const get = (name) => call(`http://${hostOf(FOLDER)}/src/client/${name}`, { headers: { cookie: `appmage_app=${app.token}` } });
+    expect(await (await get("ok.js")).text()).toBe("mine");
+    expect((await get("out.js")).status).toBe(404);
+    expect((await get("pipe.js")).status).toBe(404);
   });
 
   test("an app that is turned off gets no files", async () => {

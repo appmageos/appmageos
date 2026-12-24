@@ -12,6 +12,7 @@
 //   - State: runWithProgress(null, label, fn, { onChange }) for components that repaint from their
 //     own state; onChange({ busy, shown, label, ok, error }) is called on every change.
 
+import { escapeHtml } from "./Security.js";
 const STYLE_ID = "appmage-progress-action-style";
 const REGION_ID = "appmage-progress-live-region";
 const CONTROLS = "button, input, select, textarea, [role=button]";
@@ -50,7 +51,7 @@ export function announce(text, { assertive = false, doc = globalThis.document } 
 }
 
 /** The progress markup for a control that repaints itself (the spinner plus the step's label). */
-export function progressLabelHtml(label, esc = (s) => String(s)) {
+export function progressLabelHtml(label, esc = escapeHtml) {
   return `<span class="os-progress-spinner" aria-hidden="true"></span>${esc(label)}`;
 }
 
@@ -82,12 +83,12 @@ export async function runWithProgress(target, label, fn, options = {}) {
       button.setAttribute("aria-busy", "true");
       if (state.shown) {
         button.setAttribute("data-progress-shown", "");
-        button.innerHTML = progressLabelHtml(state.label, (s) => { const n = doc.createElement("span"); n.textContent = s; return n.innerHTML; });
+        button.innerHTML = progressLabelHtml(state.label);
       }
     } else {
       button.removeAttribute("aria-busy");
       button.removeAttribute("data-progress-shown");
-      if (saved) { button.innerHTML = saved.html; button.disabled = saved.disabled; }
+      if (saved) { button.innerHTML = saved.html; button.disabled = saved.disabled; } // html-ok: the button's own markup, put back
     }
   };
   const emit = () => {

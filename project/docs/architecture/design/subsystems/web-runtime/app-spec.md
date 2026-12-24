@@ -3,7 +3,7 @@ title: Application Structure and Control Specification
 description: The required package, component, documentation and loading contract for maintainable human-and-agent-operable AppMageOS applications.
 guide: architecture
 version: 0.2.0
-last_updated: 2026-12-19
+last_updated: 2026-12-24
 maturity: preview
 status: approved
 ---
@@ -259,6 +259,12 @@ Declare resident only for apps that must appear instantly (the Assistant, an inc
 each one costs a WebKit process. The design is in
 [mini-mode-and-one-assistant-surface.md §1b](mini-mode-and-one-assistant-surface.md).
 
+### A dismissed dialog is never a yes
+
+In any dialog, `showDialog("choice", …)` and `appDialogs.show()` answer only with the value of a
+pressed button; Escape, a closed, lost or timed-out dialog is the button with id `cancel` (or `null`
+without one). Enter presses the button it is on, and a destructive dialog opens on Cancel.
+
 ### Title bar
 
 A single-window, non-tabbed built-in app uses its title bar for its own navigation, search and
@@ -363,6 +369,27 @@ breadcrumb, always-visible search, Apply only when changed, the admin lock as a 
 then the Assistant (Chats toggle, New chat, the conversation title with ⏷; the selector stays in
 the composer), then every other single-window built-in app, each reviewed for its own use.
 
+### Launch addresses and launch tickets
+
+Address parameters are for display state only. An intent (run this, send to, set default) is
+delivered by the server through a launch ticket.
+
+- **Display parameters** are the names in `client/core/LaunchParameters.js`: which window, which
+  page of the app, which conversation. Their values are plain names or paths; the Browser's
+  `initialUrl` is a website address, and the tab's own policy decides what it may show.
+- **Launch intents** are everything else a launch asks for. `DesktopAppRegistryService.launchApp`
+  keeps the intent in memory (`server/desktop/LaunchTickets.js`) and puts only a ticket in the
+  address. A ticket works once, for the window it was made for, for five minutes.
+- **In the page**, `ApplicationClient` exchanges the ticket before the app starts and then removes
+  it from the address. While the session is not answering it asks again for up to a minute; if the
+  intent still cannot be had, the window says so and asks the person to open the item again. Components read `this.launchParameter(name)`: the intent first, then the
+  display parameter. Reloading a window starts the app without repeating what it was opened to do.
+- **From a program**, open a file or start a task with `os-cfg rpc call
+  DesktopAppRegistryRpc.launchApp`, never with an address that carries it.
+
+A new display parameter is added to the list with what it says. `scripts/check-shell-bridge.mjs`
+fails on client code that reads any other name, and on an image program that writes one.
+
 
 ## 3. Plain-JavaScript component helpers
 
@@ -418,7 +445,12 @@ class CounterApp extends ComponentBase {
 
 This example specifies required helper behavior; it is not evidence of an
 already installed implementation. `command` metadata requires stable `id`,
-`description`, `inputSchema`; optional `enabled`, `verify`, `timeoutMs`.
+`description`, `inputSchema`; optional `enabled`, `verify`, `timeoutMs`,
+`overlaps`. An app runs one command at a time and answers `COMMAND_BUSY` in
+between, also after a command's deadline until its work really ends.
+`overlaps: true` takes a command out of that turn-taking: use it for one whose
+component settles overlap itself (a setting, the newest camera choice), so that
+a command stuck on hardware cannot block the rest of the app.
 `state` requires `id`, `description`; optional `inputSchema` and `subscribe`.
 Omitted query schema means a strict empty object. Parameterized readers must
 declare their schema. Use normal function callbacks for component-bound `this`.
@@ -1124,7 +1156,7 @@ Background agents that do this work run on a strong model.
   ClaimCheck's DeployPending now treats `creation.json` as the marker and names `CreationRpc.deploy`.
 - **Packages** (`creations/AppPackages.js`): `app.json` with `kind` `app` or `web`; `trust` is refused in
   a package and written by the installer (`local` from deploy, `side-loaded` from
-  `CreationRpc.installApp`, `store` later); `permissions` declared from a known list (phase 3 derives it
+  `CreationRpc.installApp` or the person's own `installUnsigned`, `store` from the store); `permissions` declared from a known list (phase 3 derives it
   from the catalogue); backend `session` mode refused, `startPolicy: "session"` needs the `background`
   permission granted and is refused until the phase-3 prompt exists. Versions under
   `$XDG_DATA_HOME/appmage/apps/<id>/`, data in `$XDG_DATA_HOME/appmage/app-data/<id>/` (kept across
@@ -1141,13 +1173,38 @@ Background agents that do this work run on a strong model.
 
 - **One vocabulary** (`system-ui-server/src/server/permissions/AppPermissions.js`) for RPC tags, package
   manifests (`AppPackages.KNOWN_PERMISSIONS` derives from it), grants and Settings. Each permission
-  has a label, a risk class and `prompt` (asked at first use) or not (granted at install), and an
-  optional scope: `files.read:<folder>`, `files.readwrite:<folder>`, `settings.read:<group>`,
-  `settings.write:<group>`, `network:<domain>`. Tags: `own-data` (always, owning app only),
+  has a label, a risk class and `prompt` (off until the person allows it, asked at first use) or not
+  (granted at install), and a scope: optional for `files.read:<folder>` and
+  `files.readwrite:<folder>`, required for `settings.read:<group>`, `settings.write:<group>` and
+  `network:<site>`. Tags: `own-data` (always, owning app only), `system-basics` (always),
   files, `file-picker`, `network`, camera, microphone, `screen-capture`, location, clipboard
   read and write, notifications, contacts, calendar, mail, messages, media (read, write, control),
   `apps.launch`, `background`, `startup`, settings, `share.open-unprompted`, `shortcuts.global`, and
   `system-only`, which can never be granted. A manifest's old `clipboard` name means read and write.
+- **What an app gets without a question** (TASK-1003): its own data and commands (`own-data`), the
+  theme and the online state (`system-basics`), the system file picker, copying to the clipboard and
+  notifications under its own name. A permission granted without a question opens no path for data
+  to leave and changes no setting. Everything else is off until the person allows it, `network`,
+  the media library, what is playing, opening other apps and reading settings included. The list,
+  with a reason and the RPC methods behind each entry, is
+  `project/agent-contracts/sandbox-reach.policy.json`; a new method under one of these permissions
+  fails the build until it is reviewed there.
+- **Scopes a manifest must name:** `network` names each site (`network:api.example.org`; one exact
+  host, no wildcard, address or port). `settings.read` and `settings.write` name a group an app may
+  use (accessibility, appearance, desktop-behavior, display, dock, keyboard, locale, notifications,
+  panel, quicksettings, sounds, workspaces); the other groups belong to the system. `settings.read`
+  alone still means appearance, locale and accessibility. A new package with a bare `network` or
+  `settings.write` is refused with what to write instead; an installed app that has one keeps
+  running without it.
+- **What no permission covers.** Whatever an app was granted, and also when the person picked the file,
+  it cannot read or change a protected place: files with secrets, the content of the OS's own apps (mail,
+  chats, contacts, calendar, calls, clipboard history), the Assistant's control files, the
+  grants file, other apps' packages and data folders, and what runs by itself (shell start files,
+  autostart, user services, launcher entries, `~/.local/bin`). The list is the shared registry
+  (`helpers/user-data-paths.js`, `ai/permissions/ProtectedPlaces.js`). The gate checks it before the
+  grants, by the path as written and by the real path, and answers `PROTECTED_PLACE`. A folder that
+  contains such a place can be listed, but not written, searched or copied as a whole. The app's
+  own data folder is always its own.
 - **Every `@rpcMethod` names its permission.** `just agent-catalogue` fails on a method with no tag,
   an unknown tag, or a privileged method that is not `system-only`
   (`permissionProblems` in `scripts/lib/agent-catalogue.mjs`). Catalogue RPC entries carry
@@ -1170,17 +1227,25 @@ Background agents that do this work run on a strong model.
   "voip.agent.use"`, so the login screen's fixed list is refused as well).
 - **First use**: a declared sensitive permission asks through the shell-drawn dialog
   (`PermissionPrompt.js`: `component: "dialog"`, modal lane, origin line "AppMageOS system
-  dialog"). The choices are Don't allow, Allow once and Always allow; Escape, Enter on the default,
+  dialog"). It names the only sites, folders or settings the app declared ("Only: ..."). The choices are Don't allow, Allow once and Always allow; Escape, Enter on the default,
   a timeout or a lost host count as Don't allow. One dialog serves concurrent calls for the same
   app and permission. Don't allow is remembered until the session ends. An undeclared permission is
-  never asked for. `DesktopWindowService.awaitTransientResult` gives server code the end of a
+  never asked for. When one declared folder or setting is allowed and the app uses another it
+  declared, that one is asked for too. **Allow once** covers one call of an app's window; for the app's
+  backend it lasts until the backend stops, and a revoke ends it. While a question about an app is
+  open, the time limit of that app's commands stands still.
+  `DesktopWindowService.awaitTransientResult` gives server code the end of a
   transient request.
 - **Grants store** (`$XDG_DATA_HOME/appmage/app-permissions.json`): `install` grants the low-risk
   permissions and records the rest as asked. `update` drops permissions the new version no longer
   declares, grants added low-risk ones, and asks for added sensitive ones at first use; earlier
-  choices stay. Also `grant` (only something the app declared), `revoke` and `remove`.
+  choices stay. File version 2 (TASK-1003): a permission that became ask-first is asked once at
+  its next use. Also `grant` (only something the app declared), `revoke` and `remove`.
   Settings > Apps > App Permissions (`AppPermissionsRpc`, system-only) lists the grants and
   revokes or grants them.
+- **Install and update screens:** `describePermissions()` gives each permission as `{value, label,
+  scope, asks}`; App Center shows what the app asks for first ("It asks you before it can:") and
+  what it can do from the start ("Without asking, it can:"), in the person's language.
 - **Effective risk** (§11.2 security 5): `effectiveCommandRisk(declared, granted)` returns the
   higher of the command's declared risk and its riskiest granted permission.
 - Not yet: app commands carry no explicit tag (the gate checks the RPCs they call). Installing
@@ -1195,60 +1260,68 @@ Background agents that do this work run on a strong model.
   use. systemd starts the backend when the host connects and passes the listening socket (fd 3,
   `$XDG_RUNTIME_DIR/appmage-app-backends/<id>.sock`, mode 0600). The host keeps its connection
   20 s after the last call (and while the backend reports busy work); the backend exits 60 s after its
-  last connection; the next call starts it through the socket. A new version, a new grant of
-  `network` or a lost socket recreates the units. Measured on the VM: cold first answer 165-175 ms,
+  last connection; the next call starts it through the socket. A new version or a
+  lost socket recreates the units; a changed permission does not. Measured on the VM: cold first answer 165-175 ms,
   warm 2-3 ms, first call after an update 306 ms (budgets 1.5 s / 500 ms); 6-9 MB per idle backend.
-- **Sandbox profile** (`sandboxArgs`, tested as run): package read-only at `/srv/app`, data folder
-  at `/srv/data` (the only writable place, `HOME`), the backend SDK at
-  `/srv/node_modules/@appmage/app-sdk` (so plain `import ... from "@appmage/app-sdk/server"`
-  resolves), `/srv` otherwise an empty read-only tmpfs; `ProtectSystem=strict`, `ProtectHome=tmpfs`,
-  `/run/user`, `/run/appmage`, `/var/lib/appmage`, `/var/tmp`, `/mnt`, `/media` inaccessible (no bus,
-  Wayland or session transport); `PrivateTmp/Devices/IPC`, `NoNewPrivileges`, no capabilities,
-  `RestrictNamespaces`, `SystemCallFilter=@system-service ~@privileged @resources`, kernel/proc
-  protection (`ProtectProc=invisible`); `NoExecPaths=/` with exec only for `/usr/bin`, the libraries
-  and `/srv/app`, and systemctl, systemd-run, sudo, su, pkexec, ssh, scp, busctl, dbus-send,
-  loginctl, os-cfg and appmage-rootctl not executable; `PrivateNetwork=yes` unless the app holds
-  an unscoped `network` (declared and granted); `MemoryMax=256M`, `TasksMax=64`, low CPU/IO weight,
-  `KillMode=control-group` (children are killed with it). Verified live by a probe command: home
-  empty, `/run/user` and `/var/lib/appmage` EACCES, `/usr` EROFS, systemctl EACCES, network
-  refused.
-- **Network scope** (2026-12-07, `app-runtime/NetworkScope.js`). Three modes from the declared and
-  granted permissions:
-  - *all*: `network` unscoped in both the manifest and the grant. The unit gets AF_INET/AF_INET6
-    directly (`APPMAGE_NETWORK=direct`).
-  - *domains*: `network:<host>` grants (a grant must match a declared host, or narrow a declared
-    bare `network`; a bare grant never widens a scoped declaration). The unit has **no network**
-    (`PrivateNetwork=yes`, AF_UNIX only, `APPMAGE_NETWORK=broker`); the SDK routes `fetch()` and
-    `app.fetch()` over the app socket as a `net.fetch` request, and the host fetches for it:
-    https only, port 443, the exact granted host (lower case, punycode, no trailing dot; no
-    wildcards or subdomains, the same rule as the page's CSP `connect-src`), no IP literals or
-    credentials in the URL, connection headers and `Set-Cookie` dropped, every redirect hop
-    checked again (at most 5), a name resolving to loopback/private/link-local/CGNAT/multicast
-    refused, 1 MB request and 2 MB answer bodies, 30 s timeout.
-  - *none*: anything else; no network.
+- **A backend has no network of its own.** It asks the host to fetch for it, and the host refuses
+  this machine's own addresses. Being the same account on loopback is not proof of being the
+  person's session: the gateway also requires the session's secret.
+- **A sandbox lists what it may reach; everything else is absent.** Adding a path, socket, group or
+  device to a sandbox needs an entry with its reason in the sandbox reach policy.
+- **Sandbox** (TASK-1002, `app-runtime/AppSandbox.js`, the only code that writes an app's unit; the same for every
+  app). The root is an empty read-only file system. In it: the package at `/srv/app`, the backend
+  SDK at `/srv/node_modules/@appmage/app-sdk` (so plain `import ... from
+  "@appmage/app-sdk/server"` resolves), the system libraries (`/usr/lib`), time zone data, the
+  runtime and `/usr/bin/env`, all read-only; the data folder at `/srv/data` (`HOME`); a private
+  `/tmp`; null, zero, random and the like in `/dev`. Nothing it writes can be executed. There are no OS
+  programs to run (`sh`, `ffmpeg`, `git`): a package brings what it needs, as JavaScript, WebAssembly or a
+  binary in the package. It sees only its own processes (`PrivatePIDs=yes`), has no privileges and only
+  the system calls ordinary services use. `env -i` starts it with the listed variables, not the
+  session's environment. Limits: `MemoryMax=256M`, `TasksMax=64`, low CPU/IO weight;
+  `KillMode=control-group` (children are killed with it).
+- **Supplementary groups:** a user manager cannot drop the account's groups for a unit, so the rule
+  is that no file, socket or device a group could open is in the sandbox.
+- **Gate:** `scripts/check-sandbox-reach.mjs` (build, `just sync`, tests) renders the unit for very
+  different apps and compares every setting and variable with the reviewed policy
+  (`project/agent-contracts/sandbox-reach.policy.json`), in both directions. The policy also lists
+  every file that starts a transient unit (`systemd-run`) and every unit and drop-in of the person's
+  service manager, each with what it runs, so no other unit can run an app's code unnoticed.
+- **An app's window fetches through its backend.** The window has no network of its own: its page
+  policy allows only its own origin and the sites the person allowed for this app, it has no WebRTC, and a script cannot load another site into it
+  ([App scope](app-scope-and-navigation.md) §3.1). The page calls `appmage.backend.call()`, and the
+  backend fetches with `app.fetch()`, asked and checked as below.
+- **Network** (TASK-1001, `app-runtime/NetworkScope.js`). The SDK routes `fetch()` and `app.fetch()` over the
+  app socket as a `net.fetch` request (`APPMAGE_NETWORK=broker`, set when the manifest names a
+  site), and the host fetches for it: only a site the manifest names and the person allowed, looked
+  up on every request, so allowing or revoking applies at once without a restart. The first request
+  asks, naming every declared site. https only, port 443, the exact host (lower case, punycode, no
+  trailing dot; no wildcards or subdomains, the same rule as the page's CSP `connect-src`), no IP
+  literals or credentials in the URL, connection headers and `Set-Cookie` dropped, every redirect
+  hop checked again (at most 5), a name resolving to loopback/private/link-local/CGNAT/multicast
+  refused, 1 MB request and 2 MB answer bodies, 30 s timeout. The connection goes to the exact
+  address that was checked (`pinnedFetch`: a fixed `lookup`, with TLS SNI and the certificate
+  still checked against the host name).
 
   Why this design: `IPAddressAllow=`/`IPAddressDeny=` and nftables cgroup matching need BPF or root
-  that a user manager's transient unit does not have (systemd-devel, Dec 2022: the BPF firewall is
-  unavailable to `--user` units); `PrivateNetwork=yes` works in user units (user namespace). A
-  socket-activated CONNECT proxy was rejected: runtimes cannot use a Unix-socket proxy for plain
-  `fetch()`, and the host already holds the app's socket and identity. Limits: brokered apps get
-  HTTP(S) request/response only (no raw sockets, WebSockets or streaming bodies). The broker
-  connects to the exact address it checked (`pinnedHttpsFetch`: a fixed `lookup`, with TLS SNI
-  and the certificate still checked against the host name), on every redirect hop, so a DNS
-  answer that changes between the check and the connection (rebinding) cannot reach a local or
-  private address (2026-12-07). Changing the grants
-  sets the units up again (the unit key carries the mode and the granted hosts).
+  that a user manager's transient unit does not have (systemd-devel, Dec 2022); `PrivateNetwork=yes`
+  works in user units (user namespace). A socket-activated CONNECT proxy was rejected: runtimes
+  cannot use a Unix-socket proxy for plain `fetch()`, and the host already holds the app's socket
+  and identity. Limits: HTTP(S) request/response only (no raw sockets, WebSockets, streaming bodies
+  or other ports), and no sites the person types in later: every site is in the manifest.
 - **Socket protocol** (`packages/app-sdk/sandbox/protocol.js`, language-neutral): 4-byte big-endian
   length + UTF-8 JSON, `t` = `hello`/`ready`, `call`/`reply`/`cancel`, `request`/`reply` (the app asks
-  the OS), `event`, `subscribe`. Results at most 256 KB; calls time out at 30 s (uncertain outcome).
+  the OS), `event`, `subscribe`. Results at most 256 KB; calls time out at 30 s (uncertain outcome),
+  not counting the time the person is being asked something about the app. `hello` carries the app's id
+  and version, nothing about the person.
 - **Backend SDK** `@appmage/app-sdk/server` (`packages/app-sdk/sandbox/server.js`, what the sandbox
   mounts; the OS's own trusted in-process `./server` export is a different file): `app.command(name,
   fn)`, `app.on(topic|"lifecycle", fn)` (`start`, `migrate-data {from,to}` after an update, `stop` with
   2 s to save), `app.os.call(method, params)` (through the router as the app's identity, so the gate
   applies), `app.os.notify()` (`notifications`), `app.secrets.get/set/delete/list` (the app's own
   keyring scope, `AppSecrets`), `app.session.busy({label, kind})` -> `release()` (released
-  when the backend stops), `app.dataDir`. Only subscribed topics (appearance, locale, accessibility)
-  reach running backends; a new connection's `hello` carries the current values.
+  when the backend stops), `app.dataDir`. The topics appearance, locale and accessibility
+  are settings groups: a change reaches a running backend that subscribed, while the person allows
+  `settings.read:<group>`. To read the current values it calls `OSConfigurationRpc.getSettings`.
 - **Front-end SDK** `/app-sdk/app` (`packages/app-sdk/src/client/app.js`): `appmage.rpc()`,
   `appmage.backend.call(command, input)`, `appmage.commands.register(id, fn)`, `appmage.on()` for
   appearance, locale, accessibility, network and lifecycle (launch, shown, hidden, focused,
@@ -1319,9 +1392,20 @@ Closes security 1, 3 (front end) and 6 in 11.2 and audit F1, F2, F3 and F8; secu
     grants. Navigation is locked to its origin.
   - **Frame**: a native header names the app and its trust (`Made on this computer`,
     `From the App Store`, `Side-loaded · not reviewed`). For web apps it names the domain.
-  - **Bridge checks**: only the desktop and shell surfaces may make inline-HTML or installed-app
-    windows. An app window may `destroy_window` only itself or windows it made.
-    `experience_eval` is accepted only from the desktop page.
+  - **Bridge checks**: `ACTIONS` in `shell/src/bridge_policy.rs` says for every action of the
+    `desktop` channel who may send it and whether it names a window; an action without a line does
+    nothing. Only the desktop and the shell's own surfaces make windows, because that message says
+    which app the window belongs to, and so which files its page may open. An app's window changes or
+    closes only itself. A window's address is a page of the system, of an installed app, of the
+    Experience or of a site: never a file, inline text or a script.
+  - **Who reaches a channel**: WebKit gives a script message handler to every frame of the script
+    world it is registered in, and does not say who sent a message. So the handlers live in a private
+    world, and a small relay passes on only what the window's top document says, while that document
+    has one of the origins the window was made for (`shell/src/native_bridge.rs`). For the page it
+    still looks like `window.webkit.messageHandlers.<name>.postMessage()`. A widget, a preview or a
+    mail in a frame finds nothing there.
+  - **Where a system window goes**: only to pages of the system. A link, script or redirect to another
+    site opens in the Browser and the window stays where it was.
 - **Experiences** load from `http://experience.localhost:7070`, a different site from the system
   origin, so they can't read its storage or cookie.
   - **What it serves**: that host serves only the runtime, libraries, the asset cache and the
@@ -1330,6 +1414,10 @@ Closes security 1, 3 (front end) and 6 in 11.2 and audit F1, F2, F3 and F8; secu
     Metadata same-origin, or a same-origin Referer). The person is identified by the kernel uid of
     the caller, as for token minting.
   - **Guard**: the shell refuses any other URL for `experience_overlay`.
+  - **Permissions**: an Experience asks the person for the camera, the microphone, the location, the screen and the
+    like, as a website does (`site_permissions.rs`). It may hold the pointer without asking; Escape lets it go.
+- **A listener answers only for its own names** (`shared/own-host.js`): a request that names another host gets
+  nothing, in the gateway and in every other local HTTP listener. No file of the gateway may be read by another origin.
 - **Pools (security 2, partly met)**: external pages (local, store and web apps) use their own
   `WebContext` and one `NetworkSession` with third-party cookies blocked. Side-loaded apps get a
   second session. Web apps share that session instead of one each. New views are related to an open
@@ -1371,7 +1459,8 @@ Closes security 1, 3 (front end) and 6 in 11.2 and audit F1, F2, F3 and F8; secu
   That bridge never worked before: the reply handler was registered with world name `""`, which
   WebKit treats as a separate named world, not the page's world. So
   `window.webkit.messageHandlers.appmageFS` was missing and every call failed with "Native
-  filesystem bridge unavailable". It is now registered with a NULL world, which is the page world.
+  filesystem bridge unavailable". It is now registered like every other channel, in the shell's own
+  world with a relay that also carries the answer back (`native_bridge::register_with_reply`).
 
   The same live run found an HTTP RPC fault: a call that waits for the person longer than the
   session's 25 s heartbeat returned the heartbeat's ping frame instead of its result. HTTP `/rpc`
@@ -1511,6 +1600,105 @@ permission. The field is `risk`, the same classes as the catalogue:
   catalogue already gave them; five whose names under-stated them were raised by hand
   (contacts.contact.merge and task-manager.process.stop to destructive, calendar.sync.now and
   contacts.sync.now to outward, scanner.document.scan to local-write).
+
+### 11.3.1 Every input that names a file or an address says so (2026-12-22)
+
+An RPC method or app command declares each input that holds a file, a folder or a web address, next
+to its schema:
+
+```js
+@rpcMethod({
+  paths: { archivePath: "write", "paths[]": "read-tree" },
+  destinations: { url: "fetch" },
+  schema: z.object({ … }),
+})
+```
+
+- **Keys** name the input, at any depth: `filePath`, `paths[]`, `attachments[].path`, `source.isoPath`.
+- **`paths` values:** `read`, `write`, `read-tree` and `write-tree` (the call covers everything below the
+  folder: copy, compress, delete), or `none` when the name only reads like a path.
+- **`destinations` values:** `fetch` when the OS or an app opens the address, `none` when it is only stored or
+  shown (a note, an event's description, the clipboard).
+- `just agent-catalogue` copies them into the catalogue, and fails (`--check` too) on an input that
+  reads like a file or address and is not declared, on a declaration that names no input, and on an open
+  input (`z.any()`, `z.record()`) of any operation until `destinations` says which address in it is opened,
+  or `none`; with a files, mail or messages permission it says `paths` too. `none` for an input covers
+  everything inside it.
+- An address in an input nothing was said about is judged as one that is opened.
+- **The risk class is that of the operation that finally runs**, on every route: a direct RPC call, an
+  `os-cfg` line (`rpc call` too, however its parameters are given), an app command, a program in the sandbox.
+  An operation that passes another one on (`UiControllerRpc.executeSemantic`, `OmniSearchRpc.executeAction`, a
+  shortcut or session action) is listed in `WRAPPERS` of `ai/permissions/RealOperation.js` and judged as the one
+  inside; one that starts a program named in its input (`command`, `exec`, `argv`, `script`) runs code.
+  `tests/real-operation-class.test.js` fails on a wrapper it does not know.
+- **A change that is also sent to other people is outward**, whatever its declared class: a call whose input names
+  people to invite (`attendees`, `invitees`, `guests`, `recipients`, at any depth, or in a calendar file), and a
+  change of an event that has guests. A calendar kept on this computer sends nothing. An online account's provider
+  states in `guestNotices` which `notifyAttendees` choices it follows and whether guests still get the event without
+  a mail; "none" is not sending only when they don't. `ai/permissions/Sends.js` decides it; `tests/sends-to-people.test.js` holds
+  every such operation of the catalogue to it.
+- **`private: "mail"`** (`chats`, `clipboard`, `terminal`) on a read says that its answer shows the person's own
+  content of that kind. An RPC read with the app permission `mail.read`, `messages.read` or `clipboard.read` is
+  private without saying so; `private: "none"` there means it holds none of it, such as a list of accounts. An
+  os-cfg command that reads one says the same in its spec (`tests/private-reads.test.js`).
+- **`returns: "own"`** on an RPC method or app command says that a finished run answers only with our own fixed
+  words, numbers and ids, the names of apps and settings, and what the call was given. Every other result counts as
+  something the conversation has read, however short it is, and so does a run that did not finish. Never declare it
+  for a result that can hold a window title, a file's or person's name, or a text somebody else wrote.
+- **One gate reads them** (`ai/permissions/PathGate.js`, `permissions/DeclaredPaths.js`). For the
+  Assistant's tools, RPC calls, `os-cfg` lines and app commands it resolves links to the real file, then
+  applies the protected places, the folders the conversation may use, and the profile's file rules, before
+  the risk class is looked at. An installed app needs a files grant for each declared file, nested ones too.
+- A link between the person's own files works. A link to a stricter place is refused with the real path
+  named, so the next call can ask for that file itself.
+
+### 11.3.2 Text from outside is rendered in one place (2026-12-22)
+
+Text that our own code did not write (a model's reply, mail, chat, a store listing, a web page, a file
+or its name, a person's or device's name) becomes markup in one place: `core/Security.js`, exported by
+`@appmage/app-sdk`.
+
+| To show | Use |
+| --- | --- |
+| a value inside a template | `escapeHtml(value)`, or `textContent` |
+| markdown | `renderUntrusted(text)`; tags written in the text are shown as text, but for plain formatting such as `<kbd>` and `<br>` |
+| HTML that has formatting (a mail draft, a store description) | `renderUntrusted(html, { format: "html" })`: formatting and links only |
+| a picture from the web | `remoteImageHtml(url)`: a button naming the site; a person's click loads the picture |
+| a link | `safeLink(url)`: http, https, mailto and tel |
+| a form one app asks the system dialog to show | `sanitizeFormHtml(html)` (OsResourcePicker) |
+
+`loadUntrustedRenderer()` loads the markdown parser; without the parser or the sanitiser the text is
+shown as text. A picture that may be missing says what happens with `data-img-fallback="next|remove|icon"`.
+
+**The pages' content policy** is a `<meta>` in `client/index.html`, checked by
+`scripts/check-page-policy.mjs` (`--write` after changing an inline script there):
+
+- only the page's own scripts run: files of this origin and the inline scripts of `index.html`, by hash;
+- no event handler attributes, no `javascript:` links, no plug-ins, no other base address; forms and
+  frames stay on this origin.
+
+Exceptions, and what needs them:
+
+| Allowed | Because |
+| --- | --- |
+| `'unsafe-eval'` | `os-cfg ui eval`, the calculator, layout expressions, Office (WebAssembly) |
+| workers from `blob:` | the text editor's search, Office (an audio worklet is a file: `core/pcm-worklet.js`) |
+| pictures, styles, connections and media are not limited here | store icons, map tiles, artwork and mail pictures a person allowed; inline styles everywhere; news and radio widgets. Pictures in untrusted text are held back by the renderer instead |
+
+Built-in apps load no inline script and no script from another origin, and page script never holds the
+session token ([Desktop Shell Integration](../../ui/desktop-shell-integration-architecture.md), "The
+Unified Origin Mandate").
+
+`frame-ancestors` can't be set in a `<meta>`; the gateway sends `frame-ancestors 'self'` with every
+system page (`asSystemFile()` in `AppOrigins.js`).
+
+A **widget or applet** a person installed has inline scripts, so its frame is a page of its own
+(`/api/extensions/frame`), answered with its own policy: sandboxed, no network, only its own markup.
+
+**Check:** `scripts/check-client-html-sinks.mjs` follows every value to `innerHTML`, `outerHTML`,
+`srcdoc`, `insertAdjacentHTML`, `document.write` and `button()`, and fails on one that is not escaped,
+on an event handler attribute, on an app that parses markdown itself and on a second escape function.
+Markup that is ours by construction carries `// html-ok: <reason>`.
 
 ### 11.4 The app template, the SDK app shell and the compliance score (2026-12-07)
 

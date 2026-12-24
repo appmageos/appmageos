@@ -1,4 +1,5 @@
 import { test, expect } from "bun:test";
+import fs from "node:fs";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile, stat, chmod } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -7,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import FileManagerRpc from "../src/server/rpc/FileManagerRpc.js";
 import TaskRunnerService from "../src/server/services/TaskRunnerService.js";
 import { runOwnedTool, measureTree } from "../src/server/services/FileManagerService.js";
+import { OpenPlaces } from "../src/server/helpers/open-places.js";
 
 // the repository copy of the atomic publication helper (host tests only)
 process.env.APPMAGE_TEST_ENV = "1";
@@ -164,7 +166,7 @@ test("collisions are refused per entry, replace is explicit, and more than 256 t
 });
 
 test("a staging folder that cannot be removed is reported, never swallowed", async () => {
-  const a = await area();
+  const a = await area(), realRmdir = fs.promises.rmdir;
   try {
     const dir = path.join(a.home, "src");
     await mkdir(path.join(dir, "locked"), { recursive: true });
@@ -175,12 +177,12 @@ test("a staging folder that cannot be removed is reported, never swallowed", asy
     await chmod(path.join(dir, "locked"), 0o700);
     const target = path.join(a.home, "t"); await mkdir(target);
     await mkdir(path.join(target, "locked"));   // collision: the entry stays in staging, read-only
-    const settled = await a.settle(await a.rpc.extractArchive({ archivePath: archive, targetPath: target }));
-    expect(settled.status).toBe("failed");
-    const last = settled.metadata.results.at(-1);
-    expect(last.cleanup).toMatchObject({ ok: false });
-    execFileSync("chmod", ["-R", "u+rwx", target]);
-  } finally { await a.cleanup(); }
+    const extract = async () => { const settled = await a.settle(await a.rpc.extractArchive({ archivePath: archive, targetPath: target })); expect(settled.status).toBe("failed"); return settled.metadata.results.at(-1); };
+    expect((await extract()).cleanup).toBeUndefined(); // a read-only folder is no obstacle
+    expect(await names(target)).toEqual(["locked"]);
+    fs.promises.rmdir = async (at) => { if (path.basename(at) === "locked") throw Object.assign(new Error("busy"), { code: "EBUSY" }); return realRmdir(at); };
+    expect((await extract()).cleanup).toMatchObject({ ok: false });
+  } finally { fs.promises.rmdir = realRmdir; await a.cleanup(); }
 });
 
 test("the monitor fails closed, never overlaps, and a fast tool is caught by the final check", async () => {
@@ -338,4 +340,56 @@ test("measureTree tolerates a runtime whose finished Dir.close returns no promis
     // a real I/O failure on close is never swallowed
     await expect(measureTree(dir, { opendir: wrap(async () => { throw Object.assign(new Error("io"), { code: "EIO" }); }) })).rejects.toMatchObject({ code: "EIO" });
   } finally { await a.cleanup(); }
+});
+
+test("an archive task shows its end only together with its results, also while it still tidies up", async () => {
+  const a = await area(), realClose = OpenPlaces.prototype.close;
+  let tidying, release;
+  // holds the last step of every archive task until release()
+  const hold = () => { const held = new Promise(resolve => { release = resolve; }); tidying = new Promise(resolve => { OpenPlaces.prototype.close = async function () { resolve(); await held; return realClose.call(this); }; }); };
+  const run = async (start, expected) => {
+    hold();
+    const started = await start();
+    await tidying;
+    expect(a.records.get(started.taskId).metadata.results).toBeUndefined();
+    expect(a.records.get(started.taskId).status).toBe("running");
+    release();
+    const task = await a.settle(started);
+    expect(task.status).toBe(expected);
+    expect(task.metadata.results.length).toBeGreaterThan(0);
+    return task;
+  };
+  try {
+    const file = path.join(a.home, "f.txt"); await writeFile(file, "x");
+    const archive = path.join(a.home, "f.tar.gz");
+    const compress = () => a.rpc.compressPaths({ paths: [file], archivePath: archive, format: "tar.gz" });
+    const target = path.join(a.home, "out"); await mkdir(target);
+    const extract = () => a.rpc.extractArchive({ archivePath: archive, targetPath: target });
+    expect(await run(compress, "completed")).toMatchObject({ progress: 100, message: "Archive created successfully" });
+    expect((await run(compress, "failed")).message).toStartWith("Failed: The archive was not created"); // it is there already
+    expect(await run(extract, "completed")).toMatchObject({ progress: 100, message: "Archive extracted successfully" });
+    expect((await run(extract, "failed")).message).toStartWith("Failed: 1 of 1 entries were not extracted");
+    // a failed task that tidies up can't be cancelled any more: it ends as failed
+    a.rpc.archiveTool = "/bin/false"; hold();
+    const failing = await extract(); await tidying;
+    expect((await a.taskRunner.cancelTask(failing.taskId)).success).toBe(false);
+    release();
+    expect((await a.settle(failing)).status).toBe("failed");
+  } finally { release?.(); OpenPlaces.prototype.close = realClose; await a.cleanup(); }
+});
+
+test("a finished archive task stays finished when its temporary folder can't be removed", async () => {
+  const a = await area(), realRmdir = fs.promises.rmdir;
+  try {
+    const file = path.join(a.home, "f.txt"); await writeFile(file, "x");
+    const archive = path.join(a.home, "f.tar.gz");
+    execFileSync("tar", ["-czf", archive, "-C", a.home, "f.txt"]);
+    const target = path.join(a.home, "out"); await mkdir(target);
+    let refused = 0;
+    fs.promises.rmdir = async () => { refused += 1; throw Object.assign(new Error("busy"), { code: "EBUSY" }); };
+    const task = await a.settle(await a.rpc.extractArchive({ archivePath: archive, targetPath: target }));
+    expect(refused).toBeGreaterThan(0);
+    expect(task.status).toBe("completed");
+    expect(await readFile(path.join(target, "f.txt"), "utf8")).toBe("x");
+  } finally { fs.promises.rmdir = realRmdir; await a.cleanup(); }
 });

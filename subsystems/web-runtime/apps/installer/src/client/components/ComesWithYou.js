@@ -10,12 +10,10 @@
 // Keeping the files on an earlier AppMageOS keeps the account on the drive as it is: no files,
 // settings or sign-in go into it, and the row says so. The summary comes from
 // InstallerRpc.getCarryOver; appmage-installerd checks the files' size again.
+import { escapeHtml } from "@appmage/app-sdk";
 import { gb } from "./format.js";
 import { t } from "./i18n.js";
 
-const escapeHtml = value => String(value ?? "")
-  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-  .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 
 const FOLDER_NAMES = {
   Desktop: () => t("Desktop"), Documents: () => t("Documents"), Downloads: () => t("Downloads"),
@@ -111,7 +109,7 @@ export function renderComesWithYou({ summary, choice = {}, keep = false, portabl
   const apps = summary?.apps || [];
   const panel = open ? `<div class="installer-carry-panel" id="installer-carry-panel" data-testid="installer-carry-panel">
       <ul class="installer-carry-list">${rows.join("")}</ul>
-      ${regionRows ? `<dl class="installer-carry-region">${regionRows}</dl>` : ""}
+      ${/* html-ok: markup by contract, checked where it is built */ regionRows ? `<dl class="installer-carry-region">${regionRows}</dl>` : ""}
       ${summary?.liveSpace?.low ? `<p class="installer-muted installer-carry-apps" data-testid="installer-live-space-low">${t("While you try AppMageOS, files are kept in this computer's memory. Large downloads can fail until you install.")}</p>` : ""}
       ${apps.length && !keep ? `<p class="installer-muted installer-carry-apps" data-testid="installer-carry-apps">${escapeHtml(t("Apps you installed while trying are not copied: {apps}. Install them again from App Center after you restart.", { apps: apps.join(", ") }))}</p>` : ""}
     </div>` : "";

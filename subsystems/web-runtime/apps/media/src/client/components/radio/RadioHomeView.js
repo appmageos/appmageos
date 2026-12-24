@@ -245,7 +245,7 @@ export class RadioHomeView {
           </div>
           <div class="media-tags-cloud">
             ${tags.map(t => {
-              const count = typeof t.stationcount === "number" && t.stationcount > 0 ? `<span class="media-tag-count">${t.stationcount.toLocaleString()}</span>` : "";
+              const count = typeof t.stationcount === "number" && t.stationcount > 0 ? `<span class="media-tag-count">${esc(t.stationcount.toLocaleString())}</span>` : "";
               return `
                 <button type="button" class="media-tag-pill" data-type="tag" data-val="${esc(t.name)}">
                   ${esc(t.name)} ${count}
@@ -261,7 +261,7 @@ export class RadioHomeView {
           </div>
           <div class="media-tags-cloud">
             ${countries.map(c => {
-              const count = typeof c.stationcount === "number" && c.stationcount > 0 ? `<span class="media-tag-count">${c.stationcount.toLocaleString()}</span>` : "";
+              const count = typeof c.stationcount === "number" && c.stationcount > 0 ? `<span class="media-tag-count">${esc(c.stationcount.toLocaleString())}</span>` : "";
               return `
                 <button type="button" class="media-tag-pill" data-type="country" data-val="${esc(c.iso_3166_1 || c.name)}">
                   ${esc(c.name)} ${count}

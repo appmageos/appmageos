@@ -12,16 +12,16 @@ import tarfile
 import tempfile
 
 REPO = Path(".runtime/custom-packages")
-JOB = "94dac77169e6"
+JOB = "e0b23644018d"
 OBJECT = f"gs://appmage-webkit-315582913888/jobs/{JOB}/result.tar"
-ARCHIVE = "e72299f53d69f0e52d544e0607ea73464113874b945341257fa2ad6ded30afe6"
+ARCHIVE = "2bd0b02b90e7f8ec5e74f46c8358479f96bdcb808d23ee5567c900a613884b10"
 RICE = "appmage-librice-0.4.3-3-x86_64.pkg.tar.zst"
 SOUP = "libsoup3-3.8.1-1.1-x86_64.pkg.tar.zst"
-WEBKIT = "webkitgtk-6.0-2.54.5-1.1-x86_64.pkg.tar.zst"
+WEBKIT = "webkitgtk-6.0-2.54.5-1.4-x86_64.pkg.tar.zst"
 PINS = {
     RICE: "2e584331b33c12c3f3bec6541d1be9ed3d2453a4422927a1e681185e6bfe9bd1",
     SOUP: "5d11b9c66d4e7c2e0370fe5c4455619d2ffc65883864a103a2932b74032ece26",
-    WEBKIT: "19e5c34cec420309483732c50d968b14c3928fb701b5aa491e1364eb7297083a",
+    WEBKIT: "e11eed98b8c6cb1ac6d5c37e93f5f51e0d6b102121d40de286596304222aef51",
 }
 log = logging.getLogger("webkit-admission")
 

@@ -12,7 +12,7 @@ export default class OfficeRpc extends BaseRpc {
     this.recentService = new OfficeRecentFilesService(appServer);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", paths: { path: "read" }, permission: "system-only",
     description: "Stat a file in the user filesystem",
     schema: z.object({ path: z.string() })
   })
@@ -20,7 +20,7 @@ export default class OfficeRpc extends BaseRpc {
     return this.fileService.stat(filePath);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", paths: { path: "read" }, permission: "system-only",
     description: "Read a file from the user filesystem",
     schema: z.object({ path: z.string() })
   })
@@ -28,7 +28,7 @@ export default class OfficeRpc extends BaseRpc {
     return this.fileService.readFile(filePath);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { content: "none" }, paths: { path: "write" }, permission: "system-only",
     description: "Write a document atomically to disk",
     schema: z.object({
       path: z.string(),
@@ -42,7 +42,7 @@ export default class OfficeRpc extends BaseRpc {
     return this.fileService.writeFileAtomic(filePath, content, format, expectedMtime);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { data: "none" }, paths: { path: "none" }, permission: "system-only",
     description: "Save an unsaved crash recovery snapshot",
     schema: z.object({
       sessionId: z.string(),
@@ -66,7 +66,7 @@ export default class OfficeRpc extends BaseRpc {
     return this.recoveryService.clearSnapshot(sessionId);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List all crash recovery snapshots",
     schema: z.object({}).optional()
   })
@@ -74,7 +74,7 @@ export default class OfficeRpc extends BaseRpc {
     return this.recoveryService.listSnapshots();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get recent files opened in Office",
     schema: z.object({}).optional()
   })
@@ -82,7 +82,7 @@ export default class OfficeRpc extends BaseRpc {
     return this.recentService.getRecentFiles();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { path: "none" }, permission: "system-only",
     description: "Record a file in recent history",
     schema: z.object({
       path: z.string(),

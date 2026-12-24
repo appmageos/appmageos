@@ -1,4 +1,4 @@
-import { DesktopComponentBase } from "@appmage/app-sdk/component";
+import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk/component";
 
 const STAY_MS = 6000;
 
@@ -25,6 +25,7 @@ export class CaptureCard extends DesktopComponentBase {
     this.request = null;
     this.readViewportGeometry = config.readViewportGeometry || (() => ({ insets: { top: 0, bottom: 0, left: 0, right: 0 } }));
     this.readViewportScale = typeof config.readViewportScale === "function" ? config.readViewportScale : null;
+    this.readOverlayOutput = typeof config.readOverlayOutput === "function" ? config.readOverlayOutput : null;
     this.requestClose = config.requestClose || (() => {});
     this.setRegion = config.setRegion || (() => {});
     // The overlay's toast column (OsSystemOverlay): thumbnails go there, so they sit with the notification
@@ -190,10 +191,12 @@ export class CaptureCard extends DesktopComponentBase {
     return { x: (region.x - origin.x) * k - gap, y: (region.y - origin.y) * k - gap, width: region.width * k + gap * 2, height: region.height * k + gap * 2 };
   }
 
-  showFrame({ region }) {
+  /** `origin` is where the overlay's page starts in the layout, on monitor `output`: on another one there is no frame. */
+  showFrame({ region, origin, output }) {
     this.setRegion(null);
-    if (!region) { this.element.innerHTML = ""; return; }
-    const r = CaptureCard.frameRect(region, this.origin(), this.cssPerLogical());
+    const here = this.readOverlayOutput?.() || null;
+    if (!region || (output && here && output !== here)) { this.element.innerHTML = ""; return; }
+    const r = CaptureCard.frameRect(region, origin || this.origin(), this.cssPerLogical());
     this.element.innerHTML = `<div class="cc-frame" aria-hidden="true" style="left:${r.x}px;inset-block-start:${r.y}px;inline-size:${r.width}px;block-size:${r.height}px"></div>`;
   }
 
@@ -381,9 +384,7 @@ export class CaptureCard extends DesktopComponentBase {
     return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
   }
 
-  escape(value) {
-    return String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
-  }
+  escape(value) { return escapeHtml(value); }
 
   destroy() {
     this.clearTimers();

@@ -11,6 +11,12 @@ export function resolveComponentModuleUrl(type, moduleUrl = null, catalog = APPL
   return matches.size ? [...matches][0] : `/components/${type}.js`;
 }
 
+/** Whether an app package declares this component (the shell's overlay address names only declared ones). */
+export function isDeclaredComponent(type, catalog = APPLICATION_PACKAGES) {
+  return catalog.some(app => [...(app.entrypoints || []), ...(app.contributions || []).filter(item => item.kind === "component").map(item => item.entry)]
+    .some(entry => entry.component === type));
+}
+
 export function isHostedAppComponent(type, host, catalog = APPLICATION_PACKAGES) {
   // A host's own children retain their existing construction/cache lifetime.
   // Only independently owned app contributions are deferred until activation.

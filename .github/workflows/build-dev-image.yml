@@ -19,6 +19,9 @@ concurrency:
 
 jobs:
   build:
+    # Private repo has no paid Actions minutes: jobs run only on the public repo
+    # (free for public repositories) or when started by hand.
+    if: github.repository == 'appmageos/appmageos' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -87,7 +90,7 @@ jobs:
           echo "builder=builder-${{ hashFiles('src/subsystems/web-runtime/shell/Dockerfile.build') }}" >> "$GITHUB_OUTPUT"
           echo "tflite=tflite-${{ hashFiles('src/mkosi.custom-packages/tflite-c/**', 'src/scripts/build-tflite-c.sh') }}" >> "$GITHUB_OUTPUT"
           echo "cargo-prefix=cargo-${{ hashFiles('src/**/Cargo.lock', 'src/subsystems/web-runtime/shell/Dockerfile.build') }}-" >> "$GITHUB_OUTPUT"
-          echo "mkosi-prefix=mkosi-${{ hashFiles('src/mkosi.pacman/etc/pacman.d/mirrorlist') }}-" >> "$GITHUB_OUTPUT"
+          echo "mkosi-prefix=mkosi-${{ hashFiles('src/mkosi.conf') }}-" >> "$GITHUB_OUTPUT"
           echo "mkosi-conf=${{ hashFiles('src/mkosi.conf', 'src/mkosi.profiles/**/mkosi.conf') }}-" >> "$GITHUB_OUTPUT"
 
       # Caches between runs, so a rerun after a failure skips the stages that already finished.

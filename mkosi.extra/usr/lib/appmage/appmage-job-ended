@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""ExecStopPost of every job unit: a job whose worker ended without writing how gets an end in its record."""
+import os
+import sys
+
+from appmage_dbus_server.jobs import JobStore
+
+if __name__ == "__main__":
+    JobStore().unit_ended(sys.argv[1], failed=os.environ.get("SERVICE_RESULT", "success") != "success")

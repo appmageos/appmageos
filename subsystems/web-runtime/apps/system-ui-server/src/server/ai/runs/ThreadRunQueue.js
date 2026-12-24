@@ -133,17 +133,25 @@ export class ThreadRunQueue {
   }
 
   /** Drops everything waiting on `threadId` (the running item is untouched -- stopping it is
-   * the caller's job). Each dropped submit resolves with { type: "cancelled", reason }. */
-  async cancelQueued(threadId, reason = "cancelled") {
+   * the caller's job). Each dropped submit resolves with { type: "cancelled", reason }.
+   * `only(item)` limits it to the items it is true for. */
+  async cancelQueued(threadId, reason = "cancelled", only = () => true) {
     const state = this._threads.get(threadId);
     if (!state) return 0;
-    const dropped = state.queue.splice(0);
+    const dropped = state.queue.filter((entry) => only(entry.item));
+    state.queue = state.queue.filter((entry) => !dropped.includes(entry));
     for (const entry of dropped) {
       await entry.persisted;
       if (entry.id !== null) await this.inbox.remove(entry.id).catch(() => {});
       entry.resolve({ type: "cancelled", reason });
     }
-    if (!state.running) this._threads.delete(threadId);
+    if (!state.running && !state.queue.length) this._threads.delete(threadId);
     return dropped.length;
+  }
+
+  /** The same on every thread. */
+  async cancelEverywhere(reason, only) {
+    const counts = await Promise.all([...this._threads.keys()].map((threadId) => this.cancelQueued(threadId, reason, only)));
+    return counts.reduce((sum, count) => sum + count, 0);
   }
 }

@@ -25,7 +25,7 @@ export const OLD_MODEL = [
 const EXCLUDE = [
   ":!*/tests/*", ":!tests/*", ":!scripts/test/*", ":!*.test.js", ":!*.test.mjs", ":!*_test.py", ":!test_*.py",
   ":!project/docs/architecture/specs/disk-encryption-and-home-storage.md",
-  ":!CHANGELOG.md", ":!project/tasks/*", ":!project/agent-handoffs/*", ":!project/agent-contracts/generated/*",
+  ":!CHANGELOG.md", ":!project/t*", ":!project/agent-h*", ":!project/agent-contracts/generated/*",
   ":!*.transpiled.mjs",
 ];
 

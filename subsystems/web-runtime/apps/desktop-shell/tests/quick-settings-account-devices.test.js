@@ -9,7 +9,7 @@ import { OsQuickSettings } from "../src/client/components/overlays/OsQuickSettin
 import { accountStateSentence, accountTileSubtitle, devicesSectionHtml, deviceStatusParts } from "../src/client/components/overlays/QuickAccountDevices.js";
 
 const t = (key, vars) => String(key).replace(/\{(\w+)\}/g, (_, k) => (vars && k in vars ? String(vars[k]) : `{${k}}`));
-const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[c]);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const NOW = Date.parse("2026-12-08T12:00:00Z");
 
 const VIEW = {
@@ -52,9 +52,9 @@ test("the list draws every device; remote desktop only where the backend offers 
   assert.ok(!html.includes("aspen <b>"), "names are escaped");
   assert.ok(!/remoteUrl|https:\/\/portal/.test(html), "the URL stays in state, not in the markup");
   const partial = devicesSectionHtml({ ...VIEW, sources: { computers: "this-computer", devices: "portal" } }, { t, esc, now: NOW });
-  assert.match(partial, /Other computers on the account aren(&#039;|')t listed for this sign-in\./);
+  assert.match(partial, /Other computers on the account aren(&#39;|')t listed for this sign-in\./);
   assert.match(devicesSectionHtml({ signedIn: false, joined: false, devices: [] }, { t, esc }), /Sign in to your AppMage Account to see your devices\./);
-  assert.match(devicesSectionHtml(null, { t, esc, error: "X" }), /Couldn(&#039;|')t load your devices\./);
+  assert.match(devicesSectionHtml(null, { t, esc, error: "X" }), /Couldn(&#39;|')t load your devices\./);
 });
 
 test("the detail is titled AppMage Account and holds the devices and Manage devices", () => {
@@ -106,6 +106,7 @@ test("the tile and its detail say joined and signed out, in the words Settings u
   const html = devicesSectionHtml(view, { t, esc, now: NOW });
   assert.match(html, /Sign in to your AppMage Account to see your other devices\./);
   const qs = Object.create(OsQuickSettings.prototype);
+  qs.t = t;
   qs._accountDevices = view;
   assert.equal(qs.getProStatusRows({ enrolled: true })[0].value, "Joined · signed out");
   qs._accountDevices = { ...VIEW, accountState: { state: "joined-signed-in" } };

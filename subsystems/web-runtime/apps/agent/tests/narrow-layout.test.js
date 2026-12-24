@@ -14,6 +14,9 @@ import { findChrome } from "../../system-ui-server/tests/helpers/titlebar-layout
 const exec = promisify(execFile);
 const ASSETS = new URL("../../system-ui-server/src/client/assets/", import.meta.url).pathname;
 const WIDTHS = [320, 360, 480, 600];
+// The two parts of the kit that the control box uses.
+const CORE = new URL("../../system-ui-server/src/client/core/", import.meta.url).pathname;
+const SDK = `data:text/javascript,${encodeURIComponent(`export * from "file://${CORE}Security.js"; export * from "file://${CORE}TextFieldKeys.js";`)}`;
 const CONTROL_BOX = new URL("../src/client/components/AgentControlBox.js", import.meta.url).pathname;
 
 async function loadStyles() {
@@ -63,6 +66,7 @@ function page({ styles, body, width }) {
     .bi { display: inline-block; min-inline-size: 16px; }
     #frame { inline-size: ${width}px; block-size: 760px; display: flex; }
   </style></head><body><div id="frame"><div class="aga-host"><div class="aga-main">${body}</div></div></div><pre id="out"></pre>
+  <script type="importmap">{"imports":{"@appmage/app-sdk":"${SDK}"}}</script>
   <script type="module">
     import { AgentControlBox } from "file://${CONTROL_BOX}";
     const box = new AgentControlBox({ t: (s) => s, rpc: async () => ({}), threadId: "t" });

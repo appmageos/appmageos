@@ -15,9 +15,12 @@ import { PermissionsAPI } from "./PermissionsAPI.js";
 import { HotkeyManager } from "./HotkeyManager.js";
 import { AppearanceManager } from "./AppearanceManager.js";
 import { installImagePaintFix } from "./ImagePaintFix.js";
+import { installRemoteImages } from "./RemoteImages.js";
+import { loadSanitizer } from "./Security.js";
 import { installFocusModality } from "./FocusModality.js";
 import { installScriptDialogGuard } from "./ScriptDialogGuard.js";
 import { ExperienceRuntimeBridge } from "./ExperienceRuntimeBridge.js";
+import { receiveLaunchIntent } from "./LaunchParameters.js";
 
 export class ApplicationClient {
   constructor(config = {}) {
@@ -79,8 +82,14 @@ export class ApplicationClient {
     this.rds = null;
     this.hotkeys = new HotkeyManager({ appClient: this });
     this.appearance = new AppearanceManager({ appClient: this });
+    // What this window was opened to do (LaunchParameters.js), received before the app starts.
+    this.launchIntent = Object.freeze({});
     // Late-loaded images paint without needing a hover (WebKitGTK 2.54).
-    if (typeof document !== "undefined") installImagePaintFix(document);
+    if (typeof document !== "undefined") {
+      installImagePaintFix(document);
+      installRemoteImages(document);
+      loadSanitizer(document).catch((error) => this.log?.warn?.("The sanitiser did not load; formatted text shows as plain text", { error: error?.message }));
+    }
     // A focus ring only after keyboard use, never after a click or a script's focus().
     if (typeof document !== "undefined") installFocusModality(document);
     if (typeof window !== "undefined") {
@@ -233,6 +242,11 @@ export class ApplicationClient {
     await this.rds.initialize(); // Initialize RDS
     await this.rds.connect();    // Perform initial connection for 'always' data sets
     _bm("ac-rds");
+
+    this.launchIntent = await receiveLaunchIntent({
+      call: (...request) => this.rpcClient.call(...request), log: this.log,
+      onUnavailable: () => { this.notifier.warn(this.tx.t("This window could not get what you asked it to open. Open it again from where you started."), { duration: 0 }); },
+    });
 
     if (this.config.layoutConfig && this.config.rootContainer) {
       this.layoutEngine = new LayoutEngine(this);

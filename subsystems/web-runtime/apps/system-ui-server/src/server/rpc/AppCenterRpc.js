@@ -21,38 +21,38 @@ export default class AppCenterRpc extends BaseRpc {
 
   service() { return this.appServer.getService("AppCenterService"); }
 
-  @rpcMethod({ permission: "system-only", description: "Get registered application providers, capabilities and repositories.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get registered application providers, capabilities and repositories.", schema: z.object({}).optional() })
   async getState() { return (await this.service()).getState(); }
 
-  @rpcMethod({ permission: "system-only", description: "List compatible installation destinations for the selected application provider.", schema: z.object({ provider, appId: z.string().optional() }) })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List compatible installation destinations for the selected application provider.", schema: z.object({ provider, appId: z.string().optional() }) })
   async listDestinations({ provider, appId }) {
     const source = (await this.service()).providers.get(provider);
     return source.destinations ? source.destinations(appId) : [];
   }
 
-  @rpcMethod({ permission: "system-only", description: "Browse normalized local application catalogs.", schema: z.object({ query: z.string().optional(), provider: provider.optional(), category: z.string().optional(), type: z.string().optional(), contentType: z.enum(["all", "app", "subsystem", "theme", "widget", "applet", "container"]).optional(), limit: z.number().optional(), fast: z.boolean().optional() }).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Browse normalized local application catalogs.", schema: z.object({ query: z.string().optional(), provider: provider.optional(), category: z.string().optional(), type: z.string().optional(), contentType: z.enum(["all", "app", "subsystem", "theme", "widget", "applet", "container"]).optional(), limit: z.number().optional(), fast: z.boolean().optional() }).optional() })
   async browse(params = {}) { return (await this.service()).browse(params); }
 
-  @rpcMethod({ permission: "system-only", description: "Get the installed trusted content-extension IDs.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get the installed trusted content-extension IDs.", schema: z.object({}).optional() })
   async getContentExtensions() { return (await this.service()).providers.get("appmage").getContentExtensions(); }
 
   @rpcMethod({ permission: "system-only", description: "Apply an installed theme, widget, or panel applet.", schema: z.object({ appId: z.string() }) })
   async applyContentExtension({ appId }) { return (await this.service()).providers.get("appmage").applyContentExtension(appId); }
 
-  @rpcMethod({ permission: "system-only", description: "Apps installed through the App Center (store, Android and Windows apps). Built-in apps are not listed; for every app on this machine use DesktopAppRegistryRpc.listApps.", schema: z.object({ provider: provider.optional() }).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Apps installed through the App Center (store, Android and Windows apps). Built-in apps are not listed; for every app on this machine use DesktopAppRegistryRpc.listApps.", schema: z.object({ provider: provider.optional() }).optional() })
   async listInstalled({ provider: providerId = "all" } = {}) { return (await this.service()).listInstalled(providerId, { includeHidden: true }); }
 
-  @rpcMethod({ permission: "system-only", description: "List applications with updates available.", intents: ["which apps have updates", "any app updates"], schema: z.object({ provider: provider.optional() }).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List applications with updates available.", intents: ["which apps have updates", "any app updates"], schema: z.object({ provider: provider.optional() }).optional() })
   async listUpdates({ provider: providerId = "all" } = {}) { return (await this.service()).listUpdates(providerId, { includeHidden: true }); }
 
-  @rpcMethod({ permission: "system-only", description: "Get rich details for an application.", schema: z.object({ provider: z.string(), appId: z.string() }) })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get rich details for an application.", schema: z.object({ provider: z.string(), appId: z.string() }) })
   async getAppDetails(params) { return (await this.service()).getAppDetails(params.provider, params.appId); }
 
-  @rpcMethod({ permission: "system-only", description: "Search the App Center (the app store: store, Android and Windows apps) for apps to install, by name or what they do. For apps to get on this computer, not a web search.",
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Search the App Center (the app store: store, Android and Windows apps) for apps to install, by name or what they do. For apps to get on this computer, not a web search.",
     intents: ["search the app store for", "find an app for", "look in the App Center for", "app store search"], schema: z.object({ query: z.string(), provider: provider.optional() }) })
   async search({ query, provider: providerId = "all" }) { return (await this.service()).search(query, providerId); }
 
-  @rpcMethod({ permission: "system-only", description: "Preview a software transaction. Omit box for the default destination. Only pass a Box ID or name if a particular existing Box was requested.", schema: z.object({ provider: z.string(), appId: z.string(), box, operation: z.enum(["install", "uninstall", "update"]).optional(), repository: z.string().optional() }) })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Preview a software transaction. Omit box for the default destination. Only pass a Box ID or name if a particular existing Box was requested.", schema: z.object({ provider: z.string(), appId: z.string(), box, operation: z.enum(["install", "uninstall", "update"]).optional(), repository: z.string().optional() }) })
   async planInstall(params) { return (await this.service()).planInstall(params.provider, params.appId, params.repository, params.box, params.operation); }
 
   @rpcMethod({ permission: "system-only", check: "AppCenterRpc.listInstalled", intents: ["install an app", "get the app", "download and install"],
@@ -97,13 +97,13 @@ export default class AppCenterRpc extends BaseRpc {
   @rpcMethod({ permission: "system-only", risk: "local-write", description: "Start or stop an installed curated container.", schema: z.object({ appId: z.string(), action: z.enum(["start", "stop"]) }) })
   async controlContainer(params) { return (await this.service()).providers.get("oci").controlOci(params.appId, params.action); }
 
-  @rpcMethod({ permission: "system-only", description: "Read bounded logs from an installed curated container.", schema: z.object({ appId: z.string(), tail: z.number().int().min(1).max(2000).optional() }) })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Read bounded logs from an installed curated container.", schema: z.object({ appId: z.string(), tail: z.number().int().min(1).max(2000).optional() }) })
   async getContainerLogs(params) { return (await this.service()).providers.get("oci").getOciLogs(params.appId, params.tail); }
 
   @rpcMethod({ permission: "system-only", description: "Open an interactive terminal attached to a running curated container's CLI.", schema: z.object({ appId: z.string() }) })
   async openContainerCli(params) { return (await this.service()).providers.get("oci").openOciCli(params.appId); }
 
-  @rpcMethod({ permission: "system-only", description: "Add or replace a provider repository.", schema: repository })
+  @rpcMethod({ risk: "outward", destinations: { url: "fetch" }, permission: "system-only", description: "Add or replace a provider repository.", schema: repository })
   async addRepository(params) { return (await this.service()).addRepository(params); }
 
   @rpcMethod({ permission: "system-only", check: "AppCenterRpc.getState", description: "Remove a provider repository.", schema: z.object({ provider: z.string(), id: z.string() }) })
@@ -112,7 +112,7 @@ export default class AppCenterRpc extends BaseRpc {
   @rpcMethod({ permission: "system-only", check: "AppCenterRpc.getState", description: "Enable or disable a provider repository.", schema: z.object({ provider: z.string(), id: z.string(), enabled: z.boolean() }) })
   async setRepositoryEnabled(params) { return (await this.service()).setRepositoryEnabled(params.provider, params.id, params.enabled); }
 
-  @rpcMethod({ permission: "system-only", description: "List apps hidden from App Center and the launcher.", schema: z.object({ provider: z.string().optional() }).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List apps hidden from App Center and the launcher.", schema: z.object({ provider: z.string().optional() }).optional() })
   async listHiddenApps({ provider = "all" } = {}) { return (await this.service()).getHiddenApps(provider); }
 
   @rpcMethod({ permission: "system-only", description: "Hide an app from App Center and the launcher.", schema: z.object({ provider: z.string(), appId: z.string() }) })

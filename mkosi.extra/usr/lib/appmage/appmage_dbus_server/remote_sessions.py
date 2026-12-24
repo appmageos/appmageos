@@ -4,13 +4,27 @@ import json
 import os
 import pathlib
 import pwd
+import re
 import shutil
 import subprocess
 import time
 
 import dbus
 
-REMOTE_ROOT = pathlib.Path("/run/appmage/remote-sessions")
+from . import machine_agent, remote_state
+from .people_sessions import lock_screens, people_sessions
+
+REMOTE_ROOT = remote_state.ROOT
+# A phone that reconnects in a loop can't fill the computer with workers.
+MAX_INPUT_SESSIONS = 4
+CGROUPS = pathlib.Path("/sys/fs/cgroup")
+# How long a worker may take to end when asked, before it is killed. Its own unit gives it 5 s; closing has to be
+# over before the portal gives up (20 s). A private desktop closes its programs, so it gets longer.
+WORKER_STOP_SECONDS = 8
+DESKTOP_STOP_SECONDS = 30
+KILLED_SECONDS = 3
+LOGIN_END_SECONDS = 10
+WORKER_STATUS = re.compile(r"link=(connected|retrying|refused) viewer=(yes|no)")
 
 
 class RemoteSessionOperations:
@@ -19,15 +33,17 @@ class RemoteSessionOperations:
 
     def validate_id(self, value):
         text = str(value)
-        allowed = set(
-            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
-        )
-        if not text or len(text) > 128 or any(ch not in allowed for ch in text):
+        if not remote_state.valid_id(text):
             raise dbus.exceptions.DBusException(
                 "Invalid remote session id.",
                 name="org.appmage.Root1.Error.InvalidArgument",
             )
         return text
+
+    @staticmethod
+    def not_shared(error):
+        """A shared-screen refusal: the error's name is the reason, which the viewer puts into words."""
+        return dbus.exceptions.DBusException(str(error), name=f"org.appmage.Root1.Error.{error.code}")
 
     def validate_descriptor(self, raw):
         try:
@@ -39,7 +55,7 @@ class RemoteSessionOperations:
             )
         sid = self.validate_id(d.get("sessionId", ""))
         mode = str(d.get("mode", "virtual"))
-        if mode not in {"virtual", "shadow"}:
+        if mode not in {"virtual", "shadow", "input"}:
             raise dbus.exceptions.DBusException(
                 "Unsupported remote session mode.",
                 name="org.appmage.Root1.Error.InvalidArgument",
@@ -60,43 +76,14 @@ class RemoteSessionOperations:
                 }
             )
             return d
-        if mode == "shadow" and not username:
-            active_candidate = None
-            if pathlib.Path("/run/user").is_dir():
-                for user_run in sorted(pathlib.Path("/run/user").glob("*"), key=lambda p: int(p.name) if p.name.isdigit() else 99999):
-                    if not user_run.is_dir() or not user_run.name.isdigit():
-                        continue
-                    uid_num = int(user_run.name)
-                    sockets = [p for p in user_run.glob("wayland-*") if p.is_socket()]
-                    if sockets and (user_run / "bus").is_socket():
-                        try:
-                            u_entry = pwd.getpwuid(uid_num)
-                            is_greeter = u_entry.pw_name in {"greeter", "appmage-agent"}
-                            active_candidate = (u_entry, sockets, is_greeter)
-                            if not is_greeter:
-                                break
-                        except KeyError:
-                            pass
-            if not active_candidate:
-                raise dbus.exceptions.DBusException(
-                    "No active physical console display or greeter found to shadow.",
-                    name="org.appmage.Root1.Error.NotFound",
-                )
-            u_entry, sockets, is_greeter = active_candidate
-            latest_sock = max(sockets, key=lambda p: p.stat().st_mtime).name
-            d.update(
-                {
-                    "sessionId": sid,
-                    "mode": mode,
-                    "username": None if is_greeter else u_entry.pw_name,
-                    "uid": int(u_entry.pw_uid),
-                    "gid": int(u_entry.pw_gid),
-                    "waylandDisplay": latest_sock,
-                    "consoleState": "login_screen" if is_greeter else "active_desktop",
-                }
+        if mode == "virtual":
+            # A private desktop begins at its login screen; nobody is signed in by a request.
+            raise dbus.exceptions.DBusException(
+                "A private desktop takes no user name; the person signs in.",
+                name="org.appmage.Root1.Error.InvalidArgument",
             )
-            return d
-
+        if not username:
+            raise self.not_shared(remote_state.NoName("A shared screen needs the name of the user whose desktop it may show."))
         try:
             user = pwd.getpwnam(username)
         except KeyError:
@@ -104,108 +91,144 @@ class RemoteSessionOperations:
                 "Remote session user does not exist.",
                 name="org.appmage.Root1.Error.InvalidArgument",
             )
-        if pathlib.Path(user.pw_shell).name in {"nologin", "false"}:
+        if pathlib.Path(user.pw_shell).name in {"nologin", "false"} or username in remote_state.LOGIN_ACCOUNTS:
             raise dbus.exceptions.DBusException(
                 "Remote sessions require a regular user.",
                 name="org.appmage.Root1.Error.NotAuthorized",
             )
-        if mode == "shadow":
-            runtime = pathlib.Path(f"/run/user/{user.pw_uid}")
-            sockets = list(runtime.glob("wayland-*")) if runtime.is_dir() else []
-            if not (runtime / "bus").is_socket() or not any(
-                p.is_socket() for p in sockets
-            ):
-                raise dbus.exceptions.DBusException(
-                    "The requested user has no active Wayland desktop to shadow.",
-                    name="org.appmage.Root1.Error.NotFound",
-                )
-            d["waylandDisplay"] = max(
-                (p for p in sockets if p.is_socket()), key=lambda p: p.stat().st_mtime
-            ).name
-        d.update(
-            {
-                "sessionId": sid,
-                "mode": mode,
-                "username": username,
-                "uid": int(user.pw_uid),
-                "gid": int(user.pw_gid),
-            }
-        )
+        # Who is at the screen is read here, now; the caller only says who may be shown.
+        # An input-only session follows the same rule and never has the login screen.
+        allow_login_screen = mode == "shadow" and d.get("allowLoginScreen") is True
+        try:
+            target = remote_state.shared_screen(username, allow_login_screen)
+        except remote_state.NotShared as error:
+            raise self.not_shared(error)
+        except Exception as error:
+            self.service.log.error("who is at the screen could not be read: %s", error)
+            raise dbus.exceptions.DBusException(
+                "Who is signed in at the screen could not be read.",
+                name="org.appmage.Root1.Error.ScreenUnknown",
+            )
+        # awaitsYes: it may show the login screen, so a desktop is shown only when the machine agent brings the yes
+        # (remote_state.py share), whoever is at the screen now: somebody may have signed in since the agent looked.
+        # sharedUser and allowLoginScreen stay with the session: every later decision uses them.
+        d.update({"sessionId": sid, "mode": mode, "sharedUser": username, "allowLoginScreen": allow_login_screen, **target,
+                  "awaitsYes": allow_login_screen})
         return d
 
     def session_dir(self, sid):
         return REMOTE_ROOT / self.validate_id(sid)
 
-    def terminate_login_session(self, sid):
-        result = subprocess.run(
-            ["loginctl", "list-sessions", "--json=short"],
-            text=True,
-            capture_output=True,
-            timeout=10,
-            check=False,
-        )
+    @staticmethod
+    def login_sessions(sid):
+        """logind's sessions of a remote session: a list, or None when logind gave no clear answer."""
         try:
-            sessions = json.loads(result.stdout) if result.returncode == 0 else []
-        except json.JSONDecodeError:
-            sessions = []
-        matches = [
-            str(x.get("session"))
-            for x in sessions
-            if x.get("tty") == f"appmage-remote/{sid}"
-        ]
-        for item in matches:
-            subprocess.run(
-                ["loginctl", "terminate-session", item],
-                text=True,
-                capture_output=True,
-                timeout=30,
-                check=False,
-            )
-        deadline = time.monotonic() + 10
-        while matches and time.monotonic() < deadline:
-            matches = [
-                item
-                for item in matches
-                if subprocess.run(
-                    ["loginctl", "show-session", item],
-                    text=True,
-                    capture_output=True,
-                    timeout=5,
-                    check=False,
-                ).returncode
-                == 0
-            ]
-            if matches:
-                time.sleep(0.1)
-        return not matches
+            result = subprocess.run(["loginctl", "list-sessions", "--json=short"], text=True, capture_output=True, timeout=5, check=False)
+            sessions = json.loads(result.stdout) if result.returncode == 0 else None
+            return None if sessions is None else [str(x["session"]) for x in sessions if x.get("tty") == f"appmage-remote/{sid}"]
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+            return None
 
-    def cleanup_stale(self, current, username):
+    def terminate_login_session(self, sid):
+        """End its login. True only when logind says that there is none (any more); no answer is not an answer."""
+        matches = self.login_sessions(sid)
+        for item in matches or []:
+            try:
+                subprocess.run(["loginctl", "terminate-session", item], text=True, capture_output=True, timeout=30, check=False)
+            except (OSError, subprocess.SubprocessError):
+                pass  # logind is asked below
+        deadline = time.monotonic() + LOGIN_END_SECONDS
+        while matches != [] and time.monotonic() < deadline:
+            time.sleep(0.1)
+            matches = self.login_sessions(sid)
+        if matches != []:
+            self.service.log.error("the login of remote session %s could not be ended (%s): it stays listed", sid,
+                                   "logind does not answer" if matches is None else "still there")
+        return matches == []
+
+    def cleanup_stale(self, current, username, mode=None):
+        """Close the user's sessions that the new one replaces.
+
+        A desktop session (shadow, virtual) replaces every other one. Input-only sessions stand
+        beside those: they replace none and none replaces them, only their number is limited.
+        """
         if not username or not REMOTE_ROOT.exists():
             return
+        stale = []
         for path in REMOTE_ROOT.glob("*/descriptor.json"):
             sid = path.parent.name
             if sid == current:
                 continue
             try:
-                d = json.loads(path.read_text())
+                d = remote_state.read(path.parent)
             except Exception:
                 continue
             if d.get("username") != username:
                 continue
-            for unit in (
-                f"appmage-remote-media@{sid}.service",
-                f"appmage-remote-input@{sid}.service",
-                f"appmage-remote-session@{sid}.service",
-            ):
-                subprocess.run(
-                    ["systemctl", "stop", unit],
-                    text=True,
-                    capture_output=True,
-                    timeout=30,
-                    check=False,
-                )
-            self.terminate_login_session(sid)
-            shutil.rmtree(path.parent, ignore_errors=True)
+            if (d.get("mode") == "input") == (mode == "input"):
+                stale.append((str(d.get("createdAt") or ""), sid, path))
+        if mode == "input":
+            stale = sorted(stale)[: max(0, len(stale) - (MAX_INPUT_SESSIONS - 1))]
+        for _, sid, path in stale:
+            # One that does not end keeps its folder: it stays listed, and its sign stays.
+            if self.stop_units(sid) and self.terminate_login_session(sid):
+                shutil.rmtree(path.parent, ignore_errors=True)
+
+    @staticmethod
+    def units(sid):
+        """The units of a session: the worker first, because it is what shows the screen to somebody."""
+        return tuple(f"appmage-remote-{part}@{sid}.service" for part in ("media", "input", "session"))
+
+    @staticmethod
+    def ended(units):
+        """Whether nothing of these units runs any more, or comes back by itself. Not known is "no": a unit can be
+        "failed" while a process that could not be killed is still there, so its control group has the last word."""
+        try:
+            result = subprocess.run(["systemctl", "show", "-p", "ActiveState", "-p", "ControlGroup", *units],
+                                    text=True, capture_output=True, timeout=5, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        blocks = [dict(line.split("=", 1) for line in block.splitlines() if "=" in line) for block in result.stdout.strip().split("\n\n")]
+        if result.returncode != 0 or len(blocks) != len(units):
+            return False
+        for block in blocks:
+            if block.get("ActiveState") not in ("inactive", "failed"):
+                return False
+            group = block.get("ControlGroup", "").strip("/")
+            try:
+                if group and "populated 0" not in (CGROUPS / group / "cgroup.events").read_text().splitlines():
+                    return False
+            except FileNotFoundError:
+                pass  # removed with its last process
+            except OSError:
+                return False
+        return True
+
+    def stop_units(self, sid):
+        """End a session's programs: asked first, then by force. True only when they have really ended."""
+        media, broker, desktop = self.units(sid)
+        for units, seconds in (((media, broker), WORKER_STOP_SECONDS), ((desktop,), DESKTOP_STOP_SECONDS)):
+            self._systemctl("stop", *units, timeout=seconds)
+            if self.ended(units):
+                continue
+            self.service.log.warning("remote session %s did not end when asked; ending it by force", sid)
+            self._systemctl("kill", "--kill-whom=all", "--signal=SIGKILL", *units, timeout=5)
+            self._systemctl("stop", "--no-block", *units, timeout=5)
+            deadline = time.monotonic() + KILLED_SECONDS
+            while not self.ended(units):
+                if time.monotonic() >= deadline:
+                    self.service.log.error("remote session %s could not be ended: it is still open and stays listed", sid)
+                    return False
+                time.sleep(0.1)
+        return True
+
+    @staticmethod
+    def _systemctl(*args, timeout):
+        """What it achieved is read from the units afterwards (ended)."""
+        try:
+            subprocess.run(["systemctl", *args], text=True, capture_output=True, timeout=timeout, check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def restart_user_portals(self, username, uid):
         try:
@@ -277,17 +300,19 @@ class RemoteSessionOperations:
 
     def create(self, raw, sender):
         s = self.service
-        s.authorize(sender, "org.appmage.remote-session.control")
-        d = self.validate_descriptor(raw)
+        # Always the server this computer enrolled with, as the machine agent does; an address in the request counts for nothing.
+        manager = machine_agent.enrolled_manager()
+        if not manager:
+            raise dbus.exceptions.DBusException(
+                "This computer is not in an account, so it takes no remote sessions.",
+                name="org.appmage.Root1.Error.NotEnrolled",
+            )
+        d = {**self.validate_descriptor(raw), "agentManagerUrl": manager}
         sid = d["sessionId"]
         directory = self.session_dir(sid)
-        REMOTE_ROOT.mkdir(parents=True, exist_ok=True)
-        os.chmod(REMOTE_ROOT, 0o711)
-        directory.mkdir(parents=True, exist_ok=True)
-        os.chmod(directory, 0o700)
         descriptor = directory / "descriptor.json"
         worker = directory / "worker.sock"
-        self.cleanup_stale(sid, d.get("username"))
+        self.cleanup_stale(sid, d.get("username"), d["mode"])
         d.update(
             {
                 "descriptorPath": str(descriptor),
@@ -295,13 +320,10 @@ class RemoteSessionOperations:
                 "runtimeDir": str(directory),
             }
         )
-        descriptor.write_text(json.dumps(d, indent=2))
         uid = d.get("uid") or d.get("loginUid")
         gid = d.get("gid") or d.get("loginGid")
-        os.chown(directory, uid, gid)
-        os.chmod(directory, 0o755)
-        os.chown(descriptor, uid, gid)
-        os.chmod(descriptor, 0o644)
+        remote_state.prepare(directory, gid)
+        remote_state.write(directory, d)
         if d.get("mode") == "shadow" and uid:
             self.restart_user_portals(d.get("username"), uid)
         session = f"appmage-remote-session@{sid}.service"
@@ -326,25 +348,9 @@ class RemoteSessionOperations:
 
     def close(self, sid, sender):
         s = self.service
-        s.authorize(sender, "org.appmage.remote-session.control")
         sid = self.validate_id(sid)
-        descriptor_path = self.session_dir(sid) / "descriptor.json"
-        try:
-            json.loads(descriptor_path.read_text())
-        except Exception:
-            pass
-        for unit in (
-            f"appmage-remote-media@{sid}.service",
-            f"appmage-remote-input@{sid}.service",
-            f"appmage-remote-session@{sid}.service",
-        ):
-            subprocess.run(
-                ["systemctl", "stop", unit],
-                text=True,
-                capture_output=True,
-                timeout=30,
-                check=False,
-            )
+        if not self.stop_units(sid):
+            raise self._failed("The remote session could not be ended. It is still open.")
         if not self.terminate_login_session(sid):
             raise dbus.exceptions.DBusException(
                 "Remote login session did not terminate.",
@@ -358,11 +364,11 @@ class RemoteSessionOperations:
     def reconnect(self, sid, sender):
         """Replace only the one-peer media worker for a fresh browser peer."""
         s = self.service
-        s.authorize(sender, "org.appmage.remote-session.control")
         raw_sid = str(sid)
         signaling_token = None
         turn_server = None
         rejoin = False
+        desktop_allowed = False
         if raw_sid.startswith("{"):
             try:
                 parsed = json.loads(raw_sid)
@@ -371,12 +377,13 @@ class RemoteSessionOperations:
                 if isinstance(parsed.get("turnServer"), dict):
                     turn_server = parsed["turnServer"]
                 rejoin = parsed.get("rejoin") is True
+                desktop_allowed = parsed.get("desktopAllowed") is True
             except Exception:
                 pass
         sid = self.validate_id(sid)
-        descriptor_path = self.session_dir(sid) / "descriptor.json"
+        directory = self.session_dir(sid)
         try:
-            d = json.loads(descriptor_path.read_text())
+            d = remote_state.read(directory)
         except Exception as error:
             raise dbus.exceptions.DBusException(
                 str(error), name="org.appmage.Root1.Error.NotFound"
@@ -385,8 +392,10 @@ class RemoteSessionOperations:
             d["signalingToken"] = signaling_token
         if turn_server is not None:
             d["turnServer"] = turn_server
-        if signaling_token or turn_server is not None:
-            descriptor_path.write_text(json.dumps(d, indent=2))
+        # Every viewer needs a yes of its own: the agent brings it with this, or later when the login screen is shown.
+        d["awaitsYes"] = d.get("allowLoginScreen") is True and not desktop_allowed
+        # Written also without news: from here the session waits its full time for a viewer again (viewer.rs).
+        remote_state.write(directory, d)
         # A running worker is rejoined (2026-12-04): appmage-streamd builds a fresh webrtcbin
         # for a new browser peer itself. The manager asks for it only while the worker's
         # signaling link is up. A pre-login private worker is still replaced: that swap is part
@@ -394,7 +403,9 @@ class RemoteSessionOperations:
         unit = f"appmage-remote-media@{sid}.service"
         prelogin = d.get("loginState") == "awaiting-credentials"
         started = time.monotonic()
-        if rejoin and not prelogin and self.unit_active(unit):
+        # A viewer that waits for a yes never gets a running worker: that one may show the desktop already, by the yes
+        # to the viewer before it, and reads awaitsYes only when it starts.
+        if rejoin and not prelogin and not d["awaitsYes"] and self.unit_active(unit):
             state = "media-rejoined"
         else:
             s.run_command(["systemctl", "restart", unit], timeout=30)
@@ -421,14 +432,13 @@ class RemoteSessionOperations:
 
     def resize(self, sid, target_json, sender):
         s = self.service
-        s.authorize(sender, "org.appmage.remote-session.control")
         sid = self.validate_id(sid)
-        path = self.session_dir(sid) / "descriptor.json"
+        directory = self.session_dir(sid)
         try:
-            d = json.loads(path.read_text())
+            d = remote_state.read(directory)
             target = json.loads(str(target_json))
             d["displayTarget"] = target
-            path.write_text(json.dumps(d, indent=2))
+            remote_state.write(directory, d)
         except Exception as error:
             raise dbus.exceptions.DBusException(
                 str(error), name="org.appmage.Root1.Error.OperationFailed"
@@ -458,7 +468,7 @@ class RemoteSessionOperations:
                 )
             wayland = max(sockets, key=lambda p: p.stat().st_mtime).name
             d["waylandDisplay"] = wayland
-            path.write_text(json.dumps(d, indent=2))
+            remote_state.write(directory, d)
         # Resize to the client's requested pixel target, not merely its CSS
         # box. RemoteDisplayTarget already bounds nativeWidth/nativeHeight.
         width = (
@@ -552,14 +562,16 @@ class RemoteSessionOperations:
         )
 
     def list(self, sender):
-        self.service.authorize(sender, "org.appmage.remote-session.control")
         sessions = []
         if REMOTE_ROOT.exists():
             for item in REMOTE_ROOT.iterdir():
                 try:
-                    r = json.loads((item / "descriptor.json").read_text())
+                    r = remote_state.read(item)
+                    link, viewer = self.worker_status(item.name)
                     sessions.append(
                         {
+                            "link": link,
+                            "viewer": viewer,
                             "sessionId": r.get("sessionId"),
                             "mode": r.get("mode"),
                             "username": r.get("username"),
@@ -572,91 +584,85 @@ class RemoteSessionOperations:
                     pass
         return json.dumps({"ok": True, "sessions": sessions})
 
+    def here(self, sender):
+        """The open sessions that show the caller's own desktop, for the sign on it. One whose programs have all ended
+        shows nothing to anybody, so its folder alone keeps no sign; a reconnect starts them, and the sign, again."""
+        uid = self.service.sender_uid(sender)
+        sessions = []
+        for item in sorted(REMOTE_ROOT.iterdir()) if REMOTE_ROOT.exists() else ():
+            try:
+                shown = remote_state.read(item)
+            except (OSError, ValueError):
+                continue
+            if type(shown.get("uid")) is not int or shown["uid"] != uid:
+                continue
+            if self.ended(self.units(item.name)):
+                continue
+            link, viewer = self.worker_status(item.name)
+            sessions.append({"sessionId": item.name, "mode": shown.get("mode"), "createdAt": shown.get("createdAt"),
+                             "link": link, "viewer": viewer})
+        return json.dumps({"ok": True, "sessions": sessions})
+
+    @staticmethod
+    def worker_status(sid):
+        """What the session's worker says of itself (appmage-streamd, session/waiting.rs), or (None, None). Any
+        program of its unit can say it, so it is for showing only and never decides anything."""
+        try:
+            result = subprocess.run(["systemctl", "show", "--value", "-p", "StatusText", f"appmage-remote-media@{sid}.service"],
+                                    text=True, capture_output=True, timeout=5, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None, None
+        said = WORKER_STATUS.fullmatch(result.stdout.removesuffix("\n"))
+        return said.groups() if said else (None, None)
+
     def switch_console_user(self, sender):
-        self.service.authorize(sender, "org.appmage.remote-session.control")
-        self._terminate_seat0_user_sessions()
-        self.service.run_command(
-            ["systemctl", "restart", "greetd.service"], timeout=15, check=False
-        )
+        self._end_people_sessions()
         return json.dumps({"ok": True, "message": "Console returned to login screen"})
 
     def logout_console_user(self, sender):
-        self.service.authorize(sender, "org.appmage.remote-session.control")
-        self._terminate_seat0_user_sessions()
-        self.service.run_command(
-            ["systemctl", "restart", "greetd.service"], timeout=15, check=False
-        )
+        self._end_people_sessions()
         return json.dumps({"ok": True, "message": "Console user logged out"})
 
     def lock_console_user(self, sender):
-        self.service.authorize(sender, "org.appmage.remote-session.control")
-        locked_any = False
-        try:
-            result = subprocess.run(
-                ["loginctl", "list-sessions", "--json=short"],
-                text=True,
-                capture_output=True,
-                timeout=5,
-                check=False,
-            )
-            if result.returncode == 0:
-                sessions = json.loads(result.stdout)
-                for s in sessions:
-                    uid = int(s.get("uid", 0))
-                    user = s.get("user")
-                    if uid >= 1000 and user:
-                        subprocess.run(
-                            ["systemctl", f"--machine={user}@.host", "--user", "start", "os-shell-lock.service"],
-                            timeout=5,
-                            check=False,
-                        )
-                        locked_any = True
-        except Exception:
-            pass
-        subprocess.run(
-            ["loginctl", "lock-sessions"],
-            text=True,
-            capture_output=True,
-            timeout=5,
-            check=False,
-        )
-        return json.dumps({"ok": True, "message": "Console locked" if locked_any else "Console already at login screen"})
+        people = self._people_sessions()
+        if not lock_screens(people):
+            raise self._failed("The screen could not be locked.")
+        return json.dumps({"ok": True, "message": "Console locked" if people else "Console already at login screen"})
 
     def reboot(self, sender):
-        self.service.authorize(sender, "org.appmage.remote-session.control")
         self.service.run_command(["systemctl", "reboot"], timeout=15, check=False)
         return json.dumps({"ok": True, "message": "Reboot initiated"})
 
     def poweroff(self, sender):
-        self.service.authorize(sender, "org.appmage.remote-session.control")
         self.service.run_command(["systemctl", "poweroff"], timeout=15, check=False)
         return json.dumps({"ok": True, "message": "Poweroff initiated"})
 
-    def _terminate_seat0_user_sessions(self):
-        try:
-            result = subprocess.run(
-                ["loginctl", "list-sessions", "--json=short"],
-                text=True,
-                capture_output=True,
-                timeout=5,
-                check=False,
-            )
-            if result.returncode == 0:
-                sessions = json.loads(result.stdout)
-                for s in sessions:
-                    uid = int(s.get("uid", 0))
-                    if uid >= 1000:
-                        subprocess.run(
-                            ["loginctl", "terminate-session", str(s.get("session", ""))],
-                            timeout=10,
-                            check=False,
-                        )
-                        if s.get("user"):
-                            subprocess.run(
-                                ["loginctl", "terminate-user", str(s["user"])],
-                                timeout=10,
-                                check=False,
-                            )
-        except Exception:
-            pass
+    @staticmethod
+    def _failed(message):
+        return dbus.exceptions.DBusException(message, name="org.appmage.Root1.Error.OperationFailed")
 
+    def _people_sessions(self):
+        """The sessions of people, not services. Raises when logind does not answer: that is not "nobody"."""
+        try:
+            return people_sessions()
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            raise self._failed("The signed-in sessions could not be read.") from error
+
+    def _end_people_sessions(self):
+        """Ends them and shows the login screen. Raises when one of them could not be ended."""
+        failed = False
+        for s in self._people_sessions():
+            for verb, name in (("terminate-session", s.get("session")), ("terminate-user", s.get("user"))):
+                if not name:
+                    continue
+                try:
+                    done = subprocess.run(["loginctl", verb, str(name)], text=True, capture_output=True, timeout=10, check=False)
+                except (OSError, subprocess.SubprocessError):
+                    failed = True
+                    continue
+                # Ending the session may already have ended the account's last one.
+                gone = re.search(r"not known|no such|no session|not logged in", done.stderr or "", re.IGNORECASE)
+                failed = failed or (done.returncode != 0 and not gone)
+        self.service.run_command(["systemctl", "restart", "greetd.service"], timeout=15)
+        if failed:
+            raise self._failed("Not every session could be ended.")

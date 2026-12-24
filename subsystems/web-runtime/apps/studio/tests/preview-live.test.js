@@ -3,7 +3,9 @@ import { mkdtemp, writeFile, mkdir, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PreviewLive, parsePreviewPath, contentType, documentStamp } from "../src/server/services/PreviewLive.js";
-import { registerPreviewRoute, issueLiveLink, PREVIEW_ROUTE } from "../src/server/services/StudioPreview.js";
+import { SessionServer } from "../../user-session-server/src/session/SessionServer.js";
+import { pageStorage } from "../src/client/preview/PageStorage.js";
+import { registerPreviewRoute, issueLiveLink, issueGrant, PREVIEW_ROUTE } from "../src/server/services/StudioPreview.js";
 
 // The session server matches a handler's whole path (SessionServer.js matchPattern): ":name(*)" is the only wildcard.
 function sessionMatch(pattern, pathname) {
@@ -14,9 +16,39 @@ function sessionMatch(pattern, pathname) {
 test("the preview route is reachable on the session server (a bare prefix never matched: the in-app 404)", () => {
   const routes = [];
   registerPreviewRoute({ appServer: { getFileServer: () => ({ registerHandler: (p, h) => routes.push(p) }) } }, null);
-  expect(routes.length).toBe(1);
-  expect(sessionMatch(routes[0], `${PREVIEW_ROUTE}/AAAAAAAAAAAAAAAAAAAAAAAA/plan.json`)).toBe(true);
-  expect(sessionMatch(routes[0], `${PREVIEW_ROUTE}/AAAAAAAAAAAAAAAAAAAAAAAA/proxies/a.mp4`)).toBe(true);
+  for (const file of ["plan.json", "proxies/a.mp4", "index.html", "player/PreviewPage.js"])
+    expect(routes.some(route => sessionMatch(route, `${PREVIEW_ROUTE}/AAAAAAAAAAAAAAAAAAAAAAAA/${file}`))).toBe(true);
+});
+
+test("the player is Studio's own page; every project page runs in an origin of its own", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "bundle-"));
+  await writeFile(path.join(dir, "index.html"), "<p>from the project</p>");
+  const session = new SessionServer({ authenticate: async () => ({ userId: "1000", appId: "org.appmage.Studio" }) });
+  const service = { appServer: session.appServer };
+  registerPreviewRoute(service, { resolve: async (_spec, relative) => (/^(index\.html|player\/x\.html)$/.test(relative)
+    ? { text: "<p>player</p>", type: "text/html; charset=utf-8" } : { text: "<p>overlay</p>", type: "text/html; charset=utf-8" }) });
+  const live = issueLiveLink(service, { project: "p" });
+  const policy = async (link, file) => {
+    const r = await session.fetch(new Request(`http://localhost${PREVIEW_ROUTE}/${link}/${file}`));
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-type")).toContain("text/html");
+    return { text: await r.text(), csp: r.headers.get("content-security-policy") };
+  };
+  const player = await policy(live, "index.html");
+  expect(player.text).toContain("player");
+  expect(player.csp).not.toContain("sandbox"); // its remembered choices and media store need its own origin
+  const projectPages = [await policy(live, "compositions/ov-1.html"), await policy(live, "compositions%2Fsub/index.html")];
+  const bundle = issueGrant(service, dir);
+  projectPages.push(await policy(typeof bundle === "string" ? bundle : bundle.grant, "index.html"));
+  for (const page of projectPages) {
+    expect(page.csp).toStartWith("sandbox allow-scripts;");
+    expect(page.csp).not.toContain("allow-same-origin");
+  }
+});
+
+test("a page without site memory keeps its choices for the visit only", () => {
+  expect(pageStorage({ get localStorage() { throw new Error("SecurityError"); } })).toBe(null);
+  expect(pageStorage({ localStorage: "x" })).toBe("x");
 });
 
 test("preview paths: a link and a relative path, nothing else", () => {

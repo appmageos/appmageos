@@ -72,7 +72,7 @@ export default class SurfaceHostRpc extends BaseRpc {
     return await compositor.call("appmage/surface-host/focus-slot", params);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List all active SurfaceHost slots",
     schema: z.object({}).optional()
   })

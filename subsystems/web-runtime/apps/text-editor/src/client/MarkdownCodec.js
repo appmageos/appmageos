@@ -163,6 +163,7 @@ export function createMarkdownCodec({ Turndown, marked } = {}) {
   /** Bound and tokenise editor HTML without converting it; throws typed past a bound. The result can be passed to the inspection. */
   const preflightHtml = html => normalizedRuns(html, CODEC_LIMITS);
   // the editor shows the body only; the front matter stays in the tab's text (frontMatterOf) and is written back on save
+  // html-ok: read by the rich editor's own schema (an inert document) and the format checks, never put in the page
   const toHtml = markdown => marked.parse(splitFrontMatter(markdown).body);
   /**
    * Whether this Markdown can be mounted in the rich editor without losing content. Fails closed: a document past a

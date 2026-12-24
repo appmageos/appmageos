@@ -6,7 +6,7 @@ flags='-D ENABLE_WEB_RTC=ON -D ENABLE_MEDIA_STREAM=ON -D USE_GSTREAMER_WEBRTC=ON
 # Arch's own librice isn't in the pinned snapshot: appmage-librice (patched) takes its place.
 prepare_webkit() {
     [[ $(sha256sum "$1" | cut -d' ' -f1) == "$hash" ]] || { echo 'PKGBUILD digest mismatch' >&2; exit 1; }
-    sed -e 's/^pkgrel=1$/pkgrel=1.1/' -e "/^    -D PORT=GTK/a\    $flags" \
+    sed -e 's/^pkgrel=1$/pkgrel=1.4/' -e "/^    -D PORT=GTK/a\    $flags" \
         -e '/^  librice$/d' -e '/^depends=(/a\  appmage-librice=0.4.3-3' \
         -e '/^makedepends=(/a\  libnice' \
         "$1" >"$2"
@@ -36,31 +36,37 @@ apply_socket_fix() {
   # A warm tree (makepkg --noextract) may carry an older revision of a patch.
   # Restore every patched file from the verified source archive first, so each
   # patch applies to pristine upstream text; patching refreshes their mtimes.
-  local base="webkitgtk-$pkgver/Source"
-  bsdtar -xf "webkitgtk-$pkgver.tar.xz" \
-    "$base/WebCore/Modules/mediastream/RTCPeerConnection.cpp" \
-    "$base/WebCore/Modules/mediastream/gstreamer/GStreamerIceStream.cpp" \
-    "$base/WebCore/Modules/mediastream/gstreamer/GStreamerIceAgent.cpp" \
-    "$base/WebCore/Modules/modern-media-controls/controls/adwaita-inline-media-controls.js" \
-    "$base/WebCore/Modules/modern-media-controls/controls/inline-media-controls.js" \
-    "$base/WebCore/platform/graphics/adwaita/MenuListAdwaita.cpp" \
-    "$base/WebCore/platform/graphics/ImageBuffer.h" \
-    "$base/WebCore/platform/graphics/skia/GraphicsContextSkia.cpp" \
-    "$base/WebCore/platform/graphics/skia/GraphicsContextSkia.h" \
-    "$base/WebCore/platform/graphics/skia/ImageBufferSkiaAcceleratedBackend.cpp" \
-    "$base/WebCore/platform/graphics/skia/ImageBufferSkiaAcceleratedBackend.h" \
-    "$base/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp" \
-    "$base/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxy.cpp" \
-    "$base/WebCore/platform/sql/SQLiteDatabase.cpp" \
-    "$base/WebCore/platform/sql/SQLiteDatabase.h" \
-    "$base/WebKit/NetworkProcess/storage/SQLiteStorageArea.cpp" \
-    "$base/WebKit/NetworkProcess/webrtc/rice/RiceBackend.cpp" \
-    "$base/WebKit/UIProcess/API/glib/WebKitWebView.cpp" \
-    "$base/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp" \
-    "$base/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h" \
-    "$base/WebKit/WebProcess/WebPage/WebPage.cpp" \
-    "$base/WebKit/NetworkProcess/NetworkLoadScheduler.cpp" \
-    "$base/WebKit/NetworkProcess/NetworkLoadScheduler.h" || return 1
+  local base="webkitgtk-$pkgver/Source" kept=../.compiled file
+  local patched=(
+    "$base/WebCore/Modules/mediastream/RTCPeerConnection.cpp"
+    "$base/WebCore/Modules/mediastream/gstreamer/GStreamerIceStream.cpp"
+    "$base/WebCore/Modules/mediastream/gstreamer/GStreamerIceAgent.cpp"
+    "$base/WebCore/Modules/modern-media-controls/controls/adwaita-inline-media-controls.js"
+    "$base/WebCore/Modules/modern-media-controls/controls/inline-media-controls.js"
+    "$base/WebCore/platform/graphics/adwaita/MenuListAdwaita.cpp"
+    "$base/WebCore/platform/graphics/ImageBuffer.h"
+    "$base/WebCore/platform/graphics/skia/GraphicsContextSkia.cpp"
+    "$base/WebCore/platform/graphics/skia/GraphicsContextSkia.h"
+    "$base/WebCore/platform/graphics/skia/ImageBufferSkiaAcceleratedBackend.cpp"
+    "$base/WebCore/platform/graphics/skia/ImageBufferSkiaAcceleratedBackend.h"
+    "$base/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp"
+    "$base/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxy.cpp"
+    "$base/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp"
+    "$base/WebCore/platform/mediastream/gstreamer/DesktopPortal.cpp"
+    "$base/WebCore/platform/sql/SQLiteDatabase.cpp"
+    "$base/WebCore/platform/sql/SQLiteDatabase.h"
+    "$base/WebKit/NetworkProcess/storage/SQLiteStorageArea.cpp"
+    "$base/WebKit/NetworkProcess/webrtc/rice/RiceBackend.cpp"
+    "$base/WebKit/UIProcess/API/glib/WebKitWebView.cpp"
+    "$base/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp"
+    "$base/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h"
+    "$base/WebKit/WebProcess/WebPage/WebPage.cpp"
+    "$base/WebKit/NetworkProcess/NetworkLoadScheduler.cpp"
+    "$base/WebKit/NetworkProcess/NetworkLoadScheduler.h"
+    "$base/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp"
+    "$base/WebKit/UIProcess/Launcher/glib/XDGDBusProxy.cpp"
+  )
+  bsdtar -xf "webkitgtk-$pkgver.tar.xz" "${patched[@]}" || return 1
   local controls="webkitgtk-$pkgver/Source/WebCore/Modules/modern-media-controls/controls"
   echo "7b466e4392ea7059e4df51d75a99a02f06dfc0bb41b39ad87725d5effbbc5a43  $controls/inline-media-controls.js" | sha256sum -c - || return 1
   apply_webcore_patch Modules/modern-media-controls/controls/adwaita-inline-media-controls.js 0011-webkit-fullscreen-button.patch \
@@ -80,6 +86,30 @@ apply_socket_fix() {
     62978dae592a676bbac5a9af892d5947c91e4b88f923fab125dc637db9e62aa2 \
     e5b9c6e93553c74d3536d3a5ed4a58c028f907396a74b7cd2c20acc580f41b05 \
     7053bcde02b5f64ed58368dead2c04854300dad31bb7b92194211d83ceb490c8 || return 1
+  apply_webcore_patch platform/mediastream/gstreamer/DesktopPortal.cpp 0019-webkit-portal-timeout.patch \
+    72c12b3745e3ded605d1d4720ce3699003fb458937b373861a48dd6b168c5519 \
+    fbec515c37a217117062c186151885c093eb398400760299d30eb52b7cbf3c04 \
+    5e18f42cccf54083818cde35a66ef08e14579bec33e83c619334d84051bf29c7 \
+    98f95cbb5a2040aa3b2d0f5d3cd4b1cd90ca664ce432d258031c59ec81fb97b8 || return 1
+  apply_webcore_patch platform/mediastream/gstreamer/DesktopPortal.cpp 0022-webkit-portal-error.patch \
+    c5f4e626de7608f6d32e546e40579993c915f6fbfe188bf89fd4794fc0108506 \
+    5e18f42cccf54083818cde35a66ef08e14579bec33e83c619334d84051bf29c7 \
+    98f95cbb5a2040aa3b2d0f5d3cd4b1cd90ca664ce432d258031c59ec81fb97b8 || return 1
+  local instance=/opt/0021-webkit-portal-instance.patch
+  echo "74e6fa9aadd5737cb997e6e57ef6b18ddce5449f179b772f624dd5138d868f50  $instance" | sha256sum -c - || return 1
+  sha256sum -c - <<SUMS || return 1
+e9d8446a19fd99ce111547477d4c0402d7c9bedc7f305ae005cca11789116548  $base/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
+1150a3b516b21be0cf903f7439650b6064ea9c8c73fa073532723a16ba4b1a14  $base/WebKit/UIProcess/Launcher/glib/XDGDBusProxy.cpp
+SUMS
+  patch -d "webkitgtk-$pkgver" -p1 --batch --fuzz=0 < "$instance" || return 1
+  sha256sum -c - <<SUMS || return 1
+879659448db219504d3e7fddb94a03f00622096548dbccb0d62ba743da8b0977  $base/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
+8f342a63524e593747da8b97e32c04d758d1a2cb1b6ffcb0bc4ad214e14a6969  $base/WebKit/UIProcess/Launcher/glib/XDGDBusProxy.cpp
+SUMS
+  apply_webcore_patch platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp 0020-webkit-mediastream-player.patch \
+    484db0a06082ab1d3f0730c4fe0de06a26b90bb1e70ee987aea054d380c43866 \
+    fde3a8f122a6b877ae88b7c413befa3ee9ae081e0eda6efe91a6da601f950284 \
+    8bf0ffb46c6d906633412ea5224c2e728d65ef69c5900e5e94abc30cab25e21d || return 1
   local checkpoints=/opt/0014-webkit-localstorage-checkpoints.patch
   echo "e2fe11be0af772cf6c398de6e49cbc6152de1ee0117f98de6d489327c67eceba  $checkpoints" | sha256sum -c - || return 1
   sha256sum -c - <<SUMS || return 1
@@ -179,7 +209,12 @@ SUMS
   if [[ $(sha256sum "$source" | cut -d' ' -f1) == 3ef970cc1cca5f923502e258bf6dfc41bc2f03b847ffd646dce2c902ba33e90d ]]; then
     patch -d "webkitgtk-$pkgver" -p1 --batch --fuzz=0 < "$close_fix" || return 1
   fi
-  echo "a61b400c7c58740df3bbd1625f1d5b28f939d9fca6f05926820c4057c7c2a00e  $source" | sha256sum -c -
+  echo "a61b400c7c58740df3bbd1625f1d5b28f939d9fca6f05926820c4057c7c2a00e  $source" | sha256sum -c - || return 1
+  # A file with the content that the last build compiled gets its old time back,
+  # so ninja compiles only what a new or changed patch touches.
+  for file in "${patched[@]}"; do
+    if cmp -s "$file" "$kept/$file"; then touch -r "$kept/$file" "$file" || return 1; fi
+  done
 }
 PATCH
     sed -i '/^build() {/a\  apply_socket_fix || return 1' "$2"
@@ -190,6 +225,6 @@ stage_inputs() {
     cp mkosi.custom-packages/libsoup3/PKGBUILD "$1/libsoup3.PKGBUILD"
     cp mkosi.custom-packages/libsoup3/patches/*.patch "$1/"
     cp "$rice/PKGBUILD" "$1/librice.PKGBUILD"
-    cp "$webkit"/{Dockerfile,webkit-container.sh} "$webkit"/patches/000{1-webkit-rice-sockets,2-webkit-rice-runloops,3-webkit-reload-expired,4-webkit-h2-scheduling,5-webkit-browser-warmup,6-webkit-turn-transport,7-webkit-turn-pairs,8-webkit-turn-policy,9-webkit-turn-close}.patch "$webkit"/patches/00{10-webkit-turn-recv-component,11-webkit-fullscreen-button,12-webkit-styled-select,14-webkit-localstorage-checkpoints,15-webkit-msaa-canvas-only,16-webkit-tile-height,17-webkit-msaa-probe-purge,18-webkit-hidden-page-memory}.patch \
+    cp "$webkit"/{Dockerfile,webkit-container.sh} "$webkit"/patches/000{1-webkit-rice-sockets,2-webkit-rice-runloops,3-webkit-reload-expired,4-webkit-h2-scheduling,5-webkit-browser-warmup,6-webkit-turn-transport,7-webkit-turn-pairs,8-webkit-turn-policy,9-webkit-turn-close}.patch "$webkit"/patches/00{10-webkit-turn-recv-component,11-webkit-fullscreen-button,12-webkit-styled-select,14-webkit-localstorage-checkpoints,15-webkit-msaa-canvas-only,16-webkit-tile-height,17-webkit-msaa-probe-purge,18-webkit-hidden-page-memory,19-webkit-portal-timeout,20-webkit-mediastream-player,21-webkit-portal-instance,22-webkit-portal-error}.patch \
        "$rice"/patches/000{1-rice-tcp-unref,2-rice-mixed-recv}.patch "$1/"
 }

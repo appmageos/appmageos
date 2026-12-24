@@ -42,7 +42,7 @@ test("the session agent forwards only mesh-set-enabled on|off and mesh-leave, ne
   const agent = await readFile(new URL("../../../session-agent/src/main.rs", import.meta.url), "utf8");
   assert.match(agent, /"mesh-set-enabled" if args\.len\(\) == 2 && matches!\(id, "on" \| "off"\)/);
   assert.match(agent, /"mesh-leave" if args\.len\(\) == 1 =>/);
-  const userFirst = agent.slice(agent.indexOf("fn is_user_first_operation"), agent.indexOf("fn notify_root_elevation"));
+  const userFirst = agent.slice(agent.indexOf("fn is_user_first_operation"), agent.indexOf("fn authenticate("));
   assert.doesNotMatch(userFirst, /mesh-/);
 });
 

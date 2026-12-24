@@ -441,7 +441,7 @@ export class OsStudioApp extends OsAppShellBase {
   });
 
   sharePreview = command({
-    id: "studio.preview.share", risk: "local-write", everyday: true,
+    id: "studio.preview.share", risk: "outward",
     description: "Share a tab's document live preview as a link: scoped to this document, read-only, expiring (days, default 7, at most 30) and revocable (studio.preview.revoke). lan also serves it on this machine's LAN address so another computer on the same network can open it (off by default). The link shows under the preview until it is revoked.",
     inputSchema: previewShareSchema,
     enabled: () => this.anyProject(),
@@ -732,6 +732,7 @@ export class OsStudioApp extends OsAppShellBase {
       group.append(b);
     }
     // radiogroup keys: arrows move and choose, as the title bar's segmented switch does
+    // not-a-text-field: the group holds buttons only
     group.addEventListener("keydown", event => {
       const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
       if (!step) return;
@@ -1042,7 +1043,7 @@ export class OsStudioApp extends OsAppShellBase {
     else this.log.debug("Socket not available; Studio polls render jobs instead");
     await this.refreshLibrary();
     await this.restoreTabs();
-    const asked = new URLSearchParams(location.search).get("project");
+    const asked = this.launchIntent.project;
     if (asked) await this.openProjectTab(asked);
   }
 

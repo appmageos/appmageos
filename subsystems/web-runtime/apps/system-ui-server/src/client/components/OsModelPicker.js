@@ -1,3 +1,5 @@
+import { escapeHtml } from "../core/Security.js";
+import { fieldOwnsKey } from "../core/TextFieldKeys.js";
 // OsModelPicker -- the one model picker every first-party surface uses:
 // the Assistant's per-conversation choice, Settings' AI routes (chat, voice
 // conversation, background work, auto-mode reviewer, speech) and anything else that chooses a
@@ -417,7 +419,7 @@ export class OsModelPicker extends DesktopComponentBase {
     for (const group of view.groups) {
       const head = this.el("div", "amp-group");
       head.id = `amp-g-${Math.random().toString(36).slice(2, 9)}`;
-      head.innerHTML = `<i class="bi ${group.icon}" aria-hidden="true"></i><span class="amp-group-label"></span>`;
+      head.innerHTML = `<i class="bi ${escapeHtml(group.icon)}" aria-hidden="true"></i><span class="amp-group-label"></span>`;
       head.querySelector(".amp-group-label").textContent = group.label;
       if (group.relation) head.append(this.el("span", "amp-group-relation", group.relation));
       rows.push(head);
@@ -481,6 +483,7 @@ export class OsModelPicker extends DesktopComponentBase {
   }
 
   _onKey(e) {
+    if (fieldOwnsKey(e)) return; // the search field's own keys (Home and End too)
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); this.close({ focusTrigger: true }); return; }
     if (e.key === "Tab") { this.close(); return; }
     const picks = [...this.pop.querySelectorAll(".amp-pick:not(:disabled)")];

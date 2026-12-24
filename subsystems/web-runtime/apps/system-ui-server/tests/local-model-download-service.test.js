@@ -1,26 +1,22 @@
 import { test, expect, describe } from "bun:test";
 
+import { modelListProblem } from "../../../../../scripts/generate-ai-model-list.mjs";
 import { LocalModelDownloadService, resolveDownloadSource } from "../src/server/ai/LocalModelDownloadService.js";
-import { getCatalogEntry } from "../src/server/ai/LocalModelCatalog.js";
-
-function makeFakeFs() {
-  const dirsCreated = [];
-  const renames = [];
-  return {
-    dirsCreated, renames,
-    async mkdir(dirPath) { dirsCreated.push(dirPath); },
-    async rename(from, to) { renames.push({ from, to }); },
-  };
-}
+import { LOCAL_MODEL_CATALOG, getCatalogEntry } from "../src/server/ai/LocalModelCatalog.js";
 
 /** A fake DownloadManager D-Bus client: each created job immediately reports the scripted state
  * sequence on successive .get() calls (default: one "running" tick then "succeeded"), so tests
  * exercise the real polling loop without a live D-Bus daemon or real network. */
-function makeFakeRoot1({ stateSequence = ["running", "succeeded"], failWith = null } = {}) {
+function makeFakeRoot1({ stateSequence = ["running", "succeeded"], failWith = null, installWith = null, removeWith = null } = {}) {
   const createdJobs = [];
+  const installs = [];
+  const removed = [];
   const ticksByJob = new Map();
   return {
-    createdJobs,
+    createdJobs, installs, removed,
+    async addSharedModel(name, path) { installs.push({ name, path }); return { ok: true, jobId: `install-${installs.length}` }; },
+    async getJob() { return installWith ? { state: "failed", reason: installWith } : { state: "succeeded" }; },
+    async removeSharedModel(model) { removed.push(model); if (removeWith) throw new Error(removeWith); return { ok: true }; },
     async create(spec) {
       if (failWith === "create") return { ok: false, error: "simulated create failure" };
       const jobId = `job-${createdJobs.length}`;
@@ -32,7 +28,8 @@ function makeFakeRoot1({ stateSequence = ["running", "succeeded"], failWith = nu
       const tick = ticksByJob.get(jobId) ?? 0;
       ticksByJob.set(jobId, tick + 1);
       const state = stateSequence[Math.min(tick, stateSequence.length - 1)];
-      return { ok: true, job: { jobId, state, progress: tick === 0 ? 0 : 100, reason: state === "failed" ? "simulated failure" : null } };
+      return { ok: true, job: { jobId, state, progress: tick === 0 ? 0 : 100, reason: state === "failed" ? "simulated failure" : null,
+        path: `/var/cache/appmage/downloads/ai-models/u1000/${createdJobs.find((job) => job.jobId === jobId)?.spec.artifact}` } }; // where Root1 says it is
     },
   };
 }
@@ -86,8 +83,7 @@ describe("LocalModelDownloadService.filesForVariant", () => {
 describe("LocalModelDownloadService.downloadEntry", () => {
   test("downloads a single-file (llm) entry end-to-end: creates one job, polls to completion, moves the file", async () => {
     const root1 = makeFakeRoot1();
-    const fakeFs = makeFakeFs();
-    const service = new LocalModelDownloadService(null, { root1Client: root1, fs: fakeFs, pollIntervalMs: 1 });
+    const service = new LocalModelDownloadService(null, { root1Client: root1, pollIntervalMs: 1 });
     const entry = getCatalogEntry("qwen3-0.6b");
     const variant = entry.variants[0];
 
@@ -97,139 +93,77 @@ describe("LocalModelDownloadService.downloadEntry", () => {
     expect(root1.createdJobs.length).toBe(1);
     expect(root1.createdJobs[0].spec.destinationClass).toBe("ai-model-artifact");
     expect(root1.createdJobs[0].spec.provider).toBe("http");
-    expect(fakeFs.renames.length).toBe(1);
-    expect(fakeFs.renames[0].to).toContain("qwen3-0.6b");
+    expect(root1.installs.length).toBe(1);
+    expect(root1.installs[0]).toEqual({ name: "llm/qwen3-0.6b/Qwen3-0.6B-Q4_K_M.gguf", path: "/var/cache/appmage/downloads/ai-models/u1000/qwen3-0.6b/Qwen3-0.6B-Q4_K_M.gguf" });
     expect(progressTicks.length).toBeGreaterThan(0);
     expect(progressTicks.at(-1).percent).toBe(100);
   });
 
-  // Real bug caught live (2026-09-13): on a real machine, the DownloadManager cache
-  // (/var/cache) and the final AI-models location (/var/lib) are separate filesystems, so
-  // fs.rename() -- which only works within one filesystem -- failed with EXDEV on every single
-  // real download, leaving every finished file stranded in cache forever. This is what "the
-  // download reports success but the model never actually works" turned out to be.
-  test("falls back to copy+unlink when the cache and final destination are on different filesystems (EXDEV)", async () => {
+  test("each file is asked for and installed with the hash the catalogue lists", async () => {
     const root1 = makeFakeRoot1();
-    const copies = [];
-    const unlinks = [];
-    const fakeFs = {
-      dirsCreated: [], renames: [],
-      async mkdir() {},
-      async rename(from, to) {
-        const err = new Error("EXDEV: cross-device link not permitted, rename '" + from + "' -> '" + to + "'");
-        err.code = "EXDEV";
-        throw err;
-      },
-      async copyFile(from, to) { copies.push({ from, to }); },
-      async unlink(p) { unlinks.push(p); },
-    };
-    const service = new LocalModelDownloadService(null, { root1Client: root1, fs: fakeFs, pollIntervalMs: 1 });
-    const entry = getCatalogEntry("qwen3-0.6b");
-    const variant = entry.variants[0];
-
-    await service.downloadEntry(entry, variant);
-
-    expect(copies.length).toBe(1);
-    expect(copies[0].to).toContain("qwen3-0.6b");
-    expect(unlinks).toEqual([copies[0].from]);
-  });
-
-  // Caught live (2026-09-13) right after the EXDEV fix above shipped: the cache file is
-  // root-owned (the download-worker runs as root), so even after copyFile() succeeds (the file
-  // itself was made world-readable), unlink()-ing it fails with EACCES -- deleting a directory
-  // entry needs write on the *directory*, which the worker's cache dirs deliberately don't grant
-  // to non-owners. The download must still count as a success: the model is usable at `dest`,
-  // and failing the whole thing over an orphaned cache copy would be strictly worse.
-  test("a permission-denied cleanup unlink after a successful cross-device copy does not fail the download", async () => {
-    const root1 = makeFakeRoot1();
-    const copies = [];
-    const fakeFs = {
-      dirsCreated: [], renames: [],
-      async mkdir() {},
-      async rename(from, to) {
-        const err = new Error("EXDEV: cross-device link not permitted");
-        err.code = "EXDEV";
-        throw err;
-      },
-      async copyFile(from, to) { copies.push({ from, to }); },
-      async unlink() { throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }); },
-    };
-    const service = new LocalModelDownloadService(null, { root1Client: root1, fs: fakeFs, pollIntervalMs: 1 });
-    const entry = getCatalogEntry("qwen3-0.6b");
-
-    // Must resolve, not reject -- this is the whole point of the fix.
+    const service = new LocalModelDownloadService(null, { root1Client: root1, pollIntervalMs: 1 });
+    const entry = getCatalogEntry("moonshine-tiny");
     await service.downloadEntry(entry, entry.variants[0]);
-
-    expect(copies.length).toBe(1);
+    const listed = Object.values(entry.variants[0].sha256);
+    expect(root1.createdJobs.map((job) => job.spec.expectedSha256)).toEqual(listed);
+    expect(root1.installs.map((file) => file.name)).toEqual(Object.keys(entry.variants[0].sha256).map((name) => `stt/moonshine-tiny/${name}`));
+    expect(root1.createdJobs[0].spec.sources[0]).toContain(`/resolve/${entry.variants[0].hfRevision}/`);
   });
 
-  test("a non-EXDEV rename failure still propagates instead of being silently swallowed", async () => {
+  test("a model with a file nobody can check is not downloaded", async () => {
     const root1 = makeFakeRoot1();
-    const fakeFs = {
-      dirsCreated: [], renames: [],
-      async mkdir() {},
-      async rename() { throw new Error("EACCES: permission denied"); },
-      async copyFile() { throw new Error("should not be called"); },
-      async unlink() { throw new Error("should not be called"); },
-    };
-    const service = new LocalModelDownloadService(null, { root1Client: root1, fs: fakeFs, pollIntervalMs: 1 });
-    const entry = getCatalogEntry("qwen3-0.6b");
+    const service = new LocalModelDownloadService(null, { root1Client: root1, pollIntervalMs: 1 });
+    await expect(service.downloadEntry({ id: "x", kind: "llm" }, { hfRepo: "r", hfFile: "x.gguf" })).rejects.toMatchObject({ code: "not-found" });
+    expect(root1.createdJobs.length).toBe(0);
+  });
 
-    await expect(service.downloadEntry(entry, entry.variants[0])).rejects.toThrow(/EACCES/);
+  test("every model the catalogue offers names the hash of each file, and its revision", () => {
+    for (const entry of LOCAL_MODEL_CATALOG) for (const variant of entry.variants) {
+      if (variant.unpublished) continue;
+      for (const file of LocalModelDownloadService.filesForVariant(variant)) {
+        expect(`${entry.id} ${file.fileName} ${file.sha256}`).toMatch(/ [0-9a-f]{64}$/u);
+        if (!file.downloadUrl) expect(`${entry.id} ${file.hfRevision}`).toMatch(/ [0-9a-f]{40}$/u);
+      }
+    }
+  });
+
+  test("a file root refuses is a failed download, said as one", async () => {
+    const root1 = makeFakeRoot1({ installWith: "checksum-mismatch" });
+    const service = new LocalModelDownloadService(null, { root1Client: root1, pollIntervalMs: 1 });
+    const entry = getCatalogEntry("qwen3-0.6b");
+    await expect(service.downloadEntry(entry, entry.variants[0])).rejects.toMatchObject({ code: "checksum-mismatch" });
+  });
+
+  test("root deletes a model, and its refusal says whose it is", async () => {
+    const entry = getCatalogEntry("qwen3-0.6b");
+    const mine = makeFakeRoot1();
+    await new LocalModelDownloadService(null, { root1Client: mine }).deleteEntry(entry);
+    expect(mine.removed).toEqual(["llm/qwen3-0.6b"]);
+    const theirs = makeFakeRoot1({ removeWith: "Another account on this computer downloaded this model." });
+    await expect(new LocalModelDownloadService(null, { root1Client: theirs }).deleteEntry(entry)).rejects.toMatchObject({ code: "MODEL_OF_ANOTHER_ACCOUNT" });
+  });
+
+  test("root's list of models is the catalogue's", () => {
+    expect(modelListProblem()).toBe(null);
   });
 
   test("downloads a multi-file (stt) entry: one DownloadManager job per file", async () => {
     const root1 = makeFakeRoot1();
-    const fakeFs = makeFakeFs();
-    const service = new LocalModelDownloadService(null, { root1Client: root1, fs: fakeFs, pollIntervalMs: 1 });
+    const service = new LocalModelDownloadService(null, { root1Client: root1, pollIntervalMs: 1 });
     const entry = getCatalogEntry("moonshine-tiny");
     const variant = entry.variants[0];
 
     await service.downloadEntry(entry, variant);
 
     expect(root1.createdJobs.length).toBe(variant.hfFiles.length);
-    expect(fakeFs.renames.length).toBe(variant.hfFiles.length);
-  });
-
-  test("a variant marked archive: true is extracted after download (piper's .tar.bz2 bundle)", async () => {
-    const root1 = makeFakeRoot1();
-    const fakeFs = makeFakeFs();
-    const extractCalls = [];
-    const service = new LocalModelDownloadService(null, {
-      root1Client: root1, fs: fakeFs, pollIntervalMs: 1,
-      extractArchive: async (archivePath, destDir) => extractCalls.push({ archivePath, destDir }),
-    });
-    const entry = getCatalogEntry("piper-en-single");
-    const variant = entry.variants[0];
-
-    await service.downloadEntry(entry, variant);
-
-    expect(extractCalls.length).toBe(1);
-    expect(extractCalls[0].archivePath).toContain("vits-piper-en_US-lessac-medium.tar.bz2");
-    expect(extractCalls[0].destDir).toBe("/var/lib/appmage/ai-models/tts/piper-en-single");
-  });
-
-  test("a non-archive variant is never passed to the extractor", async () => {
-    const root1 = makeFakeRoot1();
-    const fakeFs = makeFakeFs();
-    const extractCalls = [];
-    const service = new LocalModelDownloadService(null, {
-      root1Client: root1, fs: fakeFs, pollIntervalMs: 1,
-      extractArchive: async (...args) => extractCalls.push(args),
-    });
-    const entry = getCatalogEntry("qwen3-0.6b");
-
-    await service.downloadEntry(entry, entry.variants[0]);
-
-    expect(extractCalls.length).toBe(0);
+    expect(root1.installs.length).toBe(variant.hfFiles.length);
   });
 
   // The message is a plain sentence the person reads (the code picks it); the
   // DownloadManager detail goes to the log, never into the error text.
   test("throws a plain, coded error when DownloadManager.create() itself fails", async () => {
     const root1 = makeFakeRoot1({ failWith: "create" });
-    const fakeFs = makeFakeFs();
-    const service = new LocalModelDownloadService(null, { root1Client: root1, fs: fakeFs, pollIntervalMs: 1 });
+    const service = new LocalModelDownloadService(null, { root1Client: root1, pollIntervalMs: 1 });
     const entry = getCatalogEntry("qwen3-0.6b");
 
     await expect(service.downloadEntry(entry, entry.variants[0])).rejects.toMatchObject({ code: "transfer-failed", message: "The download could not be completed. Try again." });
@@ -237,18 +171,16 @@ describe("LocalModelDownloadService.downloadEntry", () => {
 
   test("throws with a clear message when the job itself ends in 'failed'", async () => {
     const root1 = makeFakeRoot1({ stateSequence: ["running", "failed"] });
-    const fakeFs = makeFakeFs();
-    const service = new LocalModelDownloadService(null, { root1Client: root1, fs: fakeFs, pollIntervalMs: 1 });
+    const service = new LocalModelDownloadService(null, { root1Client: root1, pollIntervalMs: 1 });
     const entry = getCatalogEntry("qwen3-0.6b");
 
     await expect(service.downloadEntry(entry, entry.variants[0])).rejects.toMatchObject({ code: "transfer-failed" });
-    expect(fakeFs.renames.length).toBe(0); // never moved a failed download's (nonexistent) file
+    expect(root1.installs.length).toBe(0); // never moved a failed download's (nonexistent) file
   });
 
   test("a variant with no downloadable files throws before ever calling DownloadManager", async () => {
     const root1 = makeFakeRoot1();
-    const fakeFs = makeFakeFs();
-    const service = new LocalModelDownloadService(null, { root1Client: root1, fs: fakeFs, pollIntervalMs: 1 });
+    const service = new LocalModelDownloadService(null, { root1Client: root1, pollIntervalMs: 1 });
 
     await expect(service.downloadEntry({ id: "broken", kind: "llm" }, {})).rejects.toThrow(/no downloadable files/);
     expect(root1.createdJobs.length).toBe(0);

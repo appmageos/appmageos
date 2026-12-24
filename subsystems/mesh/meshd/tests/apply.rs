@@ -122,6 +122,19 @@ fn failure_narrowing_allowed_ips_rolls_back() {
 #[test]
 fn failure_flushing_conntrack_rolls_back() { fail_at("flush_conntrack", Step::Narrow); }
 
+/// At boot the inbound set goes in before the peers; when it can't, there are no peers at all.
+#[test]
+fn boot_adds_no_peer_without_the_inbound_set() {
+    let key = signing_key(5);
+    let v = verifier(&key);
+    let g1 = v.verify(&envelope(&gen1(), &key), 0, NOW, SeqRule::Newer).unwrap();
+    let mut applier = Applier::new(FakePlane { fail_once: Some("swap_acl"), ..Default::default() }, FailingCommit);
+    assert!(applier.boot(&g1, NOW).is_err());
+    assert!(applier.plane.peers.is_empty(), "{:?}", applier.plane.peers);
+    applier.boot(&g1, NOW).unwrap();
+    assert!(!applier.plane.peers.is_empty());
+}
+
 /// The LKG write fails: everything applied is undone and the old LKG stays.
 struct FailingCommit;
 impl LkgCommit for FailingCommit {
@@ -244,6 +257,9 @@ fn a_tampered_or_rolled_back_lkg_is_refused_at_boot() {
     let mut d = daemon_with(&dir, &key);
     assert_eq!(d.boot(NOW), MeshState::Error);
     assert!(d.plane().peers.is_empty(), "nothing applied from a bad LKG");
+    // The map applied before stays the floor: an older signed one is still refused, the current one is not.
+    d.on_map(&envelope(&gen1(), &key), NOW);
+    assert!(d.plane().peers.is_empty(), "an older signed map is refused after a bad LKG");
     // An older (validly signed) map put back as LKG: seq below last-seq.
     std::fs::write(&path, envelope(&gen1(), &key)).unwrap();
     match LkgStore::new(dir.path()).load(&verifier(&key), NOW).unwrap() {

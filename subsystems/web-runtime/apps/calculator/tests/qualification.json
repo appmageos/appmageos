@@ -4,7 +4,7 @@
   "operationInventory": {
     "status": "reviewed",
     "scope": "all-user-visible-jobs",
-    "sourceDigest": "sha256:43c1964c8adae78217d151ad009f76588cc84fd7579f9af67eab20e343460a3a",
+    "sourceDigest": "sha256:5a3f192f5b3ad194c3df626f4567bd1166b5181da178210a593655142c6ae148",
     "reviewedSources": [
       {
         "path": "subsystems/web-runtime/apps/calculator/src/client/CalculatorModel.js",
@@ -12,7 +12,7 @@
       },
       {
         "path": "subsystems/web-runtime/apps/calculator/src/client/CalculatorShortcutManager.js",
-        "digest": "sha256:616995b98afc0f66b707d2f0423757af4219794a3e898bce7eb4097fe2a3ebe8"
+        "digest": "sha256:b8051a9532258ed98e50020a9b134da0d9b931a05e03484c5e1e3f96c542463b"
       }
     ],
     "jobs": [

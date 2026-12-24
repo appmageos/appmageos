@@ -1,4 +1,4 @@
-import { DesktopComponentBase, fileTypes } from "@appmage/app-sdk";
+import { DesktopComponentBase, fileTypes, loadUntrustedRenderer, renderUntrusted } from "@appmage/app-sdk";
 
 export class FilePreviewPanel extends DesktopComponentBase {
   /** A text preview shows at most this much of the file. */
@@ -976,7 +976,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
     const t0 = performance.now();
     try {
       const url = `/api/files/stream?path=${encodeURIComponent(filePath)}`;
-      this.log.info(`readTextFileSecurely: fetching ${url}`);
+      this.log.info("readTextFileSecurely: fetching a file");
       const resp = await fetch(url);
       if (!resp.ok) {
         const body = await resp.text().catch(() => resp.statusText);
@@ -1166,7 +1166,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
 
   // Interactive image viewer with rotation and zoom
   renderImageViewer(host, streamUrl, name) {
-    this.log.info(`renderImageViewer: src=${streamUrl}`);
+    this.log.info("renderImageViewer: showing a picture");
     host.replaceChildren();
     const wrap = this.el("div", "ofm-preview-image-wrap");
     
@@ -1203,7 +1203,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
 
   // HTML5 audio player — custom styled
   renderAudioPlayer(host, streamUrl, item) {
-    this.log.info(`renderAudioPlayer: src=${streamUrl} name=${item?.name}`);
+    this.log.info("renderAudioPlayer: opening a sound");
     host.replaceChildren();
 
     const wrap = this.el("div", "ofm-audio-wrap");
@@ -1255,7 +1255,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
 
   // HTML5 video player — custom styled
   renderVideoPlayer(host, streamUrl, name) {
-    this.log.info(`renderVideoPlayer: src=${streamUrl} name=${name}`);
+    this.log.info("renderVideoPlayer: opening a video");
     host.replaceChildren();
 
     const playerWrap = this.el("div", "ofm-media-player");
@@ -1409,44 +1409,11 @@ export class FilePreviewPanel extends DesktopComponentBase {
       host.appendChild(table);
     }
 
-    // Use marked.js if available for rich rendering
     const rendered = this.el("div", "ofm-md-body");
-    try {
-      const markedLib = window.marked;
-      if (markedLib) {
-        rendered.innerHTML = this.safeMarkdownHtml(markedLib.parse(mdBody, { breaks: true, gfm: true }));
-      } else {
-        // Dynamically load marked.js
-        const script = document.createElement("script");
-        script.src = "/vendor/marked.js";
-        script.onload = () => {
-          if (window.marked && host.contains(rendered)) {
-            rendered.innerHTML = this.safeMarkdownHtml(window.marked.parse(mdBody, { breaks: true, gfm: true }));
-          }
-        };
-        document.head.appendChild(script);
-        // Show basic version while loading
-        rendered.textContent = mdBody;
-      }
-    } catch (e) {
-      this.log.warn("marked parse error:", e);
-      rendered.textContent = mdBody;
-    }
+    const draw = () => { rendered.innerHTML = renderUntrusted(mdBody, { t: (key, values) => this.t(key, values) }); };
+    draw(); // plain text until the renderer is loaded
+    if (!window.marked) loadUntrustedRenderer().then(draw, (error) => this.log.warn("Markdown renderer not loaded", { error: error?.message }));
     host.appendChild(rendered);
-  }
-
-  /**
-   * Markdown output with scripts, event handlers and javascript: links removed (usage: S2). Without the shared
-   * DOMPurify the markup is escaped and shown as text, never inserted raw.
-   */
-  safeMarkdownHtml(html) {
-    const purify = globalThis.window?.DOMPurify;
-    if (typeof purify?.sanitize !== "function") return this.escapeHtml(html);
-    return String(purify.sanitize(String(html ?? ""), {
-      USE_PROFILES: { html: true },
-      FORBID_TAGS: ["style", "form", "input", "button", "textarea", "select", "iframe", "frame", "object", "embed", "link", "meta", "base"],
-      FORBID_ATTR: ["style", "srcset"]
-    }));
   }
 
   /**
@@ -1466,7 +1433,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
     iframe.setAttribute("sandbox", "");
     iframe.setAttribute("referrerpolicy", "no-referrer");
     iframe.setAttribute("title", item.name);
-    iframe.srcdoc = `<meta http-equiv="Content-Security-Policy" content="${FilePreviewPanel.HTML_PREVIEW_CSP}">${html}`;
+    iframe.srcdoc = `<meta http-equiv="Content-Security-Policy" content="${FilePreviewPanel.HTML_PREVIEW_CSP}">${html}`; // html-ok: a sandboxed frame without scripts or network
     content.replaceChildren(iframe);
     return iframe;
   }

@@ -53,4 +53,10 @@ each file-backed tab about a second after you stop typing, after first taking
 in any change on disk, so the file the Assistant reads is your latest text.
 Untitled tabs are never auto-saved.
 
+## Files that are not UTF-8
+
+Text Editor writes UTF-8. A file with another encoding, for example an old
+Windows text file, opens for reading only, with a note above the text, and
+stays as it is. Convert it with another program to change it here.
+
 [Overview](../text-editor.md) · [Development](development.md)

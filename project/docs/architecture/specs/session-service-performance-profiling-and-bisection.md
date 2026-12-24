@@ -3,7 +3,7 @@ title: Session Service Performance Profiling and Bisection
 description: Platform architecture and operational guide for automated session server CPU, memory, and I/O telemetry, performance regression bisection, and background service optimization.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-17
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -19,7 +19,8 @@ Because this process runs continuously across the entire user session, **strict 
 - **Zero Busy Polling**: Polling timers (`setInterval`) must never be scheduled with sub-minute intervals for non-interactive tasks. Long-lived background pollers (e.g. token expiries, periodic account sync) must use $\ge 10\text{--}30$ minute intervals with unref handles (`timer.unref()`).
 - **Atomic SQLite Transactions**: All bulk inserts/updates to session databases (`contacts.db`, `mail.db`, `chat.db`) must be wrapped inside atomic `transaction(fn)` blocks. In `bun:sqlite`, unbatched queries execute as separate autocommit transactions, triggering high-frequency `fsync` syscalls and massive I/O spikes.
 
-- **One system bus connection for calls**: ask the system bus through `systemInterface()` (`system-ui-server/src/server/helpers/system-bus.js`), never through a `dbus.systemBus()` of your own. It shares one connection, gives every call a time limit, fails waiting calls when the bus goes away and connects again at the next call. Signals are watched over the same connection with `watchSystemSignal()`, which starts again by itself after the bus was lost. Only the older services that watch signals for their whole life have their own connection; `tests/system-bus-connections.test.js` lists those with their reason and fails on any other.
+- **One system bus connection for calls**: ask the system bus through `systemInterface()` (`system-ui-server/src/server/helpers/system-bus.js`), never through a `dbus.systemBus()` of your own. It shares one connection, gives every call a time limit, fails waiting calls when the bus goes away and connects again at the next call. Signals are watched over the same connection with `watchSystemSignal()`, which starts again by itself after the bus was lost.
+- **A connection of its own is held, not opened**: a service that exports an object (the Wi-Fi and Bluetooth agents) or watches many signals for its whole life uses `holdBus(open, setup)` from the same file, on the system bus or the session bus. It always listens for errors (a connection without a listener ends the whole server when the bus goes away), and after a loss it opens a new connection and runs `setup` again: export, match rules, and one read of the current state, because signals sent in between are gone. A caller that opens again at its next use takes `openBus()`. `tests/system-bus-connections.test.js` fails on a bus opened anywhere else.
 
 ### Why bus connections are counted
 

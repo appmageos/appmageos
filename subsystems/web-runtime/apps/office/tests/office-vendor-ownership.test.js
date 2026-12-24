@@ -11,17 +11,19 @@ import { createHash } from "node:crypto";
 // replacing 0.18.5 (prototype pollution and ReDoS while parsing user-opened spreadsheets). The reproducible
 // vendor build that will fetch and verify it is still to come.
 const vendors = [
-  ["mammoth.browser.min.js", "writer/WriterEngineAdapter.js", "5d4c0e7c9165d70b78f789c5274a2c7846d9e1c06ec19b69afa6ef45f789a3b9"],
+  ["mammoth.browser.min.js", null,   // no longer loaded: Writer opens documents only in the editor
+     "5d4c0e7c9165d70b78f789c5274a2c7846d9e1c06ec19b69afa6ef45f789a3b9"],
   ["xlsx.full.min.js", "sheets/SheetsEngineAdapter.js", "cc015130aa8521e7f088f88898eba949ccdcbfb38df0bd129b44b7273c3a6f41"]
 ];
 
 for (const [name, adapter, digest] of vendors) {
   test(`Office owns the unchanged lazy import library ${name}`, async () => {
-    const adapterUrl = new URL(`../src/client/components/${adapter}`, import.meta.url);
-    const source = await readFile(adapterUrl, "utf8");
-    assert.ok(source.includes(`loadScript(new URL("../../vendor/${name}", import.meta.url).href)`));
-    assert.ok(!source.includes(`"/vendor/${name}"`));
-    const bytes = await readFile(new URL(`../../vendor/${name}`, adapterUrl));
+    if (adapter) {
+      const source = await readFile(new URL(`../src/client/components/${adapter}`, import.meta.url), "utf8");
+      assert.ok(source.includes(`loadScript(new URL("../../vendor/${name}", import.meta.url).href)`));
+      assert.ok(!source.includes(`"/vendor/${name}"`));
+    }
+    const bytes = await readFile(new URL(`../src/client/vendor/${name}`, import.meta.url));
     assert.equal(createHash("sha256").update(bytes).digest("hex"), digest);
     await assert.rejects(access(new URL(`../../system-ui-server/src/client/vendor/${name}`, import.meta.url)), { code: "ENOENT" });
   });

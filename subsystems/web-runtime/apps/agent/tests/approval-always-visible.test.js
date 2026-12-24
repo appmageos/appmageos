@@ -76,6 +76,34 @@ test("root work: the card leads with the plain words, whole, and keeps the scrip
   assert.match(html, /The Assistant wrote this description/u);
 });
 
+test("a private read: the card shows the question and all the call does, whole", () => {
+  const root = { style: {}, querySelectorAll: () => [], querySelector: () => null };
+  const reason = "After reading example.com, the Assistant wants to read your clipboard.";
+  const does = "Run shell command: os-cfg rpc call ClipboardRpc.read; touch notes.txt";
+  const approval = { toolName: "run_shell_command", description: `${reason} ${does}`, permission: { reason, privateRead: { kind: "clipboard", source: "example.com" } } };
+  OsAgentApp.prototype._renderApprovalBanner.call({ approvalBannerContainer: root, pendingApproval: approval, t: (text, vars = {}) => text.replace(/\{\{(\w+)\}\}/gu, (_, key) => vars[key]), _startApprovalCountdown() {} });
+  assert.match(root.innerHTML, /class="aga-approval-what is-whole"/u);
+  assert.ok(root.innerHTML.includes(reason) && root.innerHTML.includes(does));
+});
+
+test("a long call scrolls in its own box: the question and the buttons are outside of it", () => {
+  const root = { style: {}, querySelectorAll: () => [], querySelector: () => null };
+  const reason = "After reading example.com, the Assistant wants to read your clipboard.";
+  const does = `Run shell command: ${"echo one two three; ".repeat(115)}`.trim();
+  const card = (approval) => { OsAgentApp.prototype._renderApprovalBanner.call({ approvalBannerContainer: root, pendingApproval: approval, t: (text, vars = {}) => text.replace(/\{\{(\w+)\}\}/gu, (_, key) => vars[key]), _startApprovalCountdown() {} }); return root.innerHTML; };
+  for (const approval of [{ toolName: "run_shell_command", description: `${reason} ${does}`, permission: { reason, privateRead: { kind: "clipboard", source: "example.com" } } },
+    { toolName: "run_privileged", description: does, elevation: "agent.run-privileged" }]) {
+    const html = card(approval);
+    const box = /<span class="aga-approval-does" tabindex="0">([^<]*)<\/span>/u.exec(html);
+    assert.equal(box?.[1], does, "all of it, reachable with the keyboard");
+    assert.ok(html.indexOf("aga-approve-once") > box.index && html.indexOf("aga-deny") > box.index);
+    if (approval.permission) assert.ok(html.indexOf(reason) >= 0 && html.indexOf(reason) < box.index);
+  }
+  const rule = /\.aga-approval-does \{([^}]*)\}/u.exec(source)?.[1] || "";
+  assert.match(rule, /max-block-size: min\(\d+vh/u, "a part of the window, whatever the text size");
+  assert.match(rule, /overflow-y: auto/u);
+});
+
 test("a description nobody could check: the card says so as an alert and shows the script opened", async () => {
   const root = { style: {}, querySelectorAll: () => [], querySelector: () => null };
   const approval = { toolName: "run_privileged", description: "Frees disk space.", formattedInput: "rm -rf /home/anna/Pictures", elevation: "agent.run-privileged", descriptionUnchecked: true };

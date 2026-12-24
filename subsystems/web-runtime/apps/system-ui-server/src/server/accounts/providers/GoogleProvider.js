@@ -1,6 +1,8 @@
+import { guestsAfter } from "../guestList.js";
 import { randomBytes } from "node:crypto";
 import { BaseAccountProvider } from "../BaseAccountProvider.js";
 import { isExplicitRejection, providerAnswerError } from "../accountFailure.js";
+import { serverSecret } from "../../../../../user-session-server/src/runtime-kit/index.js";
 
 export default class GoogleProvider extends BaseAccountProvider {
   static id = "google";
@@ -12,11 +14,24 @@ export default class GoogleProvider extends BaseAccountProvider {
   static authType = "oauth2";
   static capabilities = ["mail", "calendar", "contacts", "chat", "files"];
 
+  /**
+   * What the guests of an event get when it changes. `choices`: each notifyAttendees value this account follows, as it
+   * writes it. `quietReachesGuests`: without a mail Google still puts the event, and every change of it, in the calendar of
+   * a guest who has a Google account, so "none" is no private change.
+   */
+  guestNotices = Object.freeze({ choices: Object.freeze({ all: "all", external_only: "externalOnly", none: "none" }), quietReachesGuests: true });
+
+  /** The query of a calendar write that carries the person's choice; without one all guests are told. */
+  _sendUpdates(notifyAttendees) {
+    const { choices } = this.guestNotices;
+    return `sendUpdates=${Object.hasOwn(choices, notifyAttendees ?? "") ? choices[notifyAttendees] : choices.all}`;
+  }
+
   clientId = process.env.APPMAGE_GOOGLE_CLIENT_ID || "315582913888-pis9h0li13ek4vocs4d7i1cdlaq6ivlp.apps.googleusercontent.com";
   // Secrets are injected into the service environment (or supplied for the
   // one OAuth transaction); they must never be compiled into the app or
   // returned by the provider catalog RPC.
-  clientSecret = process.env.APPMAGE_GOOGLE_CLIENT_SECRET || "";
+  clientSecret = serverSecret("APPMAGE_GOOGLE_CLIENT_SECRET");
 
   getAuthSpec() {
     return {
@@ -228,7 +243,7 @@ export default class GoogleProvider extends BaseAccountProvider {
     });
   }
 
-  async _httpPatch(urlStr, body, contentType = "application/json", accessToken = null) {
+  async _httpPatch(urlStr, body, contentType = "application/json", accessToken = null, extraHeaders = {}) {
     const https = await import("https");
     return new Promise((resolve, reject) => {
       const parsed = new URL(urlStr);
@@ -236,7 +251,8 @@ export default class GoogleProvider extends BaseAccountProvider {
         "Content-Type": contentType,
         "Content-Length": Buffer.byteLength(body),
         "Accept": "application/json",
-        "User-Agent": "AppMageOS-AccountService/1.0"
+        "User-Agent": "AppMageOS-AccountService/1.0",
+        ...extraHeaders
       };
       if (accessToken) {
         headers["Authorization"] = `Bearer ${accessToken}`;
@@ -857,10 +873,10 @@ export default class GoogleProvider extends BaseAccountProvider {
     };
   }
 
-  async createCalendarEvent(credentials, providerCalendarId, canonicalEvent, onTokenRefreshed = null) {
+  async createCalendarEvent(credentials, providerCalendarId, canonicalEvent, onTokenRefreshed = null, { notifyAttendees } = {}) {
     let token = credentials.accessToken;
     const body = JSON.stringify(this._canonicalToGoogleEvent(canonicalEvent));
-    const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events?sendUpdates=all`;
+    const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events?${this._sendUpdates(notifyAttendees)}`;
 
     const execute = async (accessToken) => this._httpPost(url, body, "application/json", accessToken);
 
@@ -879,12 +895,14 @@ export default class GoogleProvider extends BaseAccountProvider {
     }
   }
 
-  async updateCalendarEvent(credentials, providerCalendarId, providerEventId, patch, scope = "event", onTokenRefreshed = null) {
+  async updateCalendarEvent(credentials, providerCalendarId, providerEventId, patch, scope = "event", onTokenRefreshed = null, { notifyAttendees, guestsBefore = null } = {}) {
     let token = credentials.accessToken;
-    const body = JSON.stringify(this._canonicalToGoogleEvent(patch));
-    const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events/${encodeURIComponent(providerEventId)}?sendUpdates=all`;
+    const change = this._canonicalToGoogleEvent(patch);
+    const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events/${encodeURIComponent(providerEventId)}?${this._sendUpdates(notifyAttendees)}`;
 
-    const execute = async (accessToken) => this._httpPatch(url, body, "application/json", accessToken);
+    const execute = async (accessToken) => (change.attendees
+      ? this._patchGuests(url, accessToken, (event) => ({ ...change, attendees: this._keepAnswers(change.attendees, event, guestsBefore) }))
+      : this._httpPatch(url, JSON.stringify(change), "application/json", accessToken));
 
     try {
       const gEvent = await execute(token);
@@ -901,9 +919,9 @@ export default class GoogleProvider extends BaseAccountProvider {
     }
   }
 
-  async deleteCalendarEvent(credentials, providerCalendarId, providerEventId, onTokenRefreshed = null) {
+  async deleteCalendarEvent(credentials, providerCalendarId, providerEventId, onTokenRefreshed = null, { notifyAttendees } = {}) {
     let token = credentials.accessToken;
-    const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events/${encodeURIComponent(providerEventId)}?sendUpdates=all`;
+    const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events/${encodeURIComponent(providerEventId)}?${this._sendUpdates(notifyAttendees)}`;
 
     const execute = async (accessToken) => this._httpDelete(url, accessToken);
 
@@ -920,21 +938,35 @@ export default class GoogleProvider extends BaseAccountProvider {
     }
   }
 
+  /**
+   * Change an event's guests. The account replaces the list as a whole, so `change` gets the event as it is there now and
+   * returns what to send. If a guest answered in between, the account refuses (412) and it is done again on the new list.
+   */
+  async _patchGuests(url, accessToken, change) {
+    for (let attempt = 1; ; attempt += 1) {
+      const event = await this._httpGet(url.split("?")[0], accessToken);
+      try { return await this._httpPatch(url, JSON.stringify(change(event)), "application/json", accessToken, event.etag ? { "If-Match": event.etag } : {}); }
+      catch (error) { if (error.status !== 412 || attempt === 3) throw error; }
+    }
+  }
+
+  /** The guests after the change made here, those on the event already with their answers and notes; undefined when the list can't be seen in full. */
+  _keepAnswers(wanted, { attendees = [], attendeesOmitted, guestsCanSeeOtherGuests, organizer }, before) {
+    if (attendeesOmitted || (guestsCanSeeOtherGuests === false && !organizer?.self)) return undefined;
+    return guestsAfter(attendees, wanted, before);
+  }
+
   async respondCalendarEvent(credentials, providerCalendarId, providerEventId, response, onTokenRefreshed = null) {
     let token = credentials.accessToken;
-    // Map response: 'accepted' | 'declined' | 'tentative'
-    const body = JSON.stringify({
-      attendees: [
-        {
-          email: credentials.email || "me",
-          self: true,
-          responseStatus: response
-        }
-      ]
-    });
     const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events/${encodeURIComponent(providerEventId)}`;
 
-    const execute = async (accessToken) => this._httpPatch(url, body, "application/json", accessToken);
+    const execute = async (accessToken) => this._patchGuests(url, accessToken, ({ attendees = [], attendeesOmitted, guestsCanSeeOtherGuests }) => {
+      const own = attendees.find((guest) => guest.self);
+      if (!own) throw Object.assign(new Error("This account is not a guest of the event"), { status: 400 });
+      const answered = { ...own, responseStatus: response };
+      // A list this person can't see in full is never sent back as if it were all of it.
+      return attendeesOmitted || guestsCanSeeOtherGuests === false ? { attendeesOmitted: true, attendees: [answered] } : { attendees: attendees.map((guest) => (guest === own ? answered : guest)) };
+    });
 
     try {
       const gEvent = await execute(token);
@@ -1034,6 +1066,10 @@ export default class GoogleProvider extends BaseAccountProvider {
       organizerEmail: g.organizer?.email || null,
       creatorName: g.creator?.displayName || g.creator?.email || null,
       creatorEmail: g.creator?.email || null,
+      // Who may have written it, for telling the person's own entries from others' (UnifiedCalendarService).
+      creatorIsSelf: g.creator?.self === true,
+      organizerIsSelf: g.organizer?.self === true,
+      othersWrite: g.guestsCanModify === true || !["default", "focusTime", "outOfOffice", "workingLocation"].includes(g.eventType || "default"),
       visibility: g.visibility || "default",
       availability: g.transparency === "transparent" ? "free" : "busy",
       conference,
@@ -1077,7 +1113,7 @@ export default class GoogleProvider extends BaseAccountProvider {
         email: a.email,
         displayName: a.displayName || undefined,
         optional: a.role === "optional",
-        responseStatus: a.responseStatus || "needsAction"
+        responseStatus: !a.responseStatus || a.responseStatus === "needs_action" ? "needsAction" : a.responseStatus
       }));
     }
 

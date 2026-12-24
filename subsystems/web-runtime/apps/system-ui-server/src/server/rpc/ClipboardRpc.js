@@ -1,4 +1,5 @@
 // The clipboard and its history, for the Assistant and apps (ClipboardService).
+import { handedOn } from "../helpers/open-places.js";
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 const id = z.string().regex(/^\d+$/u, "a history id from ClipboardRpc.history").max(20);
@@ -17,7 +18,7 @@ export default class ClipboardRpc extends BaseRpc {
     return (await this.service()).read();
   }
 
-  @rpcMethod({ permission: "clipboard.write", risk: "local-write", everyday: true, verifies: true,
+  @rpcMethod({ returns: "own", destinations: { text: "none", html: "none" }, paths: { imagePath: "read", "filePaths[]": "read-tree" }, permission: "clipboard.write", risk: "local-write", everyday: true, verifies: true,
     description: "Copy something to the clipboard, ready to paste anywhere: text, html (rich text), imagePath (a picture file, pasted as the picture) or filePaths (files, pasted in Files or into an upload box); secret: true marks text as a password so clipboard history never keeps it. Any text the person gives is copied exactly as given, real or made up (an address, a quote, a code). Only when they ask to copy: \"give me / what's her number\" is answered by saying it. Reads it back to confirm.",
     intents: ["copy this to the clipboard", "copy that", "put it on my clipboard", "copy the picture", "copy the file so I can paste it", "copy the link", "copy the number", "copy this text", "copy the address", "can you copy this for me", "copy these words", "copy the email address from the file", "copy her phone number from the note"],
     example: { text: "Meeting moved to 3 pm" },
@@ -30,10 +31,11 @@ export default class ClipboardRpc extends BaseRpc {
     }).refine((a) => [a.text, a.html, a.imagePath, a.filePaths].some((v) => v !== undefined), "Give text, html, imagePath or filePaths.")
   })
   async write(params) {
-    return (await this.service()).write(params);
+    const filePaths = params.filePaths && await Promise.all(params.filePaths.map(handedOn));
+    return (await this.service()).write({ ...params, ...(filePaths ? { filePaths } : {}) });
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", everyday: true, check: "ClipboardRpc.read",
+  @rpcMethod({ returns: "own", permission: "system-only", risk: "local-write", everyday: true, check: "ClipboardRpc.read",
     description: "Empty the clipboard now, so nothing pastes. Earlier copies stay listed (ClipboardRpc.forget removes those).",
     intents: ["clear the clipboard", "empty my clipboard"],
     schema: z.object({}).optional()
@@ -42,7 +44,7 @@ export default class ClipboardRpc extends BaseRpc {
     return (await this.service()).clear();
   }
 
-  @rpcMethod({ permission: "system-only", risk: "read", everyday: true,
+  @rpcMethod({ private: "clipboard", permission: "system-only", risk: "read", everyday: true,
     description: "Clipboard history, newest first: id and a short preview of each thing copied (pictures show as binary data). query filters by text. Secrets from password managers are never kept.",
     intents: ["show my clipboard history", "what have I copied", "the link I copied before", "find something I copied earlier", "what was that thing I copied", "things I copied today"],
     example: { query: "http", limit: 10 },
@@ -61,7 +63,7 @@ export default class ClipboardRpc extends BaseRpc {
     return (await this.service()).get({ id: entry });
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", everyday: true, verifies: true,
+  @rpcMethod({ returns: "own", permission: "system-only", risk: "local-write", everyday: true, verifies: true,
     description: "Copy a clipboard history entry again (by id, from history), so it is what pastes now.",
     intents: ["use that one again", "put the earlier one back on the clipboard", "paste the thing I copied before"],
     example: { id: "12" },

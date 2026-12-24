@@ -112,7 +112,7 @@ export function voiceCardView({ voiceModeEnabled = false, voiceStatus = "idle", 
       // Nobody could check the words: say so here, the script is in the full window.
       unchecked: Boolean(pendingApproval.descriptionUnchecked),
       onceOnly: Boolean(pendingApproval.onceOnly),
-      inline: !pendingApproval.elevation && !pendingApproval.descriptionUnchecked && !pendingApproval.filesChanged && !INLINE_BLOCKED_TOOLS.has(pendingApproval.toolName),
+      inline: !pendingApproval.elevation && !pendingApproval.descriptionUnchecked && !pendingApproval.filesChanged && !pendingApproval.cut && !INLINE_BLOCKED_TOOLS.has(pendingApproval.toolName),
       subAgent: subAgentAsks,
       // Still waiting from a request before this call (it is never silently dropped; a new request withdraws it).
       earlier: Boolean(pendingApproval.earlier),

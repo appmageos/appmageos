@@ -120,7 +120,7 @@ const IDENTIFIER = /^(?:[a-z]+(?:[A-Z][a-z0-9]*)+|[a-z0-9]+(?:_[a-z0-9]+)+|[a-z]
 // What a permission is for, by what the code calls; a declared permission nothing uses is a
 // needless ask of the person.
 const PERMISSION_USES = {
-  "settings.read": () => true, // the OS look: the SDK reads the theme tokens with it
+  "settings.read": (ctx) => /OSConfigurationRpc\.getSettings?\b/u.test(ctx.clientText + ctx.serverText), // the OS look needs no permission
   network: (ctx) => /\bfetch\(|app\.fetch\(/u.test(ctx.clientText + ctx.serverText),
   notifications: (ctx) => /notify\(|Notification\b/u.test(ctx.clientText + ctx.serverText),
   "file-picker": (ctx) => /files\.pick\(/u.test(ctx.clientText),

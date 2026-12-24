@@ -1,9 +1,10 @@
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { actorFrom, currentActor } from "../helpers/agent-actor.js";
 
-// The actor driving this call: the Assistant's in-process tools (async context), or the
-// Assistant's sandboxed os-cfg, which marks its requests (context.actor). Only ever narrows.
-const actorOf = (context) => currentActor() || actorFrom(context?.actor);
+// The actor driving this call: the Assistant's in-process tools (async context), or a program the
+// Assistant started (context.actor). Any other program than one of the person's own surfaces
+// counts as an automation: it presses no human-only control either. Only ever narrows.
+const actorOf = (context) => currentActor() || actorFrom(context?.actor) || (context?.identity?.page === false ? "automation" : null);
 
 export default class UiControllerRpc extends BaseRpc {
   static agentScope = "global";
@@ -13,7 +14,7 @@ export default class UiControllerRpc extends BaseRpc {
     return (await this.appServer.getService("UiControllerService")).surfaces(options);
   }
 
-  @rpcMethod({ permission: "system-only", agent: false, description: "Run an ordered action batch against an OS UI surface.", schema: z.object({
+  @rpcMethod({ destinations: { steps: "fetch" }, permission: "system-only", agent: false, description: "Run an ordered action batch against an OS UI surface.", schema: z.object({
     surface: z.string().min(1).max(128),
     steps: z.array(z.record(z.any())).min(1).max(200),
     // Up to 10 minutes: a step may wait on the person (an approval, a sign-in), not only on a render.
@@ -23,7 +24,7 @@ export default class UiControllerRpc extends BaseRpc {
     return (await this.appServer.getService("UiControllerService")).runBatch(surface, steps, timeout, { actor: actorOf(context) });
   }
 
-  @rpcMethod({ permission: "system-only", description: "Resolve exactly one ready semantic UI target.", schema: z.object({
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Resolve exactly one ready semantic UI target.", schema: z.object({
     surface: z.string().optional(), appId: z.string().optional(), windowInstanceId: z.string().optional(),
     controllerInstanceId: z.string().optional(), generation: z.number().int().optional(), view: z.string().optional(),
     componentInstanceId: z.string().min(1).max(200).optional(),
@@ -37,7 +38,7 @@ export default class UiControllerRpc extends BaseRpc {
     return controller.describeCompactTarget(targetQuery, { includeMenus: detail === "menus" });
   }
 
-  @rpcMethod({ permission: "system-only", description: "Execute one semantic app command or control against an exact live target.", schema: z.object({
+  @rpcMethod({ destinations: { "operation.value": "fetch" }, permission: "system-only", description: "Execute one semantic app command or control against an exact live target.", schema: z.object({
     target: z.object({ surface: z.string().optional(), appId: z.string().optional(), windowInstanceId: z.string().optional(), controllerInstanceId: z.string().optional(), generation: z.number().int().optional(), view: z.string().optional(), controlId: z.string().optional(), commandId: z.string().optional(), componentInstanceId: z.string().min(1).max(200).optional() }),
     operation: z.object({ kind: z.enum(["command", "control"]), id: z.string().min(1).max(200), operation: z.enum(["activate", "set", "select", "toggle", "submit"]).optional(), value: z.unknown().optional(), componentInstanceId: z.string().min(1).max(200).optional(), tabId: z.string().min(1).max(200).optional() }),
     timeout: z.number().int().min(1000).max(120000).optional()

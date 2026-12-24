@@ -35,9 +35,9 @@ import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseClass, childEnvironment } from "../../../../../user-session-server/src/runtime-kit/index.js";
 import { expandHome, globRegExp } from "../permissions/PermissionProfiles.js";
-import { ALWAYS_HIDDEN } from "../permissions/ProtectedPlaces.js";
+import { ALWAYS_HIDDEN, INSTRUCTION_FILES, hiddenPlaces } from "../permissions/ProtectedPlaces.js";
 import { buildSeccompFilter } from "./seccomp.js";
 import { AgentNetworkProxy } from "./AgentNetworkProxy.js";
 import { AgentOsCfgBroker } from "./AgentOsCfgBroker.js";
@@ -52,10 +52,7 @@ const PROXY_SOCKS_PORT = 1080;
 export { ALWAYS_HIDDEN };
 
 /** Stay read-only even inside a writable root: what runs later, outside the sandbox. */
-export const PROTECTED_IN_HOME = Object.freeze([
-  ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zprofile", ".zshenv", ".config/fish",
-  ".config/environment.d", ".config/autostart", ".config/systemd", ".local/share/applications", ".local/bin", ".gitconfig", ".config/git",
-]);
+export const PROTECTED_IN_HOME = INSTRUCTION_FILES;
 
 /** Writable/readable roots outside the home folder are limited to these trees. */
 export const OUTSIDE_HOME_ROOTS = Object.freeze(["/mnt", "/media", "/srv", "/run/media"]);
@@ -143,8 +140,8 @@ async function exists(p) {
 export async function buildSandboxPlan({ profile, homeDir, workspace, readRoots = [], grants = {}, dataRoots = [] }) {
   const notes = [];
   const hidden = [];
-  for (const rel of ALWAYS_HIDDEN) {
-    const p = path.join(homeDir, rel);
+  for (const p of hiddenPlaces(homeDir)) {
+    if (!within(p, homeDir) || hidden.some((h) => h.dir && within(p, h.path))) continue; // never mounted, or masked with its folder
     const info = await lstat(p).catch(() => null);
     if (!info) continue;
     let target = p;
@@ -234,6 +231,16 @@ export async function buildSandboxPlan({ profile, homeDir, workspace, readRoots 
   plan.notes = notes;
   return plan;
 }
+
+/** `git` inside: status, diff, log and show are free reads, so they start none of the helper programs a
+ * repository's settings may name (file monitor, external diff, text conversion). Everything else is plain git. */
+export const gitReadsOnly = (git = "/usr/bin/git") => `#!/bin/sh
+case "$1" in
+  status) exec ${git} -c core.fsmonitor=false "$@" ;;
+  diff|log|show) sub=$1; shift; exec ${git} -c core.fsmonitor=false "$sub" --no-ext-diff --no-textconv "$@" ;;
+esac
+exec ${git} "$@"
+`;
 
 /** The environment inside: nothing from the session server leaks in (tokens, bus addresses). */
 export function sandboxEnvironment(plan, { user, lang = process.env.LANG, path: hostPath = process.env.PATH } = {}) {
@@ -348,7 +355,7 @@ export class AgentSandbox extends BaseClass {
 
   _scopeEnv() {
     const runtime = process.env.XDG_RUNTIME_DIR || `/run/user/${this.uid}`;
-    return { ...process.env, XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS || `unix:path=${runtime}/bus` };
+    return childEnvironment({ XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS || `unix:path=${runtime}/bus` });
   }
 
   async _topLevel() {
@@ -444,6 +451,7 @@ export class AgentSandbox extends BaseClass {
       await writeFile(path.join(dir, "seccomp.bpf"), buildSeccompFilter());
       const shim = `#!/bin/sh\nexec ${shellQuote(this.bunPath)} ${shellQuote(path.join(HERE, "os-cfg-shim.mjs"))} "$@"\n`;
       await writeFile(path.join(dir, "bin", "os-cfg"), shim, { mode: 0o755 });
+      await writeFile(path.join(dir, "bin", "git"), gitReadsOnly(), { mode: 0o755 });
       await writeFile(path.join(dir, "start.sh"), startScript(plan, { landlock: caps.landlock, seccomp: caps.seccomp, bunPath: this.bunPath, bridgePath: path.join(HERE, "bridge.mjs") }), { mode: 0o755 });
       const osCfgPaths = await this._osCfgPaths();
       instance.broker = await new AgentOsCfgBroker({ socketPath: path.join(dir, "os-cfg.sock"), threadId, homeDir: plan.homeDir, authorize: authorizeOsCfg, osCfgPath: osCfgPaths[0] || "/usr/bin/os-cfg" }, this.appServer).start();

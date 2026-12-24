@@ -10,6 +10,7 @@ export class RpcError extends Error {
     this.type = error.type;
     this.data = error.data;
     this.retryable = Boolean(error.retryable);
+    if (Number.isFinite(error.retryAfterSeconds)) this.retryAfterSeconds = error.retryAfterSeconds;
   }
 }
 

@@ -10,10 +10,12 @@ async function fileExistsSafe(targetPath) {
   }
 }
 import path from "path";
-import { exec, execFile } from "child_process";
+import { writeJsonAtomic, childEnvironment } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { applicable, isMirrored, layoutFor, matchesLive, monitorsFromDisplays, realDisplays, setKey, withLayout } from "../../desktop/DisplayLayouts.js";
+import { execFile } from "child_process";
 import { promisify } from "util";
+import { sessionCommand } from "../session-command.js";
 
-const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
 const SCALE_HELPER = "/usr/lib/appmage/appmage_sign_in_scale.py";
 
@@ -21,8 +23,7 @@ export default class Display {
   constructor(service) {
     this.service = service;
     this.boundSettingsName = "display";
-    // Tests replace this; production runs wlr-randr through the shell.
-    this.exec = execAsync;
+    this.exec = execFileAsync; // Tests replace this.
   }
 
   async onInitialize(service) {
@@ -61,37 +62,39 @@ export default class Display {
     const wayfireConfigPath = this.service.getCurrentUserPath(user, ".config", "wayfire.ini");
     if (!settings || !(await fileExistsSafe(wayfireConfigPath))) return;
 
+    // A saved list can name monitors that are not here now (another desk): wlr-randr refuses the whole
+    // command for one unknown name, so only connected ones are applied.
+    const displays = this.service.getDisplays ? realDisplays(await this.service.getDisplays()) : [];
+    const monitors = applicable(settings.monitors, displays);
+    const mirrored = monitors.filter(isMirrored);
+    // A save that leaves every monitor off is not sleep: the next display event lights one (_displaysChanged).
+    const staysOn = (d) => (monitors.find((m) => m.name === d.name) || d).enabled !== false;
+    if (displays.length && !displays.some(staysOn)) this.wasLit = false;
+
     // 1. Build and run wlr-randr command
-    if (settings.monitors && Array.isArray(settings.monitors)) {
-      let cmdParts = [];
-      for (const mon of settings.monitors) {
-        cmdParts.push(`--output ${mon.name}`);
+    // Never skipped around a mirror: a mirrored monitor's own values are not what it shows.
+    const hadMirror = await this.hasMirror(user);
+    if (monitors.length && (!displays.length || mirrored.length || hadMirror || !matchesLive(monitors, displays))) {
+      const args = [];
+      for (const mon of monitors) {
+        if (isMirrored(mon)) continue; // only wayfire.ini can say it (below)
+        args.push("--output", String(mon.name));
         if (mon.enabled !== false) {
           const modeParts = mon.mode ? mon.mode.split("@") : [];
           const resolution = modeParts[0] || "1280x720";
           const rate = modeParts[1] ? parseFloat(modeParts[1]) : null;
-
-          if (rate) {
-            cmdParts.push(`--mode ${resolution}@${rate}Hz`);
-          } else {
-            cmdParts.push(`--mode ${resolution}`);
-          }
-          cmdParts.push(`--pos ${mon.position || "0,0"}`);
-          cmdParts.push(`--scale ${parseFloat(mon.scale) || 1.0}`);
-          cmdParts.push(`--transform ${mon.transform || "normal"}`);
+          args.push("--mode", rate ? `${resolution}@${rate}Hz` : resolution);
+          args.push("--pos", String(mon.position || "0,0"));
+          args.push("--scale", String(parseFloat(mon.scale) || 1.0));
+          args.push("--transform", String(mon.transform || "normal"));
         } else {
-          cmdParts.push("--off");
+          args.push("--off");
         }
       }
 
-      if (cmdParts.length > 0) {
-        const user = this.service.identity.requireCurrentUser();
-        const isRoot = process.getuid?.() === 0;
-        const fullCmd = isRoot
-          ? `runuser -u ${user.username} -- env WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/${user.uid} wlr-randr ${cmdParts.join(" ")}`
-          : `env WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/${user.uid} wlr-randr ${cmdParts.join(" ")}`;
-
-        this.service.log.info(`Display Helper: Executing command: ${fullCmd}`);
+      if (args.length > 0) {
+        const command = sessionCommand(this.service.identity.requireCurrentUser(), ["wlr-randr", ...args]);
+        this.service.log.info(`Display Helper: applying wlr-randr ${args.join(" ")}`);
         // This used to be a fire-and-forget exec(): on a mode wlr-randr
         // rejects (confirmed live 2026-08-19 on real amdgpu hardware --
         // QEMU's virtio-gpu-gl is far more permissive about arbitrary
@@ -106,7 +109,7 @@ export default class Display {
         // real RPC error instead of swallowed) and stops the persist step
         // below from running when the mode was never actually applied.
         try {
-          await this.exec(fullCmd);
+          await this.exec(...command, { env: childEnvironment() });
           this.service.log.info("Display Helper: Dynamic configuration applied successfully.");
         } catch (error) {
           this.service.log.error(`Display Helper wlr-randr failed: ${error.stderr || error.message}`);
@@ -117,10 +120,85 @@ export default class Display {
 
     // 2. Persist to wayfire.ini: only the outputs this save names (withOutputSections).
     const content = await readFile(wayfireConfigPath, "utf8");
-    const newContent = withOutputSections(content, settings.monitors);
-    if (newContent === content) return;
-    await writeFile(wayfireConfigPath, newContent, "utf8");
-    this.service.log.info("Display Helper: Persisted displays to wayfire.ini");
+    const newContent = withOutputSections(content, monitors);
+    // wlr-randr sets every monitor, so a mirrored one is itself again after it. Writing the file, changed or
+    // not, makes the compositor read `mode = mirror` again.
+    if (newContent !== content || mirrored.length) {
+      await writeFile(wayfireConfigPath, newContent, "utf8");
+      this.service.log.info("Display Helper: Persisted displays to wayfire.ini");
+    }
+    if (monitors.length && displays.length) await this.rememberLayout(user, displays, { monitors, mainMonitor: settings.mainMonitor });
+  }
+
+  /** Whether the compositor's settings mirror a monitor. */
+  async hasMirror(user) {
+    const text = await readFile(this.service.getCurrentUserPath(user, ".config", "wayfire.ini"), "utf8").catch(() => "");
+    return /^\s*mode\s*=\s*mirror\b/mu.test(text);
+  }
+
+  layoutsFile(user) {
+    return path.join(this.service.getCurrentUserConfigDir(user), "display-layouts.json");
+  }
+
+  async readLayouts(user) {
+    try {
+      return JSON.parse(await readFile(this.layoutsFile(user), "utf8"));
+    } catch (error) {
+      if (error.code !== "ENOENT") this.service.log.warn("Display Helper: remembered arrangements not readable", { error: error.message });
+      return null;
+    }
+  }
+
+  /** Keeps this arrangement for these monitors, so it comes back when they are connected again. */
+  async rememberLayout(user, displays, layout) {
+    try {
+      const next = withLayout(await this.readLayouts(user), displays, layout, Date.now());
+      await writeJsonAtomic(this.layoutsFile(user), next);
+      this.service.chownToUser?.(this.layoutsFile(user), user);
+    } catch (error) {
+      this.service.log.warn("Display Helper: arrangement not remembered", { error: error.message });
+    }
+  }
+
+  /**
+   * The desktop page says the monitors changed (one plugged in or removed, or a size). A new set of monitors
+   * gets the arrangement it had last time; a set never seen stays as the compositor placed it. One call at a time.
+   */
+  displaysChanged(user) {
+    const run = (this._changing || Promise.resolve()).then(() => this._displaysChanged(user));
+    this._changing = run.catch(() => {});
+    return run;
+  }
+
+  async _displaysChanged(user) {
+    const displays = realDisplays(await this.service.getDisplays());
+    if (!displays.length) return { changed: false };
+    const key = setKey(displays);
+    const first = this.lastSet === undefined;
+    const changed = this.lastSet !== key;
+    this.lastSet = key;
+    // Monitors that were lit and are all off now are asleep: they read as off, at 0,0 and 100 %, so nothing is
+    // applied or saved. A set that has not been lit yet (the only lit monitor was unplugged) is still lit below.
+    const dark = displays.every((d) => d.enabled === false);
+    this.wasLit = !dark || (!changed && this.wasLit);
+    if (!changed && (!dark || this.wasLit)) return { changed: false };
+    const layout = layoutFor(displays, await this.readLayouts(user), monitorsFromDisplays(displays));
+    // At sign-in the compositor has read the mirrors from wayfire.ini itself.
+    const apply = !matchesLive(layout.monitors, displays) || (!first && layout.monitors.some(isMirrored));
+    // A mirror written into wayfire.ini by hand reads like a monitor on top of another: the file has the say.
+    if (first && !layout.remembered && await this.hasMirror(user)) return { changed: true, remembered: false };
+    const settings = await this.service.getSettings("display", user) || {};
+    const mainMonitor = layout.mainMonitor ?? settings.mainMonitor;
+    // Saved also when nothing moves: the settings then name these monitors, not the last desk's.
+    if (apply || changed && !first) {
+      await this.service.saveSettings("display", { ...settings, monitors: layout.monitors, ...(mainMonitor === undefined ? {} : { mainMonitor }) }, user);
+      this.service.log.info("Display Helper: monitors changed", { monitors: displays.map((d) => d.name).join(" "), remembered: layout.remembered });
+    } else if (!layout.remembered && displays.every((d) => d.enabled !== false)) {
+      // Kept from the first look on, not only after a change in Settings: a monitor that drops out while it wakes
+      // makes the compositor move the others, and the arrangement would be lost.
+      await this.rememberLayout(user, displays, { monitors: layout.monitors, mainMonitor });
+    }
+    return { changed: true, remembered: layout.remembered };
   }
 }
 
@@ -150,6 +228,7 @@ export function withOutputSections(content, monitors) {
     const scale = Number.parseFloat(mon.scale);
     const lines = mon.enabled === false
       ? ["mode = off"]
+      : isMirrored(mon) ? [`mode = mirror ${mon.mirror}`]
       : [`mode = ${mon.mode || "auto"}`, `position = ${mon.position || "0,0"}`, `transform = ${mon.transform || "normal"}`,
           `scale = ${(scale > 0 ? scale : 1).toFixed(6)}`];
     return [`[output:${mon.name}]`, ...lines].join("\n");

@@ -1,6 +1,7 @@
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { forbidden, runtimeUnavailable, unauthorized } from "./GatewayErrors.js";
 import { dirname, join } from "node:path";
+import { OWN_FILES, OWN_FILES_HEADER } from "../shared/own-files.js";
 import { APP_TOKEN_COOKIE, appHostLabel } from "./AppOrigins.js";
 
 // resolve() runs on every request and WebSocket upgrade, so it does no
@@ -100,14 +101,14 @@ export class SessionRouter {
   }
 
   /**
-   * Identity for a request. A request is either authenticated by a valid,
-   * live session token, or it is the login screen (path or origin `/login`)
-   * and goes to the greeter account's own runtime, whose permissions are the
-   * short greeter allow-list. Nothing else is accepted: there is no fallback
-   * to "the first logged-in user", and `Referer`/`originPath` never grant a
-   * user's identity (audit U1).
+   * Identity for a request. A request is authenticated by a valid, live session token. Without one it
+   * is the login screen's only when the kernel says the greeter account opened the connection
+   * (`peerUid`, asked for only then); it goes to that account's own runtime, where only what is
+   * declared for the login screen is open (shared/audience.js). Nothing the request says about itself
+   * (its path, `Referer`, `originPath`) makes it anyone's, and there is no fallback to "the first
+   * logged-in user" (audit U1).
    */
-  async resolve(request, scope = { kind: "system" }) {
+  async resolve(request, scope = { kind: "system" }, peerUid = null) {
     let identity;
     if (scope.kind === "app") {
       // An app host accepts only its own app-scoped cookie: never a system token, a bearer
@@ -115,11 +116,13 @@ export class SessionRouter {
       identity = this.appClaims(request, scope.label);
       if (!identity) throw unauthorized("App session required");
     } else {
-      const url = new URL(request.url);
-      if (isGreeterRequest(url, request)) return this.greeterIdentity();
       const token = bearer(request);
-      if (!token) throw unauthorized("Session token required");
-      identity = (await this.authenticate(token, request)) || this.expiredButLive(token);
+      identity = token ? (await this.authenticate(token, request)) || this.expiredButLive(token) : null;
+      if (!identity) {
+        const greeter = await this.greeterIdentity(peerUid);
+        if (greeter) return greeter;
+        throw unauthorized(token ? "Invalid session" : "Session token required");
+      }
       // An app token is valid only on its app's own origin.
       if (identity?.aud !== undefined) throw unauthorized("App session is not valid here");
     }
@@ -133,7 +136,9 @@ export class SessionRouter {
       const metadata = await stat(socket);
       if (!metadata.isSocket()) throw forbidden("Invalid session endpoint");
     } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
+      // EACCES: a session server that is starting has its folder, but has not let the gateway in yet
+      // (session/AccessControl.js).
+      if (error?.code !== "ENOENT" && error?.code !== "EACCES") throw error;
     }
     return {
       ...identity,
@@ -176,7 +181,8 @@ export class SessionRouter {
     return identity?.sessionId ? identity : null;
   }
 
-  async greeterIdentity() {
+  /** The greeter account's uid (read once), or null. */
+  async greeterAccount() {
     if (this.greeterUid === undefined) {
       try {
         const passwd = await readFile(this.passwdPath, "utf8");
@@ -187,8 +193,14 @@ export class SessionRouter {
         this.greeterUid = null;
       }
     }
-    if (this.greeterUid === null) throw unauthorized("Login screen is unavailable");
-    const uid = this.greeterUid;
+    return this.greeterUid;
+  }
+
+  /** The login screen's identity, when the greeter account itself opened this connection; else null. */
+  async greeterIdentity(peerUid) {
+    if (typeof peerUid !== "function") return null;
+    const uid = await this.greeterAccount();
+    if (uid === null || (await peerUid().catch(() => null)) !== uid) return null;
     return {
       uid: String(uid),
       userId: `unix:${uid}`,
@@ -200,16 +212,6 @@ export class SessionRouter {
   }
 }
 
-function isGreeterRequest(url, request) {
-  const referer = request.headers.get("referer") || "";
-  const originPath = url.searchParams.get("originPath") || "";
-  let refererPath = "";
-  try { refererPath = referer ? new URL(referer).pathname : ""; } catch {}
-  const isLogin = value => value === "/login" || value.startsWith("/login/");
-  return isLogin(url.pathname) || isLogin(refererPath) || isLogin(originPath);
-}
-
-
 export function forwardHeaders(request, identity) {
   const headers = new Headers(request.headers);
   for (const name of ["connection", "host", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"]) {
@@ -220,6 +222,8 @@ export function forwardHeaders(request, identity) {
   headers.delete("x-appmage-user-id");
   headers.delete("x-appmage-app-id");
   headers.delete("x-appmage-trust");
+  headers.delete(OWN_FILES_HEADER);
+  if (identity[OWN_FILES]) headers.set(OWN_FILES_HEADER, "1");
   headers.delete("authorization");
   const applicationCookies = (headers.get("cookie") || "")
     .split(";")

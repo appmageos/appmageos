@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { MachinesBoxDetails } from "./MachinesBoxDetails.js";
 import { MachinesConsoleView } from "../console/MachinesConsoleView.js";
 import { MachinesTerminalView } from "../console/MachinesTerminalView.js";
@@ -5,9 +6,6 @@ import { MachinesLogsView } from "../console/MachinesLogsView.js";
 import { MachinesMetricsView } from "../console/MachinesMetricsView.js";
 import { MachinesEnvironmentPolicyDialog } from "../dialogs/MachinesEnvironmentPolicyDialog.js";
 
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
 export function formatRuntimeType(type, short = false) {
   if (!type) return short ? "VM" : "Virtual Machine";
@@ -401,6 +399,11 @@ export class MachinesEnvironmentView {
         <span style="font-size:0.75rem; background:var(--os-surface-2, #f1f5f9); padding:2px 8px; border-radius:var(--os-radius-pill); color:var(--machines-muted); font-weight:600; white-space:nowrap; flex-shrink:0;">
           ${escapeHtml(formatRuntimeType(comp.runtimeType))}
         </span>
+        ${comp.throwaway ? `
+          <span title="${escapeHtml(this.host.t("Stop, a shutdown inside the VM or a restart of this computer deletes the VM and everything in it. This can't be undone."))}" style="font-size:0.75rem; background:var(--os-surface-2, #f1f5f9); padding:2px 8px; border-radius:var(--os-radius-pill); color:var(--os-danger); font-weight:600; white-space:nowrap; flex-shrink:0;">
+            ${escapeHtml(this.host.t("Throwaway"))}
+          </span>
+        ` : ""}
         ${comp.live?.ipv4 ? `
           <span style="font-size:0.75rem; font-family:var(--os-font-mono, monospace); color:var(--machines-muted); white-space:nowrap; flex-shrink:0;">
             ${escapeHtml(comp.live.ipv4)}
@@ -453,7 +456,7 @@ export class MachinesEnvironmentView {
                 <i class="bi bi-pause-fill"></i> <span>${escapeHtml(this.host.t("Pause"))}</span>
               </div>
             ` : ""}
-            ${comp.ephemeral || isVm ? `
+            ${comp.throwaway ? `
               <div class="machines-dropdown-item action-reset-clean" style="display:flex; align-items:center; gap:8px; padding:6px 10px; border-radius:var(--os-radius-xs); cursor:pointer; color:var(--machines-primary, var(--os-accent, #6366f1));">
                 <i class="bi bi-arrow-counterclockwise"></i> <span>${escapeHtml(this.host.t("Reset to Clean Base"))}</span>
               </div>
@@ -536,7 +539,7 @@ export class MachinesEnvironmentView {
 
     const resetBtn = header.querySelector(".action-reset-clean");
     resetBtn?.addEventListener("click", async () => {
-      const confirmed = await this.host.confirmDestructive(`Reset "${comp.name}" to clean pristine baseline? This will discard all runtime overlay writes.`, { title: "Reset Component", isDestructive: true });
+      const confirmed = await this.host.confirmDestructive(this.host.t("Reset {name}? It is made again from its image, and everything in it is deleted. This can't be undone.", { name: comp.name }), { title: "Reset Component", confirmLabel: "Reset" });
       if (confirmed) {
         resetBtn.disabled = true;
         resetBtn.innerHTML = `<span class="spinner-border spinner-border-sm" style="width:12px; height:12px; border-width:2px; margin-inline-end:6px;"></span> ${escapeHtml(this.host.t("Resetting..."))}`;
@@ -844,7 +847,7 @@ export class MachinesEnvironmentView {
                     </td>
                   </tr>
                 ` : wlComps.map(c => `
-                  <tr style="border-bottom:1px solid var(--machines-border);" data-comp-id="${c.id}">
+                  <tr style="border-bottom:1px solid var(--machines-border);" data-comp-id="${escapeHtml(c.id)}">
                     <td style="padding:10px 14px; font-weight:600; color:var(--os-text-primary); cursor:pointer;" class="cell-inspect">${escapeHtml(c.name)}</td>
                     <td style="padding:10px 14px; color:var(--machines-muted); cursor:pointer;" class="cell-inspect">${escapeHtml(c.box ? this.host.t("Box") : formatRuntimeType(c.runtimeType))}</td>
                     <td style="padding:10px 14px; font-family:var(--os-font-mono, monospace); color:var(--os-text-primary); cursor:pointer;" class="cell-inspect">${escapeHtml(c.live?.ipv4 || this.host.t("Not available"))}</td>
@@ -855,7 +858,7 @@ export class MachinesEnvironmentView {
                       </span>
                     </td>
                     <td style="padding:10px 14px; text-align: end;">
-                      <button type="button" class="machines-mini-btn action-del-comp-row text-danger" title="Delete Component" data-i18n-title="Delete Component" data-id="${c.id}" style="width:26px; height:26px; margin-inline-end:4px;">
+                      <button type="button" class="machines-mini-btn action-del-comp-row text-danger" title="Delete Component" data-i18n-title="Delete Component" data-id="${escapeHtml(c.id)}" style="width:26px; height:26px; margin-inline-end:4px;">
                         <i class="bi bi-trash" style="font-size:0.75rem;"></i>
                       </button>
                       <button type="button" class="machines-btn machines-btn-ghost action-select-comp" style="padding:2px 8px; font-size:0.75rem;">
@@ -907,7 +910,7 @@ export class MachinesEnvironmentView {
                     <td style="padding:10px 14px; color:var(--machines-muted);">${escapeHtml(r.type)}</td>
                     <td style="padding:10px 14px; font-family:var(--os-font-mono, monospace);">${escapeHtml(r.config?.containerPath || r.config?.hostPath || r.config?.subnet || "—")}</td>
                     <td style="padding:10px 14px; text-align: end;">
-                      <button type="button" class="machines-mini-btn action-del-res text-danger" title="Delete Resource" data-i18n-title="Delete Resource" data-id="${r.id}" style="width:26px; height:26px;">
+                      <button type="button" class="machines-mini-btn action-del-res text-danger" title="Delete Resource" data-i18n-title="Delete Resource" data-id="${escapeHtml(r.id)}" style="width:26px; height:26px;">
                         <i class="bi bi-trash" style="font-size:0.75rem;"></i>
                       </button>
                     </td>
@@ -1050,7 +1053,7 @@ export class MachinesEnvironmentView {
       `;
       item.innerHTML = `
         <div style="width:28px; height:28px; border-radius:var(--os-radius-sm); background:var(--machines-accent-surface, rgba(99,102,241,0.12)); color:var(--machines-primary, var(--os-accent, #6366f1)); display:flex; align-items:center; justify-content:center; font-size:1rem; flex-shrink:0;">
-          <i class="bi ${opt.icon}"></i>
+          <i class="bi ${escapeHtml(opt.icon)}"></i>
         </div>
         <div style="display:flex; flex-direction:column; overflow:hidden;">
           <div style="font-weight:650; line-height:1.2;">${escapeHtml(opt.label)}</div>

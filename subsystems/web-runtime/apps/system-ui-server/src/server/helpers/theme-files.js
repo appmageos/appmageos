@@ -7,6 +7,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { open, readFile, readdir } from "node:fs/promises";
+import { mediaTypeOf } from "../../../../user-session-server/src/shared/inert-files.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 /** The bundled themes (the image's own). */
@@ -28,19 +29,6 @@ export async function mediaType(file) {
   } finally {
     await handle?.close().catch(() => {});
   }
-}
-
-/** The media type of a file's first 12 bytes. */
-export function mediaTypeOf(head) {
-  if (head.length < 4) return null;
-  if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return "image/jpeg";
-  if (head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
-  if (head.toString("latin1", 0, 4) === "RIFF" && head.toString("latin1", 8, 12) === "WEBP") return "image/webp";
-  if (head.toString("latin1", 4, 12) === "ftypavif") return "image/avif";
-  if (head.toString("latin1", 0, 4) === "GIF8") return "image/gif";
-  if (head.toString("latin1", 0, 4) === "OggS") return "audio/ogg";
-  if (head.toString("latin1", 0, 4) === "RIFF" && head.toString("latin1", 8, 12) === "WAVE") return "audio/wav";
-  return null;
 }
 
 /** A theme folder's manifest, or null. */

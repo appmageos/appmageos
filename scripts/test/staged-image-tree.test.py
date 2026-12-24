@@ -74,6 +74,24 @@ class CheckStagedImageTree(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("/etc/subuid: group/world-writable mode 0664", r.stderr)
 
+    def test_a_secret_every_account_can_read_is_refused(self):
+        folder = self.tree / "etc/appmage"
+        folder.parent.mkdir(mode=0o755)
+        folder.mkdir(mode=0o755)
+        for name in ("online-accounts.env", "endpoints.env", "portal-token", "relay.key"):
+            (folder / name).write_text("")
+            os.chmod(folder / name, 0o644)
+        (self.app / "token.js").write_text("")  # program code may be about tokens
+        os.chmod(self.app / "token.js", 0o644)
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        for name in ("online-accounts.env", "portal-token", "relay.key"):
+            self.assertIn(f"/etc/appmage/{name}: named like a secret", r.stderr)
+            os.chmod(folder / name, 0o600)
+        self.assertNotIn("endpoints.env", r.stderr)
+        r = self.check()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
 
 class UserSessionServerFromWorktree(unittest.TestCase):
     """A linked git worktree has a .git *file*; it must still be staged from the index."""
@@ -127,6 +145,9 @@ class BuildWiring(unittest.TestCase):
         head = build.split("\n", 8)[:8]
         self.assertIn("umask 022", head)
         self.assertIn('chmod -R a+rX,go-w "$BUILD_TREE"', build)
+        # The one secret of the image is closed again after every mode was opened for reading.
+        self.assertLess(build.index('chmod -R a+rX,go-w "$BUILD_TREE"'),
+                        build.index('chmod 0600 "$BUILD_TREE/etc/appmage/online-accounts.env"'))
         self.assertIn('python3 scripts/check-staged-image-tree.py "$BUILD_TREE"', build)
         self.assertLess(build.index("check-staged-image-tree.py"), build.index('sudo "$MKOSI_BIN"'))
 

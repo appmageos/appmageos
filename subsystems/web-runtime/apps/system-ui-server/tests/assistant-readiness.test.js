@@ -169,7 +169,7 @@ test("regression: a turn never downloads a model (the orchestrator refuses; the 
     hardwareProfiler: { getProfile: async () => ({ budget: { idleUnloadSeconds: 60, cgroupMemMaxMb: 2560 }, ramAvailableMb: 8000 }) },
     catalogService: { getEntry: (id) => ({ id, kind: "llm" }) },
     downloadService: { downloadEntry: async (entry) => { downloads.push(entry.id); } },
-    registry: { getState: (id) => states.get(id) || { state: ModelState.NOT_DOWNLOADED }, markDownloading: (id) => states.set(id, { state: ModelState.DOWNLOADING }), markDownloaded: (id) => states.set(id, { state: ModelState.DOWNLOADED }), markError: (id, reason) => states.set(id, { state: ModelState.ERROR, reason }) },
+    registry: { reconcile: async () => ({}), getState: (id) => states.get(id) || { state: ModelState.NOT_DOWNLOADED }, markDownloading: (id) => states.set(id, { state: ModelState.DOWNLOADING }), markDownloaded: (id) => states.set(id, { state: ModelState.DOWNLOADED }), markError: (id, reason) => states.set(id, { state: ModelState.ERROR, reason }) },
     computeEligibility: () => ({ runnable: true, variant: { ramRequiredMB: 100 } }),
   });
   await assert.rejects(orchestrator.ensureRunner("llm-x", "model-x"), { code: "LOCAL_MODEL_NOT_DOWNLOADED" });

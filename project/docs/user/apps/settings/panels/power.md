@@ -35,7 +35,7 @@ The same switch is in Quick Settings.
 - **Turn the screen off after** a number of idle minutes, or never. A full-screen video keeps
   the screen on.
 - **Dim the screen before it turns off** (screens with adjustable brightness).
-- **Lock when the screen turns off**. This also locks before the computer suspends.
+- **Lock when the screen turns off**. This also locks before the computer suspends, even when the screen never turns off.
 
 ## Automatic suspend
 

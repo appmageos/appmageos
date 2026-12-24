@@ -874,6 +874,11 @@ ${REGEX_WORKER_SOURCE}`;
     };
   };
 }
+// The time bound in the catastrophic-pattern tests must sit well below the time JavaScriptCore itself takes to give up: past a
+// backtracking limit it stops and reports "no match" (measured 2026-12-22, Bun 1.4.5: about 0.45 s on a GitHub runner, 1.2-1.9 s
+// on a laptop, for "(a+)+$" on 20+ a's then b). A bound above that turns the expected REGEX_TIMEOUT into "ready, no results".
+// Starting the worker thread takes about 20 ms, so 150 ms leaves room on both sides.
+const CATASTROPHIC_BOUND_MS = 150;
 function withRegex(fixture, options = {}) {
   const log = [];
   fixture.app._regexClient = new RegexSearchClient({ workerFactory: options.factory || nodeSandbox(log), limits: options.limits });
@@ -920,7 +925,7 @@ test("regex options toggle the current query, need a query first, and zero-lengt
 });
 
 test("invalid, catastrophic, oversize and unavailable-sandbox patterns are typed failures that restore the previous search", async () => {
-  const fixture = withRegex(build({ tabs: [{ id: "doc-big", path: "/home/u/big.txt", title: "big.txt", content: `${"a".repeat(34)}b ${"a ".repeat(10)}`, originalContent: "", mode: "code", dirty: false }] }), { limits: { timeoutMs: 400 } });
+  const fixture = withRegex(build({ tabs: [{ id: "doc-big", path: "/home/u/big.txt", title: "big.txt", content: `${"a".repeat(34)}b ${"a ".repeat(10)}`, originalContent: "", mode: "code", dirty: false }] }), { limits: { timeoutMs: CATASTROPHIC_BOUND_MS } });
   await run(fixture, "text-editor.find", { query: "a" });
   const before = JSON.stringify(state(fixture).search);
   const matchesBefore = JSON.stringify(fixture.app.searchMatches);
@@ -945,7 +950,7 @@ test("invalid, catastrophic, oversize and unavailable-sandbox patterns are typed
 });
 
 test("a catastrophic pattern does not block the event loop and a human sees a label instead of a frozen window", async () => {
-  const fixture = withRegex(build({ tabs: [{ id: "doc-cat", path: "/home/u/c.txt", title: "c.txt", content: `${"a".repeat(36)}b`, originalContent: "", mode: "code", dirty: false }] }), { limits: { timeoutMs: 600 } });
+  const fixture = withRegex(build({ tabs: [{ id: "doc-cat", path: "/home/u/c.txt", title: "c.txt", content: `${"a".repeat(36)}b`, originalContent: "", mode: "code", dirty: false }] }), { limits: { timeoutMs: CATASTROPHIC_BOUND_MS } });
   fixture.app.useRegex = true;
   let ticks = 0;
   const interval = setInterval(() => { ticks += 1; }, 20);

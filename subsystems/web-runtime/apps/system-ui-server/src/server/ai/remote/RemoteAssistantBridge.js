@@ -15,22 +15,28 @@
 // Once a channel is ready it accepts the allow-listed Assistant calls (RemoteAssistantAllowList)
 // and forwards the Assistant window's events. Calls run as this session's user with app id
 // org.appmage.MageLink and the device id in the request context; permission profiles, approvals
-// and job grants apply unchanged. A turn keeps running when the phone drops.
+// and job grants apply unchanged. A turn keeps running when the phone drops,
+// and ends when the channel is closed as "revoked": the device, or its right, was removed.
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { unlink, chmod, mkdir, open as openFile, rename, stat } from "node:fs/promises";
-import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseClass, childEnvironment, idPath } from "../../../../../user-session-server/src/runtime-kit/index.js";
 import { DevTicketGate, FileMachineKey, TrustServiceGate, requestDigest } from "./DeviceChannelTrust.js";
 import { MachineChannel, APP_ID } from "./MachineChannel.js";
 import { FrameDecoder, encodeFrame } from "./LocalFrames.js";
 import { MAX_PENDING_CALLS, REMOTE_EVENTS, REMOTE_METHODS } from "./RemoteAssistantAllowList.js";
 import { RemoteVoice } from "./RemoteVoice.js";
+import { DeviceDesktops } from "./DeviceDesktops.js";
+import { serverText } from "../../desktop/serverText.js";
 
 export const SOCKET_NAME = "device-channel.sock";
 const MAX_CHANNELS = 8;
+// Dropped channels remembered per device: their turns may still run when its access is taken away.
+const MAX_DROPPED = 50;
+export const REVOKED = "revoked";
 const RTC_PEER = path.join(path.dirname(fileURLToPath(import.meta.url)), "device-rtc-peer.py");
 const MAX_ICE_SERVERS = 6;
 // Data-channel messages stay well under SCTP's usual 64 KiB limit: a bigger record goes in pieces
@@ -102,11 +108,13 @@ export class RemoteAssistantBridge extends BaseClass {
     this.devGate = options.devGate || new DevTicketGate();
     this.grantAccess = options.grantAccess || null;
     this.localUser = options.localUser || os.userInfo().username;
-    this.rtcPeer = options.rtcPeer || (() => spawn("python3", [RTC_PEER], { stdio: ["pipe", "pipe", "pipe"] }));
+    this.rtcPeer = options.rtcPeer || (() => spawn("python3", [RTC_PEER], { env: childEnvironment(), stdio: ["pipe", "pipe", "pipe"] }));
     this.now = options.now || Date.now;
     this.uploadDir = options.uploadDir || path.join(os.homedir(), "Assistant", "Uploads");
     this.voiceSessionFactory = options.voiceSessionFactory || null;
     this.channels = new Map(); // channelId -> { channel, conn, pending, ready, rtc, iceServers }
+    this.desktops = new DeviceDesktops({ appServer });
+    this.dropped = new Map(); // deviceId -> ids of its channels that dropped
     this.server = null;
     this.connections = new Set();
     this._eventHandlers = null;
@@ -165,6 +173,7 @@ export class RemoteAssistantBridge extends BaseClass {
     // Machine-wide notices the agent passes to every session (device revocations).
     if (frame?.type === "device-revoked") return this._trustCall("handleRevocation", frame.payload);
     if (frame?.type === "link-up") return this._trustCall("syncRevocations");
+    if (frame?.type === "device-desktop") return this.desktops.ask(frame, { reply: (message) => this._toAgent(conn, message), onClose: (fn) => conn.on("close", fn), end: () => conn.end() });
     const channelId = String(frame?.channelId || "");
     if (!/^[A-Za-z0-9-]{8,64}$/.test(channelId)) return;
     if (frame.type === "open") return this._open(conn, channelId, frame);
@@ -208,7 +217,7 @@ export class RemoteAssistantBridge extends BaseClass {
       },
       onMessage: (message) => this._onMessage(channelId, entry, message),
       onDeviceSwitch: () => this._maybeSwitch(channelId, entry),
-      onClose: (reason, message) => this._closeChannel(channelId, reason, message),
+      onClose: (reason, message, code) => this._closeChannel(channelId, reason, message, { code }),
     }, this.appServer);
     this.channels.set(channelId, entry);
     await entry.channel.open(frame.hello).catch((error) => {
@@ -216,17 +225,57 @@ export class RemoteAssistantBridge extends BaseClass {
     });
   }
 
-  _closeChannel(channelId, reason, message = null, { notify = true } = {}) {
+  _closeChannel(channelId, reason, message = null, { notify = true, code = null } = {}) {
     const entry = this.channels.get(channelId);
     if (!entry) return;
     this.channels.delete(channelId);
     if (entry.channel.state !== "closed") entry.channel.close(reason, message);
     this._stopRtc(entry);
-    entry.voice?.stop().catch(() => {});
+    const deviceId = entry.channel.device?.deviceId;
+    if (reason === REVOKED) {
+      // The voice session ends after its turns are taken, so they are counted as stopped.
+      this._endTurns(channelId, entry).finally(() => entry.voice?.stop().catch(() => {}));
+    } else {
+      entry.voice?.stop().catch(() => {});
+      if (entry.ready && deviceId) this._remember(deviceId, channelId);
+    }
     for (const up of entry.uploads?.values() || []) up.handle?.close().catch(() => {});
-    if (notify) this._toAgent(entry.conn, { type: "close", channelId, reason, ...(message ? { message } : {}) });
+    if (notify) this._toAgent(entry.conn, { type: "close", channelId, reason, ...(message ? { message } : {}), ...(code ? { code } : {}) });
     if (![...this.channels.values()].some((e) => e.ready)) this._unsubscribeEvents();
     this.log.info("RemoteAssistantBridge: device channel closed", { channelId, reason });
+  }
+
+  _remember(deviceId, channelId) {
+    const ids = [...(this.dropped.get(deviceId) || []), channelId].slice(-MAX_DROPPED);
+    this.dropped.delete(deviceId);
+    this.dropped.set(deviceId, ids);
+    if (this.dropped.size > MAX_DROPPED) this.dropped.delete(this.dropped.keys().next().value);
+  }
+
+  /**
+   * The channel's access was taken away: the turns it started end, also those the same device
+   * started before its connection dropped and it came back on this channel. The person at the
+   * screen is told once, and only when something was stopped.
+   */
+  async _endTurns(channelId, entry) {
+    if (!entry.ready) return;
+    const { deviceId, name } = entry.channel.device;
+    const origins = [channelId, ...(this.dropped.get(deviceId) || [])];
+    this.dropped.delete(deviceId);
+    try {
+      const service = await this.appServer.getService("AIAgentService");
+      const { stopped } = await this._as({ requestId: `device:${channelId}:revoked`, channel: "device", deviceId }, () => service.stopTurnsFrom(origins));
+      if (!stopped) return;
+      const t = await serverText(this.appServer);
+      const notifications = await this.appServer.getService("OSNotificationService");
+      await notifications?.addNotification?.({
+        id: `device-access-ended-${channelId}`, title: t("Assistant"),
+        text: t("{device} no longer has access to this computer, so the Assistant stopped what it was doing for it.", { device: name || t("A device") }),
+        appName: t("Assistant"), appId: "org.appmage.Agent", icon: "bi-phone", category: "system", urgency: "normal",
+      });
+    } catch (error) {
+      this.log.error("RemoteAssistantBridge: ending a removed device's turns failed", { channelId, error: error?.message });
+    }
   }
 
   // ---- WebRTC ---------------------------------------------------------------------------------
@@ -358,17 +407,19 @@ export class RemoteAssistantBridge extends BaseClass {
     }
   }
 
+  _as(extra, fn) {
+    const cm = this.appServer.getContextManager?.();
+    return typeof cm?.run === "function" ? cm.run(ownerContext(extra), fn) : fn();
+  }
+
   async _run(channelId, entry, method, spec, params) {
     const service = await this.appServer.getService("AIAgentService");
     const device = entry.channel.device;
-    const context = ownerContext({ requestId: `device:${channelId}:${method}`, rpcMethod: method, deviceId: device.deviceId, channel: "device" });
-    const run = (fn) => {
-      const cm = this.appServer.getContextManager?.();
-      return typeof cm?.run === "function" ? cm.run(context, fn) : fn();
-    };
-    if (spec.voice) return run(() => this._voice(entry, spec.voice, params, context));
+    const extra = { requestId: `device:${channelId}:${method}`, rpcMethod: method, deviceId: device.deviceId, channel: "device" };
+    const run = (fn) => this._as(extra, fn);
+    if (spec.voice) return run(() => this._voice(entry, spec.voice, params, ownerContext({ ...extra, turnOrigin: channelId })));
     if (spec.upload) return this._upload(entry, params);
-    if (!spec.approval) return run(() => spec.run(service, params));
+    if (!spec.approval) return run(() => spec.run(service, params, { origin: channelId }));
     return run(() => this._answerApproval(service, entry, params));
   }
 
@@ -396,7 +447,7 @@ export class RemoteAssistantBridge extends BaseClass {
     if (index === 0) {
       if (up || entry.uploads.size >= 4) throw err("TOO_MANY_REQUESTS", "Too many uploads at once.");
       await mkdir(this.uploadDir, { recursive: true, mode: 0o700 });
-      const part = path.join(this.uploadDir, `.${uploadId}.part`);
+      const part = path.join(this.uploadDir, `.${path.basename(idPath("", uploadId, ".part"))}`);
       up = { part, name: safeFileName(name), total, size, written: 0, next: 0, handle: await openFile(part, "wx", 0o600) };
       entry.uploads.set(uploadId, up);
     }

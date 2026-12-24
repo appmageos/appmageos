@@ -133,7 +133,7 @@ export class IcsImportExportModal {
         if (onImported) onImported();
         setTimeout(() => backdrop.remove(), 1200);
       } catch (err) {
-        showStatus(`Import failed: ${esc(err.message)}`, true);
+        showStatus("Import failed: " + err.message, true);
       }
     };
     // Export Action
@@ -153,7 +153,7 @@ export class IcsImportExportModal {
         showStatus("Download started!");
         setTimeout(() => backdrop.remove(), 1200);
       } catch (err) {
-        showStatus(`Export failed: ${esc(err.message)}`, true);
+        showStatus("Export failed: " + err.message, true);
       }
     };
     const closeModal = () => backdrop.remove();

@@ -45,6 +45,7 @@ async function setup({ appearance = { themeId: "orion", theme: "dark" }, state =
       if (name === "OSConfigurationService") return {
         getSettings: async (key) => structuredClone(store[key] || {}),
         saveSettings: async (key, value) => { store[key] = structuredClone(value); saved.push(key); },
+        loginScreen: { own: true },
         getSystemWallpaperState: async () => structuredClone(store.login || {}),
         saveSystemWallpaperState: async (value) => { store.login = structuredClone(value); },
       };

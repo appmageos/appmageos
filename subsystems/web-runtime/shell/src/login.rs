@@ -2,6 +2,8 @@ use gtk4::prelude::*;
 use gtk4::{Application, ApplicationWindow, Overlay};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::cell::RefCell;
+use std::rc::Rc;
 use webkit6::prelude::*;
 use webkit6::{UserContentManager, WebView};
 
@@ -51,7 +53,7 @@ mod first_paint_tests {
 // is underway, any further activation is a no-op.
 static AUTH_SUCCEEDED: AtomicBool = AtomicBool::new(false);
 
-pub fn run(app: &Application, token: &str) {
+pub fn run(app: &Application) {
     if AUTH_SUCCEEDED.load(Ordering::SeqCst) {
         println!("[Greeter Shell] Ignoring re-activation after successful auth (shutdown already underway).");
         return;
@@ -67,14 +69,7 @@ pub fn run(app: &Application, token: &str) {
         gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
 
-    let display = gtk4::gdk::Display::default().expect("Failed to initialize GDK display");
-    let monitors = display.monitors();
-    let mut height = 1080;
-    if let Some(monitor) = monitors.item(0) {
-        if let Some(monitor) = monitor.downcast_ref::<gtk4::gdk::Monitor>() {
-            height = monitor.geometry().height();
-        }
-    }
+    let height = crate::outputs::main_monitor().map_or(1080, |monitor| monitor.geometry().height());
 
     let window = ApplicationWindow::builder()
         .application(app)
@@ -97,14 +92,15 @@ pub fn run(app: &Application, token: &str) {
     window.set_exclusive_zone(-1);
 
     let content_manager = UserContentManager::new();
-    crate::bridge::inject_token(&content_manager, token);
+    crate::session_cookie::provide(&content_manager);
     crate::bridge::inject_dialog_api(&content_manager);
 
     let webview = WebView::builder()
         .user_content_manager(&content_manager)
         .build();
     crate::supervisor::install_webview_close_teardown(&window, &webview, None);
-    crate::bridge::configure_app_webview(&content_manager, &webview);
+    crate::bridge::configure_app_webview(&content_manager, &webview, crate::view_profile::Profile::SignIn);
+    crate::bridge_policy::lock_to_first_party(&webview);
     // The greeter reloads by itself if its page freezes.
     crate::responsiveness::watch(&webview, "login", "org.appmage.Login", crate::responsiveness::Kind::Shell);
 
@@ -130,16 +126,16 @@ pub fn run(app: &Application, token: &str) {
     }
 
     // Register script message handler for JavaScript interaction
-    content_manager.register_script_message_handler("greeter", None);
     let first_paint_from_message = first_paint_reported.clone();
     let loader_for_greeter_handler = loader.clone();
     let window_for_greeter_handler = window.clone();
     let webview_for_greeter_handler = webview.clone();
-    content_manager.connect_script_message_received(Some("greeter"), move |_, js_res| {
+    let outputs_slot = Rc::new(RefCell::new(None::<crate::outputs::Outputs>));
+    let outputs_for_greeter_handler = outputs_slot.clone();
+    crate::native_bridge::register(&content_manager, "greeter", &crate::native_bridge::system_origins(), move |message| {
         let window = window_for_greeter_handler.clone();
         let webview = webview_for_greeter_handler.clone();
-        let json_str = js_res.to_string();
-        if let Ok(data) = serde_json::from_str::<serde_json::Value>(&json_str) {
+        if let Ok(data) = serde_json::from_str::<serde_json::Value>(message) {
             // Handle native system power actions requested via bootloader error screen
             if let Some(action) = data["action"].as_str() {
                 match action {
@@ -190,6 +186,7 @@ pub fn run(app: &Application, token: &str) {
                 // actually polls this specific future.
                 let window = window.clone();
                 let webview = webview.clone();
+                let outputs = outputs_for_greeter_handler.clone();
                 gtk4::glib::MainContext::default().spawn_local(async move {
                     println!(
                         "[Greeter Shell] Received credentials for user: {}",
@@ -253,6 +250,10 @@ pub fn run(app: &Application, token: &str) {
                             // explicit app.hold() anywhere in this codebase), so closing
                             // the window is sufficient -- no separate app.quit() needed.
                             AUTH_SUCCEEDED.store(true, Ordering::SeqCst);
+                            // They would keep this process, and with it the greeter's compositor, running.
+                            if let Some(outputs) = outputs.borrow().as_ref() {
+                                outputs.close();
+                            }
                             window.close();
                         }
                         Err(e) => {
@@ -273,7 +274,7 @@ pub fn run(app: &Application, token: &str) {
                             // (LoginForm.js) in favor of a single source of truth (greetd
                             // itself); this reports failure back to the page directly so
                             // the "Invalid credentials" UX isn't lost.
-                            let escaped = serde_json::to_string(&e.to_string()).unwrap_or_else(|_| "\"Authentication failed\"".to_string());
+                            let escaped = crate::page_text::js(&e.to_string());
                             let script = format!("window.__appmageLoginFailed && window.__appmageLoginFailed({escaped});");
                             webview.evaluate_javascript(&script, None, None, None::<&gtk4::gio::Cancellable>, |_| {});
                         }
@@ -286,13 +287,7 @@ pub fn run(app: &Application, token: &str) {
     crate::bridge::set_initial_background(&webview, false);
 
     crate::bridge::setup_webview_logging(&webview);
-    crate::bridge::setup_dialog_bridge(&app, &content_manager, &webview);
-
-    // Enable WebKitGTK local file access to load offline logo image during boot
-    if let Some(settings) = webkit6::prelude::WebViewExt::settings(&webview) {
-        let _ = settings.set_property("allow-file-access-from-file-urls", true);
-        let _ = settings.set_property("allow-universal-access-from-file-urls", true);
-    }
+    crate::bridge::setup_dialog_bridge(&app, &content_manager, &webview, &crate::native_bridge::system_origins(), crate::bridge::Requester::System);
 
     crate::loader::wait_and_load_url(
         &webview,
@@ -303,5 +298,8 @@ pub fn run(app: &Application, token: &str) {
     );
 
     window.set_child(Some(&login_overlay));
+    // The sign-in card on the main monitor, the wallpaper on every other one.
+    let outputs = crate::outputs::Outputs::install(app, &window, &webview, &content_manager, |_| {});
+    outputs_slot.replace(Some(outputs));
     window.present();
 }

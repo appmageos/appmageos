@@ -1,4 +1,4 @@
-import { DesktopComponentBase, command, state, contractError } from "@appmage/app-sdk/component";
+import { DesktopComponentBase, command, state, contractError, textFieldOf } from "@appmage/app-sdk/component";
 import { FilePreviewPanel } from "./FilePreviewPanel.js";
 import { quickLookRequest } from "../QuickLookOpen.js";
 
@@ -52,7 +52,7 @@ export class QuickLook extends DesktopComponentBase {
   }, async () => this.copyImageText());
 
   openFiles = command({
-    id: "files.quicklook.open", risk: "local-write",
+    id: "files.quicklook.open", risk: "local-write", paths: { "paths[]": "read" },
     description: "Quick Look: preview files in a large card over the desktop, without opening an app (Space closes, arrows move between them). paths are absolute files in the home folder; index picks the first one shown. Use it for \"quick look\", \"preview\" or \"peek at\" a file; reading it out is not previewing it.",
     intents: ["quick look notes.txt", "preview this file without opening it", "peek at the budget file", "show me a preview of the photo", "quick look at these files", "give me a quick look at a file"],
     inputSchema: { type: "object", additionalProperties: false, required: ["paths"], properties: { paths: { type: "array", maxItems: MAX_ITEMS, items: { type: "string", maxLength: 4096 } }, index: { type: "integer", minimum: 0, maximum: MAX_ITEMS } } },
@@ -135,7 +135,7 @@ export class QuickLook extends DesktopComponentBase {
 
   onKey(event) {
     if (!this.items.length) return;
-    if (event.target?.closest?.("input, textarea, [contenteditable=true]")) return;
+    if (textFieldOf(event) || event.target?.closest?.("input")) return;
     const keys = { " ": "close", Escape: "close", ArrowRight: "next", ArrowDown: "next", ArrowLeft: "previous", ArrowUp: "previous", Enter: "open" };
     const action = keys[event.key];
     if (!action) return;

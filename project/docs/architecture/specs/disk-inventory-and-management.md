@@ -3,7 +3,7 @@ title: Disk Inventory and Management
 description: Shared disk telemetry plus authorized removable-media and Btrfs lifecycle management.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-08-24
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -33,9 +33,38 @@ Adding a Btrfs device does not promise redundancy. The UI reports data,
 metadata and system profiles, space implications and failure tolerance before
 confirmation. Removal/replacement requires space and health preflight.
 
-Removable media is mounted with policy-derived `nodev`, `nosuid` and `noexec`
-defaults, registered as an ingress source, and protected from eject while a
-file, scan, sync, backup or restore job owns it.
+## Drives a person connects
+
+This is what the code does (`disks.py`, `appmage_disk_server/worker_handlers.py`);
+it is the same in 0.3.0 and 0.3.1.
+
+- **No drive opens by itself.** The system has no automatic mounting. A person opens a
+  drive in Settings › Disks & Partitions. Files only lists removable drives that are already open.
+- **Reading the inventory needs no password.** Mount, unmount, eject, format and the
+  Btrfs operations always need an administrator (`org.appmage.disk.manage`), whatever
+  the file system or the drive.
+- **File systems that can be opened:** ext4, Btrfs, XFS, FAT (`vfat`), exFAT, NTFS,
+  ISO 9660 and UDF. Any other is refused.
+- **File systems a drive can be formatted with:** ext4, Btrfs, XFS, FAT, exFAT and NTFS.
+  The image must hold the program for each one offered; exFAT's (`exfatprogs`) is there
+  since 0.3.1, and `tests/test_installer_format_tools.py` checks it.
+- **Mount options:** always `nodev,nosuid,noexec`, and `ro` when the device is read-only.
+  A caller can't choose options.
+- **Place:** `/run/media/appmage/<uid of the person who asked>/<token of the device>`.
+  Root unmounts only what lies below `/run/media/appmage/`.
+- **Limit:** root makes the mount point, and nothing hands it to the person or sets an
+  owner for file systems that keep none (FAT, exFAT, NTFS). Access from Files for the
+  person who opened the drive is therefore not assured.
+- **Protected devices:** a disk that holds `/`, `/var`, `/home`, `/usr`, `/boot` or `/efi`
+  can't be changed here. One disk job runs at a time, and the worker checks again that the
+  device is still the one the person chose.
+- **Eject** is for removable drives with nothing mounted: buffers are written out, then
+  the drive is switched off.
+- **A new account** gets no right to drives of its own. It isn't in the `disk` group, and
+  account management refuses to add it (`account_groups.py`).
+
+Planned, not built: registering a drive as an ingress source, and holding back an eject
+while a file, scan, sync, backup or restore job uses the drive.
 
 ## Test boundaries
 

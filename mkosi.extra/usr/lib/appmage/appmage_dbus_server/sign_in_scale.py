@@ -13,7 +13,6 @@ import dbus
 
 import appmage_sign_in_scale as sign_in_scale
 
-ACTION = "org.appmage.display.sign-in-scale"
 MAX_PAYLOAD = 2048
 MAX_OUTPUTS = 8
 LOGIND = "org.freedesktop.login1"
@@ -71,7 +70,6 @@ class SignInScaleOperations:
         return False
 
     def set(self, payload, sender):
-        self.service.authorize(sender, ACTION, session_agent=True)
         uid = self.service.sender_uid(sender)
         if not self.at_this_computer(uid):
             raise _error("Only someone using this computer's own screen can change this.", "NotAuthorized")

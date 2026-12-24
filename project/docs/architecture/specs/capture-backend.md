@@ -2,8 +2,8 @@
 title: Capture Backend (Screens, Windows, Cameras, Audio)
 description: One capture path for recording, streaming, previews and Studio — compositor mirrors, per-window capture through the portal, GPU recording in appmage-streamd, and the source model that includes webcams.
 guide: architecture
-version: 0.1.1
-last_updated: 2026-12-15
+version: 0.1.2
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -22,7 +22,8 @@ previews — uses the pieces below. Nothing else may open its own capture path
 | Mirrors | `wayfire-remote/src/mirror/` (`appmage/mirror-set`, `-remove`, `-clear`) | A live, input-transparent copy of a window or workspace drawn by the compositor into a rectangle above everything; optional card background and padding. Zero copy, no capture client |
 | Event stream | `wayfire-remote/src/events/` (`appmage/list-views`, `appmage/subscribe-input`) | Views with ids/geometry/state; pointer, button, axis, key (printable keys reported only as `char`) and view events on `CLOCK_MONOTONIC` ms |
 | Window capture | `wayfire-remote/src/capture/appmage-capture.cpp` (plugin `appmage-capture`, not unloadable) | `ext-foreign-toplevel-list` + `ext-foreign-toplevel-image-capture-source`, so the screen-share portal can share one window. Restricts capture globals to trusted clients |
-| Source chooser | `mkosi.extra/usr/lib/appmage/appmage-capture-chooser` | xdg-desktop-portal-wlr `dmenu` chooser: answers the request a client queued in `$XDG_RUNTIME_DIR/appmage/capture-requests/` |
+| Source chooser | `mkosi.extra/usr/lib/appmage/appmage-capture-chooser` | xdg-desktop-portal-wlr `dmenu` chooser: answers `appmage-streamd` only, which offers its target on a socket in `$XDG_RUNTIME_DIR/appmage/capture-offers/`; without one, nothing |
+| Screen-share question | `appmage-streamd --capture-portal` (`src/capture_portal.rs`, `appmage-capture-portal.service`), `helpers/os-config/ScreenShare.js` | The portal's ScreenCast and Screenshot backend: asks the person before any other program gets the screen |
 | Recorder | `appmage-streamd --record-out` (`src/record.rs`) | Portal/camera → PipeWire → GPU encoder → MP4, plus audio tracks |
 | Source list | `DesktopWindowRpc.listCaptureSources` (`helpers/capture-sources.js`) | Screens, windows, cameras, microphones, desktop audio — each with the `spec` the recorder takes |
 
@@ -50,7 +51,7 @@ appmage-streamd --record-out FILE --record-video SPEC [--record-audio SPEC]...
   [--record-source auto|pipewiresrc|appmage] [--record-max-seconds N]
 ```
 
-- Portal sources queue the target for the chooser, then open a ScreenCast
+- Portal sources offer the target to the chooser, then open a ScreenCast
   session (`types` 1 screen / 2 window, `cursor_mode` as asked).
 - Video: upstream `pipewiresrc` (dma-buf, straight to the GPU) first, then our
   `appmagepipewiresrc` (system memory; also used for crops, `videocrop`).
@@ -97,6 +98,33 @@ toplevel-list globals from every client except: `/usr/bin/shell`,
 `/usr/bin/appmage-*`, `/usr/lib/appmage/*`, `grim`, `wf-recorder`, uid 0, and
 prefixes listed in `/etc/appmage/capture-trusted-clients`. Others use the
 portal. `APPMAGE_CAPTURE_UNRESTRICTED=1` disables the filter.
+
+## Other programs: the question
+
+A program or website that asks the desktop portal for the screen gets it only
+after the person at the computer said yes.
+
+- **Every time, for one time.** The question lists the monitors; "Don't share"
+  is the default. No answer within 60 s, Escape, a locked screen, the login
+  screen and every error are a no. After a no nothing is asked for 5 s, and
+  there is one question at a time. When the request ends, so does its question.
+- **The name** a program gives itself is shown as not verified, with its
+  program file.
+- **Pictures** through the Screenshot portal: the same question. When the
+  person draws the region or picks the colour, that is the yes. Pictures go to
+  `$XDG_RUNTIME_DIR/appmage/portal-pictures/`, readable by the person only, a
+  new name each time, removed after 10 minutes.
+- **Our own captures are not asked about.** They are recognised by the program
+  file of the asking process, never by a name, a target or the environment.
+  They don't depend on the question: when its program is missing, crashes or
+  hangs, `appmage-streamd` goes to the wlr backend itself, and other programs
+  get nothing.
+- Installed apps have no session bus, so they can't start a capture of ours
+  (`tests/installed-app-session-bus.test.js`).
+
+Limits: this covers the portal. A program that runs without a sandbox has the
+person's own rights and is not held back by it. Single windows can't be chosen
+yet. A website is asked about twice, by the Browser and here.
 
 ## Cursor
 
@@ -181,5 +209,5 @@ avatar renderer dropping to its 20/8 fps tiers (fixed: ACTIVE while speaking).
 - VM validation (software cursors, software encode).
 - Multi-output: mirrors use the output passed (or the focused one); the dock
   origin heuristic assumes the dock's output.
-- Third-party apps asking the portal with no queued request get the first
-  monitor; an interactive picker is follow-up work.
+- The screen-share question: choosing a single window, and a sign while another
+  program has the screen.

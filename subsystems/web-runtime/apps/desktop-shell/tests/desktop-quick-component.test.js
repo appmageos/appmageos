@@ -56,7 +56,7 @@ test("Quick Settings fields generate exact schemas, identity and verifier metada
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
   const component = path.join(root, "subsystems/web-runtime/apps/desktop-shell/src/client/components/overlays/OsQuickSettings.js");
   const result = await extractComponentCapabilities(component, root, { packageRoot: path.join(root, "subsystems/web-runtime/apps/desktop-shell/src/client") });
-  assert.deepEqual(result.commands.map(item => item.id), ["desktop.quick.account.device.remote.open", "desktop.quick.account.devices.manage", "desktop.quick.account.devices.refresh",
+  assert.deepEqual(result.commands.map(item => item.id), ["desktop.quick.account.device.remote.open", "desktop.quick.account.devices.manage", "desktop.quick.account.devices.refresh", "desktop.quick.account.link.retry",
     "desktop.quick.audio.mute.set", "desktop.quick.audio.read", "desktop.quick.audio.volume.set", "desktop.quick.view.select"]);
   assert.deepEqual(result.states.map(item => item.id), ["desktop.quick.account.devices.state", "desktop.quick.audio.state", "desktop.quick.state"]);
   // Opening remote desktop to another computer leaves this machine; the Assistant asks first.

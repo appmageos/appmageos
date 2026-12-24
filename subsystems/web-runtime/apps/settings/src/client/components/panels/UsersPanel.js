@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { openRecoveryKeyEntry } from "@appmage/app-sdk/recovery-key";
 
 // Shown as "GB" (as Grow home did); Root1 keeps whole GiB.
@@ -101,7 +102,7 @@ export default class UsersPanel {
         <div class="user-row-header" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none;">
           <div style="display: flex; align-items: center; gap: 14px;">
             <div style="width: 40px; height: 40px; border-radius: 50%; background: var(--os-accent, var(--bs-primary)); color: var(--bs-primary-contrast, #fff); display: grid; place-items: center; font-weight: 700; font-size: var(--os-text-md); flex-shrink: 0; box-shadow: 0 2px 8px color-mix(in srgb, var(--os-shadow-color) 15%, transparent);">
-              ${initial}
+              ${escapeHtml(initial)}
             </div>
             <div>
               <div style="font-weight: 700; font-size: calc(var(--os-text-base) * 1.036); color: var(--os-text-primary, var(--bs-heading-color));">${shell.escapeHtml(displayName)}</div>
@@ -142,6 +143,10 @@ export default class UsersPanel {
               </div>
               <div class="password-feedback-badge" style="display: none; font-size: calc(var(--os-text-base) * 0.821); font-weight: 600; padding: 3px 10px; border-radius: var(--os-radius-sm);"></div>
             </div>
+            ${uname === this.ownUsername ? `<div>
+              <label style="font-size: var(--os-text-2xs); font-weight: 600; color: var(--os-text-secondary, var(--bs-secondary-color)); margin-bottom: 4px; display: block;">${shell.t("Current Password *")}</label>
+              <input class="settings-input theme-input edit-current-password" type="password" autocomplete="current-password" style="width: 100%;">
+            </div>` : ""}
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
               <div>
                 <label style="font-size: var(--os-text-2xs); font-weight: 600; color: var(--os-text-secondary, var(--bs-secondary-color)); margin-bottom: 4px; display: block;" data-i18n="New Password">${shell.t("New Password")}</label>
@@ -177,10 +182,13 @@ export default class UsersPanel {
   async render(shell, container) {
     this.shell = shell;
     // Home folder limits: whether this computer can have them, and each account's limit and use.
-    const [disk, details] = await Promise.all([
+    const [disk, details, account] = await Promise.all([
       shell.rpc("DiskProtectionRpc.getStatus").catch(() => null),
       shell.rpc("SystemRpc.listUsersWithDetails").catch(() => []),
+      shell.rpc("SystemRpc.getMyAccount").catch(() => null),
     ]);
+    // One's own password is changed with the current one, also here.
+    this.ownUsername = account?.username || null;
     this.homeLimitsMode = disk?.homeLimitsMode || null;
     const detailByName = new Map((Array.isArray(details) ? details : []).map((d) => [d?.username, d]));
     try {
@@ -428,15 +436,29 @@ export default class UsersPanel {
           return;
         }
 
+        const own = Boolean(this.ownUsername) && username === this.ownUsername;
+        const currentPasswordInput = own ? card?.querySelector(".edit-current-password") : null;
+        if (own && !currentPasswordInput?.value) {
+          showFeedback("error", shell.t("Please enter your current password."));
+          return;
+        }
+
         const origBtnHtml = btn.innerHTML;
         btn.disabled = true;
         btn.innerHTML = `<i class="bi bi-arrow-repeat spin"></i> <span>${shell.t("Updating...")}</span>`;
-        showFeedback("loading", shell.t("Authenticating elevation..."));
 
         try {
-          await shell.ensureElevated();
+          if (!own) {
+            showFeedback("loading", shell.t("Authenticating elevation..."));
+            await shell.ensureElevated();
+          }
           showFeedback("loading", shell.t("Updating user password..."));
-          await shell.rpc("SystemRpc.setUserPassword", { username, password: newPass });
+          if (own) {
+            await shell.rpc("SystemRpc.changeMyPassword", { currentPassword: currentPasswordInput.value, newPassword: newPass });
+            currentPasswordInput.value = "";
+          } else {
+            await shell.rpc("SystemRpc.setUserPassword", { username, password: newPass });
+          }
 
           btn.innerHTML = `<i class="bi bi-check-circle-fill"></i> <span>${shell.t("Updated!")}</span>`;
           btn.classList.remove("settings-btn-primary");

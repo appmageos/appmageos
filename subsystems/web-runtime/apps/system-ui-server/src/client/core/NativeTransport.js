@@ -19,13 +19,18 @@ export class NativeTransport {
     this.reconnectMaxMs = options.reconnectMaxMs ?? 5_000;
     this.maxBufferedAmount = options.maxBufferedAmount ?? 256 * 1024;
     this.maxQueueBytes = options.maxQueueBytes ?? 4 * 1024 * 1024;
-    this.refreshSession = options.refreshSession !== false;
+    this.refreshSession = options.refreshSession ?? this._hasSession();
     this.refreshUrl = options.refreshUrl || "/api/session/refresh";
     this.customRefreshInterval = options.refreshIntervalMs;
     this.refreshIntervalMs = options.refreshIntervalMs ?? 60 * 60 * 1000;
     this.refreshTimeoutMs = options.refreshTimeoutMs ?? 3_000;
     this.fetchImpl = options.fetchImpl || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
-    this.tokenProvider = options.tokenProvider || (() => this._defaultSessionToken());
+    // The shell puts the session cookie back when the browser engine lost it (session_cookie.rs).
+    this.restoreSession = options.restoreSession || (() => {
+      const shell = globalThis.window?.webkit?.messageHandlers?.session;
+      shell?.postMessage("restore");
+      return Boolean(shell);
+    });
     this.listeners = new Map();
     this.subscriptions = new Map();
     this.sequences = new Map();
@@ -45,11 +50,10 @@ export class NativeTransport {
 
   connect() {
     if (this.closed || this.socket || !this.WebSocketImpl) return;
-    const token = this.tokenProvider?.();
-    if (this.refreshSession && token && this.fetchImpl) {
+    if (this.refreshSession && this.fetchImpl) {
       if (this.refreshInFlight) return;
       let sessionRejected = false;
-      this.refreshInFlight = this._refreshSession(token)
+      this.refreshInFlight = this._renewSession()
         .catch((error) => {
           sessionRejected = error?.status === 401 || error?.status === 403;
           this._dispatch("session:refresh-error", error);
@@ -359,9 +363,8 @@ export class NativeTransport {
     const interval = intervalMs ?? this._computeRefreshInterval();
     if (interval <= 0) return;
     this.refreshTimer = setInterval(() => {
-      const token = this.tokenProvider?.();
-      if (!token || this.refreshInFlight) return;
-      this.refreshInFlight = this._refreshSession(token)
+      if (this.refreshInFlight) return;
+      this.refreshInFlight = this._renewSession()
         .catch((error) => this._dispatch("session:refresh-error", error))
         .finally(() => { this.refreshInFlight = null; });
     }, interval);
@@ -380,7 +383,17 @@ export class NativeTransport {
     return this.refreshIntervalMs;
   }
 
-  async _refreshSession(token) {
+  async _renewSession() {
+    try {
+      return await this._refreshSession();
+    } catch (error) {
+      if (error?.status !== 401 || !this.restoreSession()) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return this._refreshSession();
+    }
+  }
+
+  async _refreshSession() {
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const timeout = controller ? setTimeout(() => controller.abort(), this.refreshTimeoutMs) : null;
     const fetchFn = this.fetchImpl || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
@@ -389,7 +402,6 @@ export class NativeTransport {
       const response = await fetchFn(this.refreshUrl, {
         method: "POST",
         credentials: "same-origin",
-        headers: { authorization: `Bearer ${token}` },
         ...(controller ? { signal: controller.signal } : {}),
       });
       if (!response.ok) {
@@ -398,47 +410,19 @@ export class NativeTransport {
         throw error;
       }
       const result = await response.json();
-      if (!result?.sessionToken) throw new Error("Session refresh response did not contain a token");
-      this._storeSessionToken(result.sessionToken, result.expiresIn);
       this._dispatch("session:refreshed", { expiresIn: result.expiresIn });
       if (result.expiresIn) {
         this._startSessionRefresh(this._computeRefreshInterval(result.expiresIn));
       }
-      return result.sessionToken;
     } finally {
       if (timeout) clearTimeout(timeout);
     }
   }
 
-  _defaultSessionToken() {
-    try {
-      if (globalThis.window?.AIOS_OS_TOKEN) return globalThis.window.AIOS_OS_TOKEN;
-      const stored = globalThis.localStorage?.getItem("appmage.osSessionToken");
-      if (stored) return stored;
-      if (globalThis.document?.cookie) {
-        for (const item of globalThis.document.cookie.split(";")) {
-          const [name, ...value] = item.trim().split("=");
-          if (name === "appmage_session") return decodeURIComponent(value.join("="));
-        }
-      }
-      return null;
-    } catch {
-      return globalThis.window?.AIOS_OS_TOKEN || null;
-    }
-  }
-
-  _storeSessionToken(token, expiresIn = 7200) {
-    try {
-      if (globalThis.window) globalThis.window.AIOS_OS_TOKEN = token;
-      globalThis.localStorage?.setItem("appmage.osSessionToken", token);
-      if (globalThis.document) {
-        const maxAge = Number.isFinite(Number(expiresIn)) ? Math.max(1, Math.floor(Number(expiresIn))) : 7200;
-        globalThis.document.cookie = `appmage_session=${encodeURIComponent(token)}; path=/; max-age=${maxAge}; SameSite=Lax`;
-      }
-    } catch {
-      // The refreshed gateway cookie still authenticates the WebSocket when
-      // storage is unavailable (for example in a restricted WebView).
-    }
+  /** Whether this page has a session to renew. The token itself is a cookie page script cannot read. */
+  _hasSession() {
+    const path = globalThis.location?.pathname;
+    return Boolean(path) && path !== "/login" && !path.startsWith("/login/");
   }
 
   _defaultUrl(path) {

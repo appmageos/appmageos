@@ -1,7 +1,7 @@
+// Opening, watching and ending remote sessions belongs to the machine agent alone: it acts on what the
+// account allows. An administrator's own program is asked for the password (the action's default).
 polkit.addRule(function(action, subject) {
     if (action.id !== "org.appmage.remote-session.control")
         return polkit.Result.NOT_HANDLED;
-    if (subject.user === "appmage-agent" || subject.isInGroup("wheel"))
-        return polkit.Result.YES;
-    return polkit.Result.NO;
+    return subject.user === "appmage-agent" ? polkit.Result.YES : polkit.Result.NOT_HANDLED;
 });

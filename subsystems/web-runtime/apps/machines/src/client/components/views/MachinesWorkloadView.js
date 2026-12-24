@@ -1,8 +1,6 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { MachinesComponentCard } from "../cards/MachinesComponentCard.js";
 
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
 /**
  * MachinesWorkloadView — Workspace view for an individual Workload and its components (UX Correction #2, #13)

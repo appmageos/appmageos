@@ -42,6 +42,7 @@ else
     "$root/usr/share/appmage/web-runtime/apps/user-session-server/"
 fi
 install -m 0755 "$source_dir/scripts/ensure-runtime-key.sh" "$root/usr/lib/appmage/ensure-runtime-key"
+install -m 0755 "$source_dir/scripts/ensure-session-secret.sh" "$root/usr/lib/appmage/ensure-session-secret"
 install -m 0644 "$source_dir/systemd/user-session-gateway.service" "$root/usr/lib/systemd/system/"
 install -m 0644 "$source_dir/systemd/user-session-runtime-key.service" "$root/usr/lib/systemd/system/"
 install -m 0644 "$source_dir/systemd/user-session-server@.service" "$root/usr/lib/systemd/system/"

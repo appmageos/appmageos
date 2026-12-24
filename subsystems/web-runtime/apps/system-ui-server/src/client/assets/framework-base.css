@@ -481,3 +481,23 @@
     transition: none;
   }
 }
+
+/* A picture from outside, not loaded until a person clicks it (core/RemoteImages.js). */
+.os-remote-image {
+  max-inline-size: 100%;
+  padding: 4px 12px;
+  border: 1px dashed var(--bs-border-color);
+  border-radius: var(--os-radius-sm);
+  background: transparent;
+  color: var(--bs-secondary-color);
+  font: inherit;
+  font-size: var(--os-text-xs);
+  overflow-wrap: anywhere;
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--os-motion-duration-fast), color var(--os-motion-duration-fast);
+}
+.os-remote-image:hover { background: var(--bs-secondary-bg); color: var(--bs-body-color); }
+.os-remote-image:active { transform: translateY(1px); }
+.os-remote-image:focus-visible { outline: 2px solid var(--os-accent); outline-offset: 2px; }
+.os-remote-image-shown { max-inline-size: 100%; block-size: auto; border-radius: var(--os-radius-sm); }

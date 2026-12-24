@@ -1,0 +1,1 @@
+option('shell_path', type: 'string', value: '/usr/bin/shell', description: 'The desktop shell. Only it may keep a surface above all others (src/outputs/sign-layer.hpp).')

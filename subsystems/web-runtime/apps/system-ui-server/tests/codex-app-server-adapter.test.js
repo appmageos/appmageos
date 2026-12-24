@@ -7,6 +7,7 @@ import path from "path";
 import os from "os";
 import { spawn } from "child_process";
 import { CodexCliAdapter } from "../src/server/ai/runtimes/CodexCliAdapter.js";
+import { BUILT_IN_PROFILES } from "../src/server/ai/permissions/PermissionProfiles.js";
 import { AgentPermissionService } from "../src/server/ai/permissions/AgentPermissionService.js";
 
 describe("OpenAI Codex Streaming Turn & Approval Events", () => {
@@ -31,7 +32,8 @@ describe("OpenAI Codex Streaming Turn & Approval Events", () => {
       await fs.promises.mkdir(d, { recursive: true });
     }
 
-    permService = new AgentPermissionService(null);
+    permService = new AgentPermissionService(null, {
+      policyOf: async () => ({ profile: BUILT_IN_PROFILES[0] }), homeOf: () => os.homedir(), approvalsPath: path.join(tempBase, "approvals.json") });
 
     // Create a mock codex executable
     mockCodexScript = path.join(tempBase, "mock-codex.js");
@@ -79,6 +81,7 @@ rl.on('line', (line) => {
         return spawn(mockCodexScript, argv.slice(4), options);
       }
     });
+    adapter.assertMayStart = async () => {}; // where it may start: runtime-permissions.test.js
   });
 
   afterEach(async () => {

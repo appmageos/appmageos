@@ -21,6 +21,11 @@ url = "2"
 png = "0.17"
 once_cell = "1"
 
+[features]
+# Lets approved tooling answer the administrator's password dialog (dialog_automation.rs). build-os.sh turns it on for
+# development images and `just sync`; a release build never has it (scripts/check-build-provenance.sh).
+dev-dialog-automation = []
+
 [profile.release]
 opt-level = "s"
 lto = true

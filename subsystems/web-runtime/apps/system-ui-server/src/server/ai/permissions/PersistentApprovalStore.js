@@ -1,14 +1,14 @@
 import path from "path";
 import crypto from "crypto";
 import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
-import { userStateHome } from "../../helpers/user-data-paths.js";
+import { protectedStore } from "../../helpers/user-data-paths.js";
 import { patternCovers } from "./PermissionProfiles.js";
 import { commandFolder, namesClimbingPath } from "./CommandFolder.js";
 import { bareLine } from "./ShellLine.js";
 
 // Per-account since 0.3 (user-home-persistence.md section 1b): "always allow" rules a person gave
 // are theirs, in their own state folder, never in the shared device policy folder.
-const defaultPath = () => path.join(userStateHome(), "appmage", "ai-agent", "persistent-approvals.json");
+const defaultPath = () => protectedStore("saved-approvals", ["persistent-approvals.json"]);
 
 export class PersistentApprovalStore extends BaseClass {
   constructor(filePath = defaultPath(), appServer = null) {
@@ -89,8 +89,12 @@ export class PersistentApprovalStore extends BaseClass {
         continue;
       }
       if (rule.action === "allow" && /(?:^|\/)\.\.(?:\/|$)/u.test(String(args?.path || args?.targetPath || ""))) continue; // ~/Projects/../.ssh
-      // Match against target arguments (path, targetPath, command, or serialized args)
-      const targetStr = String(args?.path || args?.targetPath || args?.command || args?.method || (typeof args === "string" ? args : JSON.stringify(args)));
+      // What the call acts on: a path, a command or an operation; without one, all its arguments.
+      const named = args?.path || args?.targetPath || args?.command || args?.method || (typeof args === "string" ? args : null);
+      const targetStr = String(named || JSON.stringify(args));
+      // A remembered yes reaches whole names only: a folder ("~/Notes/*") or a service ("CalendarRpc.*"), never the
+      // names that merely begin alike ("~/Notes*" is also ~/Notes-private), and no part of serialized arguments.
+      if (rule.action === "allow" && rule.pattern.includes("*") && (!named || !(/^[^*]*[/.]\*$/u.test(rule.pattern) || /^\*[^*]+$/u.test(rule.pattern)))) continue;
       if (rule.pattern.endsWith("*")) {
         const prefix = rule.pattern.slice(0, -1);
         if (targetStr.startsWith(prefix)) return rule.action;

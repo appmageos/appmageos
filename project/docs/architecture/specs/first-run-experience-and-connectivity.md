@@ -9,7 +9,7 @@ created: 2026-12-16T09:42:27.187Z
 updated: 2026-12-16T09:42:27.187Z
 tags: [first-run, live, installer, connectivity, offline, assistant]
 links: []
-last_updated: 2026-12-17
+last_updated: 2026-12-23
 maturity: preview
 ---
 # First-Run Experience and Connectivity
@@ -44,7 +44,10 @@ or keeps its own online flag.
      while not `available`, re-run with backoff from 30 s up to 5 min.
   2. A plain-HTTP request to a known endpoint that answers 204. A redirect or
      a changed body means `blocked`, with `captivePortalUrl` taken from it.
-     networkd's DHCP option 114 portal URL is used when present.
+     networkd's DHCP option 114 portal URL is used when present. The network
+     chooses that address, so it is http(s), without credentials, and never
+     this computer's own (`localhost`, a loopback address in any spelling);
+     otherwise the endpoint of this step is opened instead.
   3. Then HTTPS to OSPortal: success is `available`; slow or partial is
      `degraded`. No route or no DNS is `unavailable`.
   4. The OSPortal address comes from `OSSupernet.getPortalUrl()` only
@@ -169,7 +172,9 @@ installer's network step, the login screen) uses one flow and one wording.
    `unavailable` or `blocked`, say so instead of trying and failing.
 2. **Pause, don't retry, while offline.** No timers or reconnect loops while
    not `available`. On the change to `available`, wake once and immediately
-   (reset any backoff).
+   (reset any backoff). "Offline" is never final: while a poller is paused, the
+   real state is read again about every 45 s, so a stale state or a missed event
+   is corrected within about a minute (`OnlineGate`, below).
 3. **Every request has a deadline** (connect timeout plus overall timeout) and
    every progress display has an end state. A spinner that can spin forever is
    a bug.
@@ -181,6 +186,40 @@ installer's network step, the login screen) uses one flow and one wording.
    needing re-sign-in, or drop a sign-in, because a request could not reach
    the server. Only an explicit rejection (`invalid_grant`, 401 from the
    service) does that.
+
+### As built: "offline" is checked again, and a person can ask
+
+- **One rule, in `helpers/online-gate.js`.** Every background poller holds an
+  `OnlineGate`. While it says offline it asks
+  `PlatformCapabilityService.recheckConnectivity()` about every 45 s (jittered)
+  and takes the answer itself, whether or not an event comes. Pollers have no
+  timer or online check of their own. Services that only listen to
+  `connectivity-changed` are corrected too: the recheck publishes the event.
+- **`recheckConnectivity()`** calls Root1's `PlatformRefresh`, which looks at
+  link, route and DNS before it sends anything, and waits (at most 12 s) for
+  that probe's answer: the platform payload's `connectivityCheckedAt` says when
+  the last probe ended. Everyone who asks at the same time shares one check, and
+  Root1 probes at most every 10 s.
+- **Unknown** after offline is not offline: a poller goes on after a second
+  check still says unknown.
+- **Delivery.** The event is emitted on `appServer.eventManager` or
+  `getEventManager()`; the machine agent has only the second and used to hear
+  nothing. Root1 sends a change that a silent refresh saw first, `platform-watch`
+  listens before it reads, and a new watcher's first line always counts.
+- **Every host has the event bus.** `PlatformCapabilityService` sends through
+  `getEventManager()` only, which a session and the machine agent both have, and
+  refuses to start in a host without it: otherwise the services there would keep
+  their first state for good.
+- **Another network** with the same state before and after is told in process as
+  `network-changed` (`OnlineGate`'s `onNetworkChange`), from the payload's
+  `networkChangedAt`: Root1 compares interface, gateway and address and publishes
+  only the time.
+- **Control channel.** No attempt is made while offline. Each attempt has a 30 s
+  deadline and leaves a next one. "Try again" (Quick Settings, Settings › Mesh,
+  `account reconnect`) checks the state first, then connects or says that there
+  is no internet. Opening one of those views while disconnected also tries once.
+  After losing a link that worked, waits stay near a minute for 15 minutes. See the
+  [Agent Connection Protocol](../design/subsystems/core/supernet/agent-connection-protocol.md).
 
 ### Captive portals
 
@@ -218,7 +257,12 @@ instead of "Proceed anyway".
   address. When the state changes to `available` (not from `degraded`), each
   tab still on a load-failure page reloads once; no timer runs while offline.
   The certificate warning is translated and keeps its choices. A failed load
-  is not a history visit. Rules: Browser usage B-NET, B-TAB-3.
+  is not a history visit. On session restore only the shown tab loads; the
+  others start discarded and make no request until selected (as Epiphany's
+  `restore-session-delaying-loads`). Site icons, New Tab's included, come only
+  from the profile's own icon store, never an icon service. Downloads pause
+  offline and end with a cause, Try again and Cancel. Rules: Browser usage
+  B-NET, B-TAB-3 to B-TAB-5, B-DL-7, B-DL-10.
 
 ### As built: App Center, Online Accounts and the update check
 
@@ -440,6 +484,36 @@ to clients on change:
   reads `/etc/locale.conf`'s `LC_TIME` as `locale.formats` until the person
   changes it in Settings › Language & Region, and puts a chosen value in the
   user environment; the panel clock and Files format with it.
+- **Languages and keyboards** (2026-12-22, TASK-897). The languages are every
+  language the OS is translated into (the page's `TranslationManager` list, as
+  in Settings), each with its system locale (`languageList`, `BeforeYouStart.js`;
+  a language without a generated locale is left out). The keyboards are every
+  layout of the system's XKB registry with its variants
+  (`helpers/xkb-registry.js` over `rules/evdev.lst`, named through
+  xkeyboard-config's own `.mo` translations, English when there is none;
+  `OSConfigurationRpc.getKeyboardState { language }`); a second select shows
+  the chosen layout's variants. The short built-in list is offered only when
+  the registry cannot be read. A pick saves `keyboard-layout`
+  `{ layout, variant }` at once and `KeyboardLayout` writes `xkb_layout` and
+  `xkb_variant` into the session's `wayfire.ini`, which Wayfire reloads, so the
+  next key press (the password fields included) uses it.
+- **Carried to the installed system** (TASK-897). The profile's `keyboard` and
+  `keyboardVariant` become the system keyboard with
+  `localectl set-x11-keymap <layout> "" <variant>` (`appmage-firstboot` on disk
+  installs, `persist_live_settings` on the USB drive); localed also picks the
+  closest console keymap. `set-keymap gb` used to fail (no console keymap
+  "gb") and left everything on us. localed keeps the layout in
+  `/etc/vconsole.conf` (machine-owned, `etc-preserve-patterns.json`) and
+  `/etc/X11/xorg.conf.d/00-keyboard.conf` (not a factory file).
+  `appmage_keyboard.py` reads it: `start-login-shell` starts the login screen
+  with a copy of `wayfire-login.ini` holding the system layout (the sign-in
+  scale is added on top; any failure starts the shipped file), and
+  `appmage-compositor-prepare` adds it to a person's `wayfire.ini` when that
+  names no layout, before Wayfire starts. A layout the person chose stays. The
+  `locale` group's `language`, while the person never chose one, is the
+  system's (`LANG` in `/etc/locale.conf`) instead of the shipped `en`, so the
+  login screen and a first session without carried settings are in the
+  language chosen at install.
 - **Step 1, How to install** (`InstallOptions.js`): one card per way, the
   recommended one preselected (keep files on an earlier AppMageOS, then
   alongside another system, then erase an internal drive, then this USB
@@ -644,6 +718,24 @@ USB drive is made persistent), Root1's update engine and `system_mode.py`.
 systemd `ConditionPathExists=` on the marker in unit files is the same boot
 fact applied by systemd and is not scanned.
 
+### Help works offline (TASK-903, 2026-12-22)
+
+- **Requirement:** Settings' Help opens the guides installed with the OS, so
+  it works offline; the online documentation address comes from
+  `OSSupernet.getPortalUrl()`, never a fixed host.
+- **As built:** "Documentation & Help" opens **System › Help**
+  (`settings/.../panels/HelpPanel.js`). It reads the people's Settings guide
+  (`org.appmage.Settings/panels/index`) from disk through
+  `HelpRpc.getGuide` (the Assistant's installed-guide reader,
+  `AgentInstalledDiscovery.appDoc`), renders it with the vendored marked and
+  DOMPurify (pictures, which point at the website, are left out), and opens
+  linked installed guides in place. **Read the online documentation** asks
+  `HelpRpc.getOnlineDocsUrl` (`<portal>/docs`) and opens the Browser; it is
+  greyed with a translated note while `unavailable` or `blocked` and follows
+  `connectivity-changed`. *Addition:* `HelpRpc` is platform-wide
+  (`agentScope: "global"`), so other apps can show their own guides the same
+  way.
+
 ## 6. Browser first-run speed
 
 - The Browser runs in its own process by default (`browserProcess: "own"`,
@@ -679,7 +771,7 @@ Online Accounts health and update check, availability resolver.
 0.4 (high priority): pollers pause and wake, downloads wait for the network,
 installer keyboard and language, drive reasons and LUKS/LVM erase, error
 codes, reinstall account, live session safety, browser offline polish,
-offline Help, remove-media prompt.
+offline Help ("Help works offline", TASK-903), remove-media prompt.
 
 The audit notes behind this spec (file and line references) are kept outside
 the repo under `.runtime/audits/20261216-offline/`.

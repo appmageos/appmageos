@@ -7,7 +7,7 @@ export default class MailRpc extends BaseRpc {
     return this.appServer.getService("UnifiedMailService");
   }
 
-  @rpcMethod({ permission: "mail.read",
+  @rpcMethod({ private: "none", risk: "read", permission: "mail.read",
     description: "Get unified inbox summaries, virtual metrics, and per-account status",
     schema: z.object({}).optional()
   })
@@ -16,7 +16,7 @@ export default class MailRpc extends BaseRpc {
     return s.getInboxes();
   }
 
-  @rpcMethod({ permission: "mail.read",
+  @rpcMethod({ risk: "read", paths: { virtualFolder: "none" }, permission: "mail.read",
     description: "Your emails, newest first, across every account (or one accountId/folderId): each one's sender, subject, date and a preview. limit 1 is the latest email; search finds words in them.",
     intents: ["what is my latest email about", "read my newest email", "do I have new mail", "who emailed me", "find the email about", "check my inbox", "summarize the email from", "the email from", "did I get an email from"],
     schema: z.object({
@@ -34,7 +34,7 @@ export default class MailRpc extends BaseRpc {
     return s.getMessages(query);
   }
 
-  @rpcMethod({ permission: "mail.read",
+  @rpcMethod({ risk: "read", permission: "mail.read",
     description: "One email in full (its body), by messageId from getMessages",
     intents: ["read that email to me", "what does the email say"],
     schema: z.object({
@@ -46,7 +46,7 @@ export default class MailRpc extends BaseRpc {
     return s.getMessage(messageId);
   }
 
-  @rpcMethod({ permission: "mail.read",
+  @rpcMethod({ risk: "read", permission: "mail.read",
     description: "Get conversation thread messages ordered chronologically",
     schema: z.object({
       threadId: z.string()
@@ -57,8 +57,8 @@ export default class MailRpc extends BaseRpc {
     return s.getThread(threadId);
   }
 
-  @rpcMethod({ permission: "mail.send",
-    description: "Send or queue an outgoing email message",
+  @rpcMethod({ destinations: { to: "none", cc: "none", bcc: "none", attachments: "fetch" }, paths: { "to[]": "none", "cc[]": "none", "bcc[]": "none", "attachments[].path": "read" }, permission: "mail.send",
+    description: "Send or queue an outgoing email message. When accountId is no longer connected (ACCOUNT_REMOVED) nothing is sent and the mail is kept in Drafts: ask the person which account to use, never choose one.",
     schema: z.object({
       accountId: z.string(),
       to: z.array(z.any()),
@@ -78,7 +78,7 @@ export default class MailRpc extends BaseRpc {
     return s.sendMail(draft);
   }
 
-  @rpcMethod({ permission: "mail.write",
+  @rpcMethod({ destinations: { subject: "none", bodyText: "none", to: "none", cc: "none", bcc: "none", attachments: "fetch" }, paths: { "to[]": "none", "cc[]": "none", "bcc[]": "none", "attachments[].path": "read" }, permission: "mail.write",
     description: "Save or auto-save a draft email",
     schema: z.object({
       draftId: z.string().optional(),
@@ -187,7 +187,7 @@ export default class MailRpc extends BaseRpc {
     return s.restoreMessages(messageIds, { includeThread: includeThread === true });
   }
 
-  @rpcMethod({ permission: "mail.write",
+  @rpcMethod({ paths: { parentPath: "none" }, permission: "mail.write",
     description: "Create a new custom folder or label",
     schema: z.object({
       accountId: z.string(),
@@ -226,7 +226,7 @@ export default class MailRpc extends BaseRpc {
     return result?.offline ? result : { success: true };
   }
 
-  @rpcMethod({ permission: "mail.read",
+  @rpcMethod({ risk: "read", permission: "mail.read",
     description: "Get queued and failed outbox messages",
     schema: z.object({}).optional()
   })
@@ -244,7 +244,7 @@ export default class MailRpc extends BaseRpc {
     return s.discardOutboxMessage(id);
   }
 
-  @rpcMethod({ permission: "mail.send",
+  @rpcMethod({ risk: "outward", permission: "mail.send",
     description: "Retry sending all queued outbox messages",
     schema: z.object({}).optional()
   })

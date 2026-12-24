@@ -8,8 +8,6 @@ import { test, expect, describe } from "bun:test";
 import { LocalModelDownloadService } from "../src/server/ai/LocalModelDownloadService.js";
 import { getCatalogEntry } from "../src/server/ai/LocalModelCatalog.js";
 
-const fakeFs = () => ({ async mkdir() {}, async rename() {} });
-
 /** Each created job plays the next script: an array of job records returned by successive get()s. */
 function scriptedRoot1(scripts) {
   const created = [];
@@ -29,6 +27,8 @@ function scriptedRoot1(scripts) {
       return { ok: true, job: { jobId, ...script[Math.min(tick, script.length - 1)] } };
     },
     async cancel() { return { ok: true }; },
+    async addSharedModel() { return { ok: true, jobId: "install" }; },
+    async getJob() { return { state: "succeeded" }; },
   };
 }
 
@@ -49,7 +49,7 @@ const NETWORK_DOWN = [{ state: "running", progress: 10, generation: 1 }, { state
 const SUCCEEDS = [{ state: "running", progress: 50, generation: 1 }, { state: "succeeded", progress: 100 }];
 
 function service(root1, connectivity, extra = {}) {
-  return new LocalModelDownloadService(null, { root1Client: root1, fs: fakeFs(), pollIntervalMs: 1, connectivity, ...extra });
+  return new LocalModelDownloadService(null, { root1Client: root1, pollIntervalMs: 1, connectivity, ...extra });
 }
 
 describe("model downloads wait for the network", () => {

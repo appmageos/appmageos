@@ -3,7 +3,7 @@ title: Release Engineering
 description: Versioning, changelog, release-notes, and build-numbering policy for AppMageOS.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-19
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -39,9 +39,10 @@ specified in [Image size, compression and partition layout](image-size-and-parti
 
 ### 1.3 Per-app qualification exception
 
-The 0.2.x per-app qualification exception is extended to exactly 0.3.0. Run the prebuild audit and disclose incomplete coverage in
-known issues. Invalid audit inputs and execution errors still fail the
-build. Other versions, including 0.3.1, retain strict qualification.
+The 0.2.x per-app qualification exception is extended to exactly 0.3.0 and exactly 0.3.1. Run the prebuild audit. Incomplete coverage is
+disclosed in known issues; for 0.3.1 the audit's output is kept with the build records instead. No release text may say that all apps
+were checked. Invalid audit inputs and execution errors still fail the
+build. Every other version, 0.4 included, retains strict qualification.
 Installer and delta-upgrade scenarios and both live and installed hardware
 checks on the exact artifact remain mandatory before tagging.
 
@@ -110,16 +111,20 @@ an encrypted backup kept apart. No PGP.
 | Key | Algorithm | Signs | Public half | Used by |
 |-----|-----------|-------|-------------|---------|
 | `secureboot-root` | RSA 2048, self-signed CA, pathlen 0, 20 y | signing certificates and the PK/KEK/db enrollment files, at a ceremony only | UEFI db; a future shim's vendor certificate | nothing at build time (offline, backup only) |
-| `secureboot-signing` | RSA 2048, leaf of the root, codeSigning, 5 y | systemd-boot and the UKIs | chains to the root in db | `build-os.sh` (key file today) |
-| `pcr-signing` | RSA 2048 | the UKI's PCR 11 policy (disk unlock) | in each UKI | `prepare-pcr-unlock-key.sh` (key file today) |
+| `secureboot-signing` | RSA 2048, leaf of the root, codeSigning, 5 y | systemd-boot and the UKIs | chains to the root in db | `build-os.sh` |
+| `pcr-signing` | RSA 2048 | the UKI's PCR 11 policy for the disk unlock | in each UKI and in the image | `prepare-pcr-unlock-key.sh` |
 | `verity` | RSA 4096, X.509 | dm-verity root hash (PKCS#7) | kernel keyring | not wired yet |
 | `update-signing` | ECDSA P-384 | OS-update channel pointer and manifests | `mkosi.extra/usr/lib/appmage/update/trusted-keys/*.pem` | `sign-update-manifest.sh` |
 | `download-signing` | ECDSA P-384 | the downloadable image (`.img.xz.sig`) | `signing/download-keys/*.pem`, published as `AppMageOS-download-signing-key.pem` | `build-installer-media.sh` |
 
 All six are made in one offline run by `scripts/release-keys/` (see its
-`README.md`). Building the Secure Boot, PCR and verity signatures from the
-hardware key instead of key files is a follow-up: mkosi, ukify and
-systemd-measure accept PKCS#11 keys, but `build-os.sh` does not pass them yet.
+`README.md`). A release build makes the Secure Boot and PCR signatures on the
+hardware key: `build-os.sh` gives mkosi and ukify the keys' PKCS#11 addresses,
+and refuses to start without the hardware key. It never reads a key file. The
+all-phase PCR policy is signed with `secureboot-signing`, the one that opens the
+disk with `pcr-signing`
+([Disk Encryption](disk-encryption-and-home-storage.md) §5.3). A dev build uses
+keys made on the workstation. The verity signature is not made yet.
 
 Secure Boot is a two-level hierarchy so the signing key can be replaced, and
 a Microsoft-signed shim adopted later, without re-enrolling any machine:
@@ -233,13 +238,13 @@ never from argv. Before `<file>.sig` is kept, it is verified with the key's
 public half, and that public half must be a trusted key of the role; a
 signature nothing would accept is refused instead of published.
 
-The OpenSSL pkcs11 provider is not used: pkcs11-provider 1.3 with OpenSSL 4.1
+`release-signing.sh` does not use the OpenSSL pkcs11 provider: pkcs11-provider 1.3 with OpenSSL 4.1
 (the pinned Arch snapshot) fails digest-sign and crashes on exit (tested
 2026-12-17 against SoftHSM).
 
 ### 7.4 Checking a signature
 
-- **Installed machines**: `system_update.py` downloads `channels/stable.json`
+- **Installed machines**: `system_update.py` (through `signed_artifacts.py`) downloads `channels/stable.json`
   and the release `manifest.json` with their `.sig`, and accepts each only if
   `openssl dgst -sha384 -verify <key> -signature <file>.sig <file>` succeeds
   for **any** key in `/usr/lib/appmage/update/trusted-keys/`. No key, a
@@ -248,6 +253,47 @@ The OpenSSL pkcs11 provider is not used: pkcs11-provider 1.3 with OpenSSL 4.1
 - **Downloads**: people check `AppMageOS-<v>-x86_64.img.xz.sig` with the
   published `AppMageOS-download-signing-key.pem`
   ([Download & Verify](../../user/getting-started/download-and-verify.md)).
+
+### 7.4.1 What the client checks
+
+Anything root downloads and then installs, merges, mounts or boots is verified first by the one
+verifier, `appmage_dbus_server/signed_artifacts.py`: a signature by a trusted release key (for an app package: by the key its description names), the hash
+from the signed document, and what the document says it is for. The address it came from is never
+part of the decision.
+
+| Document | Signed by | Also required |
+|---|---|---|
+| `channels/<channel>.json` (`os-channel`) | update key | product, kind, channel, profile, architecture, release sequence at or above the floor, issue time, **expiry**, version, manifest hash |
+| `releases/<v>/manifest.json` (`os-manifest`) | update key | the same binding, the pointer's version and sequence, root hash and artifact hashes. No expiry of its own: it is only accepted through the hash in a pointer that has one |
+| `appmage-<id>.payload.json` (`extension`) | update key | the same binding, expiry, the extension's id, the image's size and SHA-256; never lower than the sequence last installed |
+| an app package's `package.json` | the package's publisher key (ed25519), or the App Center's key for that app | the app's ID, the image's fs-verity digest; for device content also its SHA-256 and size. Details: [app packages](app-packages-format-install-and-updates.md) §4 |
+
+- **Floor.** A computer never installs a release below the higher of its image's own sequence
+  (`/usr/lib/appmage/release.json`, inside the verified root) and the highest sequence it has staged.
+- **Release sequence.** `mkosi.release-sequence` holds `<version> <number>`. The build stops when its
+  version is not the one in `mkosi.version`, so every version, pre-releases included, gets a new and
+  higher number. `package-os-update.sh` refuses a number other than the image's.
+- **Clock.** The expiry is compared with the clock, or with the image's build time when the clock is
+  before that. A computer with a lost clock is never refused for good. An expired pointer changes
+  nothing on the computer; Settings says that the information is out of date and to check the date.
+- **Refreshing the pointer.** A pointer is valid for 90 days (`APPMAGE_CHANNEL_VALID_DAYS`). Before it
+  expires, `scripts/refresh-update-channel.sh` gives the same pointer a new expiry and signs it, and
+  `publish-os-update.sh` publishes it.
+- **Warning before the end.** From 30 days before the expiry `just check-update-channel` fails and says what to
+  run. `.github/workflows/update-channel.yml` runs it every Monday on the public repository, where a failed run
+  mails the maintainers. `publish-os-update.sh` refuses to upload a pointer with less than 30 days left.
+- **Issue time.** Information issued more than a day in the future is refused like an expired one, because then
+  the date here or the date of the signing is wrong. A lost clock is not used for this.
+- **Before the commit.** The finalize step compares the staged manifest with the verified hash, reads
+  the root hash out of the UKI and stops if either differs or if the person cancelled.
+- **Extensions** come from the computer's own portal over https. `publish-subsystems.sh` binds and
+  signs each description. An extension installed earlier keeps working; its next install or update is
+  verified. Development images also accept the workspace's own key and http.
+
+`scripts/update-metadata.py` is the only writer of these fields and
+`scripts/test/update-metadata.test.sh` compares them with what the client requires.
+`scripts/check-root-downloads.py` (build, `just sync`, `scripts/test-all.sh`) fails on a root download
+that neither calls the verifier nor says where it is checked.
 
 ### 7.5 Rotation
 
@@ -290,7 +336,7 @@ Implemented as the release workflow (§2 describes the mechanism; this is its co
 2. **Determine bump** — ask (if not stated) which SemVer segment: major / minor / patch, and whether this is a pre-release channel build.
 3. **Cut `CHANGELOG.md`** — rename `[Unreleased]` → `[X.Y.Z] - YYYY-MM-DD`. Abort if the section is empty (nothing to release).
 4. **Write `release-notes.md`** — append the new version section, carried over from the changelog. This is the one and only place that writes to this file.
-5. **Bump `mkosi.version`.**
+5. **Bump `mkosi.version` and `mkosi.release-sequence`** (§7.4.1).
 6. **Commit** — `chore(release): vX.Y.Z`.
 7. **Build** — produces the image, and generates `BUILD_ID` + `version.json` as part of the build step.
 8. **Verify artifact** — real check: `curl -I` (HEAD, not GET) with an adequate timeout against the built file, plus checksum match. (Fixes the current broken GET-with-10s-timeout check in `publish-release.sh`.)

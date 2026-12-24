@@ -44,6 +44,8 @@ function timedYes({ toolName, args, permission, operationRisk, profile, timed, h
   // An allowance given inside the sandbox never covers a run outside it.
   const rules = toolName === "run_shell_command" && args?.unsandboxed === true ? timed.filter((rule) => rule.scope === "unsandboxed") : timed;
   const files = operationRisk?.files;
+  // A file outside the person's folders, or one that could not be read from the call, needs a yes that names the place.
+  if (operationRisk?.outside || operationRisk?.unreadable) return Boolean(allowedByRules({ id: "timed", name: "timed", rules: rules.filter((rule) => FILE_KINDS.includes(rule.kind)) }, toolName, args, { homeDir, files }));
   // A group's allowance never answers for what the person's own rule asks about, nor for an
   // operation whose own risk says it needs the administrator.
   if (!["rule", "saved-rule"].includes(permission.source) && operationRisk?.risk !== "privileged"

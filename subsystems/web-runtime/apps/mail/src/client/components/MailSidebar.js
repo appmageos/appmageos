@@ -1,4 +1,4 @@
-import { Logger } from "@appmage/app-sdk";
+import { Logger, escapeHtml } from "@appmage/app-sdk";
 
 const tr = (key, values) => globalThis.translationManager?.t(key, values) ?? key;
 
@@ -75,7 +75,7 @@ export class MailSidebar {
             <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>
           </svg>
           ${!this.isCollapsed ? `<span class="nav-item-label" data-i18n="All Inboxes">All Inboxes</span>` : ""}
-          ${inboxes.allInboxesUnread > 0 ? `<span class="badge unread-badge ${this.isCollapsed ? "dot-badge" : ""}">${this.isCollapsed ? "" : inboxes.allInboxesUnread}</span>` : ""}
+          ${inboxes.allInboxesUnread > 0 ? `<span class="badge unread-badge ${this.isCollapsed ? "dot-badge" : ""}">${escapeHtml(this.isCollapsed ? "" : inboxes.allInboxesUnread)}</span>` : ""}
         </button>
 
         <button class="os-sidebar-item nav-item ${activeFolder === "starred" ? "active" : ""}" data-folder="starred" data-account="all" title="Starred" data-i18n-title="Starred">
@@ -83,7 +83,7 @@ export class MailSidebar {
             <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
           </svg>
           ${!this.isCollapsed ? `<span class="nav-item-label" data-i18n="Starred">Starred</span>` : ""}
-          ${!this.isCollapsed && inboxes.allStarred > 0 ? `<span class="os-sidebar-badge badge count-badge">${inboxes.allStarred}</span>` : ""}
+          ${!this.isCollapsed && inboxes.allStarred > 0 ? `<span class="os-sidebar-badge badge count-badge">${escapeHtml(inboxes.allStarred)}</span>` : ""}
         </button>
 
         <button class="os-sidebar-item nav-item ${activeFolder === "unread" ? "active" : ""}" data-folder="unread" data-account="all" title="Unread" data-i18n-title="Unread">
@@ -109,7 +109,7 @@ export class MailSidebar {
             <line x1="16" y1="17" x2="8" y2="17"></line>
           </svg>
           ${!this.isCollapsed ? `<span class="nav-item-label" data-i18n="Drafts">Drafts</span>` : ""}
-          ${!this.isCollapsed && inboxes.allDrafts > 0 ? `<span class="os-sidebar-badge badge count-badge">${inboxes.allDrafts}</span>` : ""}
+          ${!this.isCollapsed && inboxes.allDrafts > 0 ? `<span class="os-sidebar-badge badge count-badge">${escapeHtml(inboxes.allDrafts)}</span>` : ""}
         </button>
 
         <button class="os-sidebar-item nav-item ${activeFolder === "outbox" ? "active" : ""}" data-folder="outbox" data-account="all" title="Outbox (Queued / Failed)" data-i18n-title="Outbox (Queued / Failed)">
@@ -118,7 +118,7 @@ export class MailSidebar {
             <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>
           </svg>
           ${!this.isCollapsed ? `<span class="nav-item-label" data-i18n="Outbox">Outbox</span>` : ""}
-          ${(state.outboxCount || 0) > 0 ? `<span class="badge unread-badge outbox-badge">${state.outboxCount}</span>` : ""}
+          ${(state.outboxCount || 0) > 0 ? `<span class="badge unread-badge outbox-badge">${escapeHtml(state.outboxCount)}</span>` : ""}
         </button>
 
         <button class="os-sidebar-item nav-item ${activeFolder === "archive" ? "active" : ""}" data-folder="archive" data-account="all" title="Archive" data-i18n-title="Archive">
@@ -170,9 +170,9 @@ export class MailSidebar {
           if (this.isCollapsed) {
             return `
               <div class="account-group-collapsed">
-                <button class="account-header-btn collapsed-acc-btn ${activeAccountId === acc.accountId ? "active" : ""}" data-folder="all-inboxes" data-account="${acc.accountId}" title="${acc.accountLabel || acc.email}">
-                  <div class="provider-avatar ${acc.providerId}">
-                    ${(acc.accountLabel || "M")[0].toUpperCase()}
+                <button class="account-header-btn collapsed-acc-btn ${activeAccountId === acc.accountId ? "active" : ""}" data-folder="all-inboxes" data-account="${escapeHtml(acc.accountId)}" title="${escapeHtml(acc.accountLabel || acc.email)}">
+                  <div class="provider-avatar ${escapeHtml(acc.providerId)}">
+                    ${escapeHtml((acc.accountLabel || "M")[0].toUpperCase())}
                   </div>
                   ${acc.unreadCount > 0 ? `<span class="badge unread-badge dot-badge"></span>` : ""}
                 </button>
@@ -180,21 +180,21 @@ export class MailSidebar {
             `;
           }
           return `
-            <div class="account-group" data-account-id="${acc.accountId}">
+            <div class="account-group" data-account-id="${escapeHtml(acc.accountId)}">
               <div class="account-header-row ${activeAccountId === acc.accountId && activeFolder === "all-inboxes" ? "active" : ""}">
-                <button class="account-chevron-btn ${isExpanded ? "expanded" : ""}" data-toggle-account="${acc.accountId}" title="${isExpanded ? "Collapse" : "Expand"}">
+                <button class="account-chevron-btn ${isExpanded ? "expanded" : ""}" data-toggle-account="${escapeHtml(acc.accountId)}" title="${isExpanded ? "Collapse" : "Expand"}">
                   <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5">
                     <polyline points="9 18 15 12 9 6"></polyline>
                   </svg>
                 </button>
-                <button class="account-header-btn" data-folder="all-inboxes" data-account="${acc.accountId}">
-                  <div class="provider-avatar ${acc.providerId}">
-                    ${(acc.accountLabel || "M")[0].toUpperCase()}
+                <button class="account-header-btn" data-folder="all-inboxes" data-account="${escapeHtml(acc.accountId)}">
+                  <div class="provider-avatar ${escapeHtml(acc.providerId)}">
+                    ${escapeHtml((acc.accountLabel || "M")[0].toUpperCase())}
                   </div>
-                  <span class="account-label" title="${acc.email}">${acc.accountLabel || acc.email}</span>
-                  ${acc.unreadCount > 0 ? `<span class="os-sidebar-badge badge unread-badge">${acc.unreadCount}</span>` : ""}
+                  <span class="account-label" title="${escapeHtml(acc.email)}">${escapeHtml(acc.accountLabel || acc.email)}</span>
+                  ${acc.unreadCount > 0 ? `<span class="os-sidebar-badge badge unread-badge">${escapeHtml(acc.unreadCount)}</span>` : ""}
                 </button>
-                <button class="icon-btn new-folder-mini-btn" data-new-folder-account="${acc.accountId}" title="Create Folder" data-i18n-title="Create Folder">
+                <button class="icon-btn new-folder-mini-btn" data-new-folder-account="${escapeHtml(acc.accountId)}" title="Create Folder" data-i18n-title="Create Folder">
                   <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
                     <line x1="12" y1="5" x2="12" y2="19"></line>
                     <line x1="5" y1="12" x2="19" y2="12"></line>
@@ -251,14 +251,14 @@ export class MailSidebar {
                     }
 
                     return `
-                      <button class="os-sidebar-item nav-item subfolder-item ${isFolderActive ? "active" : ""}" data-folder="${f.id}" data-account="${acc.accountId}">
+                      <button class="os-sidebar-item nav-item subfolder-item ${isFolderActive ? "active" : ""}" data-folder="${escapeHtml(f.id)}" data-account="${escapeHtml(acc.accountId)}">
                         ${iconSvg}
-                        <span class="nav-item-label">${f.name}</span>
-                        ${f.unreadCount > 0 ? `<span class="os-sidebar-badge badge ${f.role === "inbox" ? "unread-badge" : "count-badge"}">${f.unreadCount}</span>` : ""}
+                        <span class="nav-item-label">${escapeHtml(f.name)}</span>
+                        ${f.unreadCount > 0 ? `<span class="os-sidebar-badge badge ${f.role === "inbox" ? "unread-badge" : "count-badge"}">${escapeHtml(f.unreadCount)}</span>` : ""}
                       </button>
                     `;
                   }).join("")}
-                  <button class="create-folder-inline-btn" data-new-folder-account="${acc.accountId}">
+                  <button class="create-folder-inline-btn" data-new-folder-account="${escapeHtml(acc.accountId)}">
                     <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
                       <line x1="12" y1="5" x2="12" y2="19"></line>
                       <line x1="5" y1="12" x2="19" y2="12"></line>

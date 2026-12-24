@@ -1,15 +1,15 @@
 use std::os::unix::io::RawFd;
-use std::path::PathBuf;
-use std::process::Command;
 use async_trait::async_trait;
 use gstreamer::prelude::*;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use crate::control::protocol::DisplayTarget;
 use crate::input::protocol::InputMessage;
 use crate::runtime::GlibBridge;
 use crate::session::capabilities::SourceCapabilities;
+use crate::source::monitors;
 use crate::source::portal::{self, PortalScreenCast};
+use crate::source::input_socket::InputSocket;
 use crate::source::traits::{SourceError, StreamSource};
 
 pub struct ShadowSessionSource {
@@ -19,8 +19,10 @@ pub struct ShadowSessionSource {
     pipewire_fd: Option<RawFd>,
     portal_session: Option<String>,
     dbus_conn: Option<gio::DBusConnection>,
-    input_socket_path: String,
-    input_stream: Option<tokio::net::UnixStream>,
+    input: InputSocket,
+    /// The monitor being captured. The pointer is bound to it.
+    monitor: Option<monitors::Monitor>,
+    monitor_watch: Option<tokio::sync::mpsc::Receiver<monitors::Change>>,
     audio_sink: Option<String>,
     pulse_server: Option<String>,
     capabilities: SourceCapabilities,
@@ -41,21 +43,31 @@ struct MicrophoneSelection {
     previous: Option<String>,
 }
 
+/// `pactl` with a time limit: for a sound server that is stuck it waits much longer than a viewer does.
+fn pactl(server: Option<&str>) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new("timeout");
+    command.args(["2", "pactl"]);
+    if let Some(server) = server {
+        command.env("PULSE_SERVER", server);
+    }
+    command
+}
+
 impl ShadowSessionSource {
     pub fn new(id: String, wayland_display: String, pipewire_node: Option<u32>) -> Self {
-        let input_socket_path = format!("/run/appmage/remote-sessions/{}/input.sock", id);
         let pulse_server = Self::resolve_desktop_pulse_server();
         let audio_sink = Self::resolve_desktop_audio_source(pulse_server.as_deref());
 
         Self {
+            input: InputSocket::new(&id),
             id,
             wayland_display,
             pipewire_node,
             pipewire_fd: None,
             portal_session: None,
             dbus_conn: None,
-            input_socket_path,
-            input_stream: None,
+            monitor: None,
+            monitor_watch: None,
             audio_sink,
             pulse_server,
             capabilities: SourceCapabilities::shadow_default(),
@@ -68,6 +80,13 @@ impl ShadowSessionSource {
         }
     }
 
+    /// A private desktop, signed in: this source captures it too.
+    async fn is_private_desktop(&self) -> bool {
+        let descriptor = tokio::fs::read(format!("/run/appmage/remote-sessions/{}/descriptor.json", self.id)).await;
+        descriptor.ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|d| d.get("mode").and_then(|v| v.as_str()) == Some("virtual"))
+    }
+
     async fn create_remote_microphone(&mut self) {
         let safe_id: String = self.id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
         let sink = format!("appmage_remote_mic_{}", safe_id);
@@ -75,8 +94,7 @@ impl ShadowSessionSource {
         // The modules live in the audio server, not in this process: a predecessor that was
         // killed leaves them loaded, and loading again made same-named duplicates (2026-12-04).
         self.unload_modules_named(&sink).await;
-        let mut command = tokio::process::Command::new("pactl");
-        if let Some(server) = self.pulse_server.as_deref() { command.env("PULSE_SERVER", server); }
+        let mut command = pactl(self.pulse_server.as_deref());
         let null_sink = command.args([
             "load-module", "module-null-sink", &format!("sink_name={sink}"),
             "sink_properties=device.description=AppMage_Remote_Microphone",
@@ -91,8 +109,7 @@ impl ShadowSessionSource {
         }
         self.microphone_modules.push(String::from_utf8_lossy(&null_sink.stdout).trim().to_string());
 
-        let mut command = tokio::process::Command::new("pactl");
-        if let Some(server) = self.pulse_server.as_deref() { command.env("PULSE_SERVER", server); }
+        let mut command = pactl(self.pulse_server.as_deref());
         let remap = command.args([
             "load-module", "module-remap-source", &format!("master={sink}.monitor"),
             &format!("source_name={source}"), "channels=1", "rate=48000",
@@ -116,15 +133,13 @@ impl ShadowSessionSource {
     /// Unloads every audio-server module whose arguments name `name`, newest first (a remap
     /// source before the sink it reads from).
     async fn unload_modules_named(&self, name: &str) {
-        let mut list = tokio::process::Command::new("pactl");
-        if let Some(server) = self.pulse_server.as_deref() { list.env("PULSE_SERVER", server); }
+        let mut list = pactl(self.pulse_server.as_deref());
         let Ok(Ok(output)) = tokio::time::timeout(std::time::Duration::from_secs(5),
             list.args(["list", "short", "modules"]).output()).await else { return };
         let mut stale: Vec<u64> = stale_module_ids(&String::from_utf8_lossy(&output.stdout), name);
         stale.sort_unstable_by(|a, b| b.cmp(a));
         for id in stale {
-            let mut unload = tokio::process::Command::new("pactl");
-            if let Some(server) = self.pulse_server.as_deref() { unload.env("PULSE_SERVER", server); }
+            let mut unload = pactl(self.pulse_server.as_deref());
             if unload.args(["unload-module", &id.to_string()]).status().await.map(|s| s.success()).unwrap_or(false) {
                 warn!(sessionId = %self.id, module = id, "Removed a leftover remote microphone module");
             }
@@ -139,8 +154,7 @@ impl ShadowSessionSource {
             restore
         };
         if let Some(previous) = restore {
-            let mut command = tokio::process::Command::new("pactl");
-            if let Some(server) = self.pulse_server.as_deref() { command.env("PULSE_SERVER", server); }
+            let mut command = pactl(self.pulse_server.as_deref());
             if command.args(["set-default-source", &previous]).status().await.map(|s| s.success()).unwrap_or(false) {
                 info!(sessionId = %self.id, source = %previous, "Desktop default microphone given back");
             }
@@ -148,8 +162,7 @@ impl ShadowSessionSource {
         self.microphone_source = None;
         for module in self.microphone_modules.drain(..).rev() {
             if module.is_empty() { continue; }
-            let mut command = tokio::process::Command::new("pactl");
-            if let Some(server) = self.pulse_server.as_deref() { command.env("PULSE_SERVER", server); }
+            let mut command = pactl(self.pulse_server.as_deref());
             let _ = command.args(["unload-module", &module]).status().await;
         }
         self.microphone_sink = None;
@@ -176,11 +189,8 @@ impl ShadowSessionSource {
     }
 
     fn resolve_desktop_audio_source(pulse_server: Option<&str>) -> Option<String> {
-        let mut cmd = Command::new("pactl");
-        if let Some(s) = pulse_server {
-            cmd.env("PULSE_SERVER", s);
-        }
-        let output = cmd.arg("get-default-sink").output().ok()?;
+        // Off tokio on purpose: the pipeline is described in a synchronous step.
+        let output = pactl(pulse_server).into_std().arg("get-default-sink").output().ok()?;
 
         if !output.status.success() {
             return None;
@@ -221,6 +231,13 @@ impl StreamSource for ShadowSessionSource {
             .map(|wayland_display| crate::clipboard::ClipboardEnv { wayland_display })
     }
 
+    async fn takes_gestures(&self) -> bool {
+        match crate::clipboard::resolve_display(&self.wayland_display) {
+            Some(display) => crate::input::wayfire::takes_gestures(&display).await,
+            None => false,
+        }
+    }
+
     fn capabilities(&self) -> SourceCapabilities {
         self.capabilities.clone()
     }
@@ -232,23 +249,41 @@ impl StreamSource for ShadowSessionSource {
             "Starting ShadowSessionSource: acquiring portal screencast"
         );
 
+        if let Some(display) = crate::clipboard::resolve_display(&self.wayland_display) {
+            monitors::wake(&display).await;
+        }
+
         // Acquire ScreenCast portal stream on a dedicated blocking task
-        let stream = tokio::task::spawn_blocking(move || {
+        let (monitor, stream) = tokio::task::spawn_blocking(move || {
             let (types, cursor) = shadow_capture_request();
-            PortalScreenCast::create_stream_with(types, cursor)
+            let monitor = monitors::main_monitor(&monitors::connected(), monitors::chosen_main().as_deref()).cloned();
+            if let Some(monitor) = &monitor {
+                if let Err(error) = portal::queue_capture_target(&serde_json::json!({ "type": "output", "name": monitor.name })) {
+                    warn!(monitor = %monitor.name, error = %error, "Could not ask for the main monitor by name");
+                }
+            }
+            (monitor, PortalScreenCast::create_stream_with(types, cursor))
         })
             .await
-            .map_err(|e| SourceError::InitFailed(format!("ScreenCast task join error: {}", e)))?
-            .map_err(|e| SourceError::InitFailed(format!("ScreenCast portal acquisition failed: {}", e)))?;
+            .map_err(|e| SourceError::InitFailed(format!("ScreenCast task join error: {}", e)))?;
+        let stream = stream.map_err(|e| SourceError::InitFailed(format!("ScreenCast portal acquisition failed: {}", e)))?;
 
         info!(
             sessionId = %self.id,
+            monitor = ?monitor.as_ref().map(|m| m.name.as_str()),
             portalSession = %stream.session_handle,
             pipewireFd = stream.pipewire_fd,
             pipewireNode = stream.pipewire_node,
             "ScreenCast portal acquired successfully"
         );
 
+        // A private desktop has one virtual screen, which this session resizes itself.
+        if !self.is_private_desktop().await {
+            self.monitor_watch = monitor.as_ref().map(|monitor| monitors::watch(monitor.name.clone()));
+        }
+        // The broker reads this first, so no position of the picture lands on another monitor.
+        self.input.first = monitor.as_ref().map(|monitor| serde_json::json!({ "type": "pointer-output", "name": monitor.name }).to_string());
+        self.monitor = monitor;
         self.portal_session = Some(stream.session_handle);
         self.pipewire_fd = Some(stream.pipewire_fd);
         self.pipewire_node = Some(stream.pipewire_node);
@@ -273,17 +308,14 @@ impl StreamSource for ShadowSessionSource {
         if let Some(task) = self.volume_task.take() { task.abort(); }
         self.remove_remote_microphone().await;
         self.dbus_conn = None;
-        self.input_stream = None;
+        self.input.close();
         Ok(())
     }
 
     async fn apply_display_target(&mut self, target: &DisplayTarget) -> Result<(), SourceError> {
         // Authenticated private desktops use this capture source too. Resize
         // their compositor before the encoder computes its source geometry.
-        let descriptor = tokio::fs::read(format!("/run/appmage/remote-sessions/{}/descriptor.json", self.id)).await;
-        let is_private = descriptor.ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .map(|d| d.get("mode").and_then(|v| v.as_str()) == Some("virtual")).unwrap_or(false);
-        if is_private {
+        if self.is_private_desktop().await {
             let (width, height) = crate::source::geometry::fit_display_target(target, None);
             let mut query = tokio::process::Command::new("wlr-randr");
             query.arg("--json").env("WAYLAND_DISPLAY", &self.wayland_display).kill_on_drop(true);
@@ -317,6 +349,22 @@ impl StreamSource for ShadowSessionSource {
         Ok(())
     }
 
+    fn picture_size(&self) -> Option<(i32, i32)> {
+        crate::source::geometry::picture_size(self.monitor.as_ref().map(|monitor| monitor.name.as_str()))
+    }
+
+    fn monitor(&self) -> Option<String> {
+        self.monitor.as_ref().map(|monitor| monitor.name.clone())
+    }
+
+    fn captured_display(&self) -> Option<String> {
+        crate::clipboard::resolve_display(&self.wayland_display)
+    }
+
+    fn take_monitor_watch(&mut self) -> Option<tokio::sync::mpsc::Receiver<monitors::Change>> {
+        self.monitor_watch.take()
+    }
+
     async fn handle_input(&mut self, event: &InputMessage) -> Result<(), SourceError> {
         if let Ok(json) = serde_json::to_string(event) {
             self.handle_raw_input(&json).await?;
@@ -325,36 +373,8 @@ impl StreamSource for ShadowSessionSource {
     }
 
     async fn handle_raw_input(&mut self, text: &str) -> Result<(), SourceError> {
-        let socket_path = PathBuf::from(&self.input_socket_path);
-        if !socket_path.exists() {
-            return Ok(());
-        }
-
-        let mut stream = if let Some(s) = self.input_stream.take() {
-            s
-        } else {
-            match tokio::net::UnixStream::connect(&socket_path).await {
-                Ok(s) => s,
-                Err(e) => {
-                    debug!(sessionId = %self.id, "Cannot connect to input socket {}: {}", socket_path.display(), e);
-                    return Ok(());
-                }
-            }
-        };
-
-        use tokio::io::AsyncWriteExt;
-        let line = format!("{}\n", text.trim_end());
-        match stream.write_all(line.as_bytes()).await {
-            Ok(_) => {
-                let _ = stream.flush().await;
-                self.input_stream = Some(stream);
-                Ok(())
-            }
-            Err(e) => {
-                debug!(sessionId = %self.id, "Input socket write failed, reconnecting: {}", e);
-                Ok(())
-            }
-        }
+        self.input.send(text).await;
+        Ok(())
     }
 
     fn on_pipeline_created(&mut self, pipeline: &gstreamer::Pipeline) -> Result<(), SourceError> {
@@ -407,7 +427,8 @@ impl StreamSource for ShadowSessionSource {
             SourceError::InitFailed("Cannot build pipeline without acquired portal pipewire_node".to_string())
         })?;
 
-        let source_size = crate::source::geometry::detect_wayland_output_size();
+        let source_size = self.picture_size();
+        let upright = monitors::upright_filter(self.monitor.as_ref().map(|monitor| monitor.transform.as_str()).unwrap_or("normal"));
         let (width, height) = crate::source::geometry::fit_display_target(target, source_size);
         let fps = 30u32;
         let bitrate = ((width as f64) * (height as f64) * (fps as f64) * 0.085) as i32;
@@ -455,6 +476,7 @@ impl StreamSource for ShadowSessionSource {
               ! queue name=videoqueue max-size-buffers=2 leaky=downstream
               ! videorate name=videorate0 drop-only=true
               ! video/x-raw,framerate={fps}/1
+              {upright}
               {preprocessing}
               ! queue max-size-buffers=2 leaky=downstream
               {enc_pipeline}
@@ -464,6 +486,7 @@ impl StreamSource for ShadowSessionSource {
             {audio_part}
             "#,
             fd = fd,
+            upright = upright,
             node = node,
             fps = fps,
             enc_pipeline = enc_pipeline,
@@ -481,11 +504,7 @@ impl StreamSource for ShadowSessionSource {
 /// Makes the relay the desktop's default source (the browser's microphone is now linked),
 /// remembering the source it replaces so the session's end gives it back.
 fn select_remote_microphone(selection: &std::sync::Mutex<MicrophoneSelection>, server: Option<&str>, id: &str, source: &str) {
-    let pactl = || {
-        let mut command = Command::new("pactl");
-        if let Some(server) = server { command.env("PULSE_SERVER", server); }
-        command
-    };
+    let pactl = || pactl(server).into_std();
     let current = pactl().arg("get-default-source").output().ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());

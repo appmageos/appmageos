@@ -350,20 +350,21 @@ test("a destination that accepts no bytes stops with WRITE_STALLED instead of lo
 
 test("permission and cleanup failures are reported, never swallowed", async () => {
   const a = await area();
-  const realRm = fs.promises.rm;
-  const realChmod = fs.promises.chmod;
+  const realUnlink = fs.promises.unlink;
+  const realOpen = fs.promises.open;
   try {
     const file = path.join(a.src, "f.txt");
     await writeFile(file, "data");
-    fs.promises.chmod = async () => { throw Object.assign(new Error("not permitted"), { code: "EPERM" }); };
-    fs.promises.rm = async (target, options) => { if (String(target).includes(".appmage-transfer-")) throw Object.assign(new Error("busy"), { code: "EBUSY" }); return realRm(target, options); };
+    // the rights are set on the open file, and the prepared copy is deleted
+    fs.promises.open = async (...args) => { const handle = await realOpen(...args); handle.chmod = async () => { throw Object.assign(new Error("not permitted"), { code: "EPERM" }); }; return handle; };
+    fs.promises.unlink = async (target) => { if (String(target).includes(".appmage-transfer-")) throw Object.assign(new Error("busy"), { code: "EBUSY" }); return realUnlink(target); };
     const { results } = await run(a, { sources: [file] });
     expect(results[0].state).toBe("failed");
     expect(results[0].code).toBe("EPERM");
     expect(results[0].cleanup).toMatchObject({ ok: false, code: "EBUSY" });
-    fs.promises.rm = realRm; fs.promises.chmod = realChmod;
+    fs.promises.unlink = realUnlink; fs.promises.open = realOpen;
     for (const name of await names(a.dst)) await rm(path.join(a.dst, name), { recursive: true, force: true });
-  } finally { fs.promises.rm = realRm; fs.promises.chmod = realChmod; await a.cleanup(); }
+  } finally { fs.promises.unlink = realUnlink; fs.promises.open = realOpen; await a.cleanup(); }
 });
 
 test("extra source entries are found before any removal, and a failure after removal started is reported as partial", async () => {

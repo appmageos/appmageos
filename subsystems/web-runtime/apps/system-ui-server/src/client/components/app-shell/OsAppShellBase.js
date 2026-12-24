@@ -7,6 +7,7 @@ import { installUiController } from "../../core/UiController.js";
 import { readHttpFile, readNativeFile } from "../../core/DocumentFileReader.js";
 import { TransientSurfaceClient } from "../transient/TransientSurfaceClient.js";
 import { contractError } from "../../core/ApplicationContract.js";
+import { fieldOwnsKey } from "../../core/TextFieldKeys.js";
 import { PIN_SCHEMA, CLOSE_SCOPE_SCHEMA, pinSharedTab, verifySharedPin, closeSharedTabs, verifySharedClose } from "./SharedTabOperations.js";
 import { menuEntryFlags } from "./AppMenuState.js";
 import { AdaptiveLayout } from "./AdaptiveLayout.js";
@@ -855,11 +856,22 @@ export class OsAppShellBase extends DesktopComponentBase {
     }
   }
 
+  /** Save on closing: true only when this tab's own content is stored and nothing was typed since. */
+  async _saveBeforeClose(tab) {
+    if (tab.path) return (await this.saveFile(tab)) === true && tab.dirty === false;
+    // Save As writes the document on screen, so the tab is shown first.
+    const previous = this.activeTabId;
+    if (previous !== tab.id) this.selectTab(tab.id);
+    await this.saveActiveFileAs();
+    const saved = this.documentTabs.find(t => t.id === tab.id)?.dirty === false;
+    if (previous !== tab.id && this.documentTabs.some(t => t.id === previous)) this.selectTab(previous);
+    return saved;
+  }
+
   async closeTab(id) {
     if (this.config.documentMode) {
-      const idx = this.documentTabs.findIndex(t => t.id === id);
-      if (idx === -1) return;
-      const tab = this.documentTabs[idx];
+      const tab = this.documentTabs.find(t => t.id === id);
+      if (!tab) return;
       if (tab.dirty) {
         const isUntitled = !tab.path;
         const titleText = "Unsaved Changes";
@@ -871,18 +883,11 @@ export class OsAppShellBase extends DesktopComponentBase {
 
         const choice = await this._showUnsavedDialog(titleText, msgText, saveLabelText, discardLabelText);
         if (choice === "cancel") return;
-        if (choice === "save") {
-          if (isUntitled) {
-            const prevActiveId = this.activeTabId;
-            this.activeTabId = id;
-            await this.saveActiveFileAs();
-            this.activeTabId = prevActiveId;
-            if (this.documentTabs.find(t => t.id === id)?.dirty !== false) return;
-          } else {
-            await this.saveFile(tab);
-          }
-        }
+        if (choice === "save" && !(await this._saveBeforeClose(tab))) return;
       }
+      // Other tabs may have been closed during the question or the save.
+      const idx = this.documentTabs.indexOf(tab);
+      if (idx === -1) return;
 
       const wasActive = this.activeTabId === id;
       if (wasActive) {
@@ -1353,6 +1358,7 @@ export class OsAppShellBase extends DesktopComponentBase {
   }
 
   handleTabsKeydown(event) {
+    if (fieldOwnsKey(event)) return;
     const visible = this.filteredTabs();
     const currentIndex = visible.findIndex(tab => tab.id === this.activeTabId);
     if (currentIndex < 0 || !visible.length) return;
@@ -1759,8 +1765,8 @@ export class OsAppShellBase extends DesktopComponentBase {
       // Set up tab selected/closed handlers
       this.enableAddTab(() => this.newUntitledTab());
 
-      // Startup: load from URL param or restore state
-      const startFile = new URLSearchParams(location.search).get("file");
+      // Startup: the file this window was opened with, or the last state
+      const startFile = this.launchIntent.file;
       if (startFile) {
         await this.loadFile(startFile);
       } else {
@@ -2202,18 +2208,7 @@ export class OsAppShellBase extends DesktopComponentBase {
 
       const choice = await this._showUnsavedDialog(titleText, msgText, saveLabelText, discardLabelText);
       if (choice === "cancel") return false;
-      if (choice === "save") {
-        if (isUntitled) {
-          const prevActiveId = this.activeTabId;
-          this.activeTabId = tab.id;
-          await this.saveActiveFileAs();
-          this.activeTabId = prevActiveId;
-          if (this.documentTabs.find(t => t.id === tab.id)?.dirty !== false) return false;
-        } else {
-          await this.saveFile(tab);
-        }
-      }
-      return true;
+      return choice !== "save" || await this._saveBeforeClose(tab);
     } else {
       const names = dirtyTabs.map(t => `• ${t.title}`).join("\n");
       const titleText = "Unsaved Changes";
@@ -2224,17 +2219,7 @@ export class OsAppShellBase extends DesktopComponentBase {
       const choice = await this._showUnsavedDialog(titleText, msgText, saveLabelText, discardLabelText);
       if (choice === "cancel") return false;
       if (choice === "save") {
-        for (const tab of dirtyTabs) {
-          if (tab.path) {
-            await this.saveFile(tab);
-          } else {
-            const prevActiveId = this.activeTabId;
-            this.activeTabId = tab.id;
-            await this.saveActiveFileAs();
-            this.activeTabId = prevActiveId;
-            if (this.documentTabs.find(t => t.id === tab.id)?.dirty !== false) return false;
-          }
-        }
+        for (const tab of dirtyTabs) if (!(await this._saveBeforeClose(tab))) return false;
       }
       return true;
     }
@@ -2267,7 +2252,7 @@ export class OsAppShellBase extends DesktopComponentBase {
       <style>
         body { margin: 16mm; font-family: sans-serif; font-size: 12pt; color: #000; background: #fff; }
         @media print { body { margin: 10mm; } }
-        ${printCSS}
+        ${/* html-ok: the app's own print style sheet */ printCSS}
       </style>
     </head><body>${contentEl ? contentEl.innerHTML : ""}</body></html>`);
     doc.close();

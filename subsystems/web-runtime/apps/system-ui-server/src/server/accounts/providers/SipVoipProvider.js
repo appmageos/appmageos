@@ -189,7 +189,6 @@ export default class SipVoipProvider extends BaseAccountProvider {
           icon: "bi bi-shield-lock",
           fields: [
             { name: "mediaEncryption", label: "Media Encryption (SRTP / DTLS)", type: "select", options: ["auto", "srtp", "srtp-mand", "dtls-srtp", "none"], default: "auto" },
-            { name: "tlsVerify", label: "Verify TLS Server Certificate", type: "checkbox", default: true },
             { name: "customCa", label: "Custom CA Certificate (PEM)", type: "textarea", placeholder: "-----BEGIN CERTIFICATE-----\n...", required: false }
           ]
         },

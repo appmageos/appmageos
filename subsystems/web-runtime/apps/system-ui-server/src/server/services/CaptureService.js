@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { execFile } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { CompositorSession } from "../helpers/compositor-session.js";
 import { RECORDER_COMMAND, ScreencastRecorder } from "../helpers/screencast-session.js";
 import { finalizeTake } from "../helpers/take-finalize.js";
@@ -129,7 +129,7 @@ export default class CaptureService extends BaseService {
   }
 
   waylandEnv() {
-    return { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`, WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || "wayland-1" };
+    return childEnvironment({ XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`, WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || "wayland-1" });
   }
 
   /** Enabled outputs in logical pixels (null when wlr-randr is unavailable). */
@@ -149,6 +149,7 @@ export default class CaptureService extends BaseService {
   }
 
   emit(name, data) {
+    // events: capture-take-started, capture-take-stopped
     try { this.appServer?.io?.emit?.(name, data); } catch (err) { this.log.debug("capture event not delivered", { error: err.message }); }
   }
 

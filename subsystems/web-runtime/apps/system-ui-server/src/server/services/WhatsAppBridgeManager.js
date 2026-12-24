@@ -1,4 +1,4 @@
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, childEnvironment, idPath } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { OnlineGate, withDeadline } from "../helpers/online-gate.js";
 import net from "net";
 import { access, mkdir, readdir, stat, rm, unlink } from "node:fs/promises";
@@ -124,6 +124,9 @@ export default class WhatsAppBridgeManager extends BaseService {
     // registry entry. This prevents late events from a removed bridge from
     // resurrecting an account after its local credentials were deleted.
     this._pairingAccounts = new Set();
+    // Accounts that showed a QR code since they last connected. WhatsApp gives a code only to a link that doesn't exist
+    // yet, so a connection after it is one a person has just linked; any other is the link that was there before.
+    this._qrShown = new Set();
     this.unifiedChatService = null;
   }
 
@@ -228,7 +231,7 @@ export default class WhatsAppBridgeManager extends BaseService {
   async _discoverLocalWhatsAppThreads(accountId) {
     try {
       const dataDir = process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share");
-      const waAuthDir = path.join(dataDir, "appmage", "whatsapp", accountId);
+      const waAuthDir = idPath(path.join(dataDir, "appmage", "whatsapp"), accountId);
       if (!(await fileExistsSafe(waAuthDir))) return;
 
       if (!this.unifiedChatService) {
@@ -339,8 +342,8 @@ export default class WhatsAppBridgeManager extends BaseService {
   }
 
   getSocketPath(accountId) {
-    const runtimeDir = process.env.XDG_RUNTIME_DIR || path.join(os.tmpdir(), `appmage-runtime-${process.getuid?.() || 1000}`);
-    return path.join(runtimeDir, "appmage", "whatsapp", `${accountId}.sock`);
+    const runtimeDir = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`;
+    return idPath(path.join(runtimeDir, "appmage", "whatsapp"), accountId, ".sock");
   }
 
   async ensureBridge(accountId) {
@@ -399,10 +402,7 @@ export default class WhatsAppBridgeManager extends BaseService {
         bridgeProcess = spawn(bridgeBinary, [bridgeScript, "--account", accountId, "--socket", socketPath], {
           detached: true,
           stdio: ["ignore", "pipe", "pipe"],
-          env: {
-            ...process.env,
-            NODE_ENV: "production"
-          }
+          env: childEnvironment({ NODE_ENV: "production" })
         });
         bridgeProcess.stderr?.on("data", (data) => {
           this.log.warn(`[WhatsAppBridgeManager:daemon:${accountId}] ${data.toString()}`);
@@ -450,6 +450,7 @@ export default class WhatsAppBridgeManager extends BaseService {
     // Attach event relays
     client.on("qr-update", (data) => {
       this.log.info(`[WhatsAppBridgeManager] QR update received for account ${accountId}`);
+      this._qrShown.add(accountId);
       this.appServer?.io?.emit("whatsapp-qr-update", { accountId, ...data });
     });
 
@@ -904,8 +905,8 @@ export default class WhatsAppBridgeManager extends BaseService {
   _accountStateDirs(accountId) {
     const dirs = new Set();
     for (const base of [os.homedir(), process.env.HOME, process.env.XDG_DATA_HOME].filter(Boolean)) {
-      dirs.add(path.join(base, ".local", "share", "appmage", "whatsapp", accountId));
-      dirs.add(path.join(base, "appmage", "whatsapp", accountId));
+      dirs.add(idPath(path.join(base, ".local", "share", "appmage", "whatsapp"), accountId));
+      dirs.add(idPath(path.join(base, "appmage", "whatsapp"), accountId));
     }
     return [...dirs];
   }
@@ -913,9 +914,10 @@ export default class WhatsAppBridgeManager extends BaseService {
   async removeAccount(accountId) {
     // Removing an OS account is local-only. Remote companion unlinking is a
     // separate explicit action because sock.logout() mutates WhatsApp state.
+    const dirs = this._accountStateDirs(accountId); // throws on an id that is not a plain name, before anything is removed
     this._locallyRemovedAccounts.add(accountId);
     await this.stopBridge(accountId);
-    for (const dir of this._accountStateDirs(accountId)) {
+    for (const dir of dirs) {
       try { await rm(dir, { recursive: true, force: true }); } catch {}
     }
     const socketPath = this.getSocketPath(accountId);
@@ -1000,14 +1002,17 @@ export default class WhatsAppBridgeManager extends BaseService {
       }
       const normalizePhone = value => String(value || "").split("@")[0].split(":")[0].replace(/[^0-9]/g, "");
       const connectedPhone = normalizePhone(user.phone || user.id);
-      const duplicates = (await Promise.resolve(userAccountService.listAccounts?.() || []))
+      // Chats go only with a link the person has just made, never at an ordinary connection or a restart: a saved number
+      // that differs then is a wrong note, and is put right below.
+      const justLinked = this._qrShown.has(accountId);
+      const duplicates = !justLinked ? [] : (await Promise.resolve(userAccountService.listAccounts?.() || []))
         .filter(candidate => candidate?.providerId === "whatsapp" && candidate.id !== accountId && connectedPhone && normalizePhone(candidate.username) === connectedPhone);
       for (const duplicate of duplicates) {
         this.log.info(`[WhatsAppBridgeManager] Replacing stale local WhatsApp account ${duplicate.id} with ${accountId} for the same provider identity.`);
         await userAccountService.removeAccount(duplicate.id);
       }
-      const previousPhone = account ? normalizePhone(account.credentials?.user?.phone || account.credentials?.user?.id || account.username) : "";
-      if (previousPhone && connectedPhone && previousPhone !== connectedPhone) {
+      const previousPhone = normalizePhone(account?.username);
+      if (justLinked && previousPhone && connectedPhone && previousPhone !== connectedPhone) {
         await this._forgetPreviousIdentity(accountId);
       }
       if (!account) {
@@ -1029,11 +1034,9 @@ export default class WhatsAppBridgeManager extends BaseService {
           }
         });
       } else {
-        account.health = "connected";
-        account.username = user.phone || user.id;
-        account.displayName = user.name || "WhatsApp User";
-        await userAccountService._saveAccounts?.();
+        await userAccountService.setProviderIdentity(accountId, { username: user.phone || user.id, displayName: user.name || "WhatsApp User" });
       }
+      this._qrShown.delete(accountId);
       this._pairingAccounts.delete(accountId);
       this.log.info(`[WhatsAppBridgeManager] Account ${accountId} persisted and connected successfully in UserAccountService.`);
       this.appServer?.io?.emit("online-accounts-changed", { accountId, action: "connected" });

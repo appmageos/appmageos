@@ -54,7 +54,7 @@ test("a computer in no account: every login may join it; nothing to leave", () =
   const { html } = render({ ok: true, signedIn: true, joined: false, logins: [{ loginId: "aaaaaaaaaaaaaaaa", email: "merlyne@example.com", relation: "unjoined", active: true, canJoin: true, canRelease: false }] });
   assert.match(html, /data-act="join" data-login="aaaaaaaaaaaaaaaa"/);
   assert.doesNotMatch(html, /data-act="release"/);
-  assert.doesNotMatch(html, /Personal only|This computer's account/);
+  assert.doesNotMatch(html, /Personal only|This computer(?:'|&#39;)s account/);
   assert.match(html, /id="appmage-join"/);
 });
 
@@ -367,7 +367,7 @@ const SIGNED_OUT_JOINED = {
 
 test("joined and signed out: the card says so and still offers Leave the account", () => {
   const { html } = render(SIGNED_OUT_JOINED);
-  assert.match(html, /data-testid="appmage-account-state"[^>]*>This computer is joined to Omnix \(admin@omnix\.example\); you're signed out\./);
+  assert.match(html, /data-testid="appmage-account-state"[^>]*>This computer is joined to Omnix \(admin@omnix\.example\); you&#39;re signed out\./);
   const leave = html.split('data-testid="appmage-machine-leave"')[1] || "";
   assert.match(leave, /data-act="release"/, "Leave needs no sign-in");
   assert.doesNotMatch(leave, /data-login=/, "it is the computer's, not a login's");
@@ -388,7 +388,7 @@ test("signed out, Leave goes to releaseMachine without a login and says what hap
   card.status = SIGNED_OUT_JOINED;
   await card.act("release", null);
   assert.deepEqual(calls[0], ["AppMageAccountRpc.releaseMachine", {}, "ELEV-UNLOCK"]);
-  assert.match(card.host.innerHTML, /data-testid="appmage-account-notice"[^]*portal couldn't be told now[^]*which it does by itself/);
+  assert.match(card.host.innerHTML, /data-testid="appmage-account-notice"[^]*portal couldn&#39;t be told now[^]*which it does by itself/);
 });
 
 test("Settings locked again before Leave: the card shows why instead of doing nothing", async () => {

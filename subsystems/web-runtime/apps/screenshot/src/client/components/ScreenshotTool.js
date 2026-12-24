@@ -115,7 +115,7 @@ export class ScreenshotTool extends DesktopComponentBase {
   }, async (input) => this.updateOptions(input));
 
   copyCapture = command({
-    id: "screenshot.copy", risk: "local-write",
+    id: "screenshot.copy", risk: "local-write", paths: { path: "read" },
     description: "Copy a screenshot to the clipboard as a picture: the last one taken, or the PNG at path.",
     inputSchema: capturePathSchema,
     verify: (_input, result) => ({ passed: Boolean(result?.copied), path: result?.path || null })
@@ -127,7 +127,7 @@ export class ScreenshotTool extends DesktopComponentBase {
   });
 
   readCaptureText = command({
-    id: "screenshot.text.read", risk: "read",
+    id: "screenshot.text.read", risk: "read", paths: { path: "read" },
     description: "Read the text in a screenshot (the last one taken, or the image at path) with on-device OCR; with copy true, put the text on the clipboard. Returns the text.",
     inputSchema: textReadSchema,
     verify: (input, result) => ({ passed: typeof result?.text === "string" && (!input.copy || result.copied === true || result.empty === true), lines: result?.lines ?? 0, empty: Boolean(result?.empty) })
@@ -145,7 +145,7 @@ export class ScreenshotTool extends DesktopComponentBase {
   });
 
   deleteCaptureFile = command({
-    id: "screenshot.delete", risk: "destructive",
+    id: "screenshot.delete", risk: "destructive", paths: { path: "write" },
     description: "Delete a screenshot or recording the capture tools saved: the last one, or the file at path.",
     inputSchema: capturePathSchema,
     verify: (_input, result) => ({ passed: result?.deleted === true, path: result?.path || null })
@@ -164,14 +164,14 @@ export class ScreenshotTool extends DesktopComponentBase {
   }, () => this.editor?.state || { open: false });
 
   openEditor = command({
-    id: "screenshot.edit.open", risk: "local-write",
+    id: "screenshot.edit.open", risk: "local-write", paths: { path: "read" },
     description: "Open the screenshot editor (markup) on the last screenshot or the PNG at path. Then add markup with screenshot.markup.add and save with screenshot.edit.save.",
     inputSchema: editOpenSchema,
     verify: (_input, result) => ({ passed: Boolean(this.editor?.state.open && this.editor.state.image), path: this.editor?.state.path || null, image: this.editor?.state.image || null })
   }, async ({ path } = {}) => this.openEditorOn(this.capturePath(path)));
 
   addMarkup = command({
-    id: "screenshot.markup.add", risk: "local-write",
+    id: "screenshot.markup.add", destinations: { text: "none" }, risk: "local-write",
     description: "Add one annotation in the open editor, in image pixels (see screenshot.edit.state for the size): arrow {x,y,x2,y2}, box/highlight/blur/pixelate/crop {x,y,width,height}, text {x,y,text}, step {x,y} (numbered 1,2,3 in order), with an optional color like \"#ff3b30\".",
     inputSchema: markupSchema,
     verify: (input, result) => ({ passed: Boolean(result?.added && this.editor?.state.annotations?.kinds.at(-1) === input.kind), count: this.editor?.state.annotations?.count ?? 0 })
@@ -228,6 +228,7 @@ export class ScreenshotTool extends DesktopComponentBase {
     this.readTransientTarget = typeof config.readTransientTarget === "function" ? config.readTransientTarget : (typeof maybeConfig?.readTransientTarget === "function" ? maybeConfig.readTransientTarget : null);
     this.readViewportGeometry = typeof config.readViewportGeometry === "function" ? config.readViewportGeometry : (typeof maybeConfig?.readViewportGeometry === "function" ? maybeConfig.readViewportGeometry : null);
     this.readViewportScale = typeof config.readViewportScale === "function" ? config.readViewportScale : (typeof maybeConfig?.readViewportScale === "function" ? maybeConfig.readViewportScale : null);
+    this.readOverlayOutput = typeof config.readOverlayOutput === "function" ? config.readOverlayOutput : (typeof maybeConfig?.readOverlayOutput === "function" ? maybeConfig.readOverlayOutput : null);
     this.geometry = null;
     this.model = new ScreenshotModel({
       mode: "screen",
@@ -300,6 +301,8 @@ export class ScreenshotTool extends DesktopComponentBase {
       void this.runQuick(quick).catch(error => this.log.warn("Quick capture failed", { quick, code: error?.code, error: error?.message }));
       return;
     }
+    // The capture before this one hid the tool, and only a photo's flash shows it again.
+    if (this.root) this.root.style.visibility = "visible";
     this.active = true;
     if (this.model) {
       this.model.active = true;
@@ -701,7 +704,7 @@ export class ScreenshotTool extends DesktopComponentBase {
         this.rpc("DesktopWindowRpc.listCompositorViews", {}).catch(() => null)
       ]);
       const views = new Map((listed?.views || []).map(view => [Number(view.id), view]));
-      const windows = ScreenshotTool.captureableWindows(state, views);
+      const windows = ScreenshotTool.captureableWindows(state, views, this.readOverlayOutput?.() || null);
       this.authoritativeWindows = windows;
       if (windows.length > 0) {
         const stillPresent = this.selectedWindow && windows.find(w => w.id === this.selectedWindow.id);
@@ -732,8 +735,10 @@ export class ScreenshotTool extends DesktopComponentBase {
    * (listCompositorViews) is the source: the cached workspace state is refreshed on workspace events only, so a
    * window opened since then was missing from it. The workspace state only says which workspace and
    * output are current; it is the fallback list when the live one is unavailable. */
-  static captureableWindows(state, views = new Map()) {
-    const currentTarget = (state?.targets || []).find(t => t.current) || state?.targets?.[0];
+  static captureableWindows(state, views = new Map(), output = null) {
+    // With several monitors: the desktop shown on the one this overlay covers.
+    const targets = state?.targets || [];
+    const currentTarget = targets.find(t => t.current && output && t.output === output) || targets.find(t => t.current) || targets[0];
     const shell = (w) => w.appId === "com.appmage.shell" || w.appId === "org.appmage.desktop";
     if (views.size > 0) {
       const onCurrent = (view) => !currentTarget || ((view.output == null || view.output === currentTarget.output)
@@ -865,24 +870,25 @@ export class ScreenshotTool extends DesktopComponentBase {
   /**
    * The overlay's CSS origin is not the output origin: panels' exclusive zones shift the overlay surface. Selection
    * coordinates live in overlay (viewport) space, authoritative window geometry and grim use output-layout space.
-   * The origin is the single enabled output's layout position plus the registered viewport insets; anything that
-   * cannot be established exactly is reported unsupported instead of guessed.
+   * The origin is the layout position of the monitor the overlay is on plus the registered viewport insets; anything
+   * that cannot be established exactly is reported unsupported instead of guessed. An area lies on that one monitor.
    */
   async resolveGeometry() {
     const unsupported = reason => ({ supported: false, reason, origin: { x: 0, y: 0 } });
     try {
       const displays = (await this.rpc("OSConfigurationRpc.getDisplays")) || [];
       const outputs = displays.filter(display => display?.enabled !== false);
-      if (outputs.length !== 1) return (this.geometry = unsupported(`Selection geometry needs exactly one enabled output (found ${outputs.length})`));
-      const [outputX, outputY] = String(outputs[0].position || "0,0").split(",").map(value => Number(value));
+      const name = this.readOverlayOutput?.() || null;
+      const output = outputs.length === 1 ? outputs[0] : outputs.find(display => name && display.name === name);
+      if (!output) return (this.geometry = unsupported(`The monitor this overlay is on is not known (${outputs.length} enabled)`));
+      const [outputX, outputY] = String(output.position || "0,0").split(",").map(value => Number(value));
       if (!Number.isFinite(outputX) || !Number.isFinite(outputY)) return (this.geometry = unsupported("The output position is unknown"));
       const insets = typeof this.readViewportGeometry === "function" ? this.readViewportGeometry()?.insets : null;
       // the overlay is laid out in CSS pixels, the output and its insets in logical pixels (125%: 1.18 CSS px each)
       const k = this.cssPerLogical();
       const viewportW = (window.innerWidth || 0) / k;
       const viewportH = (window.innerHeight || 0) / k;
-      const screenW = Number(screen?.width) || 0;
-      const screenH = Number(screen?.height) || 0;
+      const { width: screenW, height: screenH } = ScreenshotTool.logicalSize(output) || { width: Number(screen?.width) || 0, height: Number(screen?.height) || 0 };
       let left = 0;
       let top = 0;
       if (insets) {
@@ -900,6 +906,15 @@ export class ScreenshotTool extends DesktopComponentBase {
     } catch (error) {
       return (this.geometry = unsupported(error?.message || "Output geometry is unavailable"));
     }
+  }
+
+  /** A monitor's size in logical pixels, from its current mode, rotation and scale; null when it lists no mode. */
+  static logicalSize(display) {
+    const [width, height] = String((display?.modes || []).find(mode => mode.current)?.mode || "").split("x").map(Number);
+    const scale = Number(display?.scale) || 1;
+    if (!(width > 0 && height > 0)) return null;
+    const turned = /90|270/u.test(String(display.transform || ""));
+    return { width: Math.round((turned ? height : width) / scale), height: Math.round((turned ? width : height) / scale) };
   }
 
   screenOrigin() {
@@ -1208,6 +1223,8 @@ export class ScreenshotTool extends DesktopComponentBase {
       this.restoreAfterError(err?.message);
       throw err;
     }
+    // "Screen" is the monitor the tool is on, as an area is; read before the overlay goes.
+    const output = (mode === "screen" && this.readOverlayOutput?.()) || undefined;
     this.hideForCapture();
     if (leaving) this.finishOverlay();
     else await sleep(80);
@@ -1217,7 +1234,7 @@ export class ScreenshotTool extends DesktopComponentBase {
         if (delay) await this.countdown(delay);
         if (!leaving) this.model.validateTarget(target);
         const thumbnail = this.settings?.thumbnail !== false;
-        const res = await this.rpc("SystemRpc.captureScreenshot", { type: mode, region: region || undefined, showCursor, copyToClipboard, notify: !thumbnail });
+        const res = await this.rpc("SystemRpc.captureScreenshot", { type: mode, region: region || undefined, ...(output ? { output } : {}), showCursor, copyToClipboard, notify: !thumbnail });
         if (!leaving) this.model.validateTarget(target);
         // A failed capture must never look like a success: no shutter, no flash, and the reason is shown.
         if (!res || res.success !== true) throw Object.assign(new Error(res?.error || "Screenshot capture failed"), { code: "CAPTURE_FAILED" });
@@ -1236,12 +1253,12 @@ export class ScreenshotTool extends DesktopComponentBase {
 
       if (this.options.countdown && options.countdown !== false) await this.countdown(3);
       const audio = [...(this.options.mic ? ["mic"] : []), ...(this.options.desktopAudio ? ["desktop"] : [])];
-      const res = await this.rpc("SystemRpc.startScreencast", { region: region || undefined, ...(audio.length ? { audio } : {}) });
+      const res = await this.rpc("SystemRpc.startScreencast", { region: region || undefined, ...(output ? { output } : {}), ...(audio.length ? { audio } : {}) });
       if (!res || res.success !== true) throw Object.assign(new Error(res?.error || "Screen recording did not start"), { code: "CAPTURE_FAILED" });
       this.lastCapture = { kind: "recording", path: res.filepath, recordingId: res.recordingId };
       this.log.info("Screen recording started", { recordingId: res.recordingId, region: Boolean(region), audio });
       // the frame sits just outside the recorded area, so it is never in the video
-      if (this.options.frame && region) void this.showCard({ kind: "frame", region });
+      if (this.options.frame && region) void this.showCard({ kind: "frame", region, origin: this.geometry?.supported ? this.screenOrigin() : null, output: this.readOverlayOutput?.() || null });
       return { ...res, recording: true };
     } catch (err) {
       this.log.error("Capture failed:", err);

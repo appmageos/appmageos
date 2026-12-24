@@ -127,7 +127,8 @@ export class DeviceChannelRouter extends BaseClass {
     } else if (msg.type === "close") {
       link.channels.delete(channelId);
       this.channels.delete(channelId);
-      this._closeToManager(channelId, String(msg.reason || "closed").slice(0, 64), msg.message ? String(msg.message).slice(0, 300) : null);
+      this._closeToManager(channelId, String(msg.reason || "closed").slice(0, 64), msg.message ? String(msg.message).slice(0, 300) : null,
+        /^[A-Z][A-Z_]{2,63}$/.test(msg.code) ? { code: msg.code } : {});
     }
   }
 

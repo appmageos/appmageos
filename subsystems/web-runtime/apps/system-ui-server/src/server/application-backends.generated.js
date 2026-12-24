@@ -78,6 +78,7 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "listTabs",
               "permission": "system-only",
+              "risk": "read",
               "description": "List currently tracked browser tabs and windows.",
               "schemaExpression": "z.object({}).optional()"
             },
@@ -151,7 +152,7 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "createEvent",
               "permission": "calendar.write",
-              "description": "Create a new calendar event with optimistic local persistence",
+              "description": "Create a new calendar event with optimistic local persistence. An online account mails the attendees unless notifyAttendees is \"none\"",
               "schemaExpression": "z.object({ calendarId: z.string().nullable().optional(), title: z.string(), description: z.string().nullable().optional(), location: z.string().nullable().optional(), allDay: z.boolean().nullable().optional(), startDate: z.string().nullable().optional(), endDate: z.string().nullable().optional(), startAtUtc: z.string().nullable().optional(), endAtUtc: z.string().nullable().optional(), startTimezone: z.string().nullable().optional(), endTimezone: z.string().nullable().optional(), visibility: z.enum([\"default\", \"public\", \"private\", \"confidential\"]).nullable().optional(), availability: z.enum([\"busy\", \"free\"]).nullable().optional(), recurrence: z.any().nullable().optional(), conference: z.any().nullable().optional(), attendees: z.array(z.any()).nullable().optional(), reminders: z.array(z.any()).nullable().optional(), links: z.array(z.any()).nullable().optional(), notifyAttendees: z.enum([\"default\", \"all\", \"external_only\", \"none\"]).nullable().optional() })"
             },
             {
@@ -163,7 +164,7 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "deleteEvent",
               "permission": "calendar.write",
-              "description": "Delete an event, occurrence, or recurring series",
+              "description": "Delete an event, occurrence, or recurring series. An online account mails the attendees unless notifyAttendees is \"none\"",
               "schemaExpression": "z.object({ eventId: z.string(), scope: z.enum([\"event\", \"following\", \"series\"]).optional(), notifyAttendees: z.enum([\"default\", \"all\", \"external_only\", \"none\"]).optional() })"
             },
             {
@@ -175,48 +176,56 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "getCalendar",
               "permission": "calendar.read",
+              "risk": "read",
               "description": "Get a specific calendar by ID",
               "schemaExpression": "z.object({ calendarId: z.string() })"
             },
             {
               "name": "getEvent",
               "permission": "calendar.read",
+              "risk": "read",
               "description": "Get a specific event by ID",
               "schemaExpression": "z.object({ eventId: z.string() })"
             },
             {
               "name": "getFreeBusy",
               "permission": "calendar.read",
+              "risk": "read",
               "description": "Query aggregated free/busy intervals across calendars",
               "schemaExpression": "z.object({ start: z.string(), end: z.string(), calendarIds: z.array(z.string()).optional(), includeHidden: z.boolean().optional() })"
             },
             {
               "name": "getMonthMarkers",
               "permission": "calendar.read",
+              "risk": "read",
               "description": "Get month day marker dots and activity counts for panel clock/calendar",
               "schemaExpression": "z.object({ year: z.number(), month: z.number(), calendarIds: z.array(z.string()).optional(), includeHidden: z.boolean().optional() })"
             },
             {
               "name": "getOccurrences",
               "permission": "calendar.read",
+              "risk": "read",
               "description": "Query event occurrences within a time range, dynamically expanding recurrences. Hidden calendars are left out.",
               "schemaExpression": "z.object({ start: z.string().optional(), end: z.string().optional(), calendarIds: z.array(z.string()).optional(), includeCancelled: z.boolean().optional(), includeHidden: z.boolean().optional() }).optional()"
             },
             {
               "name": "getUpcoming",
               "permission": "calendar.read",
+              "risk": "read",
               "description": "Get upcoming agenda occurrences for widgets or clock panel",
               "schemaExpression": "z.object({ from: z.string().optional(), limit: z.number().optional(), calendarIds: z.array(z.string()).optional(), includeHidden: z.boolean().optional() }).optional()"
             },
             {
               "name": "getUpcomingForContact",
               "permission": "calendar.read",
+              "risk": "read",
               "description": "Get upcoming meetings with a specific Contact",
               "schemaExpression": "z.object({ contactId: z.string(), limit: z.number().optional(), includeHidden: z.boolean().optional() })"
             },
             {
               "name": "getUpcomingForContacts",
               "permission": "calendar.read",
+              "risk": "read",
               "description": "Get upcoming meetings for a list of Contacts (People widget)",
               "schemaExpression": "z.object({ contactIds: z.array(z.string()), limit: z.number().optional(), includeHidden: z.boolean().optional() })"
             },
@@ -229,12 +238,14 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "listCalendars",
               "permission": "calendar.read",
+              "risk": "read",
               "description": "List all calendars (local and synchronized accounts)",
               "schemaExpression": "z.object({ accountId: z.string().optional(), providerType: z.string().optional(), isVisible: z.boolean().optional(), isHidden: z.boolean().optional() }).optional()"
             },
             {
               "name": "resolveConflict",
-              "permission": "calendar.read",
+              "permission": "calendar.write",
+              "risk": "outward",
               "description": "Resolve a 3-way synchronization conflict",
               "schemaExpression": "z.object({ conflictId: z.string(), resolution: z.enum([\"local\", \"remote\", \"manual\"]), manualPayload: z.any().optional() })"
             },
@@ -248,6 +259,7 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "searchEvents",
               "permission": "calendar.read",
+              "risk": "read",
               "description": "Full-text search events across title, description, location, organizer, and attendees",
               "schemaExpression": "z.object({ query: z.string(), limit: z.number().optional(), includeHidden: z.boolean().optional() })"
             },
@@ -266,7 +278,7 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "updateEvent",
               "permission": "calendar.write",
-              "description": "Update an event or recurring series/occurrence",
+              "description": "Update an event or recurring series/occurrence. An online account mails the attendees unless notifyAttendees is \"none\"",
               "schemaExpression": "z.object({ eventId: z.string(), patch: z.object({ title: z.string().nullable().optional(), description: z.string().nullable().optional(), location: z.string().nullable().optional(), allDay: z.boolean().nullable().optional(), startDate: z.string().nullable().optional(), endDate: z.string().nullable().optional(), startAtUtc: z.string().nullable().optional(), endAtUtc: z.string().nullable().optional(), startTimezone: z.string().nullable().optional(), endTimezone: z.string().nullable().optional(), visibility: z.enum([\"default\", \"public\", \"private\", \"confidential\"]).nullable().optional(), availability: z.enum([\"busy\", \"free\"]).nullable().optional(), recurrence: z.any().nullable().optional(), conference: z.any().nullable().optional(), attendees: z.array(z.any()).nullable().optional(), reminders: z.array(z.any()).nullable().optional(), links: z.array(z.any()).nullable().optional() }), scope: z.enum([\"event\", \"following\", \"series\"]).nullable().optional(), notifyAttendees: z.enum([\"default\", \"all\", \"external_only\", \"none\"]).nullable().optional() })"
             }
           ]
@@ -309,26 +321,26 @@ export const APPLICATION_BACKENDS = [
               "name": "createCoexistPlan",
               "permission": "system-only",
               "description": "Create a non-mutating coexist-install plan (new partitions inside an existing GPT, alongside another OS; optionally shrinking one existing partition first).",
-              "schemaExpression": "z.object({ stableId: z.string().min(1), strategy: z.object({ useFreeSpaceBytes: z.number().int().positive(), shrink: z.object({ partition: z.string().min(1), toBytes: z.number().int().positive() }).nullable() }), profile: z.object({ fullName: z.string().min(1).max(100), username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/), computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), language: z.string().min(1).max(40), keyboard: z.string().min(1).max(40), timezone: z.string().min(1).max(100), // Regional formats: LC_TIME, LC_NUMERIC, LC_MONETARY, LC_MEASUREMENT, LC_PAPER. formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$/u).optional(), password: z.string().min(10).max(1024), encrypt: z.boolean().optional(), keepSignedIn: z.boolean().optional(), // The plan this one replaces (its id only): the daemon keeps its recovery key for the same target // and user. previousPlan: z.string().max(64).optional(), carry }) })"
+              "schemaExpression": "z.object({ stableId: z.string().min(1), strategy: z.object({ useFreeSpaceBytes: z.number().int().positive(), shrink: z.object({ partition: z.string().min(1), toBytes: z.number().int().positive() }).nullable() }), profile: z.object({ fullName: z.string().min(1).max(100), username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/), computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), language: z.string().min(1).max(40), keyboard: z.string().min(1).max(40), keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(), timezone: z.string().min(1).max(100), formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$/u).optional(), password: z.string().min(10).max(1024), encrypt: z.boolean().optional(), keepSignedIn: z.boolean().optional(), previousPlan: z.string().max(64).optional(), carry }) })"
             },
             {
               "name": "createErasePlan",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Create a non-mutating erase-install plan.",
-              "schemaExpression": "z.object({ stableId: z.string().min(1), // password is required here even though the account itself isn't // created until firstboot provisioning runs against a fresh var // partition -- the daemon stores it alongside the plan up front // (CreateErasePlan's own validated_profile(..., require_password=True)) // for exactly that later step. Regression: this schema never // declared it at all, so Zod silently stripped the field before the // handler ever saw it -- every erase-install plan failed with // \"Enter a password.\" regardless of what the client sent, and no // client-side fix alone could have solved it. profile: z.object({ fullName: z.string().min(1).max(100), username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/), computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), language: z.string().min(1).max(40), keyboard: z.string().min(1).max(40), timezone: z.string().min(1).max(100), // Regional formats: LC_TIME, LC_NUMERIC, LC_MONETARY, LC_MEASUREMENT, LC_PAPER. formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$/u).optional(), password: z.string().min(10).max(1024), // \"Encrypt this computer\"; true asks for it (off by default since 2026-12-19). The daemon ignores // it without a working TPM2 (disk-encryption-and-home-storage.md §5.1). encrypt: z.boolean().optional(), // Carry the live session's AppMage Account sign-in into the installed system. keepSignedIn: z.boolean().optional(), // The plan this one replaces (its id only): the daemon keeps its recovery key for the same target // and user. previousPlan: z.string().max(64).optional(), carry }) })"
+              "schemaExpression": "z.object({ stableId: z.string().min(1), profile: z.object({ fullName: z.string().min(1).max(100), username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/), computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), language: z.string().min(1).max(40), keyboard: z.string().min(1).max(40), keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(), timezone: z.string().min(1).max(100), formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$/u).optional(), password: z.string().min(10).max(1024), encrypt: z.boolean().optional(), keepSignedIn: z.boolean().optional(), previousPlan: z.string().max(64).optional(), carry }) })"
             },
             {
               "name": "createPortablePlan",
               "permission": "system-only",
               "description": "Create a non-destructive persistent USB plan.",
-              "schemaExpression": "z.object({ profile: z.object({ fullName: z.string().min(1).max(100), username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/), computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), language: z.string().min(1).max(40), keyboard: z.string().min(1).max(40), timezone: z.string().min(1).max(100), // Regional formats: LC_TIME, LC_NUMERIC, LC_MONETARY, LC_MEASUREMENT, LC_PAPER. formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$/u).optional(), password: z.string().min(10).max(1024), // \"Keep me signed in\" on every install path, the USB drive too. keepSignedIn: z.boolean().optional(), // The plan this one replaces (its id only): the daemon keeps its recovery key for the same target // and user. previousPlan: z.string().max(64).optional(), }) })"
+              "schemaExpression": "z.object({ profile: z.object({ fullName: z.string().min(1).max(100), username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/), computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), language: z.string().min(1).max(40), keyboard: z.string().min(1).max(40), keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(), timezone: z.string().min(1).max(100), formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$/u).optional(), password: z.string().min(10).max(1024), keepSignedIn: z.boolean().optional(), previousPlan: z.string().max(64).optional(), }) })"
             },
             {
               "name": "createReinstallPlan",
               "permission": "system-only",
               "description": "Create a plan to overwrite an AppMageOS install this same installer already put on this disk. mode='reset' also wipes the existing var partition (all its data); mode='retain' reuses it untouched.",
-              "schemaExpression": "z.object({ stableId: z.string().min(1), mode: z.enum([\"reset\", \"retain\"]), profile: z.object({ fullName: z.string().min(1).max(100), username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/), computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), language: z.string().min(1).max(40), keyboard: z.string().min(1).max(40), timezone: z.string().min(1).max(100), // Regional formats: LC_TIME, LC_NUMERIC, LC_MONETARY, LC_MEASUREMENT, LC_PAPER. formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$/u).optional(), // Keeping data may only verify an existing partly set-up account's password; the daemon // applies the 10-character minimum when it creates a new account. password: z.string().min(1).max(1024).optional(), // Design question Q4: keeping the files of an encrypted drive asks for this computer's // recovery key alone, instead of the account password. On stdin with the profile, never argv. recoveryKey: z.string().min(1).max(200).optional(), encrypt: z.boolean().optional(), keepSignedIn: z.boolean().optional(), // The plan this one replaces (its id only): the daemon keeps its recovery key for the same target // and user. previousPlan: z.string().max(64).optional(), carry }).refine(profile => Boolean(profile.password || profile.recoveryKey), { message: \"Enter the password, or the recovery key of an encrypted drive.\", path: [\"password\"] }) })"
+              "schemaExpression": "z.object({ stableId: z.string().min(1), mode: z.enum([\"reset\", \"retain\"]), profile: z.object({ fullName: z.string().min(1).max(100), username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/), computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), language: z.string().min(1).max(40), keyboard: z.string().min(1).max(40), keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(), timezone: z.string().min(1).max(100), formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$/u).optional(), password: z.string().min(1).max(1024).optional(), recoveryKey: z.string().min(1).max(200).optional(), encrypt: z.boolean().optional(), keepSignedIn: z.boolean().optional(), previousPlan: z.string().max(64).optional(), carry }).refine(profile => Boolean(profile.password || profile.recoveryKey), { message: \"Enter the password, or the recovery key of an encrypted drive.\", path: [\"password\"] }) })"
             },
             {
               "name": "executePlan",
@@ -354,18 +366,21 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "getExecutionProgress",
               "permission": "system-only",
+              "risk": "read",
               "description": "Poll the progress of a currently-executing installation plan.",
               "schemaExpression": "z.object({}).optional()"
             },
             {
               "name": "getStatus",
               "permission": "system-only",
+              "risk": "read",
               "description": "Return installer availability and payload readiness.",
               "schemaExpression": "z.object({}).optional()"
             },
             {
               "name": "listDisks",
               "permission": "system-only",
+              "risk": "read",
               "description": "Inventory installable storage devices.",
               "schemaExpression": "z.object({}).optional()"
             },
@@ -453,12 +468,14 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "get",
               "permission": "system-only",
+              "risk": "read",
               "description": "Get blueprint by ID",
               "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
             },
             {
               "name": "list",
               "permission": "system-only",
+              "risk": "read",
               "description": "List all blueprints",
               "schemaExpression": "z.object({ scope: MachineScope.optional() }).optional()"
             },
@@ -524,36 +541,42 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "get",
               "permission": "system-only",
+              "risk": "read",
               "description": "Get component by ID",
               "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
             },
             {
               "name": "getCatalog",
               "permission": "system-only",
+              "risk": "read",
               "description": "Get OS component catalog presets",
               "schemaExpression": "z.object({ runtimeType: z.string().optional(), profile: z.string().optional(), category: z.string().optional() }).optional()"
             },
             {
               "name": "getLogs",
               "permission": "system-only",
+              "risk": "read",
               "description": "Get logs from a component",
               "schemaExpression": "z.object({ id: machineId, tail: z.number().optional(), scope: MachineScope.optional() })"
             },
             {
               "name": "list",
               "permission": "system-only",
+              "risk": "read",
               "description": "List components in a workload",
               "schemaExpression": "z.object({ workloadId: machineId.optional(), scope: MachineScope.optional() }).optional()"
             },
             {
               "name": "listBoxes",
               "permission": "system-only",
+              "risk": "read",
               "description": "List all private application Boxes without waking guests. An empty list means none exist. Set details for installed apps and assigned access. Only isDefault marks a default Box.",
               "schemaExpression": "z.object({ details: z.boolean().optional() }).strict().optional()"
             },
             {
               "name": "listBoxRecoveries",
               "permission": "system-only",
+              "risk": "read",
               "description": "List the current user's scanned Box homes available for a fresh Box. Use the exact key and matching profile.",
               "schemaExpression": "z.object({}).strict().optional()"
             },
@@ -643,12 +666,14 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "getCandidates",
               "permission": "system-only",
+              "risk": "read",
               "description": "Get server ICE candidates from console bridge",
               "schemaExpression": "z.object({}).optional()"
             },
             {
               "name": "getViewerStatus",
               "permission": "system-only",
+              "risk": "read",
               "description": "Read the native VM viewer's own state (autoscale, confirmed fullscreen, grab, queued key combinations)",
               "schemaExpression": "z.object({ sessionId: z.string().min(1) }).strict()"
             },
@@ -662,6 +687,7 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "listSessions",
               "permission": "system-only",
+              "risk": "read",
               "description": "List all active console sessions",
               "schemaExpression": "z.object({}).optional()"
             },
@@ -758,24 +784,28 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "get",
               "permission": "system-only",
+              "risk": "read",
               "description": "Get single environment by ID",
               "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
             },
             {
               "name": "getResourceUsage",
               "permission": "system-only",
+              "risk": "read",
               "description": "Get aggregate resource usage for an environment",
               "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
             },
             {
               "name": "list",
               "permission": "system-only",
+              "risk": "read",
               "description": "List all environments for the current user",
               "schemaExpression": "z.object({ scope: MachineScope.optional() }).optional()"
             },
             {
               "name": "planDelete",
               "permission": "system-only",
+              "risk": "read",
               "description": "Plan deletion of an environment",
               "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
             },
@@ -802,6 +832,7 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "list",
               "permission": "system-only",
+              "risk": "read",
               "description": "List available images",
               "schemaExpression": "z.object({ category: z.string().optional() }).optional()"
             },
@@ -823,6 +854,7 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "getSnapshot",
               "permission": "system-only",
+              "risk": "read",
               "description": "Sample one of your components' metrics from its engine: CPU (% of one core since the previous sample), memory used and limit, network bytes per second. A value the engine does not give is null, never an estimate; the first sample has no rates yet (measuring). Without componentId: an environment's totals of known values, or the sampler status.",
               "schemaExpression": "z.object({ environmentId: machineId.optional(), workloadId: machineId.optional(), componentId: machineId.optional() }).optional()"
             }
@@ -844,6 +876,7 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "status",
               "permission": "system-only",
+              "risk": "read",
               "description": "Whether a network isolates its guests exactly as its recorded policy says, and why not",
               "schemaExpression": "z.object({ network: networkName })"
             }
@@ -864,12 +897,14 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "get",
               "permission": "system-only",
+              "risk": "read",
               "description": "Get single operation status",
               "schemaExpression": "z.object({ id: machineId })"
             },
             {
               "name": "list",
               "permission": "system-only",
+              "risk": "read",
               "description": "List background operations",
               "schemaExpression": "z.object({}).optional()"
             }
@@ -896,12 +931,14 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "get",
               "permission": "system-only",
+              "risk": "read",
               "description": "Get resource by ID",
               "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
             },
             {
               "name": "list",
               "permission": "system-only",
+              "risk": "read",
               "description": "List supporting resources for an environment or workload",
               "schemaExpression": "z.object({ environmentId: machineId.optional(), workloadId: machineId.optional(), scope: MachineScope.optional() }).optional()"
             }
@@ -928,12 +965,14 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "get",
               "permission": "system-only",
+              "risk": "read",
               "description": "Get workload by ID",
               "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
             },
             {
               "name": "list",
               "permission": "system-only",
+              "risk": "read",
               "description": "List workloads for an environment",
               "schemaExpression": "z.object({ environmentId: machineId.optional(), scope: MachineScope.optional() }).optional()"
             },
@@ -1048,96 +1087,112 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "getAlbums",
               "permission": "media.read",
+              "risk": "read",
               "description": "Query indexed music albums",
               "schemaExpression": "z.object({ search: z.string().optional(), limit: z.number().optional(), offset: z.number().optional() }).optional()"
             },
             {
               "name": "getArtists",
               "permission": "media.read",
+              "risk": "read",
               "description": "Query indexed music artists",
               "schemaExpression": "z.object({ search: z.string().optional(), limit: z.number().optional(), offset: z.number().optional() }).optional()"
             },
             {
               "name": "getContinueWatching",
               "permission": "media.read",
+              "risk": "read",
               "description": "Get continue watching video items",
               "schemaExpression": "z.object({ limit: z.number().optional() }).optional()"
             },
             {
               "name": "getGenres",
               "permission": "media.read",
+              "risk": "read",
               "description": "Query music genres catalog",
               "schemaExpression": "z.object({}).optional()"
             },
             {
               "name": "getHomeState",
               "permission": "media.read",
+              "risk": "read",
               "description": "Get Media Home state including continue watching, recent items, radio highlights and library overview",
               "schemaExpression": "z.object({ locale: z.string().optional() }).optional()"
             },
             {
               "name": "getLibraryFolders",
               "permission": "media.read",
+              "risk": "read",
               "description": "Get list of indexed library folders",
               "schemaExpression": "z.object({}).optional()"
             },
             {
               "name": "getPlaylist",
               "permission": "media.read",
+              "risk": "read",
               "description": "Get details and track items for a playlist",
               "schemaExpression": "z.object({ id: z.string() })"
             },
             {
               "name": "getPlaylists",
               "permission": "media.read",
+              "risk": "read",
               "description": "Get all custom user playlists (alias to listPlaylists)",
               "schemaExpression": "z.object({}).optional()"
             },
             {
               "name": "getRadioCategories",
               "permission": "media.read",
+              "risk": "read",
               "description": "Get Radio catalog taxonomy of countries, languages, and tags",
               "schemaExpression": "z.object({}).optional()"
             },
             {
               "name": "getRadioHome",
               "permission": "media.read",
+              "risk": "read",
               "description": "Get Radio Home station sections and user favorites",
               "schemaExpression": "z.object({ locale: z.string().optional() }).optional()"
             },
             {
               "name": "getRadioStations",
               "permission": "media.read",
+              "risk": "read",
               "description": "Get radio stations by category filter",
               "schemaExpression": "z.object({ type: z.enum([\"country\", \"language\", \"tag\"]), value: z.string(), limit: z.number().optional() })"
             },
             {
               "name": "getRecentHistory",
               "permission": "media.read",
+              "risk": "read",
               "description": "Get recent playback history",
               "schemaExpression": "z.object({ limit: z.number().optional() }).optional()"
             },
             {
               "name": "getResumePoint",
               "permission": "media.read",
+              "risk": "read",
               "description": "Get resume point for a media URI",
               "schemaExpression": "z.object({ sourceUri: z.string() })"
             },
             {
               "name": "getSongs",
               "permission": "media.read",
+              "risk": "read",
               "description": "Query indexed songs in music library",
               "schemaExpression": "z.object({ artist: z.string().optional(), album: z.string().optional(), genre: z.string().optional(), search: z.string().optional(), limit: z.number().optional(), offset: z.number().optional(), sort: z.string().optional() }).optional()"
             },
             {
               "name": "getVideos",
               "permission": "media.read",
+              "risk": "read",
               "description": "Query indexed video items",
               "schemaExpression": "z.object({ search: z.string().optional(), limit: z.number().optional(), offset: z.number().optional() }).optional()"
             },
             {
               "name": "listPlaylists",
               "permission": "media.read",
+              "risk": "read",
               "description": "List all custom user playlists",
               "schemaExpression": "z.object({}).optional()"
             },
@@ -1175,6 +1230,7 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "resolveResource",
               "permission": "system-only",
+              "risk": "read",
               "description": "Resolve local file path or network URL to streaming endpoint",
               "schemaExpression": "z.object({ uri: z.string() })"
             },
@@ -1187,12 +1243,14 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "scanLibrary",
               "permission": "media.read",
+              "risk": "local-write",
               "description": "Trigger asynchronous background scan of media folders",
               "schemaExpression": "z.object({}).optional()"
             },
             {
               "name": "searchRadio",
               "permission": "media.read",
+              "risk": "read",
               "description": "Search radio stations by name, tag, country, or language",
               "schemaExpression": "z.object({ name: z.string().optional(), tag: z.string().optional(), country: z.string().optional(), countrycode: z.string().optional(), language: z.string().optional(), limit: z.number().optional() })"
             },
@@ -1239,18 +1297,21 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "getRecentFiles",
               "permission": "system-only",
+              "risk": "read",
               "description": "Get recent files opened in Office",
               "schemaExpression": "z.object({}).optional()"
             },
             {
               "name": "listRecoverySnapshots",
               "permission": "system-only",
+              "risk": "read",
               "description": "List all crash recovery snapshots",
               "schemaExpression": "z.object({}).optional()"
             },
             {
               "name": "readFile",
               "permission": "system-only",
+              "risk": "read",
               "description": "Read a file from the user filesystem",
               "schemaExpression": "z.object({ path: z.string() })"
             },
@@ -1269,6 +1330,7 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "statFile",
               "permission": "system-only",
+              "risk": "read",
               "description": "Stat a file in the user filesystem",
               "schemaExpression": "z.object({ path: z.string() })"
             },
@@ -1357,12 +1419,14 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "cameraPlan",
               "permission": "system-only",
+              "risk": "read",
               "description": "Propose camera keys for a clip of a capture take from what it recorded: follow a window (match its title or app id; default the focused one), optionally only part of it (within, fractions of the window), re-framing when it moves or maximizes; zoom-hint marks with data.rect take over while they hold. Returns keys plus each shot's reason; apply writes them (to a format override with format).",
               "schemaExpression": "z.object({ project: Project, clip: z.string().min(1).max(128), match: z.string().min(1).max(200).optional(), within: z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), width: z.number().min(0.01).max(1), height: z.number().min(0.01).max(1) }).strict().optional(), fit: z.enum([\"contain\", \"cover\"]).optional().describe(\"contain: show all of the target; cover: fill the frame with it, cropping its longer side within maxCrop\"), maxCrop: z.number().min(0).max(0.5).optional().describe(\"Most of the target that may be cut off per side (default 0.04); raise only for a deliberate close-up\"), padding: z.number().min(0).max(0.3).optional(), maxZoom: z.number().min(1).max(8).optional(), establish: z.number().min(0).max(5).optional().describe(\"Start wide and push in over this many seconds\"), transition: z.number().min(0.1).max(3).optional(), format: z.string().min(1).max(64).optional(), apply: z.boolean().optional(), actor: Actor }).strict()"
             },
             {
               "name": "capabilities",
               "permission": "system-only",
+              "risk": "read",
               "description": "Report what the Studio engine implements today (executors, exporters, AI, gaps).",
               "schemaExpression": "z.object({}).optional()"
             },
@@ -1460,6 +1524,7 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "libraryList",
               "permission": "system-only",
+              "risk": "read",
               "description": "List Studio Documents in the library (~/Videos/Studio), last edited first: id, title, kind, updatedAt, path, renders (count), duration (seconds, of the newest finished render; null before one), lastRender ({key, format, duration, draft, renderedAt}) and poster (a small JPEG: a frame of the newest render, else of the first scene; null when there is none).",
               "schemaExpression": "z.object({}).optional()"
             },
@@ -1480,12 +1545,14 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "pluginsDescribe",
               "permission": "system-only",
+              "risk": "read",
               "description": "Describe one plugin, including its parameters, defaults and limits.",
               "schemaExpression": "z.object({ id: z.string().min(1).max(100) }).strict()"
             },
             {
               "name": "pluginsList",
               "permission": "system-only",
+              "risk": "read",
               "description": "List Studio plugins (templates, effects, transitions, audio, exporters…).",
               "schemaExpression": "z.object({ kind: z.string().max(40).optional() }).strict().optional()"
             },
@@ -1535,7 +1602,7 @@ export const APPLICATION_BACKENDS = [
               "name": "previewShare",
               "permission": "system-only",
               "risk": "outward",
-              "description": "Share a document's live preview as a link: a new random token scoped to this one document, read-only (it plays the preview, nothing else), expiring after `days` (default 7, at most 30) and revocable (previewRevoke). url opens it in this session; with lan it is also served on this machine's LAN address (lanUrl) for another computer on the same network, by a listener that serves preview files of live links only and stops when no LAN link is left. The token is shown once.",
+              "description": "Share a document's live preview as a link: a new random token scoped to this one document, read-only (it plays the preview, nothing else), expiring after `days` (default 7, at most 30) and revocable (previewRevoke). url plays it in this session's own windows (a Browser tab does not open it); to watch it in a browser, share it with lan: it is then also served on this machine's LAN address (lanUrl) for another computer on the same network, by a listener that serves preview files of live links only and stops when no LAN link is left. The token is shown once.",
               "schemaExpression": "z.object({ project: Project, format: z.string().max(64).optional(), tier: z.enum([\"final\", \"draft\"]).optional(), days: z.number().min(0.05).max(30).optional(), lan: z.boolean().optional().describe(\"Also serve it on the LAN (off by default)\"), label: z.string().max(120).optional().describe(\"Who or what the link is for\"), quality: z.enum([\"540p\", \"1080p\"]).optional().describe(\"The picture the link starts with: 540p proxies (default, fast) or 1080p proxies (for judging sharpness; made on first request). The page can switch.\"), actor: Actor }).strict()"
             },
             {
@@ -1547,6 +1614,7 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "projectHistory",
               "permission": "system-only",
+              "risk": "read",
               "description": "List a Studio Document's change history (who, what, when).",
               "schemaExpression": "z.object({ project: Project, limit: z.number().int().min(1).max(500).optional() }).strict()"
             },
@@ -1648,12 +1716,14 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "renderJobs",
               "permission": "system-only",
+              "risk": "read",
               "description": "Render jobs in this session, optionally for one project.",
               "schemaExpression": "z.object({ project: Project.optional() }).strict().optional()"
             },
             {
               "name": "renderList",
               "permission": "system-only",
+              "risk": "read",
               "description": "Finished renders of a document, newest first, with file paths and timings.",
               "schemaExpression": "z.object({ project: Project }).strict()"
             },
@@ -1666,6 +1736,7 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "renderStatus",
               "permission": "system-only",
+              "risk": "read",
               "description": "Status of a render job: phase, progress fraction, result or error. A done job's result.path is the written video; a render whose file is gone has no path (missing: true).",
               "schemaExpression": "z.object({ job: z.string().uuid().optional().describe(\"The job's id (renderStart's id)\"), id: z.string().uuid().optional().describe(\"Same as job\"), jobId: z.string().uuid().optional().describe(\"Same as job\") }).strict().refine(p => p.job || p.id || p.jobId, { message: \"job is required\" })"
             },

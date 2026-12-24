@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=Settings
 Comment=AppMageOS System and User Preferences
-Exec=appmage-desktop-launch org.appmage.Settings
+Exec=/usr/bin/os-app-launch org.appmage.Settings
 Icon=appmage-settings
 Terminal=false
 Type=Application

@@ -88,14 +88,15 @@ export class PanelMenuBar {
    * @param {() => {width:number,height:number}} options.readViewport the panel surface's own size
    * @param {() => number} [options.readCssPerLogical] the panel page's CSS pixels per logical pixel (1 unless
    *   WebKit gave this surface a different CSS pixel on a fractionally scaled output)
+   * @param {() => {x:number,y:number}|null} [options.readOrigin] where the panel is on its monitor (logical pixels)
    * @param {(component:string, appletId:string) => any} options.onSwitch opens that applet's menu
    */
-  constructor({ panelId, readEdge = () => "top", readViewport = () => ({ width: 0, height: 0 }), readCssPerLogical = () => 1, onSwitch,
+  constructor({ panelId, readEdge = () => "top", readViewport = () => ({ width: 0, height: 0 }), readCssPerLogical = () => 1, readOrigin = () => null, onSwitch,
     dwellMs = PANEL_MENU_DWELL_MS, now = () => Date.now(),
     // Wrapped: stored bare and called as this.setTimer, WebKit throws "Can only call Window.setTimeout on
     // instances of Window" (0.3.0, 2026-12-19), and hovering across the panel menus stopped switching them.
     setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (id) => clearTimeout(id) } = {}) {
-    Object.assign(this, { panelId, readEdge, readViewport, readCssPerLogical, onSwitch, dwellMs, now, setTimer, clearTimer });
+    Object.assign(this, { panelId, readEdge, readViewport, readCssPerLogical, readOrigin, onSwitch, dwellMs, now, setTimer, clearTimer });
     this.open = null; // { requestId, generation, appletId, component, rect, screen }
     this.candidate = null; // { appletId, component }
     this.samples = [];
@@ -136,6 +137,8 @@ export class PanelMenuBar {
 
   /** The panel surface's origin on the screen (it sits flush on its edge). */
   panelOrigin() {
+    const known = this.readOrigin?.();
+    if (known) return { x: known.x, y: known.y };
     const screen = this.open?.screen;
     const raw = this.readViewport() || {};
     const k = this.cssPerLogical();

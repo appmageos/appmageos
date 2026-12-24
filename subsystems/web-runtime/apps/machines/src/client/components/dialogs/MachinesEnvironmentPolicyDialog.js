@@ -1,8 +1,5 @@
-import { DesktopComponentBase } from "@appmage/app-sdk";
+import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk";
 
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
 /**
  * MachinesEnvironmentPolicyDialog — Governance & Resource Quotas Dialog
@@ -66,11 +63,11 @@ export class MachinesEnvironmentPolicyDialog extends DesktopComponentBase {
             <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-bottom:14px;">
               <div class="machines-form-group">
                 <label class="machines-form-label">${escapeHtml(this.t("Boot Priority (0 - 100)"))}</label>
-                <input type="number" class="machines-form-input" id="pol-boot-priority" value="${lc.bootPriority ?? 0}" min="0" max="100" />
+                <input type="number" class="machines-form-input" id="pol-boot-priority" value="${escapeHtml(lc.bootPriority ?? 0)}" min="0" max="100" />
               </div>
               <div class="machines-form-group">
                 <label class="machines-form-label">${escapeHtml(this.t("Boot Delay (Seconds)"))}</label>
-                <input type="number" class="machines-form-input" id="pol-boot-delay" value="${lc.bootDelaySeconds ?? 0}" min="0" max="300" />
+                <input type="number" class="machines-form-input" id="pol-boot-delay" value="${escapeHtml(lc.bootDelaySeconds ?? 0)}" min="0" max="300" />
               </div>
             </div>
 
@@ -85,13 +82,13 @@ export class MachinesEnvironmentPolicyDialog extends DesktopComponentBase {
               </div>
               <div class="machines-form-group">
                 <label class="machines-form-label">${escapeHtml(this.t("Max Crash Retries"))}</label>
-                <input type="number" class="machines-form-input" id="pol-max-restarts" value="${lc.maxRestartsOnCrash ?? 5}" min="1" max="50" />
+                <input type="number" class="machines-form-input" id="pol-max-restarts" value="${escapeHtml(lc.maxRestartsOnCrash ?? 5)}" min="1" max="50" />
               </div>
             </div>
 
             <div class="machines-form-group">
               <label class="machines-form-label">${escapeHtml(this.t("Host Graceful Shutdown Timeout (Seconds)"))}</label>
-              <input type="number" class="machines-form-input" id="pol-shutdown-timeout" value="${lc.shutdownTimeoutSeconds ?? 30}" min="5" max="300" />
+              <input type="number" class="machines-form-input" id="pol-shutdown-timeout" value="${escapeHtml(lc.shutdownTimeoutSeconds ?? 30)}" min="5" max="300" />
             </div>
           </div>
 
@@ -103,7 +100,7 @@ export class MachinesEnvironmentPolicyDialog extends DesktopComponentBase {
             <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-bottom:14px;">
               <div class="machines-form-group">
                 <label class="machines-form-label">${escapeHtml(this.t("Max CPU Cores (0 = Unlimited)"))}</label>
-                <input type="number" class="machines-form-input" id="quota-cpu" value="${maxCpu}" min="0" max="128" />
+                <input type="number" class="machines-form-input" id="quota-cpu" value="${escapeHtml(maxCpu)}" min="0" max="128" />
               </div>
               <div class="machines-form-group">
                 <label class="machines-form-label">${escapeHtml(this.t("Max RAM Quota (GB, 0 = Unlimited)"))}</label>

@@ -6,12 +6,9 @@
 // files uniformly, applied here to the real shared /var/lib/appmage/ai-models/ layout instead of
 // a bespoke state file.
 
-import path from "node:path";
-import { BaseClass } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseClass, SharedStores } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { LOCAL_MODEL_CATALOG } from "./LocalModelCatalog.js";
 import { LocalModelDownloadService } from "./LocalModelDownloadService.js";
-
-const AI_MODELS_ROOT = "/var/lib/appmage/ai-models";
 
 export const ModelState = Object.freeze({
   NOT_DOWNLOADED: "not-downloaded",
@@ -21,40 +18,28 @@ export const ModelState = Object.freeze({
 });
 
 export class LocalModelRegistry extends BaseClass {
-  constructor(appServer, { fs: fsOverride = null, catalog = LOCAL_MODEL_CATALOG } = {}) {
+  constructor(appServer, { stores = new SharedStores(), catalog = LOCAL_MODEL_CATALOG } = {}) {
     super(appServer);
-    this.fs = fsOverride || null;
+    this.stores = stores;
     this.catalog = catalog;
     // In-memory overlay for transient states between reconciles (DOWNLOADING while a job is
     // in flight, ERROR with a reason) -- disk truth from reconcile() always wins once it runs.
     this._overlay = new Map(); // id -> { state, reason?, variant? }
   }
 
-  async _fs() {
-    if (!this.fs) this.fs = await import("node:fs/promises");
-    return this.fs;
-  }
-
-  async _allFilesPresent(fs, entry, variant) {
-    const files = LocalModelDownloadService.filesForVariant(variant);
-    if (files.length === 0) return false;
-    for (const file of files) {
-      try {
-        await fs.access(path.join(AI_MODELS_ROOT, entry.kind, entry.id, file.fileName));
-      } catch {
-        return false;
-      }
-    }
-    return true;
+  /** Only what root has proven is there (SharedStores): a file with the right name isn't enough. */
+  async _allFilesPresent(entry, variant) {
+    const files = LocalModelDownloadService.filesForVariant(variant).map((file) => file.fileName);
+    return this.stores.hasModel(entry.kind, entry.id, files, variant.archive ? variant.archiveDir : null);
   }
 
   /** Which variant (if any) of this entry is fully present on disk -- the largest/best-fitting
    * one found wins if more than one happens to be present, matching the eligibility service's
    * own "prefer the best-fitting variant" convention. */
-  async _installedVariant(fs, entry) {
+  async _installedVariant(entry) {
     const present = [];
     for (const variant of entry.variants || []) {
-      if (await this._allFilesPresent(fs, entry, variant)) present.push(variant);
+      if (await this._allFilesPresent(entry, variant)) present.push(variant);
     }
     if (present.length === 0) return null;
     return present.sort((a, b) => (b.ramRequiredMB || 0) - (a.ramRequiredMB || 0))[0];
@@ -64,10 +49,9 @@ export class LocalModelRegistry extends BaseClass {
    * a caller needs to be certain state reflects reality rather than the in-memory overlay (e.g.
    * after an external process may have touched the shared directory). */
   async reconcile() {
-    const fs = await this._fs();
     const next = new Map();
     for (const entry of this.catalog) {
-      const variant = await this._installedVariant(fs, entry);
+      const variant = await this._installedVariant(entry);
       if (variant) {
         next.set(entry.id, { state: ModelState.DOWNLOADED, variant });
         continue;

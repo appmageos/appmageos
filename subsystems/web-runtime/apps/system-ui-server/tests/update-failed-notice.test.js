@@ -43,11 +43,11 @@ test("too little space says how much is needed and free", async () => {
   assert.match(shown[0].text, /necesita 4\.4 GB de espacio libre y hay 2\.0 GB/u);
 });
 
-test("an update that can never fit offers no Try again, the others do", async () => {
-  for (const [failureCode, retry] of [["slot-too-small", false], ["download", true]]) {
+test("the notice only opens Settings, where trying again asks an administrator", async () => {
+  for (const failureCode of ["slot-too-small", "download"]) {
     const { updates, shown } = service("en", { failureCode });
     await updates._updateFailed();
-    assert.equal(shown[0].actions.some((a) => a.id === "retry"), retry, failureCode);
+    assert.deepEqual(shown[0].actions.map((a) => a.rpc), ["UpdateRpc.openSettings"], failureCode);
   }
 });
 

@@ -1,4 +1,5 @@
 import { OmniSearchProvider } from "../OmniSearchProvider.js";
+import { execCommand } from "../../helpers/desktop-exec.js";
 import { ASSISTANT_APP_ID, VOICE_LAUNCH_ACTION, voiceLaunchOptions } from "../../desktop/AssistantVoiceSurface.js";
 
 /**
@@ -134,7 +135,7 @@ export class AppsSearchProvider extends OmniSearchProvider {
       const actionObj = app?.actions?.find(a => a.id === actId);
       if (actionObj?.command) {
         const processService = await this.appServer.getService("OSProcessService");
-        return processService.launchUserCommand(actionObj.command);
+        return processService.launchUserCommand(execCommand(actionObj.command));
       }
     }
 

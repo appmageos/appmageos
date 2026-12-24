@@ -86,12 +86,12 @@ test("recording contribution fields derive complete schemas and typed verifiers 
   assert.ok(screenshot.states.some(item => item.id === "screenshot.recording.state" && item.surface === "shell:panel"));
 });
 
-test("recording styles belong to the contribution, without moving microphone/wake/remote privacy rules", async () => {
+test("recording styles belong to the contribution, without moving microphone/wake privacy rules", async () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
   const theme = await readFile(path.join(root, "subsystems/web-runtime/apps/system-ui-server/src/client/assets/themes.css"), "utf8");
   assert.match(RecordingIndicatorApplet.styles, /\.recording-indicator\s*\{/u);
   assert.match(RecordingIndicatorApplet.styles, /@keyframes flash-pulse/u);
   assert.doesNotMatch(theme, /\.recording-(?:indicator|dot|timer)\s*[:{]/u);
-  for (const selector of [".os-microphone-privacy-indicator", ".os-microphone-wake-indicator", ".os-remote-streaming-indicator"])
+  for (const selector of [".os-microphone-privacy-indicator", ".os-microphone-wake-indicator"])
     assert.ok(theme.includes(selector));
 });

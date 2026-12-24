@@ -68,3 +68,10 @@ test("attachment chip shows a file name literally", () => {
   composer._updateAttachmentChips();
   assertInert(chips.innerHTML, "attachment chip");
 });
+
+test("the reply banner shows the sender and the text literally", () => {
+  const banner = fakeContainer();
+  const composer = Object.assign(Object.create(ChatComposer.prototype), { container: { querySelector: () => banner }, store: { clearReplyingTo() {} } });
+  composer._updateReplyBanner({ senderName: EVIL, parts: [{ kind: "text", textContent: EVIL }] });
+  assertInert(banner.innerHTML, "reply banner");
+});

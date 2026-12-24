@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 // App Center's store screens. MyCreationsView is the "My creations" tab: the person's
 // AppMage Account and what they built, each as a card with where it is in the store; PublishFlow
 // is the publish dialog (review what will be sent, send it with progress, then the result).
@@ -438,9 +439,9 @@ export class PublishFlow {
         : s.status === "changes-requested" ? "The store asked for changes."
           : "It's with the store now. You'll see the decision under My creations.";
     const problems = (s.problems || []).map((p) => `<li><strong>${this.esc(p.message)}</strong>${p.fix ? `<span>${this.esc(p.fix)}</span>` : ""}</li>`).join("");
-    return `<div class="ac-publish-result" data-tone="${accepted ? chip.tone : "danger"}" role="status">
+    return `<div class="ac-publish-result" data-tone="${escapeHtml(accepted ? chip.tone : "danger")}" role="status">
         <i class="bi bi-${accepted ? (s.status === "published" ? "check-circle-fill" : "send-check") : "x-octagon"}" aria-hidden="true"></i>
-        <span class="ac-state-chip" data-tone="${chip.tone}" data-state="${chip.state}"><i class="bi bi-${chip.icon}" aria-hidden="true"></i> ${this.esc(chip.text)}</span>
+        <span class="ac-state-chip" data-tone="${escapeHtml(chip.tone)}" data-state="${escapeHtml(chip.state)}"><i class="bi bi-${escapeHtml(chip.icon)}" aria-hidden="true"></i> ${this.esc(chip.text)}</span>
         <p>${this.t(lead)}</p>
       </div>
       ${problems ? `<ul class="ac-store-problems">${problems}</ul>` : ""}`;
@@ -531,13 +532,46 @@ export class MyCreationsView {
       ${this.accountCard(account)}
       ${storeError ? `<div class="ac-creations-banner" role="alert"><i class="bi bi-cloud-slash" aria-hidden="true"></i><span>${loadFailed ? this.t("Your creations could not be read.") : this.t("The store's records could not be read, so store states may be missing.")} ${this.esc(storeError.message || "")}</span><button type="button" class="ac-action" data-account="refresh">${this.t("Try again")}</button></div>` : ""}
       ${creations.length ? groups.map((g) => `<section class="ac-creations-section" aria-labelledby="ac-cg-${this.esc(g.states[0])}">
-          <div class="ac-section-heading"><div><h2 id="ac-cg-${this.esc(g.states[0])}">${this.t(g.title)}</h2><span>${this.esc(String(g.items.length))}</span></div></div>
+          <div class="ac-section-heading"><div><h2 id="ac-cg-${this.esc(g.states[0])}">${escapeHtml(this.t(g.title))}</h2><span>${this.esc(String(g.items.length))}</span></div></div>
           <div class="ac-creations-grid" role="list">${g.items.map((c) => this.card(c, account)).join("")}</div>
         </section>`).join("") : loadFailed ? "" : this.emptyState()}
       ${account.signedIn ? this.reviewsSection(reviews, creations) : ""}
       ${this.keysSection(keys)}
+      ${this.unsignedSection()}
     </div>`;
     this.wire(grid);
+  }
+
+  /** The one place to install something nobody signed: the person picks it and passes a warning each time. */
+  unsignedSection() {
+    return `<section class="ac-creations-section ac-unsigned" aria-labelledby="ac-unsigned-title">
+      <div class="ac-section-heading"><div><h2 id="ac-unsigned-title">${this.t("Install an unsigned app")}</h2></div></div>
+      <p class="ac-publish-muted">${this.t("For developers. Nobody can tell who made an unsigned app or whether it was changed, so the Assistant and other apps can't install one.")}</p>
+      <div class="ac-creation-actions">
+        <button type="button" class="ac-action" data-unsigned="folder" data-human-only><i class="bi bi-folder" aria-hidden="true"></i> ${this.t("Choose an app folder…")}</button>
+        <button type="button" class="ac-action" data-unsigned="file" data-human-only><i class="bi bi-file-earmark" aria-hidden="true"></i> ${this.t("Choose a package file…")}</button>
+      </div>
+    </section>`;
+  }
+
+  async installUnsigned(kind, button) {
+    const host = this.host;
+    const { openResourcePicker } = await import("@appmage/app-sdk/resource-picker");
+    const picked = await openResourcePicker(host, { title: this.t(kind === "folder" ? "Choose an app folder" : "Choose a package file"), kind, ...(kind === "file" ? { fileFilter: [".appmage"] } : {}) })
+      .catch((error) => { host.setStatus(error.message, true); return null; });
+    if (!picked?.path) return null;
+    const ask = (message, primary) => host.destructiveDialog(message, { title: this.t("Install an unsigned app"), labels: { primary, secondary: this.t("Cancel") } });
+    if (!await ask(this.t("{path} is not signed. Nobody can tell who made it or whether it was changed. Install it only if you made it yourself or trust where it came from.", { path: picked.path }), this.t("Install anyway"))) return null;
+    const install = (acceptPermissions) => host.runWithProgress(button, "Installing…", () => host.rpc("CreationRpc.installUnsigned", { path: picked.path, ...(acceptPermissions ? { acceptPermissions: true } : {}) }));
+    let outcome = await install(false);
+    if (outcome?.value?.code === "PERMISSIONS_ADDED") {
+      if (!await ask(this.t("This version asks for more than the installed one: {list}", { list: (outcome.value.added || []).join(", ") }), this.t("Allow and install"))) return null;
+      outcome = await install(true);
+    }
+    const answer = outcome?.value;
+    if (!outcome?.ok || answer?.ok === false) host.setStatus(answer?.error || outcome?.error || this.t("It was not installed."), true);
+    else host.setStatus(this.t("Installed {name}.", { name: answer.app?.name || answer.id || "" }));
+    return answer || null;
   }
 
   accountCard(account) {
@@ -642,20 +676,20 @@ export class MyCreationsView {
     const notice = this.notices.get(key);
     const button = (id, cls = "ac-action") => {
       const a = CREATION_ACTIONS[id];
-      return a ? `<button type="button" class="${cls}" data-action="${id}"><i class="bi bi-${a.icon}" aria-hidden="true"></i> ${this.t(a.label)}</button>` : "";
+      return a ? `<button type="button" class="${cls}" data-action="${escapeHtml(id)}"><i class="bi bi-${escapeHtml(a.icon)}" aria-hidden="true"></i> ${escapeHtml(this.t(a.label))}</button>` : "";
     };
     const menuId = `ac-cm-${Math.abs([...key].reduce((h, ch) => ((h << 5) - h + ch.charCodeAt(0)) | 0, 0)).toString(36)}`;
     const secondary = (store.secondary || []).filter((id) => CREATION_ACTIONS[id]);
-    return `<article class="ac-creation-card" role="listitem" data-key="${this.esc(key)}" data-creation="${this.esc(creation.id)}" data-project="${this.esc(creation.project || "")}" data-state="${chip.state}" aria-label="${this.esc(name)}">
+    return `<article class="ac-creation-card" role="listitem" data-key="${this.esc(key)}" data-creation="${this.esc(creation.id)}" data-project="${this.esc(creation.project || "")}" data-state="${escapeHtml(chip.state)}" aria-label="${this.esc(name)}">
       <div class="ac-creation-head">
-        <span class="ac-creation-icon" data-kind="${this.esc(creation.kind)}" aria-hidden="true"><i class="bi bi-${kind.icon}"></i></span>
+        <span class="ac-creation-icon" data-kind="${this.esc(creation.kind)}" aria-hidden="true"><i class="bi bi-${escapeHtml(kind.icon)}"></i></span>
         <div class="ac-creation-title"><h3 title="${this.esc(name)}">${this.esc(name)}</h3><p class="ac-creation-meta">${meta.map((m) => this.esc(m)).join(" · ")}</p></div>
         ${secondary.length ? `<div class="ac-creation-more-wrap">
           <button type="button" class="ac-action-icon ac-creation-more" aria-haspopup="menu" aria-expanded="false" aria-controls="${menuId}" aria-label="${this.esc(this.t("More actions for {name}", { name }))}" title="${this.t("More actions")}"><i class="bi bi-three-dots" aria-hidden="true"></i></button>
-          <div class="ac-creation-menu" role="menu" id="${menuId}" hidden>${secondary.map((id) => `<button type="button" role="menuitem" data-action="${id}" ${CREATION_ACTIONS[id].danger ? 'data-danger="true"' : ""}><i class="bi bi-${CREATION_ACTIONS[id].icon}" aria-hidden="true"></i> ${this.t(CREATION_ACTIONS[id].label)}</button>`).join("")}</div>
+          <div class="ac-creation-menu" role="menu" id="${menuId}" hidden>${secondary.map((id) => `<button type="button" role="menuitem" data-action="${escapeHtml(id)}" ${CREATION_ACTIONS[id].danger ? 'data-danger="true"' : ""}><i class="bi bi-${escapeHtml(CREATION_ACTIONS[id].icon)}" aria-hidden="true"></i> ${escapeHtml(this.t(CREATION_ACTIONS[id].label))}</button>`).join("")}</div>
         </div>` : ""}
       </div>
-      <span class="ac-state-chip" data-tone="${chip.tone}" data-state="${chip.state}"><i class="bi bi-${chip.icon}" aria-hidden="true"></i> ${this.esc(chip.text)}</span>
+      <span class="ac-state-chip" data-tone="${escapeHtml(chip.tone)}" data-state="${escapeHtml(chip.state)}"><i class="bi bi-${escapeHtml(chip.icon)}" aria-hidden="true"></i> ${this.esc(chip.text)}</span>
       <p class="ac-creation-note">${this.esc(noteFor(creation, account, (s, v) => this.t(s, v)))}</p>
       <div class="ac-creation-notice" role="status" aria-live="polite" ${notice?.error ? 'data-error="true"' : ""}>${notice ? this.esc(notice.text) : ""}</div>
       ${store.primary ? `<div class="ac-creation-actions">${button(store.primary, "ac-action primary")}</div>` : ""}
@@ -899,22 +933,22 @@ export class MyCreationsView {
     const store = creation.store || {};
     const chip = chipFor(store, (s, v) => this.t(s, v), { owner: creation.storeOwner });
     const name = this.nameOf(creation);
-    const body = `<span class="ac-state-chip" data-tone="${chip.tone}" data-state="${chip.state}"><i class="bi bi-${chip.icon}" aria-hidden="true"></i> ${this.esc(chip.text)}</span>
+    const body = `<span class="ac-state-chip" data-tone="${escapeHtml(chip.tone)}" data-state="${escapeHtml(chip.state)}"><i class="bi bi-${escapeHtml(chip.icon)}" aria-hidden="true"></i> ${this.esc(chip.text)}</span>
       <p>${this.esc(noteFor(creation, this.data.account, (s, v) => this.t(s, v)))}</p>${this.historyHtml(store)}`;
     const actions = (store.secondary || []).filter((id) => ["view-review", "withdraw", "publish-update"].includes(id))
-      .map((id) => `<button type="button" class="ac-action" data-sheet="${id}">${this.t(CREATION_ACTIONS[id].label)}</button>`).join("");
+      .map((id) => `<button type="button" class="ac-action" data-sheet="${escapeHtml(id)}">${escapeHtml(this.t(CREATION_ACTIONS[id].label))}</button>`).join("");
     const backdrop = this.openSheet(this.sheetHtml({ title: name, subtitle: this.t("Where it is in the store"), body, footer: `${actions}<button type="button" class="ac-action primary" data-sheet="close">${this.t("Close")}</button>` }), { returnFocus: button });
     this.wireSheet(backdrop, creation);
   }
 
   /** The store's review report of the newest version: verdict, summary, the five checks, model and time. */
   reviewHtml(review) {
-    const chip = (entry, label) => `<span class="ac-state-chip" data-tone="${entry.tone}"><i class="bi bi-${entry.icon}" aria-hidden="true"></i> ${this.esc(label)}</span>`;
+    const chip = (entry, label) => `<span class="ac-state-chip" data-tone="${escapeHtml(entry.tone)}"><i class="bi bi-${escapeHtml(entry.icon)}" aria-hidden="true"></i> ${this.esc(label)}</span>`;
     const verdict = REVIEW_VERDICTS[review.verdict] || REVIEW_VERDICTS.incomplete;
     const checks = (review.checks || []).map((c) => {
       const r = REVIEW_RESULTS[c.result] || REVIEW_RESULTS["not-checked"];
-      const severity = REVIEW_SEVERITIES[c.severity] ? `<small>${this.t(REVIEW_SEVERITIES[c.severity])}</small>` : "";
-      return `<li data-check="${this.esc(c.id)}"><div class="ac-review-check-head"><strong>${this.t(REVIEW_CHECKS[c.id] || "Review")}</strong><span>${chip(r, this.t(r.label))}${severity}</span></div>${c.note ? `<p>${this.esc(c.note)}</p>` : ""}</li>`;
+      const severity = REVIEW_SEVERITIES[c.severity] ? `<small>${escapeHtml(this.t(REVIEW_SEVERITIES[c.severity]))}</small>` : "";
+      return `<li data-check="${this.esc(c.id)}"><div class="ac-review-check-head"><strong>${escapeHtml(this.t(REVIEW_CHECKS[c.id] || "Review"))}</strong><span>${chip(r, this.t(r.label))}${severity}</span></div>${c.note ? `<p>${this.esc(c.note)}</p>` : ""}</li>`;
     }).join("");
     const when = relativeTime(review.reviewedAt, globalThis.document?.documentElement?.lang);
     const by = review.ai?.ran ? this.t("AI model {model}", { model: review.ai.model || "" }) : this.t("The AI review did not run");
@@ -932,7 +966,7 @@ export class MyCreationsView {
     const body = review ? this.reviewHtml(review) : `<p class="ac-publish-muted">${this.t("The store has no review report for this version.")}</p>`;
     const subtitle = review?.version ? this.t("Store review of version {version}", { version: review.version }) : this.t("Store review");
     const extra = (store.secondary || []).filter((id) => ["fix-with-assistant", "appeal"].includes(id))
-      .map((id) => `<button type="button" class="ac-action" data-sheet="${id}">${this.t(CREATION_ACTIONS[id].label)}</button>`).join("");
+      .map((id) => `<button type="button" class="ac-action" data-sheet="${escapeHtml(id)}">${escapeHtml(this.t(CREATION_ACTIONS[id].label))}</button>`).join("");
     const backdrop = this.openSheet(this.sheetHtml({ title: name, subtitle, body, footer: `${extra}<button type="button" class="ac-action primary" data-sheet="close">${this.t("Close")}</button>` }), { returnFocus: button });
     this.wireSheet(backdrop, creation);
     return backdrop;
@@ -949,7 +983,7 @@ export class MyCreationsView {
       ${!problems && !reviewer ? `<p class="ac-publish-muted">${this.t("The store gave no details.")}</p>` : ""}
       <p class="ac-publish-muted">${this.t("The Assistant can make these fixes for you. Then publish it again.")}</p>`;
     const extra = (store.secondary || []).filter((id) => ["view-review", "appeal", "publish-again"].includes(id))
-      .map((id) => `<button type="button" class="ac-action" data-sheet="${id}">${this.t(CREATION_ACTIONS[id].label)}</button>`).join("");
+      .map((id) => `<button type="button" class="ac-action" data-sheet="${escapeHtml(id)}">${escapeHtml(this.t(CREATION_ACTIONS[id].label))}</button>`).join("");
     const backdrop = this.openSheet(this.sheetHtml({ title: this.t("Fix {name}", { name }), subtitle: chipFor(store, (s, v) => this.t(s, v)).text, body,
       footer: `${extra}<button type="button" class="ac-action primary" data-sheet="fix-with-assistant"><i class="bi bi-stars" aria-hidden="true"></i> ${this.t("Fix with the Assistant")}</button>` }), { returnFocus: button });
     this.wireSheet(backdrop, creation);
@@ -978,6 +1012,7 @@ export class MyCreationsView {
       }
       return null;
     }));
+    grid.querySelectorAll("[data-unsigned]").forEach((el) => el.addEventListener("click", () => this.installUnsigned(el.dataset.unsigned, el)));
     grid.querySelectorAll("[data-key-revoke]").forEach((el) => el.addEventListener("click", () => this.revokeKey(el.dataset.keyRevoke, el)));
     grid.querySelector(".ac-store-signin")?.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -1045,10 +1080,9 @@ export class StoreDetailsSection {
   html(details) {
     const rating = details.rating || {};
     const reviews = details.reviews || [];
-    const permissions = details.permissions || [];
     return `<div class="ac-store-details" data-app="${this.esc(details.id)}">
       <h4 class="ac-detail-heading">${this.t("Permissions")}</h4>
-      <p class="ac-store-perms">${permissions.length ? permissions.map(p => `<span class="ac-store-perm">${this.esc(p)}</span>`).join("") : this.t("No special permissions.")}</p>
+      ${details.asksFor?.length ? this.permissionsHtml(details.asksFor) : `<p class="ac-store-note">${this.t("No special permissions.")}</p>`}
       ${details.updateAvailable ? `<div class="ac-store-update"><button class="ac-action primary ac-store-update-btn">${this.t("Update")} ${this.esc(details.latestVersion || "")}</button><div class="ac-store-update-ask"></div></div>` : ""}
       ${this.complianceHtml(details.compliance)}
       <h4 class="ac-detail-heading">${this.t("Ratings and reviews")}</h4>
@@ -1067,6 +1101,17 @@ export class StoreDetailsSection {
       <button class="ac-action ac-store-report" data-kind="app" data-target="${this.esc(details.id)}"><i class="bi bi-flag"></i> ${this.t("Report this app")}</button>
       <div class="ac-store-report-host"></div>
     </div>`;
+  }
+
+  /**
+   * What the app may do, in the person's words (server: describePermissions): first what stays off
+   * until they allow it, then what it can do from the start. A scope names the only sites,
+   * folders or settings it covers.
+   */
+  permissionsHtml(items = []) {
+    const list = (rows) => `<ul class="ac-publish-perms">${rows.map(p => `<li data-permission="${this.esc(p.value)}"><i class="bi bi-shield-check" aria-hidden="true"></i>${this.esc(this.t(p.label))}${p.scope ? ` <span>(${this.esc(p.scope)})</span>` : ""}</li>`).join("")}</ul>`;
+    const asks = items.filter(p => p.asks), open = items.filter(p => !p.asks);
+    return `${asks.length ? `<p class="ac-store-note">${this.t("It asks you before it can:")}</p>${list(asks)}` : ""}${open.length ? `<p class="ac-store-note">${this.t("Without asking, it can:")}</p>${list(open)}` : ""}`;
   }
 
   /**
@@ -1096,7 +1141,7 @@ export class StoreDetailsSection {
       host.setStatus(this.t("Updating…"));
       const result = await host.rpc("AppStoreRpc.update", { appId: details.id, ...(acceptPermissions ? { acceptPermissions: true } : {}) }).catch(error => ({ ok: false, code: error.code, error: error.message }));
       if (result?.code === "PERMISSIONS_ADDED") {
-        ask.innerHTML = `<p>${this.t("This update also asks for:")} ${(result.added || []).map(p => `<span class="ac-store-perm">${this.esc(p)}</span>`).join("")}</p>
+        ask.innerHTML = `<p>${this.t("This update also asks for:")}</p>${this.permissionsHtml(result.asksFor || [])}
           <button class="ac-action primary ac-store-accept" data-human-only>${this.t("Allow and update")}</button>`;
         ask.querySelector(".ac-store-accept").addEventListener("click", () => update(true));
         host.setStatus("");

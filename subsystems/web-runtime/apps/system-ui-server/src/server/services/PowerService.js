@@ -7,7 +7,8 @@
 // - logind inhibitors and power-profiles-daemon changes need an active-session polkit subject. This
 //   server is a system unit with no logind session (polkit refuses it: "Access denied", test laptop
 //   2026-12-16), so they run in the person's systemd user manager: transient user units
-//   (appmage-power-keep-awake, appmage-power-buttons, appmage-idle) and `powerprofilesctl`.
+//   (appmage-power-keep-awake, appmage-power-buttons, appmage-idle, appmage-sleep-lock) and
+//   `powerprofilesctl`.
 // - Reading (UPower, logind, systemd, power-profiles-daemon) is plain D-Bus from here.
 // - Nothing here needs root: logind's own handling is never rewritten. The session takes the lid and
 //   the power button over (handle-* block inhibitors) only when the person's choice differs from
@@ -15,24 +16,23 @@
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
-import { mkdir, readdir, readFile, writeFile, access } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile, access } from "node:fs/promises";
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { systemInterface } from "../helpers/system-bus.js";
 import { serverText } from "../desktop/serverText.js";
 import {
   POWER_PROFILES, allowSuspend, blockingInhibitors, buttonTakeover, idleConfig, keepAwake, lidAction,
-  lowBattery, powerButtonAction, powerIni, powerSettings, profilesOf, remoteSessionCount, suspendDefault, takeoverWhat,
+  lowBattery, powerButtonAction, powerIni, powerSettings, profilesOf, remoteSessionCount, sleepLockConfig, suspendDefault, takeoverWhat,
 } from "../desktop/PowerPolicy.js";
 
 const GROUP = "power";
 const POLL_MS = 10_000;
-const UNITS = Object.freeze({ keepAwake: "appmage-power-keep-awake", buttons: "appmage-power-buttons", idle: "appmage-idle" });
+const UNITS = Object.freeze({ keepAwake: "appmage-power-keep-awake", buttons: "appmage-power-buttons", idle: "appmage-idle", sleepLock: "appmage-sleep-lock" });
 const LOGIN1 = ["org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager"];
 const UPOWER = ["org.freedesktop.UPower", "/org/freedesktop/UPower", "org.freedesktop.UPower"];
 const PPD = ["org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles", "org.freedesktop.UPower.PowerProfiles"];
 const SYSTEMD = ["org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager"];
 
-const quote = (value) => `'${String(value).replace(/'/gu, "'\\''")}'`;
 const plain = (value) => (value && typeof value === "object" && "value" in value && "signature" in value ? plain(value.value) : value);
 
 /** System-bus access in one place, so tests replace it whole. */
@@ -75,7 +75,7 @@ export default class PowerService extends BaseService {
     const deps = config.deps || {};
     this.systemBus = deps.systemBus || new SystemBus();
     this.detect = deps.detectMachine || detectMachine;
-    this.runUser = deps.runUser || null; // (command) -> { success, stdout, stderr }
+    this.runUser = deps.runUser || null; // (program and arguments) -> { success, stdout, stderr }
     this.desktopUser = deps.desktopUser ?? null;
     this.idleConfPath = deps.idleConfPath || null;
     this.pollMs = deps.pollMs ?? POLL_MS;
@@ -86,6 +86,7 @@ export default class PowerService extends BaseService {
     this.logind = {};
     this.held = { keepAwake: false, buttons: "" };
     this.idle = { available: null, config: undefined };
+    this.sleepLock = undefined; // the config its holder runs with; null: the person turned it off
     this.lowState = {};
     this.stops = [];
     this._queue = Promise.resolve();
@@ -152,6 +153,7 @@ export default class PowerService extends BaseService {
     const before = this.remoteSessions;
     await this._pollRemote();
     if (before !== this.remoteSessions) await this.reconcile("remote-sessions");
+    else if (this.sleepLock === undefined && this.idle.available) await this.reconcile("lock-before-sleep");
     await this._checkBattery();
   }
 
@@ -249,6 +251,7 @@ export default class PowerService extends BaseService {
       this.held.buttons = what;
       this.log.info("Power: lid and power-button handling", { takenOver: what || "none (logind)", reason });
     }
+    await this._applySleepLock(settings);
     await this._applyIdle(settings, suspend.allowed);
     await this._applyIni(settings);
     this._emitState();
@@ -262,29 +265,73 @@ export default class PowerService extends BaseService {
   }
 
   async _hold(unit, what, why) {
-    const result = await this._user(`systemctl --user stop ${unit}.service 2>/dev/null; systemd-run --user --unit=${unit} --collect --quiet -- systemd-inhibit --what=${what} --mode=block --who=AppMageOS ${quote(`--why=${why}`)} sleep infinity`);
+    await this._release(unit);
+    const result = await this._user(["systemd-run", "--user", `--unit=${unit}`, "--collect", "--quiet", "--",
+      "systemd-inhibit", `--what=${what}`, "--mode=block", "--who=AppMageOS", `--why=${why}`, "sleep", "infinity"]);
     if (result && result.success === false) this.log.warn("Power: inhibitor not taken", { unit, what, error: result.error || result.stderr });
   }
 
   async _release(unit) {
-    await this._user(`systemctl --user stop ${unit}.service 2>/dev/null || true`);
+    await this._user(["systemctl", "--user", "stop", `${unit}.service`]); // Not running is fine.
+  }
+
+  async _swayidle() {
+    if (this.idle.available === null) {
+      const found = await this._user(["sh", "-c", "command -v swayidle"]);
+      this.idle.available = Boolean(found?.success && String(found.stdout || "").trim());
+      if (!this.idle.available) this.log.warn("Power: swayidle is not installed; dimming, locking and suspending on idle are unavailable (the screen still turns off)");
+    }
+    return this.idle.available;
+  }
+
+  _idleFolder() {
+    return this.idleConfPath ? path.dirname(this.idleConfPath) : path.join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`, "appmage");
+  }
+
+  async _idleFile(name, config) {
+    const folder = this._idleFolder();
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, name), config, { mode: 0o600 });
+    return path.join(folder, name);
+  }
+
+  // At login this runs before the compositor answers, and swayidle ends at once then. Without the last
+  // two, systemd gives up after five tries in half a second and the screen never locks by itself.
+  _swayidleUnit(unit, restart, file) {
+    return ["systemd-run", "--user", `--unit=${unit}`, "--collect", "--quiet", `--property=Restart=${restart}`, "--property=RestartSec=2s",
+      "--property=StartLimitIntervalSec=0", "--", "swayidle", "-w", "-C", file];
+  }
+
+  /**
+   * What locks the screen before a sleep. It holds logind's sleep delay from login on. A running one is never stopped
+   * or started again, whatever else changes and also when this server starts again; however it ends, systemd starts it
+   * again as long as the user manager runs. Only the person's own choice not to lock stops it.
+   */
+  async _applySleepLock(settings) {
+    const config = sleepLockConfig(settings);
+    if (config === this.sleepLock || !await this._swayidle()) return;
+    if (!config) { await this._release(UNITS.sleepLock); this.sleepLock = null; return; }
+    const file = await this._idleFile("sleep-lock.conf", config);
+    // "active", or "activating" while it waits for the compositor.
+    const active = await this._user(["systemctl", "--user", "is-active", `${UNITS.sleepLock}.service`]);
+    const running = /^activ/u.test(String(active?.stdout || ""));
+    const started = running ? { success: true } : await this._user(this._swayidleUnit(UNITS.sleepLock, "always", file));
+    if (started?.success !== false) { this.sleepLock = config; return; }
+    this.sleepLock = undefined; // the next poll tries again
+    this.log.warn("Power: the lock before sleep is not running", { error: started.error || started.stderr });
   }
 
   async _applyIdle(settings, suspendAllowed) {
     const config = idleConfig(settings, { onBattery: this.onBattery, suspendAllowed, hasBacklight: this.machine?.hasBacklight !== false });
     if (config === this.idle.config) return;
-    if (this.idle.available === null) {
-      const found = await this._user("command -v swayidle");
-      this.idle.available = Boolean(found?.success && String(found.stdout || "").trim());
-      if (!this.idle.available) this.log.warn("Power: swayidle is not installed; dimming, locking and suspending on idle are unavailable (the screen still turns off)");
-    }
+    const available = await this._swayidle();
     this.idle.config = config;
-    if (!this.idle.available) return;
-    if (!config) { await this._release(UNITS.idle); return; }
-    const file = this.idleConfPath || path.join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`, "appmage", "idle.conf");
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, config, { mode: 0o600 });
-    await this._user(`systemctl --user stop ${UNITS.idle}.service 2>/dev/null; systemd-run --user --unit=${UNITS.idle} --collect --quiet --property=Restart=on-failure -- swayidle -w -C ${quote(file)}`);
+    if (!available) return;
+    // The file goes too: appmage-streamd reads from it whether the lock follows the screens (source/monitors.rs).
+    if (!config) { await rm(path.join(this._idleFolder(), "idle.conf"), { force: true }); await this._release(UNITS.idle); return; }
+    const file = await this._idleFile("idle.conf", config);
+    await this._release(UNITS.idle);
+    await this._user(this._swayidleUnit(UNITS.idle, "on-failure", file));
   }
 
   async _applyIni(settings) {
@@ -341,7 +388,7 @@ export default class PowerService extends BaseService {
     const before = await this.powerModes();
     if (!before.available) return { ok: false, code: "UNAVAILABLE", error: "power-profiles-daemon is not running." };
     if (!before.profiles.some((p) => p.profile === profile)) return { ok: false, code: "UNSUPPORTED", error: `This computer does not offer ${profile}.`, available: before.profiles.map((p) => p.profile) };
-    const result = await this._user(`powerprofilesctl set ${profile}`);
+    const result = await this._user(["powerprofilesctl", "set", profile]);
     const after = await this.powerModes();
     if (after.active !== profile) this.log.warn("Power: mode not changed", { profile, error: result?.stderr || result?.error });
     this._emitState();

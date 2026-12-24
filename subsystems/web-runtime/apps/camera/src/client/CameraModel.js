@@ -58,7 +58,7 @@ export function describeCameraError(error) {
   if (name === "NotFoundError" || name === "OverconstrainedError" || name === "CAMERA_DEVICE_NOT_FOUND" || name === "NO_CAMERA") {
     return { code: "CAMERA_NOT_FOUND", message: "No camera found. Connect a webcam, or start your phone camera in MageLink, then press Try again." };
   }
-  if (name === "NotReadableError" || name === "AbortError" || name === "TrackStartError") {
+  if (name === "CAMERA_OPEN_TIMEOUT" || name === "NotReadableError" || name === "AbortError" || name === "TrackStartError") {
     return { code: "CAMERA_BUSY", message: "The camera is in use or not responding. Close other apps using it (the camera light in the panel shows which), then press Try again." };
   }
   if (name === "CAMERA_NOT_READY") {
@@ -107,6 +107,8 @@ export class CameraModel {
     this.startToken = 0;
     this.devices = [];
     this.opening = false;
+    this.openingDeviceId = null;  // the camera being opened, so Switch camera goes on from it
+    this.pictureWatch = null;
     this.error = null;            // { code, message } while the preview is not available, for the window and agents
     this.settings = { ...DEFAULT_SETTINGS };
     this.preferredDevice = null;  // { id, label } of the camera the person last used, remembered between openings
@@ -315,13 +317,17 @@ export class CameraModel {
     return { deviceIds: devices.map(device => device.deviceId) };
   }
 
-  /** The camera to open: the remembered one (by ID, then by name), else the first real camera. */
-  pickDevice(devices) {
+  /** The remembered camera, by ID, then by name, when it is connected. */
+  preferredListed(devices) {
     const cameras = devices.filter(device => isCameraInput(device) && device.deviceId);
     const preferred = this.preferredDevice;
     return (preferred?.id && cameras.find(device => device.deviceId === preferred.id))
-      || (preferred?.label && cameras.find(device => cameraLabel(device) === preferred.label))
-      || cameras[0] || null;
+      || (preferred?.label && cameras.find(device => cameraLabel(device) === preferred.label)) || null;
+  }
+
+  /** The camera to open: the remembered one, else the first real camera. */
+  pickDevice(devices) {
+    return this.preferredListed(devices) || devices.find(device => isCameraInput(device) && device.deviceId) || null;
   }
 
   videoConstraints(deviceId) {
@@ -331,8 +337,69 @@ export class CameraModel {
     return video;
   }
 
+  /**
+   * getUserMedia with a deadline: a camera that never answers must not leave the window at "Starting camera…". A
+   * stream that arrives after the deadline is turned off again.
+   */
+  async acquire(constraints) {
+    const request = this.host.mediaDevices().getUserMedia(constraints);
+    let timer;
+    const expired = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        request.then(stream => this.turnOff(stream), () => { /* it failed late: nothing to release */ });
+        reject(contractError("CAMERA_OPEN_TIMEOUT", "The camera did not answer"));
+      }, this.host.openTimeoutMs ?? 10_000);
+    });
+    try { return await Promise.race([request, expired]); } finally { clearTimeout(timer); }
+  }
+
+  /**
+   * A camera can stop sending while its track still says "live" (a phone whose screen went off or that left the
+   * network). The picture then freezes without any event. After a few seconds without a new picture the
+   * recording so far is saved, and the camera is reopened once if it is still connected.
+   */
+  watchPicture(stream) {
+    this.stopPictureWatch();
+    const limit = this.host.stallTimeoutMs ?? 5000;
+    let seen = null;
+    let since = Date.now();
+    this.pictureWatch = setInterval(() => {
+      if (this.stream !== stream || this.destroyed) return this.stopPictureWatch();
+      const count = this.host.frameCount?.() ?? null;
+      if (count === null || count !== seen) { seen = count; since = Date.now(); return; }
+      if (Date.now() - since < limit) return;
+      this.stopPictureWatch();
+      this.pictureStopped(stream).catch(error => this.log?.warn?.("Camera recovery failed", { code: error?.code, message: error?.message }));
+    }, Math.max(5, Math.min(1000, limit / 4)));
+    this.pictureWatch.unref?.();
+  }
+
+  stopPictureWatch() {
+    clearInterval(this.pictureWatch);
+    this.pictureWatch = null;
+  }
+
+  async pictureStopped(stream) {
+    const deviceId = this.selectedDeviceId;
+    this.log?.warn?.("The camera stopped sending a picture", { deviceId });
+    if (this.isRecording() || this.writer) await this.stopAndSave().catch(error => this.log?.warn?.("Recording not saved after the picture stopped", { code: error?.code }));
+    if (this.stream !== stream || this.destroyed) return;
+    const connected = await this.listCameras().then(devices => devices.some(device => device.deviceId === deviceId), () => false);
+    if (this.stream !== stream || this.destroyed) return;
+    if (connected) { await this.startCamera(deviceId); return; }
+    this.releaseStream();
+    this.setError({ code: "CAMERA_DISCONNECTED" });
+  }
+
+  /** Turns a camera off; one that has shown no picture yet only after its first one (CameraCloser). */
+  turnOff(stream) {
+    if (!this.host.closer) { stream?.getTracks().forEach(track => track.stop()); return; }
+    this.host.closer.close(stream).catch(error => this.log?.warn?.("Camera could not be turned off", { message: error?.message }));
+  }
+
   releaseStream() {
-    this.stream?.getTracks().forEach(track => track.stop());
+    this.stopPictureWatch();
+    this.turnOff(this.stream);
     this.stream = null;
     if (this.host.video) this.host.video.srcObject = null;
   }
@@ -365,7 +432,11 @@ export class CameraModel {
     this.notify();
   }
 
-  /** A device was plugged in or removed (also the phone camera starting): refresh, and open one if there is no preview. */
+  /**
+   * A device was plugged in or removed (also the phone camera starting): refresh, and open one if there is no preview.
+   * After the camera in use went away, only that camera opens by itself again: turning on another one unasked
+   * would film the person from somewhere they did not choose.
+   */
   watchDevices() {
     if (this.deviceWatch) return;
     const media = this.host.mediaDevices?.();
@@ -374,7 +445,9 @@ export class CameraModel {
       if (this.destroyed) return;
       try {
         await this.loadDevices();
-        if (!this.cameraReady() && !this.opening && !this.isRecording() && this.devices.length) await this.open();
+        if (this.cameraReady() || this.opening || this.isRecording() || !this.devices.length) return;
+        if (this.error?.code === "CAMERA_DISCONNECTED" && !this.preferredListed(this.devices)) return;
+        await this.open();
       } catch (error) { this.log?.warn?.("Camera device change handling failed", { message: error?.message }); }
     };
     media.addEventListener("devicechange", handler);
@@ -389,15 +462,16 @@ export class CameraModel {
     this.selectedDeviceId = null;
     this.selectedLabel = null;
     this.opening = true;
+    this.openingDeviceId = deviceId || null;
     this.error = null;
     this.notify();
     const superseded = () => ({ ready: false, deviceId: null, superseded: !this.destroyed });
     for (let attempt = 1; ; attempt += 1) {
       let stream = null;
       try {
-        stream = await this.host.mediaDevices().getUserMedia({ video: this.videoConstraints(deviceId), audio: false });
+        stream = await this.acquire({ video: this.videoConstraints(deviceId), audio: false });
         if (token !== this.startToken || this.destroyed) {     // a newer request won the race, or the window closed while the prompt was open
-          stream.getTracks().forEach(track => track.stop());
+          this.turnOff(stream);
           return superseded();
         }
         this.stream = stream;
@@ -413,17 +487,19 @@ export class CameraModel {
         if (this.host.video) this.host.video.srcObject = stream;
         this.host.play?.();
         if (!await this.waitForPreview(token)) return superseded();
+        this.host.closer?.markStarted(stream);
         this.selectedDeviceId = deviceId || track?.getSettings?.().deviceId || null;
         this.selectedLabel = cameraLabel(track) || cameraLabel(this.devices.find(device => device.deviceId === this.selectedDeviceId)) || null;
         if (this.selectedDeviceId || this.selectedLabel) this.preferredDevice = { id: this.selectedDeviceId, label: this.selectedLabel };
         this.opening = false;
         this.host.deviceOptions?.(this.devices, this.selectedDeviceId);
         this.say(this.selectedLabel || this.t("Camera ready"));
+        this.watchPicture(stream);
         this.notify();
         return { ready: this.cameraReady(), deviceId: this.selectedDeviceId };
       } catch (error) {
         if (token !== this.startToken || this.destroyed) {    // a stale failure must not overwrite a newer request's state
-          stream?.getTracks().forEach(track => track.stop());
+          this.turnOff(stream);
           return superseded();
         }
         this.releaseStream();
@@ -475,7 +551,8 @@ export class CameraModel {
     this.live();
     const devices = await this.listCameras();
     if (!devices.length) throw contractError("CAMERA_DEVICE_NOT_FOUND", "No camera is connected");
-    const index = devices.findIndex(device => device.deviceId === this.selectedDeviceId);
+    // Also while a camera is still opening, or failed to: go on from that one, not back to it.
+    const index = devices.findIndex(device => device.deviceId === (this.selectedDeviceId || this.openingDeviceId));
     return this.selectDevice(devices[(index + 1) % devices.length].deviceId);
   }
 
@@ -869,8 +946,9 @@ export class CameraModel {
     this.countdownCancel?.();
     this.deviceWatch?.();
     this.deviceWatch = null;
+    this.stopPictureWatch();
     if (!this.pendingSave) this.discardRecording();   // a save already under way finishes on its own
-    this.stream?.getTracks().forEach(track => track.stop());
+    this.turnOff(this.stream);
     this.stream = null;
     this.lastBlob = null;
     this.listeners.clear();

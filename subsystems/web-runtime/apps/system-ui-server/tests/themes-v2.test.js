@@ -156,6 +156,7 @@ function wallpaperService(themes, settings) {
       if (name === "OSConfigurationService") return {
         getSettings: async (key) => structuredClone(store[key] || {}),
         saveSettings: async (key, value) => { store[key] = structuredClone(value); },
+        loginScreen: { own: true },
         getSystemWallpaperState: async () => structuredClone(store.login || {}),
         saveSystemWallpaperState: async (value) => { store.login = structuredClone(value); },
       };

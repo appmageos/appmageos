@@ -1,6 +1,7 @@
 // Runs inside the Assistant sandbox: exposes the network proxy's unix socket as
 // 127.0.0.1 ports for HTTP_PROXY / ALL_PROXY, for images without socat. No logging: the
-// proxy outside logs every connection.
+// proxy outside logs every connection. It answers every local caller on purpose: the ports exist
+// only in the sandbox's own network namespace, and the proxy outside decides what may be reached.
 import net from "node:net";
 import { writeFileSync } from "node:fs";
 

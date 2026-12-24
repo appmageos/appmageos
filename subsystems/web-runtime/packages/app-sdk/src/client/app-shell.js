@@ -488,6 +488,7 @@ export class AppShell extends (globalThis.HTMLElement || class {}) {
   async connectedCallback() {
     if (this.#root) return;
     const shadow = this.shadowRoot || this.attachShadow({ mode: "open" });
+    // html-ok: the app's own style sheet
     shadow.innerHTML = `<style>${SHELL_STYLES}\n${this.constructor.styles || ""}</style>`;
     this.registerCapabilities();
     await this.#loadMessages(appmage.language);
@@ -942,7 +943,7 @@ export class AppShell extends (globalThis.HTMLElement || class {}) {
     const offMax = window.AppMageWindow?.onMaximizeChange?.((maximized) => {
       const button = this.#root?.querySelector("[data-action=toggle-maximize]");
       if (!button) return;
-      button.innerHTML = icon(maximized ? "restore" : "maximize").text;
+      button.innerHTML = icon(maximized ? "restore" : "maximize").text; // html-ok: one of our own icons
       button.setAttribute("aria-label", this.t(maximized ? "Restore" : "Maximize"));
       button.title = this.t(maximized ? "Restore" : "Maximize");
     });

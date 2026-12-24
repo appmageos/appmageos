@@ -1,3 +1,4 @@
+import { escapeHtml, ownPicture } from "@appmage/app-sdk";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { OsWindowManager, savePageCopy } from "@appmage/app-sdk/hosting";
 import { AgentTriggerController } from "./AgentTriggerController.js";
@@ -5,6 +6,7 @@ import { bindQuickAudioControls, projectQuickAudio, quickAudioTargetSchema } fro
 import { contractError } from "@appmage/app-sdk/component";
 import { command, state } from "@appmage/app-sdk/component";
 import { joinWifi, wifiLinkState, wifiLinkWords } from "@appmage/app-sdk/component";
+import { controlChannelText, controlChannelCanRetry } from "@appmage/app-sdk/component";
 import { OverlayKeyboardNav } from "./overlayKeyboardNav.js";
 import { applyMeshTile, meshTileHtml, meshTileState, quickMeshWord, sameMeshTile } from "./QuickMeshTile.js";
 import { accountStateSentence, accountStateShort, accountTileSubtitle, devicesSectionHtml, devicesStyles } from "./QuickAccountDevices.js";
@@ -64,6 +66,14 @@ export class OsQuickSettings extends DesktopComponentBase {
     await this.openSettingsPanel("proaccount", this._quickCloseOverlay || (() => {}));
     return { opened: "settings:proaccount" };
   });
+
+  // "Try again" beside the control channel (SupernetRpc.retryConnection), for the Assistant too.
+  retryControlChannel = command({
+    id: "desktop.quick.account.link.retry", risk: "local-write", description: "Try the control channel (this computer's link to its AppMage Account) again now. Checks the internet first and tries nothing without it; safe to repeat.",
+    inputSchema: { type: "object", additionalProperties: false, properties: {} },
+    enabled() { return Boolean(this.container?.isConnected && controlChannelCanRetry(this.proStatus)); },
+    verify(_input, result) { return { passed: typeof result?.result === "string", scope: "backend-read" }; }
+  }, async function () { return this.retryAccountLink(); });
 
   audioState = state({
     id: "desktop.quick.audio.state", description: "Current popup identity and last bounded audio backend snapshot; no network/account content."
@@ -315,7 +325,7 @@ export class OsQuickSettings extends DesktopComponentBase {
     const durEl = card.querySelector(".quick-media-time-dur");
 
     if (artEl) {
-      artEl.innerHTML = state.artworkUri ? `<img src="${state.artworkUri}" alt="Art">` : `<i class="bi ${state.isLive ? 'bi-broadcast' : 'bi-music-note-beamed'}"></i>`;
+      artEl.innerHTML = ownPicture(state.artworkUri) ? `<img src="${escapeHtml(ownPicture(state.artworkUri))}" alt="Art">` : `<i class="bi ${state.isLive ? 'bi-broadcast' : 'bi-music-note-beamed'}"></i>`;
     }
     if (titleEl) {
       titleEl.textContent = state.title || "AppMageOS Media";
@@ -538,6 +548,7 @@ export class OsQuickSettings extends DesktopComponentBase {
     this.refreshLiveControls();
     this.refreshMeshTile();
     this.loadAccountDevices();
+    this.accountLinkOpened();
     // Opened from the keyboard (Super+S): start on the first control, so Tab and the arrows work at once.
     requestAnimationFrame(() => { if (this.active) this.keyboardNav?.focusFirst(); });
   }
@@ -739,6 +750,7 @@ export class OsQuickSettings extends DesktopComponentBase {
   }
 
   deactivate() {
+    clearTimeout(this._linkRefresh);
     this.active = false;
     this._quickAudioBindings?.dispose();
     this._quickAudioBindings = null;
@@ -833,7 +845,7 @@ export class OsQuickSettings extends DesktopComponentBase {
       <div class="os-quick-media-card ${this.mediaPlaybackState?.title && this.mediaPlaybackState?.status !== 'idle' ? '' : 'hidden'}" id="quick-media-widget">
         <div class="quick-media-top-row">
           <div class="quick-media-art" title="${this.t('Open Media Player')}">
-            ${this.mediaPlaybackState?.artworkUri ? `<img src="${this.mediaPlaybackState.artworkUri}" alt="Art">` : `<i class="bi ${this.mediaPlaybackState?.isLive ? 'bi-broadcast' : 'bi-music-note-beamed'}"></i>`}
+            ${ownPicture(this.mediaPlaybackState?.artworkUri) ? `<img src="${escapeHtml(ownPicture(this.mediaPlaybackState.artworkUri))}" alt="Art">` : `<i class="bi ${this.mediaPlaybackState?.isLive ? 'bi-broadcast' : 'bi-music-note-beamed'}"></i>`}
           </div>
           <div class="quick-media-info" role="button" tabindex="0" title="${this.t('Open Media Player')}" aria-label="${this.t('Open Media Player')}">
             <div class="quick-media-title" title="${this.escapeHtml(this.mediaPlaybackState?.title || '')}">${this.escapeHtml(this.mediaPlaybackState?.title || 'No Media Playing')}</div>
@@ -855,7 +867,7 @@ export class OsQuickSettings extends DesktopComponentBase {
         <!-- Seek Progress Bar (hidden for live broadcast) -->
         <div class="quick-media-seek-row ${this.mediaPlaybackState?.isLive ? 'hidden' : ''}">
           <span class="quick-media-time quick-media-time-pos">${this._formatMediaTime(this.mediaPlaybackState?.position)}</span>
-          <input type="range" class="quick-media-seek-slider" min="0" max="${(this.mediaPlaybackState?.duration && isFinite(this.mediaPlaybackState.duration)) ? this.mediaPlaybackState.duration : 100}" value="${this.mediaPlaybackState?.position || 0}" step="0.1" aria-label="${this.t('Seek')}">
+          <input type="range" class="quick-media-seek-slider" min="0" max="${escapeHtml((this.mediaPlaybackState?.duration && isFinite(this.mediaPlaybackState.duration)) ? this.mediaPlaybackState.duration : 100)}" value="${escapeHtml(this.mediaPlaybackState?.position || 0)}" step="0.1" aria-label="${this.t('Seek')}">
           <span class="quick-media-time quick-media-time-dur">${this._formatMediaTime(this.mediaPlaybackState?.duration)}</span>
         </div>
       </div>
@@ -1236,14 +1248,14 @@ export class OsQuickSettings extends DesktopComponentBase {
         <p class="quick-wifi-link hidden" data-wifi-link role="status" aria-live="polite"></p>
         <div class="quick-detail-list">
           ${networks.map(network => `
-            <button class="quick-detail-row ${network.connected ? 'active' : ''}" data-wifi-ssid="${this.escapeHtml(network.ssid)}" data-connected="${network.connected}" data-signal="${Number(network.signal) || 0}">
+            <button class="quick-detail-row ${network.connected ? 'active' : ''}" data-wifi-ssid="${this.escapeHtml(network.ssid)}" data-connected="${escapeHtml(network.connected)}" data-signal="${Number(network.signal) || 0}">
               <div class="quick-row-left">
                 <i class="bi ${network.connected ? 'bi-check-lg text-primary' : signalClass(network.signal)}"></i>
                 <span class="quick-row-ssid">${this.escapeHtml(network.ssid)}</span>
               </div>
               <small class="quick-network-status" data-wifi-row-status></small>
               <div class="quick-row-meta">
-                <span class="quick-signal-badge">${network.signal}%</span>
+                <span class="quick-signal-badge">${escapeHtml(network.signal)}%</span>
                 ${network.secured ? '<i class="bi bi-lock-fill quick-lock-icon" title="' + this.t('Secured') + '"></i>' : ''}
               </div>
             </button>
@@ -1449,9 +1461,7 @@ export class OsQuickSettings extends DesktopComponentBase {
     }
   }
 
-  escapeHtml(value) {
-    return String(value ?? "").replace(/[&<>\"]/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]);
-  }
+  escapeHtml(value) { return escapeHtml(value); }
 
   // NetworkService.getWifiStatus()'s signal is a 0-100 percentage. The
   // toggle button previously always showed a fixed full-strength bi-wifi
@@ -1695,10 +1705,46 @@ export class OsQuickSettings extends DesktopComponentBase {
     return [
       // Joined and signed in/out from the account's own state once loaded (one wording with Settings).
       { label: "AppMage Account", value: accountStateShort(this._accountDevices?.accountState, (s) => s) || (this._accountDevices?.accountState?.state === "joined-signed-in" || this._accountDevices?.accountState?.state === "joined-signed-in-other" ? "Joined · signed in" : (status.enrolled ? "Joined" : "Not joined")), ok: !!status.enrolled },
-      { label: "Control channel", value: linkUp ? "Connected" : (link.label || "Offline"), ok: linkUp, detail: linkUp ? "" : (link.reason || "") },
+      { label: "Control channel", value: linkUp ? "Connected" : (link.label || "Offline"), ok: linkUp,
+        detail: linkUp || !status.enrolled ? "" : this._linkRetrying ? this.t("Trying to connect…") : controlChannelText(link, this.t.bind(this), { lang: this.uiLanguage() }),
+        ...(controlChannelCanRetry(status) ? { action: "retry-link" } : {}) },
       { label: "Mesh", value: quickMeshWord(mesh), ok: meshUp, extra: carries ? (mesh.addresses?.[0] || "") : "", detail: meshUp ? "" : (mesh.ok === false ? "" : (mesh.error || "")) },
       { label: "Remote access", value: status.remoteAccessEnabled === true && linkUp ? "Enabled" : "Disabled", ok: status.remoteAccessEnabled === true && linkUp }
     ];
+  }
+
+  uiLanguage() { return globalThis.document?.documentElement?.lang || "en"; }
+
+  /** Try the control channel again; the row shows trying, then connected or why not. One at a time. */
+  retryAccountLink() {
+    this._linkRetrying ||= (async () => {
+      clearTimeout(this._linkRefresh);
+      try {
+        const answer = await this.rpc("SupernetRpc.retryConnection");
+        if (answer?.status) this.proStatus = answer.status;
+        return { result: answer?.result || "failed" };
+      } catch (error) {
+        this.log.warn("Control channel retry failed", { code: error?.code });
+        return { result: "failed" };
+      } finally {
+        this._linkRetrying = null;
+        if (this.container) this.updateProAccountTile(this.container, this.proStatus || {});
+      }
+    })();
+    if (this.container) this.updateProAccountTile(this.container, this.proStatus || {});
+    return this._linkRetrying;
+  }
+
+  /** Opened while the link is down: one try now. The connection's owner allows one every 15 s. */
+  async accountLinkOpened() {
+    if (this._linkRetrying || !controlChannelCanRetry(this.proStatus)) return;
+    const answer = await Promise.resolve(this.rpc("SupernetRpc.retryConnection", { opened: true })).catch((error) => {
+      this.log.warn("Control channel try on opening failed", { code: error?.code });
+      return null;
+    });
+    if (!answer?.status || this._linkRetrying) return;
+    this.proStatus = answer.status;
+    if (this.container) this.updateProAccountTile(this.container, answer.status);
   }
 
   updateProAccountTile(root, status) {
@@ -1757,7 +1803,7 @@ export class OsQuickSettings extends DesktopComponentBase {
       </div>
       <div class="quick-detail-list">
         ${this._accountDevices?.accountState ? `<div class="quick-devices-note" data-testid="quick-account-state">${this.escapeHtml(accountStateSentence(this._accountDevices.accountState, this.t.bind(this)))}</div>` : ""}
-        ${this.getProStatusRows(status).map(row => this.quickStatusRow(this.t(row.label), this.t(row.value), row.ok, row.extra, row.detail)).join("")}
+        ${this.getProStatusRows(status).map(row => this.quickStatusRow(this.t(row.label), this.t(row.value), row.ok, row.extra, row.detail, row.action)).join("")}
         <div class="quick-detail-row quick-status-row">
           <i class="bi bi-globe2"></i>
           <span>${this.t("Portal")}</span>
@@ -1775,7 +1821,27 @@ export class OsQuickSettings extends DesktopComponentBase {
     detail.querySelectorAll("[data-open-settings]")?.forEach(btn =>
       btn.addEventListener("click", () => this.openSettingsPanel(btn.dataset.openSettings, closeOverlay || (() => {})))
     );
+    const retry = detail.querySelector("[data-account-retry]");
+    if (retry && this.applicationContract) this.bindCommand(retry, { commandId: "desktop.quick.account.link.retry",
+      control: { id: "desktop.quick.account.link.retry", role: "button", operation: "activate", accessibleName: this.t("Try again"), view: "quick" } });
+    else retry?.addEventListener("click", () => this.retryAccountLink());
     this.bindAccountDeviceControls(detail, closeOverlay);
+    this.watchAccountLink(root, status);
+  }
+
+  /** While the open view shows the link down, read its state every 10 s: it reconnects by itself, and
+   *  no event says so when the machine agent holds it. Redrawn only when it changed. */
+  watchAccountLink(root, status) {
+    clearTimeout(this._linkRefresh);
+    if (!this.active || !controlChannelCanRetry(status)) return;
+    this._linkRefresh = setTimeout(async () => {
+      const detail = root.querySelector("#quick-detail");
+      if (!this.active || !root.isConnected || detail?.dataset.kind !== "pro-account" || detail.classList.contains("hidden")) return;
+      const fresh = this._linkRetrying ? null : await this.rpc("SupernetRpc.getStatus").catch(() => null);
+      const shown = (s) => JSON.stringify([s?.enrolled, s?.agentConnected, s?.agentLink?.state, s?.agentLink?.code, s?.agentLink?.nextAttemptAt]);
+      if (fresh && shown(fresh) !== shown(this.proStatus)) { this.proStatus = fresh; this.updateProAccountTile(root, fresh); }
+      else this.watchAccountLink(root, status);
+    }, 10_000);
   }
 
   /** "Manage devices" and each device's actions go through their commands (the Assistant's path too). */
@@ -1792,12 +1858,17 @@ export class OsQuickSettings extends DesktopComponentBase {
     });
   }
 
-  quickStatusRow(label, value, ok, extra = "", detail = "") {
-    // Labels and values arrive translated (renderProAccountDetail); detail text comes from the server.
+  quickStatusRow(label, value, ok, extra = "", detail = "", action = "") {
+    // Labels and values arrive translated (renderProAccountDetail), and so does the control channel's
+    // detail; the mesh's detail text comes from the server.
+    const retrying = Boolean(this._linkRetrying);
+    const button = action === "retry-link"
+      ? `<button class="quick-device-action" type="button" data-account-retry ${retrying ? 'disabled aria-busy="true"' : ""} title="${this.escapeHtml(this.t("Try again"))}" aria-label="${this.escapeHtml(this.t("Try again"))}"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>` : "";
     return `<div class="quick-detail-row quick-status-row" data-ok="${ok ? "true" : "false"}"${detail ? ` title="${this.escapeHtml(detail)}"` : ""}>
       <i class="bi ${ok ? 'bi-check-circle-fill' : 'bi-slash-circle'}"></i>
       <span>${this.escapeHtml(label)}</span>
-      <small>${this.escapeHtml(extra || value)}${detail ? `<br>${this.escapeHtml(detail)}` : ""}</small>
+      <small${action ? ' role="status"' : ""}>${this.escapeHtml(extra || value)}${detail ? `<br>${this.escapeHtml(detail)}` : ""}</small>
+      ${button}
     </div>`;
   }
 
@@ -1928,7 +1999,10 @@ export class OsQuickSettings extends DesktopComponentBase {
     gap: 10px;
     box-shadow: 0 24px 64px color-mix(in srgb, var(--os-shadow-color) 45%, transparent);
     font-family: var(--os-font-ui, inherit); /* UI kit: controls use the UI font */
-    overflow: hidden;
+    /* The room its container was given on this monitor (OsSystemOverlay.placePopup). */
+    max-height: inherit;
+    box-sizing: border-box;
+    overflow: hidden auto;
     animation: osOverlayIn var(--os-motion-duration-base) cubic-bezier(0.16, 1, 0.3, 1);
     transform-origin: top right;
   }

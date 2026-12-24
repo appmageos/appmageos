@@ -20,11 +20,9 @@ use gtk4::prelude::*;
 use webkit6::prelude::*;
 use webkit6::{NavigationPolicyDecision, NavigationType, PolicyDecisionType, UserContentManager, WebView};
 
-/// The trusted app origin (spare_view.rs) and local files are OS content; any other http(s)
-/// page is a remote page.
+/// Any http(s) page that is not the system's own, told by its parsed origin.
 pub fn is_remote_page(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    (lower.starts_with("https://") || lower.starts_with("http://")) && !crate::spare_view::matches_origin(url)
+    url::Url::parse(url).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https")) && !crate::bridge_policy::is_system_page(url)
 }
 
 /// `scheme://host[:port]` of an http(s) URL, lowercased; None for anything else.
@@ -59,7 +57,7 @@ pub fn set_desktop_view(view: &WebView) {
 /// The script the desktop page runs to open `url`: an `appmage-open-url` event its root
 /// component answers with DesktopAppRegistryRpc.openUrl (OsDesktopRoot.js).
 pub fn open_url_script(url: &str) -> String {
-    let detail = serde_json::json!({ "url": url }).to_string();
+    let detail = crate::page_text::js(&serde_json::json!({ "url": url }));
     format!("window.dispatchEvent(new CustomEvent('appmage-open-url', {{ detail: {detail} }}));")
 }
 
@@ -81,7 +79,7 @@ pub fn run_on_desktop(script: &str) -> bool {
 /// of a web app (and Omnix's "Login with Google") did nothing.
 pub fn open_in_browser(url: &str) {
     if !run_on_desktop(&open_url_script(url)) {
-        eprintln!("[web-app] no desktop page to open {url} in the Browser");
+        eprintln!("[web-app] no desktop page to open a link in the Browser");
     }
 }
 
@@ -91,7 +89,7 @@ pub fn open_in_browser(url: &str) {
 pub fn build_webview(trust: &str, scope: AppScope, frame: FrameInfo) -> (UserContentManager, WebView) {
     let content_manager = UserContentManager::new();
     let webview = crate::external_app::pool_webview(crate::external_app::Pool::for_trust(trust), &content_manager);
-    crate::external_app::apply_settings(&webview);
+    crate::view_profile::apply(&webview, crate::view_profile::Profile::of_site(scope.installed));
     crate::site_permissions::gate(&webview, frame.permissions.clone());
     lock_to_scope(&webview, scope, frame);
     // Phase 3: install_bridge(&content_manager, ...) adds the origin-bound feature bridge here.
@@ -120,10 +118,25 @@ fn close_if_blank_popup(view: &WebView, is_popup: bool, current: Option<&str>) {
     }
 }
 
+/// The page the window is on. For an installed app the page it really shows: while a load is only
+/// starting, `uri()` already names the page to come.
+fn current_page(view: &WebView, shown: bool) -> Option<String> {
+    if shown {
+        return view.back_forward_list().and_then(|history| history.current_item()).and_then(|page| page.uri()).map(|uri| uri.to_string());
+    }
+    view.uri().map(|uri| uri.to_string())
+}
+
 fn lock_view(webview: &WebView, scope: AppScope, frame: FrameInfo, is_popup: bool) {
     watch_downloads(webview, &frame, is_popup);
     let decide_scope = scope.clone();
     webview.connect_decide_policy(move |view, decision, decision_type| {
+        // The address rule first, also for a response that would become a download.
+        let answered = decision.downcast_ref::<webkit6::ResponsePolicyDecision>().and_then(|response| response.request()).and_then(|request| request.uri());
+        if answered.is_some_and(|uri| !decide_scope.may_load(&uri)) {
+            decision.ignore();
+            return true;
+        }
         if let Some(handled) = crate::browser_downloads::decide_response(decision) {
             return handled;
         }
@@ -140,13 +153,24 @@ fn lock_view(webview: &WebView, scope: AppScope, frame: FrameInfo, is_popup: boo
         } else {
             NavKind::Navigate
         };
+        if !decide_scope.may_load(&target) {
+            decision.ignore();
+            return true;
+        }
         // A named target frame (`<a target="name">`, an iframe's name) is not this page.
-        if kind == NavKind::Navigate && action.frame_name().is_some_and(|name| !name.is_empty() && !name.starts_with('_')) {
+        // (An installed app's frames show only its own pages, by its content policy: nothing to skip.)
+        if !decide_scope.installed && kind == NavKind::Navigate && action.frame_name().is_some_and(|name| !name.is_empty() && !name.starts_with('_')) {
             return false;
         }
-        let user_initiated = action.navigation_type() == NavigationType::LinkClicked || action.is_user_gesture();
-        let current = view.uri().map(|uri| uri.to_string());
-        let decision_made = decide_scope.decide(&Navigation { target: &target, current: current.as_deref(), kind, user_initiated });
+        let (link, gesture) = (action.navigation_type() == NavigationType::LinkClicked, action.is_user_gesture());
+        let current = current_page(view, decide_scope.installed);
+        let decision_made = decide_scope.decide(&Navigation {
+            target: &target,
+            current: current.as_deref(),
+            kind,
+            user_initiated: gesture || (link && !decide_scope.installed),
+            real_click: link && gesture,
+        });
         match decision_made {
             Decision::Stay | Decision::Popup => false,
             Decision::Browser => {
@@ -172,13 +196,14 @@ fn lock_view(webview: &WebView, scope: AppScope, frame: FrameInfo, is_popup: boo
     let popup_scope = scope;
     webview.connect_local("create", false, move |values| {
         let opener = values.first()?.get::<WebView>().ok()?;
-        let target = values
-            .get(1)
-            .and_then(|value| value.get::<webkit6::NavigationAction>().ok())
-            .and_then(|mut action| action.request().and_then(|request| request.uri()).map(|uri| uri.to_string()))
+        let mut action = values.get(1).and_then(|value| value.get::<webkit6::NavigationAction>().ok());
+        let gesture = action.as_mut().is_some_and(|action| action.is_user_gesture());
+        let target = action
+            .as_mut()
+            .and_then(|action| action.request().and_then(|request| request.uri()).map(|uri| uri.to_string()))
             .unwrap_or_default();
-        let current = opener.uri().map(|uri| uri.to_string());
-        let outcome = create_outcome(&popup_scope, &target, current.as_deref());
+        let current = current_page(&opener, popup_scope.installed);
+        let outcome = create_outcome(&popup_scope, &target, current.as_deref(), gesture || !popup_scope.installed);
         match outcome {
             CreateOutcome::Popup => {
                 let popup = open_popup(&opener, popup_scope.clone(), frame.clone());
@@ -199,6 +224,7 @@ fn lock_view(webview: &WebView, scope: AppScope, frame: FrameInfo, is_popup: boo
 pub fn download_script(status: &serde_json::Value, app_name: &str) -> String {
     let mut detail = status.clone();
     detail["appName"] = app_name.into();
+    let detail = crate::page_text::js(&detail);
     format!("window.dispatchEvent(new CustomEvent('appmage-app-download', {{ detail: {detail} }}));")
 }
 
@@ -236,9 +262,12 @@ pub enum CreateOutcome {
 
 /// The app scope's answer for a new window opened on `target` (empty: a blank pop-up the
 /// page fills in by script). Only a page that stays gets a pop-up window.
-pub fn create_outcome(scope: &AppScope, target: &str, current: Option<&str>) -> CreateOutcome {
+pub fn create_outcome(scope: &AppScope, target: &str, current: Option<&str>, user_initiated: bool) -> CreateOutcome {
     let target = if target.trim().is_empty() { "about:blank" } else { target };
-    match scope.decide(&Navigation { target, current, kind: NavKind::NewWindow, user_initiated: true }) {
+    if !scope.may_load(target) {
+        return CreateOutcome::Refuse;
+    }
+    match scope.decide(&Navigation { target, current, kind: NavKind::NewWindow, user_initiated, real_click: false }) {
         Decision::Popup | Decision::Stay => CreateOutcome::Popup,
         Decision::Browser => CreateOutcome::Browser,
         Decision::Block => CreateOutcome::Refuse,
@@ -256,7 +285,7 @@ pub fn popup_is_blank(current: Option<&str>) -> bool {
 /// with the trusted frame naming the page's site.
 fn open_popup(opener: &WebView, scope: AppScope, frame: FrameInfo) -> WebView {
     let popup = WebView::builder().related_view(opener).build();
-    crate::external_app::apply_settings(&popup);
+    crate::view_profile::apply(&popup, crate::view_profile::Profile::of_site(scope.installed));
     crate::site_permissions::gate(&popup, frame.permissions.clone());
     let window = gtk4::ApplicationWindow::builder().default_width(520).default_height(680).build();
     if let Some(parent) = opener.root().and_then(|root| root.downcast::<gtk4::Window>().ok()) {
@@ -358,14 +387,35 @@ mod tests {
         // Found 2026-12-08: Help in Omnix opened a pop-up window AND the Browser.
         let s = omnix();
         let here = Some("https://omnix.example.org/app/inbox");
-        assert_eq!(create_outcome(&s, "https://omnix.example.org/docs/help", here), CreateOutcome::Browser);
-        assert_eq!(create_outcome(&s, "https://help.example.com/", here), CreateOutcome::Browser);
-        assert_eq!(create_outcome(&s, "https://accounts.google.com/gsi/select", here), CreateOutcome::Popup, "sign-in pop-ups stay");
-        assert_eq!(create_outcome(&s, "https://omnix.example.org/app/print", here), CreateOutcome::Popup);
-        assert_eq!(create_outcome(&s, "", here), CreateOutcome::Popup, "a blank pop-up the page fills in");
-        assert_eq!(create_outcome(&s, "about:blank", here), CreateOutcome::Popup);
+        assert_eq!(create_outcome(&s, "https://omnix.example.org/docs/help", here, true), CreateOutcome::Browser);
+        assert_eq!(create_outcome(&s, "https://help.example.com/", here, true), CreateOutcome::Browser);
+        assert_eq!(create_outcome(&s, "https://accounts.google.com/gsi/select", here, true), CreateOutcome::Popup, "sign-in pop-ups stay");
+        assert_eq!(create_outcome(&s, "https://omnix.example.org/app/print", here, true), CreateOutcome::Popup);
+        assert_eq!(create_outcome(&s, "", here, true), CreateOutcome::Popup, "a blank pop-up the page fills in");
+        assert_eq!(create_outcome(&s, "about:blank", here, true), CreateOutcome::Popup);
         let kiosk = AppScope::from_message("https://kiosk.example.org/", Some(&serde_json::json!({ "openExternal": "deny" }))).unwrap();
-        assert_eq!(create_outcome(&kiosk, "https://example.com/", Some("https://kiosk.example.org/")), CreateOutcome::Refuse);
+        assert_eq!(create_outcome(&kiosk, "https://example.com/", Some("https://kiosk.example.org/"), true), CreateOutcome::Refuse);
+    }
+
+    #[test]
+    fn an_installed_apps_new_window_on_another_site_is_the_browsers() {
+        let mut s = AppScope::whole_origin("http://notes.apps.localhost:7780/").unwrap();
+        s.installed = true;
+        let here = Some("http://notes.apps.localhost:7780/");
+        assert_eq!(create_outcome(&s, "https://accounts.google.com/gsi/select", here, true), CreateOutcome::Browser);
+        assert_eq!(create_outcome(&s, "https://example.com/", here, false), CreateOutcome::Refuse);
+        assert_eq!(create_outcome(&s, "", here, false), CreateOutcome::Refuse);
+        assert_eq!(create_outcome(&s, "", here, true), CreateOutcome::Popup);
+    }
+
+    #[test]
+    fn only_an_installed_apps_window_is_marked_installed_and_goes_without_webrtc() {
+        let desktop = include_str!("desktop.rs");
+        assert!(desktop.contains("scope.installed = external.is_some();"));
+        assert!(desktop.contains("crate::view_profile::apply(&webview, crate::view_profile::Profile::Installed);"));
+        let settings = include_str!("view_profile.rs");
+        assert!(settings.contains("settings.set_enable_webrtc(profile == Profile::WebApp);"));
+        assert!(settings.contains("settings.set_enable_media_stream(true);"), "camera and microphone stay");
     }
 
     #[test]

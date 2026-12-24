@@ -1,4 +1,4 @@
-import { OsAppShellBase, command, state } from "@appmage/app-sdk";
+import { OsAppShellBase, command, state, escapeHtml, fieldOwnsKey } from "@appmage/app-sdk";
 
 const KEYS = [
   ["1", ""], ["2", "ABC"], ["3", "DEF"],
@@ -26,7 +26,6 @@ const T9_MAP = {
   w: "9", x: "9", y: "9", z: "9"
 };
 
-const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 // Web Audio DTMF Tone Generator
 class DtmfPlayer {
@@ -1022,9 +1021,12 @@ export class OsPhoneApp extends OsAppShellBase {
       this.render();
     };
     socket?.on?.("app:open-tab", this._onOpenTarget);
+    // A new window opened on a number: shown on the dial pad, dialled only by the person.
+    if (this.launchIntent.url) this._onOpenTarget({ appId: "org.appmage.Phone", url: this.launchIntent.url });
 
     // Global Keypad Event Listener
     this._onKeyDown = e => {
+      if (fieldOwnsKey(e)) return; // typing in any field, not on the dial pad
       if (this.view === "dialpad" && !this._isModalOpen()) {
         const activeEl = document.activeElement;
         const isInputFocused = activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA");
@@ -1591,7 +1593,7 @@ export class OsPhoneApp extends OsAppShellBase {
               <div class="phone-row-meta">
                 <div class="phone-row-name">${escapeHtml(account.label)}</div>
                 <div class="phone-row-sub">
-                  ${state ? `${state.newMessages} ${this.t("new messages")}, ${state.oldMessages} ${this.t("saved")}` : this.t("No message-waiting update received")}
+                  ${escapeHtml(state ? `${state.newMessages} ${this.t("new messages")}, ${state.oldMessages} ${this.t("saved")}` : this.t("No message-waiting update received"))}
                 </div>
               </div>
               ${account.voicemail?.enabled && account.voicemail?.target ? `

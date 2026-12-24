@@ -1,0 +1,22 @@
+[Unit]
+Description=Record that this computer went back to the version before an update
+# systemd pulls boot-complete.target (and appmage-os-update-postboot.service with it) in only when the started entry
+# counts its tries. The version a broken update goes back to has long lost its counter, so that service never runs
+# there, and Settings went on saying the new version was being tried. This one runs exactly in the other case. It
+# also completes an update whose first good start was cut off before it was recorded.
+ConditionPathExists=!/sys/firmware/efi/efivars/LoaderBootCountPath-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+ConditionPathExists=/var/lib/appmage/provisioning/installed.json
+ConditionPathExists=/var/lib/appmage/system-update/transaction.json
+After=graphical.target appmage-dbus-server.service
+Requires=appmage-dbus-server.service
+
+[Service]
+Type=oneshot
+# Once per start: an update downloaded later in it was not tried yet.
+RemainAfterExit=yes
+ExecStart=/usr/lib/appmage/appmage-rootctl system-update-mark-boot-result
+TimeoutStartSec=60
+User=root
+
+[Install]
+WantedBy=graphical.target

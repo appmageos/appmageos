@@ -5,13 +5,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { childEnvironment } from "../../../../../user-session-server/src/runtime-kit/ChildEnvironment.js";
 
 export const READ_TEXT_LIMIT = 256 * 1024; // characters returned by one read_file
 const PDF_PAGES = 50;
 
-function pdfToText(file) {
+function pdfToText(file, bytes = null) {
   return new Promise((resolve, reject) => {
-    const child = spawn("pdftotext", ["-layout", "-l", String(PDF_PAGES), "-enc", "UTF-8", file, "-"], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("pdftotext", ["-layout", "-l", String(PDF_PAGES), "-enc", "UTF-8", bytes ? "-" : file, "-"], { env: childEnvironment(), stdio: [bytes ? "pipe" : "ignore", "pipe", "pipe"] });
+    child.stdin?.on("error", () => {}); // it stops reading once it has its pages
+    child.stdin?.end(bytes);
     const out = [];
     child.stdout.on("data", (chunk) => out.push(chunk));
     child.on("error", reject);
@@ -19,9 +22,9 @@ function pdfToText(file) {
   });
 }
 
-async function docxToText(file) {
+async function docxToText(file, bytes = null) {
   const mammoth = (await import("mammoth")).default;
-  return (await mammoth.extractRawText({ path: file })).value;
+  return (await mammoth.extractRawText(bytes ? { buffer: bytes } : { path: file })).value;
 }
 
 function cap(text) {
@@ -29,13 +32,15 @@ function cap(text) {
 }
 
 /**
+ * @param {string} file
+ * @param {{ bytes?: Buffer }} [options]  its content, when the caller already opened it
  * @returns {Promise<{content?:string, format?:string, truncated?:boolean, binary?:boolean, bytes?:number, note?:string}>}
  */
-export async function readForAgent(file, { pdf = pdfToText, docx = docxToText } = {}) {
+export async function readForAgent(file, { pdf = pdfToText, docx = docxToText, bytes: given = null } = {}) {
   const ext = path.extname(file).toLowerCase();
-  if (ext === ".docx") return { format: "docx", ...cap(await docx(file)) };
-  if (ext === ".pdf") return { format: "pdf", ...cap(await pdf(file)) };
-  const bytes = await fs.readFile(file);
+  if (ext === ".docx") return { format: "docx", ...cap(await docx(file, given)) };
+  if (ext === ".pdf") return { format: "pdf", ...cap(await pdf(file, given)) };
+  const bytes = given || await fs.readFile(file);
   // A NUL in the first 8 KB: not text.
   if (bytes.subarray(0, 8192).includes(0)) {
     return { binary: true, bytes: bytes.length, note: `A binary file (${ext || "no extension"}, ${bytes.length} bytes): open it in its app, or use a tool made for this format.` };

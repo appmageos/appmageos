@@ -352,7 +352,7 @@ export class ChatConversationList {
         const icon = isWa ? "bi-whatsapp" : (isGoogle ? "bi-globe" : "bi-chat-left-text-fill");
         const color = isWa ? "#25d366" : (isGoogle ? "#a855f7" : "#3b82f6");
         return `
-          <div class="chat-dropdown-item ${isSelected ? 'active' : ''}" data-source-id="${src.id}">
+          <div class="chat-dropdown-item ${isSelected ? 'active' : ''}" data-source-id="${escapeHtml(src.id)}">
             <i class="bi ${icon}" style="color: ${color};"></i>
             <span>${escapeHtml(src.displayName || src.providerType)}</span>
           </div>
@@ -446,7 +446,7 @@ export class ChatConversationList {
   _renderSearchItem(m, isSelected) {
     const snippet = (m.textContent || "").slice(0, 140);
     return `
-      <div class="chat-list-card chat-search-hit ${isSelected ? 'active' : ''}" data-conv-id="${m.conversationId}" data-message-id="${m.messageId}">
+      <div class="chat-list-card chat-search-hit ${isSelected ? 'active' : ''}" data-conv-id="${escapeHtml(m.conversationId)}" data-message-id="${escapeHtml(m.messageId)}">
         <div class="chat-card-avatar" style="background-color: var(--os-accent);">
           <i class="bi bi-chat-left-text-fill" style="font-size: var(--os-text-base);"></i>
         </div>
@@ -475,10 +475,10 @@ export class ChatConversationList {
     const photoUrl = rawPhoto ? (rawPhoto.startsWith("http") || rawPhoto.startsWith("/") ? rawPhoto : `/api/blobs/${rawPhoto}`) : null;
 
     return `
-      <div class="chat-list-card ${isSelected ? 'active' : ''} ${isUnread ? 'unread' : ''}" data-conv-id="${c.id}" ${!c.lastMessagePreview ? 'data-needs-content="true"' : ''}>
+      <div class="chat-list-card ${isSelected ? 'active' : ''} ${isUnread ? 'unread' : ''}" data-conv-id="${escapeHtml(c.id)}" ${!c.lastMessagePreview ? 'data-needs-content="true"' : ''}>
         <div class="chat-card-avatar" style="background-color: ${providerColor};">
           ${photoUrl ? `
-            <img class="chat-card-avatar-img" src="${escapeHtml(photoUrl)}" alt="${escapeHtml(c.title || '')}" loading="lazy" decoding="async" onerror="this.style.display='none'; this.nextElementSibling.style.display='inline-flex';" />
+            <img class="chat-card-avatar-img" src="${escapeHtml(photoUrl)}" alt="${escapeHtml(c.title || '')}" loading="lazy" decoding="async" data-img-fallback="next" data-img-fallback-display="inline-flex" />
             <span class="chat-card-avatar-fallback" style="display: none;">${avatarContent}</span>
           ` : avatarContent}
           <div class="chat-provider-badge">
@@ -496,7 +496,7 @@ export class ChatConversationList {
               ${c.isPinned ? `<i class="bi bi-pin-angle-fill pin-icon" title="Pinned" data-i18n-title="Pinned"></i>` : ''}
               ${c.isMuted ? `<i class="bi bi-bell-slash-fill mute-icon" title="Muted" data-i18n-title="Muted"></i>` : ''}
               ${c.isArchived ? `<i class="bi bi-archive-fill archive-icon" title="Archived" data-i18n-title="Archived"></i>` : ''}
-              ${isUnread ? `<span class="unread-badge">${c.unreadCount}</span>` : ''}
+              ${isUnread ? `<span class="unread-badge">${escapeHtml(c.unreadCount)}</span>` : ''}
             </div>
           </div>
         </div>

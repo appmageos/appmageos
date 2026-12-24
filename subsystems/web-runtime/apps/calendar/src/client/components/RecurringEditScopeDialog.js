@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 /**
  * RecurringEditScopeDialog
  * Modal dialog for choosing recurring mutation scope (event, following, series) in AppMageOS Calendar.
@@ -20,7 +21,7 @@ export class RecurringEditScopeDialog {
             <div style="width:30px; height:30px; border-radius:var(--os-radius-sm); background:linear-gradient(135deg, var(--os-warning) 0%, var(--os-warning) 100%); display:flex; align-items:center; justify-content:center; color:var(--os-on-color);">
               <i class="bi bi-arrow-repeat" style="font-size:calc(var(--os-text-base) * 1.071);"></i>
             </div>
-            <h3 style="margin:0; font-size:calc(var(--os-text-base) * 1.071); font-weight:700; color:var(--os-on-color);">${actionLabel} Recurring Event</h3>
+            <h3 style="margin:0; font-size:calc(var(--os-text-base) * 1.071); font-weight:700; color:var(--os-on-color);">${escapeHtml(actionLabel)} Recurring Event</h3>
           </div>
           <button id="btn-close-scope" style="background:none; border:none; color:var(--os-text-secondary, #adb5bd); cursor:pointer; font-size:var(--os-text-md); padding:4px;" title="Close" data-i18n-title="Close">
             <i class="bi bi-x-lg"></i>
@@ -30,7 +31,7 @@ export class RecurringEditScopeDialog {
         <!-- Body -->
         <div style="padding:20px; display:flex; flex-direction:column; gap:14px;">
           <p style="margin:0; font-size:var(--os-text-sm); color:var(--os-text-secondary, #94a3b8); line-height:1.4;">
-            Would you like to ${actionLabel.toLowerCase()} only this occurrence, this and all following events, or all events in the series?
+            Would you like to ${escapeHtml(actionLabel.toLowerCase())} only this occurrence, this and all following events, or all events in the series?
           </p>
 
           <div style="display:flex; flex-direction:column; gap:8px;">

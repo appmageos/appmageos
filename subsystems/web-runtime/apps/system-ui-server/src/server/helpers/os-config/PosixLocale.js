@@ -52,3 +52,11 @@ export function systemFormatsFrom(localeConf) {
   const time = String(localeConf || "").match(/^LC_TIME=["']?([^"'\s]+)["']?\s*$/mu)?.[1] || "";
   return FORMATS_LOCALE.test(time) ? time : "";
 }
+
+/** The language of the system's LANG (/etc/locale.conf, written by the installer): "es" for
+ *  LANG=es_ES.UTF-8, or "" when there is none (C, POSIX, unset). It is the login screen's language
+ *  and a new person's until they choose one. */
+export function systemLanguageFrom(localeConf) {
+  const lang = String(localeConf || "").match(/^LANG=["']?([^"'\s]+)["']?\s*$/mu)?.[1] || "";
+  return lang.match(/^([a-z]{2,3})(?:_[A-Z]{2})?(?:\.[A-Za-z0-9-]+)?(?:@[a-z]+)?$/u)?.[1] || "";
+}

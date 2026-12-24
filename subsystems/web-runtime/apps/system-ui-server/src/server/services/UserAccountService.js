@@ -1,5 +1,7 @@
-import { BaseService, Scope, normalizeScope, writeJsonAtomic, readJsonSafe, withFileLock } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { protectedStore } from "../helpers/user-data-paths.js";
+import { BaseService, Scope, normalizeScope, writeJsonAtomic, readJsonSafe, withFileLock, childEnvironment, idPath, serverSecret } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { accountProviderRegistry } from "../accounts/AccountProviderRegistry.js";
+import { isPrivacyError } from "../accounts/accountPrivacy.js";
 import fs from "fs";
 import path from "path";
 import os from "os";
@@ -9,7 +11,10 @@ import http from "http";
 import { CONNECTIVITY_EVENT, isOffline } from "./PlatformCapabilityService.js";
 import { isExplicitRejection } from "../accounts/accountFailure.js";
 import { networkProblem, sessionConnectivity } from "../helpers/network-problem.js";
+import { refuseOtherHosts } from "../../../../user-session-server/src/shared/own-host.js";
 
+/** How long a started sign-in waits for its answer; the callback listener closes with it. */
+const OAUTH_FLOW_TTL_MS = 600_000;
 const NETWORK_ERROR_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET"]);
 
 /** True when a request failed before the provider answered (no route, DNS, timeout, reset). */
@@ -56,6 +61,7 @@ export default class UserAccountService extends BaseService {
   }
 
   async onServerStop() {
+    this._closeLoopbackServer();
     this._unsubscribePlatformCapabilities();
     if (this._refreshTimer) {
       clearInterval(this._refreshTimer);
@@ -87,14 +93,7 @@ export default class UserAccountService extends BaseService {
   _getAccountsFilePath(targetUser = null) {
     if (this.accountsPath) return this.accountsPath;
     const user = targetUser || this._getAuthenticatedUser();
-    let baseDir = process.env.XDG_CONFIG_HOME;
-    if (!baseDir && user?.home) {
-      baseDir = path.join(user.home, ".config");
-    }
-    if (!baseDir) {
-      baseDir = path.join(os.homedir(), ".config");
-    }
-    return path.join(baseDir, "desktop-config", "online_accounts.json");
+    return protectedStore("online-accounts", [], childEnvironment(user?.home ? { HOME: user.home } : {}));
   }
 
   async _ensureConfigDir() {
@@ -825,6 +824,16 @@ export default class UserAccountService extends BaseService {
     return this.getAccount(accountId);
   }
 
+  /** Whose account the provider says this is (a WhatsApp account can be linked with another number). getAccount() gives a copy: a change to that is not kept. */
+  async setProviderIdentity(accountId, { username, displayName }) {
+    const acc = this._accounts.get(accountId);
+    if (!acc || !this._isVisibleToCurrentCaller(acc)) throw new Error(`Account not found: ${accountId}`);
+    if (username) acc.username = String(username);
+    if (displayName) acc.displayName = String(displayName);
+    acc.updatedAt = new Date().toISOString();
+    await this._saveAccounts();
+  }
+
   async setAgentAccess(accountId, agentAccess) {
     return this.updateAccount({ accountId, agentAccess });
   }
@@ -861,6 +870,9 @@ export default class UserAccountService extends BaseService {
     } catch (error) {
       if (isExplicitRejection(error)) {
         result = { healthy: false, status: "action_required", services: {} };
+      } else if (isPrivacyError(error)) {
+        this.log.warn(`Connection test for ${accountId} refused: ${error.message}`, { cause: error.cause?.code || error.cause?.message });
+        return { healthy: false, status: error.code, message: error.code, services: {} };
       } else {
         const status = networkProblem(await sessionConnectivity(this.appServer));
         this.log.warn(`Connection test for ${accountId} got no answer from the provider (${status}): ${error?.message || error}`);
@@ -926,28 +938,23 @@ export default class UserAccountService extends BaseService {
       const user = this.identity?.getCurrentUser?.({ allowFallback: true });
       targetUid = user?.uid || (process.getuid?.() || 1000);
       if (this.baseRunDir) {
-        baseDir = path.join(this.baseRunDir, `user_${targetUid}`, jId);
+        baseDir = idPath(path.join(this.baseRunDir, `user_${targetUid}`), jId);
       } else {
-        baseDir = path.join(`/run/user/${targetUid}/appmage/storage/${jId}`);
+        baseDir = idPath(`/run/user/${targetUid}/appmage/storage`, jId);
       }
     } else {
       if (this.baseRunDir) {
-        baseDir = path.join(this.baseRunDir, "device", jId);
+        baseDir = idPath(path.join(this.baseRunDir, "device"), jId);
       } else {
-        baseDir = path.join(`/run/appmage/storage/${jId}`);
+        baseDir = idPath("/run/appmage/storage", jId);
       }
     }
 
-    try {
-      await fs.promises.mkdir(baseDir, { recursive: true, mode: 0o700 });
-    } catch {
-      // Fallback to tmpdir if /run is unavailable or non-writable in test/restricted env
-      baseDir = path.join(os.tmpdir(), "appmage-storage-run", isUserScope ? `user_${targetUid}` : "device", jId);
-      await fs.promises.mkdir(baseDir, { recursive: true, mode: 0o700 });
-    }
+    // Only ever in the private runtime folder: no other place is a substitute for a file with a password in it.
+    await fs.promises.mkdir(baseDir, { recursive: true, mode: 0o700 });
 
     const configPath = path.join(baseDir, "rclone.conf");
-    const envPath = path.join(baseDir, "credentials.env");
+    const envPath = path.join(baseDir, "credentials.env"); // protected-place: in /run, for one rclone job, gone with it
 
     let rcloneConfig = `[${accountRef}]\ntype = ${provider.id === "s3-storage" ? "s3" : (provider.id === "google" ? "drive" : "generic")}\n`;
     let envContent = "";
@@ -1256,7 +1263,7 @@ export default class UserAccountService extends BaseService {
     allScopes = Array.from(new Set(allScopes));
 
     const envClientId = process.env[`APPMAGE_${providerId.toUpperCase()}_CLIENT_ID`];
-    const envClientSecret = process.env[`APPMAGE_${providerId.toUpperCase()}_CLIENT_SECRET`];
+    const envClientSecret = serverSecret(`APPMAGE_${providerId.toUpperCase()}_CLIENT_SECRET`);
     const clientId = payload.clientId || envClientId || provider.clientId || authSpec.clientId || "appmage-os-desktop";
     const clientSecret = payload.clientSecret || envClientSecret || provider.clientSecret || authSpec.clientSecret || "";
     if (authSpec.requiresClientSecret && !clientSecret && !this.appServer?.isTestEnvironment) {
@@ -1296,12 +1303,9 @@ export default class UserAccountService extends BaseService {
     this._pendingOAuthSessions.set(state, sessionData);
     this._oauthFlowResults.set(state, { status: "waiting", providerId, updatedAt: Date.now() });
 
-    try {
-      const oauthDir = "/run/appmage/oauth";
-      await fs.promises.mkdir(oauthDir, { recursive: true, mode: 0o700 });
-      await fs.promises.chmod(oauthDir, 0o700).catch(() => {});
-      await fs.promises.writeFile(path.join(oauthDir, `${state}.json`), JSON.stringify(sessionData), { mode: 0o600 });
-    } catch {}
+    clearTimeout(this._oauthTimer);
+    this._oauthTimer = setTimeout(() => { this._pendingOAuthSessions.clear(); this._closeLoopbackServer(); }, OAUTH_FLOW_TTL_MS);
+    this._oauthTimer.unref?.();
 
     return {
       authUrl: fullAuthUrl,
@@ -1317,18 +1321,24 @@ export default class UserAccountService extends BaseService {
     // Helper to attempt listening on a specific port
     const attemptListen = (port) => new Promise((resolve) => {
       const server = http.createServer(async (req, res) => {
+        if (refuseOtherHosts(req, res)) return;
         const parsedUrl = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
-        if (parsedUrl.pathname === "/auth/callback/oauth") {
+        if (req.method === "GET" && parsedUrl.pathname === "/auth/callback/oauth") {
           const code = parsedUrl.searchParams.get("code");
           const state = parsedUrl.searchParams.get("state");
           const error = parsedUrl.searchParams.get("error");
-          this.emit?.("oauth-callback", { code, state, error });
+          // Only a sign-in this process started, and not yet used: anything else changes nothing here.
+          if (!this._pendingOAuthSessions.has(state)) {
+            res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+            res.end(this._oauthCallbackPage(false));
+            return;
+          }
           try {
             await this.completeOAuthFlow({ code, state, error });
             this._oauthFlowResults.set(state, { status: "completed", updatedAt: Date.now() });
             res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
             res.end(this._oauthCallbackPage(true));
-            this.log?.info?.(`OAuth completed successfully for state=${state}`);
+            this.log?.info?.("Online account sign-in completed");
           } catch (err) {
             const message = err?.message || "OAuth completion failed";
             this._oauthFlowResults.set(state, { status: "failed", message, updatedAt: Date.now() });
@@ -1336,10 +1346,6 @@ export default class UserAccountService extends BaseService {
             res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
             res.end(this._oauthCallbackPage(false));
             this.log?.warn?.(`OAuth completion error: ${message}`);
-          } finally {
-            server.close();
-            this._loopbackServer = null;
-            this._loopbackPort = null;
           }
         } else {
           res.writeHead(404);
@@ -1373,6 +1379,14 @@ export default class UserAccountService extends BaseService {
     return finalPort;
   }
 
+  _closeLoopbackServer() {
+    clearTimeout(this._oauthTimer);
+    this._oauthTimer = null;
+    this._loopbackServer?.close();
+    this._loopbackServer = null;
+    this._loopbackPort = null;
+  }
+
   _oauthCallbackPage(success) {
     const title = success ? "Authentication Successful" : "Authentication Failed";
     const message = success
@@ -1387,104 +1401,58 @@ export default class UserAccountService extends BaseService {
     if (this._pendingOAuthSessions.has(state)) return { status: "waiting" };
     return { status: "expired" };
   }
-    
 
   async completeOAuthFlow(payload = {}) {
-    const { providerId, code, state, error, redirectUri } = payload;
-    if (error) throw new Error(`OAuth error: ${error}`);
-
-    let session = (state && this._pendingOAuthSessions.get(state));
-    if (!session && state) {
-      try {
-        const filePath = path.join("/run/appmage/oauth", `${state}.json`);
-        const content = await fs.promises.readFile(filePath, "utf8");
-        session = JSON.parse(content);
-      } catch {}
-    }
-
-    // One-time consumption: immediately unlink temporary state file
-    if (state) {
-      this._pendingOAuthSessions.delete(state);
-      try {
-        await fs.promises.unlink(path.join("/run/appmage/oauth", `${state}.json`));
-      } catch {}
-    }
-
-    if (!session) {
-      if (this.appServer?.isTestEnvironment) {
-        const parts = (state || "").split("_");
-        const derivedProvider = parts[1] || providerId || "google";
-        const regProvider = accountProviderRegistry.getProvider(derivedProvider);
-        session = {
-          providerId: derivedProvider,
-          codeVerifier: payload.codeVerifier || "test_verifier",
-          redirectUri: redirectUri || "http://127.0.0.1:7071/auth/callback/oauth",
-          clientId: payload.clientId || regProvider?.clientId || regProvider?.getAuthSpec?.()?.clientId || "test_client",
-          clientSecret: payload.clientSecret || regProvider?.clientSecret || ""
-        };
-      } else {
-        throw new Error(`Invalid or expired OAuth state parameter: ${state}`);
-      }
-    }
-
-    // Expiry check: 10 minute validity
-    if (session.createdAt && (Date.now() - session.createdAt > 600_000)) {
-      throw new Error("OAuth session state has expired (exceeded 10 minute limit)");
-    }
+    const { code, state, error } = payload;
+    // Sign-ins live in this process only, and each one is used once.
+    const session = this._pendingOAuthSessions.get(state);
+    this._pendingOAuthSessions.delete(state);
+    if (!this._pendingOAuthSessions.size) this._closeLoopbackServer();
+    if (!session) throw new Error("Invalid or expired OAuth state parameter");
+    if (error) throw new Error(`OAuth error: ${String(error).slice(0, 200)}`);
+    if (Date.now() - session.createdAt > OAUTH_FLOW_TTL_MS) throw new Error("OAuth session state has expired (exceeded 10 minute limit)");
 
     const provider = accountProviderRegistry.getProvider(session.providerId);
     if (!provider) throw new Error(`Provider not found: ${session.providerId}`);
 
-    let tokens = null;
     let userInfo = { email: "", name: "", picture: "" };
+    const authSpec = provider.getAuthSpec();
+    const tokenUrl = authSpec.tokenUrl;
 
-    if (this.appServer?.isTestEnvironment || (code && code.startsWith("test_"))) {
-      tokens = {
-        access_token: `mock_tok_${code}`,
-        refresh_token: `mock_ref_${code}`,
-        expires_in: 3600,
-        token_type: "Bearer"
-      };
-      userInfo = { email: `test_${session.providerId}@example.com`, name: "Test User" };
-    } else {
-      const authSpec = provider.getAuthSpec();
-      const tokenUrl = authSpec.tokenUrl;
+    const tokenParams = new URLSearchParams({
+      client_id: session.clientId,
+      code,
+      code_verifier: session.codeVerifier,
+      grant_type: "authorization_code",
+      redirect_uri: session.redirectUri
+    });
+    if (session.clientSecret) {
+      tokenParams.set("client_secret", session.clientSecret);
+    }
 
-      const tokenParams = new URLSearchParams({
-        client_id: session.clientId,
-        code,
-        code_verifier: session.codeVerifier,
-        grant_type: "authorization_code",
-        redirect_uri: session.redirectUri
-      });
-      if (session.clientSecret) {
-        tokenParams.set("client_secret", session.clientSecret);
-      }
+    const tokenRes = await fetch(tokenUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: tokenParams.toString()
+    });
 
-      const tokenRes = await fetch(tokenUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: tokenParams.toString()
-      });
+    if (!tokenRes.ok) {
+      const text = await tokenRes.text();
+      throw new Error(`Token exchange failed (${tokenRes.status}): ${text}`);
+    }
 
-      if (!tokenRes.ok) {
-        const text = await tokenRes.text();
-        throw new Error(`Token exchange failed (${tokenRes.status}): ${text}`);
-      }
+    const tokens = await tokenRes.json();
 
-      tokens = await tokenRes.json();
-
-      if (authSpec.userInfoUrl && tokens.access_token) {
-        try {
-          const userRes = await fetch(authSpec.userInfoUrl, {
-            headers: { Authorization: `Bearer ${tokens.access_token}` }
-          });
-          if (userRes.ok) {
-            userInfo = await userRes.json();
-          }
-        } catch (err) {
-          this.log?.warn?.(`UserInfo fetch error: ${err.message}`);
+    if (authSpec.userInfoUrl && tokens.access_token) {
+      try {
+        const userRes = await fetch(authSpec.userInfoUrl, {
+          headers: { Authorization: `Bearer ${tokens.access_token}` }
+        });
+        if (userRes.ok) {
+          userInfo = await userRes.json();
         }
+      } catch (err) {
+        this.log?.warn?.(`UserInfo fetch error: ${err.message}`);
       }
     }
 
@@ -1506,29 +1474,7 @@ export default class UserAccountService extends BaseService {
       }
     };
 
-    const currentUid = typeof process.getuid === "function" ? process.getuid() : null;
-    let newAccount = null;
-
-    const fullAccountPayload = {
-      ...accountPayload,
-      ownerUid: session.ownerUid,
-      ownerId: session.ownerId
-    };
-
-    if (currentUid !== null && session.ownerUid !== undefined && currentUid !== session.ownerUid) {
-      // Receiving process is NOT the owner user; dispatch to the owner's session worker
-      // so credentials and account metadata are committed by that user's own credential authority!
-      this.log?.info?.(`Dispatching OAuth completion to owner user session UID ${session.ownerUid}`);
-      newAccount = await this._dispatchToUserSession(
-        session.ownerUid,
-        "AccountRpc.addAccount",
-        fullAccountPayload,
-        session.ownerId?.replace(/^user:/, "") || "user"
-      );
-    } else {
-      // Current process is the owner's session worker; commit directly
-      newAccount = await this.addAccount(fullAccountPayload);
-    }
+    const newAccount = await this.addAccount({ ...accountPayload, ownerUid: session.ownerUid, ownerId: session.ownerId });
 
     try {
       this.appServer?.io?.emit?.("account:oauth-completed", { account: newAccount, providerId: session.providerId, state });
@@ -1536,112 +1482,5 @@ export default class UserAccountService extends BaseService {
     } catch {}
 
     return newAccount;
-  }
-
-  async _dispatchToUserSession(uid, method, params, username = "user") {
-    const socketPath = path.join("/run/appmage/sessions", String(uid), "transport.sock");
-    if (!fs.existsSync(socketPath)) {
-      throw new Error(`Target user session transport socket not found: ${socketPath}`);
-    }
-
-    return new Promise((resolve, reject) => {
-      let buffer = Buffer.alloc(0);
-      let resolved = false;
-      let bunSocket = null;
-      const timer = setTimeout(() => {
-        if (!resolved) {
-          resolved = true;
-          bunSocket?.end?.();
-          reject(new Error(`Timed out dispatching ${method} to session UID ${uid}`));
-        }
-      }, 15000);
-
-      const encodeFrame = (value) => {
-        const payload = Buffer.from(JSON.stringify(value));
-        const frame = Buffer.allocUnsafe(payload.length + 4);
-        frame.writeUInt32BE(payload.length, 0);
-        payload.copy(frame, 4);
-        return frame;
-      };
-
-      const decodeFrames = (buf, chunk) => {
-        let pending = buf?.length ? Buffer.concat([buf, Buffer.from(chunk)]) : Buffer.from(chunk);
-        const frames = [];
-        while (pending.length >= 4) {
-          const length = pending.readUInt32BE(0);
-          if (pending.length < length + 4) break;
-          frames.push(pending.subarray(4, length + 4).toString("utf8"));
-          pending = pending.subarray(length + 4);
-        }
-        return { frames, remainder: pending };
-      };
-
-      Bun.connect({
-        unix: socketPath,
-        socket: {
-          open(sock) {
-            bunSocket = sock;
-            // Send gateway:open preface
-            sock.write(encodeFrame({
-              v: 1,
-              type: "gateway:open",
-              identity: {
-                uid: String(uid),
-                user: username,
-                userId: `unix:${uid}`,
-                appId: "org.appmage.Settings"
-              }
-            }));
-            // Send RPC request
-            sock.write(encodeFrame({
-              v: 1,
-              type: "request",
-              id: 1,
-              method,
-              params
-            }));
-          },
-          data(_sock, chunk) {
-            const decoded = decodeFrames(buffer, chunk);
-            buffer = decoded.remainder;
-            for (const raw of decoded.frames) {
-              const msg = typeof raw === "string" ? JSON.parse(raw) : raw;
-              if (msg.id === 1 && (msg.type === "result" || msg.type === "error")) {
-                if (!resolved) {
-                  resolved = true;
-                  clearTimeout(timer);
-                  bunSocket?.end?.();
-                  if (msg.type === "error") {
-                    reject(new Error(msg.error?.message || "RPC error"));
-                  } else {
-                    resolve(msg.result);
-                  }
-                }
-              }
-            }
-          },
-          error(_, err) {
-            if (!resolved) {
-              resolved = true;
-              clearTimeout(timer);
-              reject(err);
-            }
-          },
-          close() {
-            if (!resolved) {
-              resolved = true;
-              clearTimeout(timer);
-              reject(new Error("Session socket closed before receiving RPC response"));
-            }
-          }
-        }
-      }).catch(err => {
-        if (!resolved) {
-          resolved = true;
-          clearTimeout(timer);
-          reject(err);
-        }
-      });
-    });
   }
 }

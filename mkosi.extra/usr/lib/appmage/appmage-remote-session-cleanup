@@ -4,16 +4,49 @@
 # is killed or crashes leaves them loaded, and its successor used to load duplicates. Runs as
 # ExecStopPost, so it runs after every stop, restart, crash or SIGKILL.
 #   mic: the remote microphone of one media worker (appmage_remote_mic_<id>)
+#   over: the whole session, when its worker ended it because nobody watches (exit status 2)
+#   close: Root1's normal close, for a shared screen that is over; "over" starts it
 #   all: everything named for the session, including a private desktop's sink (appmage_remote_<id>)
 set -u
-scope="${1:?usage: appmage-remote-session-cleanup <mic|all> <session-id>}"
-sid="${2:?usage: appmage-remote-session-cleanup <mic|all> <session-id>}"
+scope="${1:?usage: appmage-remote-session-cleanup <mic|over|close|all> <session-id>}"
+sid="${2:?usage: appmage-remote-session-cleanup <mic|over|close|all> <session-id>}"
 [[ "$sid" =~ ^[A-Za-z0-9-]{1,64}$ ]] || { echo "invalid session id" >&2; exit 2; }
 safe="${sid//-/_}"
+dir="${APPMAGE_REMOTE_SESSIONS_DIR:-/run/appmage/remote-sessions}/$sid"
+if [[ "$scope" == close ]]; then
+  # Root1 may be starting again just now; until it has closed the session, that stays listed with its sign.
+  for _ in 1 2 3 4 5 6; do
+    [[ -d "$dir" ]] || exit 0
+    case "$(systemctl show --value -p ActiveState "appmage-remote-media@$sid.service")" in
+      active|activating|reloading) echo "remote session $sid is in use again"; exit 0 ;;
+    esac
+    if busctl --timeout=90 call org.appmage.Root1 /org/appmage/Root1 org.appmage.Root1 RemoteSessionClose s "$sid" >/dev/null; then
+      echo "remote session $sid is over: nobody watched it"
+      exit 0
+    fi
+    sleep "${APPMAGE_REMOTE_CLOSE_PAUSE:-10}"
+  done
+  echo "remote session $sid could not be closed; it stays listed" >&2
+  exit 1
+fi
+if [[ "$scope" == over ]]; then
+  [[ "${EXIT_CODE:-}" == exited && "${EXIT_STATUS:-}" == 2 ]] || exit 0
+  mode="$(jq -r '.mode // empty' "$dir/descriptor.json" 2>/dev/null)"
+  if [[ "$mode" == shadow ]]; then
+    # In a unit of its own: closing waits until the worker's unit, which runs this, has ended.
+    exec systemd-run --quiet --no-block --collect --unit="appmage-remote-session-close-$sid" "$(realpath "$0")" close "$sid"
+  fi
+  [[ "$mode" == input ]] || exit 0
+  systemctl stop --no-block "appmage-remote-input@$sid.service"
+  rm -rf -- "$dir"
+  /usr/lib/appmage/appmage-remote-wifi-powersave release "$sid" --final
+  echo "input-only session $sid is over"
+  exit 0
+fi
 case "$scope" in
   mic) pattern="appmage_remote_mic_${safe}" ;;
   all) pattern="appmage_remote_" ;;
-  *) echo "scope must be mic or all" >&2; exit 2 ;;
+  *) echo "scope must be mic, over, close or all" >&2; exit 2 ;;
 esac
 for udir in /run/user/*; do
   uid="$(basename "$udir")"

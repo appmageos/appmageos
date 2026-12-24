@@ -8,8 +8,7 @@
 //             -- scoped to the invoking user's home directory by default, expandable
 //             per-conversation via grant_file_scope (itself an approved action).
 //  - os-cfg:  os_rpc_call uses the authenticated RpcRouter and exact generated
-//             decorated RPC contract; os_cfg_call_rpc is a legacy direct
-//             Service-method helper, not that RPC surface. Both need approval.
+//             decorated RPC contract, and needs approval.
 //  - phone:   phone_call -- places/controls real calls through VoipService directly
 //             (dial/hangup/hold/resume/dtmf/transfer/status); always requires approval,
 //             and VoipService's own per-account "agentAccess" gate is a second,
@@ -45,24 +44,35 @@ import { PersistentShellSessionManager } from "./PersistentShellSession.js";
 import { SqliteThreadStore } from "../memory/SqliteThreadStore.js";
 import { AgentInstalledDiscovery } from "./AgentInstalledDiscovery.js";
 import { AgentTerminal, CLEAN_SHELL, CLEAN_VARIANT, SHELL_ENVIRONMENT } from "./AgentTerminal.js";
-import { AgentSandbox, buildSandboxPlan, within as withinPath, OUTSIDE_HOME_ROOTS, ALWAYS_HIDDEN } from "../sandbox/AgentSandbox.js";
+import { AgentSandbox, buildSandboxPlan, within as withinPath, OUTSIDE_HOME_ROOTS } from "../sandbox/AgentSandbox.js";
 import { detectSandboxBlock, sandboxBlockAdvice, predictSandboxNeeds } from "../sandbox/SandboxBlock.js";
 import { BUILT_IN_HOSTS, hostMatches } from "../sandbox/AgentNetworkProxy.js";
 import { normalizeMonitorConfig } from "../triggers/AgentMonitor.js";
-import { isOsCfg, osCfgCommand } from "../commands/cli/osCfgCommand.js";
+import { isOsCfg, osCfgCommand, osCfgMethods, rpcCallOf } from "../commands/cli/osCfgCommand.js";
+import { WRAPPERS, startsProgram } from "../permissions/RealOperation.js";
+import { eventChangeOf } from "../permissions/Sends.js";
 import { namesClimbingPath } from "../permissions/CommandFolder.js";
-import { lookUpFiles } from "../permissions/NamedFiles.js";
+import { lookUpFiles, openChecked } from "../permissions/NamedFiles.js";
+import { outwardAddress } from "../permissions/Destinations.js";
+import { otherConversation } from "../permissions/OtherConversation.js";
+import { privateRead, privateReadReason } from "../permissions/PrivateReads.js";
+import { checkCallPaths } from "../permissions/PathGate.js";
+import { hiddenPlaces, linkedPlaces, protectedAt, searchExclusions } from "../permissions/ProtectedPlaces.js";
 import { allowedByRules } from "../permissions/EarlierYes.js";
 import { BUILT_IN_PROFILES, filesNamed, matchRules, parseCommandLine } from "../permissions/PermissionProfiles.js";
 import { assertPlainPath, hasHiddenControl, visibleText } from "../permissions/VisibleText.js";
 import { normalizePrivilegedRequest, checkPrivilegedArgv, checkPrivilegedScript, privilegedText, rootText } from "../privileged/PrivilegedCommand.js";
 import { AgentSecrets } from "../secrets/AgentSecrets.js";
-import { operationOf, plainAction, redactSecrets } from "./ActionDescription.js";
+import { clip, operationOf, plainAction, redactSecrets } from "./ActionDescription.js";
 import { unescapeShellPath } from "./paths.js";
 import { HelperTabs } from "./HelperTabs.js";
 import { prepareCallPlan, callPlanSaid, callPlanNumbers } from "../calls/CallPlanRunner.js";
+import { childEnvironment } from "../../../../../user-session-server/src/runtime-kit/ChildEnvironment.js";
 
 const RISK_ORDER = ["read", "local-write", "outward", "destructive", "privileged"];
+/** The strictest of several classes, and every mark any of them has. */
+const worstOf = (risks, more = {}) => ({ ...more, risk: risks.reduce((worst, { risk }) => (RISK_ORDER.indexOf(risk) > RISK_ORDER.indexOf(worst) ? risk : worst), risks[0].risk),
+  sensitive: risks.some((risk) => risk.sensitive === true), ...(risks.some((risk) => risk.runsCode) ? { runsCode: true } : {}) });
 const APPROVED_OSCFG_TTL_MS = 30 * 60 * 1000;
 
 const SHELL_TIMEOUT_MS = 30_000;
@@ -822,7 +832,6 @@ export const TOOL_PERMISSION_CATEGORY = {
   request_sandbox_access: "fileWrite", // a write grant is decided like a file write; host/read carry a risk class
   edit_file: "fileWrite",
   delete_file: "fileDelete",
-  os_cfg_call_rpc: "osCfg",
   os_rpc_call: "osCfg",
   os_semantic_ui: "osCfg",
   avatar_control: "avatarControl",
@@ -831,21 +840,21 @@ export const TOOL_PERMISSION_CATEGORY = {
   projects_write: "osCfg",
 };
 
-// Service methods the os-cfg tool refuses to call even with approval -- the agent
-// re-configuring or elevating its own permissions via its own tool surface would be a
-// self-authorization bypass of the whole approval model.
-const OS_CFG_RPC_BLOCKLIST = new Set([
-  "AIAgentService.saveAgentSettings",
-  "AIAgentService.saveProviderKey",
-  "UserAccountService.upsertApiKeyAccount",
-  "OSElevationService.grantElevation",
-  "OSElevationService.requestElevation",
-]);
-
 // Whole services that control the Assistant itself; one definition, shared with
-// the capability catalogue (core/agent-self-services.js). The named list above stays for the
-// older exact entries.
+// the capability catalogue (core/agent-self-services.js).
 export { isAssistantSelfService, touchesSecretStore };
+
+/** Why an os-cfg line that calls a method the Assistant may never call is refused, or null. The words are the parsed ones, so quoting changes nothing. */
+function ownServiceCall(argv) {
+  if (!argv?.length || !isOsCfg(argv[0])) return null;
+  const method = rpcCallOf(["os-cfg", ...argv.slice(1)])?.method;
+  return method && isAssistantSelfService(method) ? `${method} is for the person only; the Assistant cannot call it.` : null;
+}
+
+/** What the person said and allowed when a wake-up was set up: their last messages, and the instruction when they approved it. */
+function setUpWords(scope, instruction) {
+  return [...(scope?.personSaid || []), ...(scope?.approvedByPerson === true ? [String(instruction)] : [])].join("\n").slice(-4000);
+}
 
 /** The keyring secret names a call uses. */
 export function secretNames(args) {
@@ -891,6 +900,19 @@ export function spokenNameGlob(query) {
   const text = String(query || "").replace(/[[\]{}\\]/gu, "").trim();
   if (/[*?]/u.test(text)) return text.replace(/\s+/gu, "*");
   return `*${text.split(/[\s_.-]+/u).filter(Boolean).join("*")}*`;
+}
+
+// Names of an operation or a job, chosen from fixed sets: safe in a log. Every other argument is the person's
+// content (a command, a message, a path, an address) and is logged by its kind and size only.
+const LOGGED_AS_IS = new Set(["method", "operation", "action", "category", "job_id"]);
+function argShape(args, depth = 0) {
+  if (!args || typeof args !== "object") return typeof args;
+  return Object.fromEntries(Object.entries(args).slice(0, 32).map(([key, value]) => {
+    if (value === null || typeof value === "boolean" || typeof value === "number") return [key, value];
+    if (typeof value === "string") return [key, LOGGED_AS_IS.has(key) && /^[\w.:-]{1,80}$/u.test(value) ? value : `text(${value.length})`];
+    if (Array.isArray(value)) return [key, `list(${value.length})`];
+    return [key, depth < 1 ? argShape(value, depth + 1) : "object"];
+  }));
 }
 
 export class AgentToolRegistry {
@@ -949,7 +971,7 @@ export class AgentToolRegistry {
       return { method: args.method, params: { sessionId: args?.params?.sessionId || null,
         inputBytes: typeof input === "string" ? Buffer.byteLength(input, "utf8") : 0 } };
     }
-    return args;
+    return argShape(args);
   }
 
   /**
@@ -960,7 +982,7 @@ export class AgentToolRegistry {
   checkExclusion(toolName, args, homeDir) {
     try {
       for (const key of ["cwd", "path", "target"]) assertPlainPath(args?.[key]);
-      if (toolName === "os_rpc_call" || toolName === "os_cfg_call_rpc") assertPlainPaths(args?.params);
+      if (toolName === "os_rpc_call") assertPlainPaths(args?.params);
     } catch (error) { return { excluded: true, reason: error.message }; }
     if (toolName === "run_shell_command" && String(args?.command ?? "").includes("\0")) return { excluded: true, reason: "A command cannot contain NUL." };
     if (toolName === "run_shell_command") {
@@ -971,7 +993,8 @@ export class AgentToolRegistry {
           return { excluded: true, reason: "secret_env must map up to 8 UPPER_CASE variable names to secret names." };
         }
       }
-      return checkShellCommand(args?.command);
+      const own = parseCommandLine(String(args?.command ?? "")).commands.map((part) => ownServiceCall(part.argv)).find(Boolean);
+      return own ? { excluded: true, reason: own } : checkShellCommand(args?.command);
     }
     if (toolName === "run_privileged") {
       try {
@@ -984,7 +1007,7 @@ export class AgentToolRegistry {
     if (["read_file", "write_file", "delete_file", "list_directory", "grant_file_scope", "edit_file", "search_files"].includes(toolName) && args?.path) {
       const resolved = resolveUserPath(homeDir, args.path);
       if (["write_file", "delete_file", "edit_file", "grant_file_scope"].includes(toolName)) {
-        const self = checkAgentSelfPath(resolved);
+        const self = checkAgentSelfPath(resolved, homeDir);
         if (self.excluded) return self;
       }
       return checkFilePath(resolved);
@@ -1025,8 +1048,6 @@ export class AgentToolRegistry {
         return `Delete file: ${args?.path}`;
       case "grant_file_scope":
         return `Grant file-tool access to: ${args?.path}`;
-      case "os_cfg_call_rpc":
-        return plainAction({ op: operationOf(toolName, args) }) || `Run ${args?.method}`;
       case "os_rpc_call":
         if (args?.method === "TerminalRpc.writeInput") {
           return `Write PTY input ${JSON.stringify(args?.params?.data ?? "")} to owned Terminal session ${args?.params?.sessionId || "(missing)"} (input admission only; shell outcome unverified)`;
@@ -1048,8 +1069,8 @@ export class AgentToolRegistry {
         }
         // A form filled (and sent) in one step shows what goes in each field.
         if ((args?.id === "browser.page.fill" || args?.id === "browser.page.submit") && Array.isArray(args?.value?.fields)) {
-          const shown = args.value.fields.slice(0, 12).map((f) => `${f?.text ? String(f.text).slice(0, 40) : `field ${f?.ref}`}: ${typeof f?.checked === "boolean" ? (f.checked ? "tick" : "untick") : JSON.stringify(typeof f?.value === "string" ? f.value.slice(0, 80) : f?.value ?? "")}`).join(", ");
-          const agree = typeof args.value.agree === "string" && args.value.agree.trim() ? `; agree to "${args.value.agree.trim().slice(0, 160)}"` : "";
+          const shown = args.value.fields.slice(0, 12).map((f) => `${f?.text ? clip(String(f.text), 40) : `field ${f?.ref}`}: ${typeof f?.checked === "boolean" ? (f.checked ? "tick" : "untick") : JSON.stringify(typeof f?.value === "string" ? clip(f.value, 80) : f?.value ?? "")}`).join(", ");
+          const agree = typeof args.value.agree === "string" && args.value.agree.trim() ? `; agree to "${clip(args.value.agree.trim(), 160)}"` : "";
           return `${args.id === "browser.page.submit" ? "Fill in and send" : "Fill in"} the form on the Browser page: ${shown}${args.value.fields.length > 12 ? ", …" : ""}${agree}`;
         }
         if (args?.id === "office.writer.save-docx-as") {
@@ -1078,9 +1099,11 @@ export class AgentToolRegistry {
       case "phone_call":
         return `Phone: ${args?.action}${args?.target ? ` ${args.target}` : ""}${args?.callId ? ` (call ${args.callId})` : ""}`;
       case "manage_triggers":
-        if (args?.action === "create" && args?.type === "monitor") {
+        // The whole instruction: it is what the person allows for later.
+        if (args?.action === "create" && args?.type !== "monitor") return `Trigger: create${args?.type ? ` (${args.type})` : ""}, then: ${args?.instruction}`;
+        if (args?.action === "create") {
           const what = args.source === "command" ? `run \`${args.command}\` in the sandbox` : args.source === "file" ? `tail ${args.path} in the sandbox` : `follow the journal of ${args.unit}`;
-          return `Trigger: create a monitor that will ${what}, unattended, and wake on /${args.pattern}/`;
+          return `Trigger: create a monitor that will ${what}, unattended, wake on /${args.pattern}/, then: ${args.instruction}`;
         }
         return `Trigger: ${args?.action}${args?.type ? ` (${args.type})` : ""}${args?.triggerId ? ` ${args.triggerId}` : ""}`;
       case "run_privileged":
@@ -1088,17 +1111,17 @@ export class AgentToolRegistry {
         if (rootText(args)) return rootText(args);
         return args?.script ? `Run a ${privilegedText(args).split("\n").length}-line script as administrator (root)` : `Run as administrator (root): ${privilegedText(args)}`;
       case "web_search":
-        return `Web search: "${String(args?.query || "").slice(0, 120)}"`;
+        return `Web search: "${clip(String(args?.query || ""), 120)}"`;
       case "web_fetch":
-        return `${args?.mode === "download" ? "Download" : "Read web page"}: ${String(args?.url || "").slice(0, 200)}`;
+        return `${args?.mode === "download" ? "Download" : "Read web page"}: ${clip(String(args?.url || ""), 200)}`;
       case "spawn_agent":
-        return `Sub-agent: start "${args?.name || String(args?.task || "").slice(0, 60)}"${args?.mode && args.mode !== "inherit" ? ` (${args.mode})` : ""}${args?.narrow?.readOnly ? " read-only" : ""}`;
+        return `Sub-agent: start "${args?.name || clip(String(args?.task || ""), 60)}"${args?.mode && args.mode !== "inherit" ? ` (${args.mode})` : ""}${args?.narrow?.readOnly ? " read-only" : ""}`;
       case "send_message": case "followup_task": case "interrupt_agent": case "stop_agent": case "resume_agent": case "close_agent": case "update_agent":
-        return `Sub-agent ${args?.agentId}: ${toolName.replace(/_agent$|_task$/u, "").replace(/_/gu, " ")}${args?.text ? ` "${String(args.text).slice(0, 80)}"` : ""}`;
+        return `Sub-agent ${args?.agentId}: ${toolName.replace(/_agent$|_task$/u, "").replace(/_/gu, " ")}${args?.text ? ` "${clip(String(args.text), 80)}"` : ""}`;
       case "wait_agents": case "list_agents":
         return `Sub-agents: ${toolName === "wait_agents" ? "wait for events" : "list"}`;
       case "report_to_parent":
-        return `Report to parent (${args?.type}): ${String(args?.text || "").slice(0, 80)}`;
+        return `Report to parent (${args?.type}): ${clip(String(args?.text || ""), 80)}`;
       case "projects_read":
         return `Projects read: ${args?.operation}${args?.projectId ? ` in ${args.projectId}` : " (active workspace)"}`;
       case "projects_write":
@@ -1144,7 +1167,6 @@ export class AgentToolRegistry {
         return `Query: "${args.query || ""}"${args.path ? `\nPath: ${args.path}` : ""}${args.regex ? " (regex)" : ""}`;
       case "search_conversation_history":
         return `Query: "${args.query || ""}"`;
-      case "os_cfg_call_rpc":
       case "os_rpc_call":
         return `Method: ${args.method || ""}\nParams: ${JSON.stringify(redactSecrets(args.params || {}), null, 2)}`;
       case "os_cfg_list_rpc_methods":
@@ -1356,8 +1378,6 @@ export class AgentToolRegistry {
         return this._deleteFile(args, scope);
       case "grant_file_scope":
         return this._grantFileScope(args, scope);
-      case "os_cfg_call_rpc":
-        return this._osCfgCallRpc(args);
       case "os_rpc_call":
         return this._osRpcCall(args, scope);
       case "os_cfg_list_rpc_methods":
@@ -1449,6 +1469,28 @@ export class AgentToolRegistry {
     return roots.some(root => resolved === root || resolved.startsWith(root.endsWith(path.sep) ? root : root + path.sep));
   }
 
+  /** What a method ("rpc:Service.method") or app command ("app:id:command") declares about its inputs, or null. */
+  async declarationOf(id) {
+    if (!this._declarations) {
+      this._declarations = Promise.all([this.discovery.readShard("rpc"), this.discovery.readShard("apps")]).then(([rpc, apps]) => new Map([
+        ...rpc.methods.map((m) => [`rpc:${m.id}`, { paths: m.paths, destinations: m.destinations, returns: m.returns, private: m.private, risk: m.risk }]),
+        ...apps.apps.flatMap((app) => (app.commands || []).map((c) => [`app:${app.id}:${c.id}`, { paths: c.paths, destinations: c.destinations, returns: c.returns, private: c.private, risk: c.risk }])),
+      ])).catch((error) => { this._declarations = null; this.log?.warn?.("AgentToolRegistry: declared inputs unavailable (no agent catalogue)", { error: error.message }); return new Map(); });
+    }
+    return (await this._declarations).get(id) || null;
+  }
+
+  /** The path gate once more as a file tool runs: { resolved, inside(real) } or { error }. */
+  async _checkedPlace(toolName, args, scope) {
+    const { resolved, error } = this._resolveInScope(args?.path, scope);
+    if (error) return { error };
+    const checked = await checkCallPaths(toolName, { path: resolved }, { homeDir: scope.homeDir, extraRoots: scope.extraRoots || [] });
+    if (checked?.refused) return { error: checked.refused };
+    if (checked?.outside) return { error: `Path '${resolved}' is outside the allowed file scope. Use grant_file_scope to request access to it first.` };
+    const place = checked?.files.at(resolved)[0] || resolved;
+    return { resolved, allowed: (real) => real === place };
+  }
+
   _resolveInScope(inputPath, scope) {
     const resolved = resolveUserPath(scope.homeDir, inputPath);
     if (!this._isPathInScope(resolved, scope)) {
@@ -1460,17 +1502,18 @@ export class AgentToolRegistry {
   // --- file tools ---
 
   async _readFile(args, scope) {
-    const { resolved, error } = this._resolveInScope(args?.path, scope);
+    const { resolved, allowed, error } = await this._checkedPlace("read_file", args, scope);
     if (error) return { error };
     try {
-      return { path: resolved, ...(await readForAgent(resolved)) };
+      const { handle } = await openChecked(resolved, { allowed });
+      try { return { path: resolved, ...(await readForAgent(resolved, { bytes: await handle.readFile() })) }; } finally { await handle.close(); }
     } catch (err) {
       return { error: `Failed to read '${resolved}': ${err.message}` };
     }
   }
 
   async _listDirectory(args, scope) {
-    const { resolved, error } = this._resolveInScope(args?.path, scope);
+    const { resolved, error } = await this._checkedPlace("list_directory", args, scope);
     if (error) return { error };
     try {
       const entries = await fs.readdir(resolved, { withFileTypes: true });
@@ -1499,7 +1542,7 @@ export class AgentToolRegistry {
   }
 
   async _writeFile(args, scope) {
-    const { resolved, error } = this._resolveInScope(args?.path, scope);
+    const { resolved, allowed, error } = await this._checkedPlace("write_file", args, scope);
     if (error) return { error };
     // "a file in AppMageTest" written to ~/AppMageTest/ made a second, empty folder
     // when the real one is ~/Documents/AppMageTest. A missing folder that exists by that name
@@ -1513,13 +1556,20 @@ export class AgentToolRegistry {
       if (size > 0) return { error: `Writing nothing over ${resolved} would erase its contents; nothing was written. To delete the file use files delete; to change it, write the new text.` };
     }
     try {
-      await fs.mkdir(path.dirname(resolved), { recursive: true });
-      await fs.writeFile(resolved, String(args?.content ?? ""), "utf8");
+      await this._replaceContent(resolved, String(args?.content ?? ""), { allowed, makeFolder: true });
       this._announceDocumentWrite(resolved);
       return { path: resolved, bytesWritten: Buffer.byteLength(String(args?.content ?? ""), "utf8"), ...OPEN_DOCUMENT_NOTE };
     } catch (err) {
       return { error: `Failed to write '${resolved}': ${err.message}` };
     }
+  }
+
+  async _replaceContent(resolved, text, { allowed, makeFolder = false }) {
+    const { handle } = await openChecked(resolved, { write: true, allowed, makeFolder });
+    try {
+      await handle.truncate(0);
+      await handle.writeFile(text, "utf8");
+    } finally { await handle.close(); }
   }
 
   /** An error naming the folder of that name elsewhere under home, when dir does not exist. */
@@ -1531,10 +1581,10 @@ export class AgentToolRegistry {
   }
 
   async _deleteFile(args, scope) {
-    const { resolved, error } = this._resolveInScope(args?.path, scope);
+    const { resolved, error } = await this._checkedPlace("delete_file", args, scope);
     if (error) return { error };
     try {
-      await fs.unlink(resolved);
+      await fs.unlink(resolved); // a link is removed itself, never what it leads to
       return { path: resolved, deleted: true };
     } catch (err) {
       return { error: `Failed to delete '${resolved}': ${err.message}` };
@@ -1551,7 +1601,7 @@ export class AgentToolRegistry {
    * to a clear error (not a silent empty result) if `rg` isn't installed, since a model
    * seeing zero results vs. "the tool isn't available" needs to react very differently. */
   async _searchFiles(args, scope) {
-    const searchRoot = args?.path ? this._resolveInScope(args.path, scope) : { resolved: scope.homeDir };
+    const searchRoot = args?.path ? await this._checkedPlace("search_files", args, scope) : { resolved: scope.homeDir };
     if (searchRoot.error) return { error: searchRoot.error };
     const query = String(args?.query ?? "");
     if (!query) return { error: "query is required." };
@@ -1560,11 +1610,19 @@ export class AgentToolRegistry {
     const names = args?.names === true;
     // A name as people say it ("agentic AI short video") matches the file as it is
     // written (Agentic-AI-short.mp4): each space, dash, dot or underscore matches any run of them.
-    const hidden = ALWAYS_HIDDEN.flatMap((rel) => ["--glob", `!${rel}/**`, "--glob", `!${rel}`]); // Never the credentials set
+    const within = await fs.stat(searchRoot.resolved).then((st) => (st.isDirectory() ? searchRoot.resolved : path.dirname(searchRoot.resolved)), () => searchRoot.resolved);
+    // Never what is protected, wherever the search starts.
+    // It runs where the folder really is: there the globs fit. The person's name for the folder is put back in the answer.
+    const real = await fs.realpath(searchRoot.resolved).catch(() => searchRoot.resolved), realWithin = within === searchRoot.resolved ? real : path.dirname(real);
+    const walk = async (rgArgs) => {
+      const found = await this._ripgrep([...rgArgs, real], realWithin);
+      return found.lines && real !== searchRoot.resolved ? { ...found, lines: found.lines.map((line) => (line.startsWith(real) ? searchRoot.resolved + line.slice(real.length) : line)) } : found;
+    };
+    const hidden = searchExclusions(realWithin, scope.homeDir, process.env, { linked: await linkedPlaces(scope.homeDir) }).flatMap((glob) => ["--glob", `!${glob}`]);
     // The always-current file name index answers when it is up and covers the folder;
     // otherwise ripgrep walks the disk as before.
     const byName = async () => (await this._namesFromIndex(spokenNameGlob(query), searchRoot.resolved))
-      || this._ripgrep(["--files", "--iglob", spokenNameGlob(query), ...hidden, "--", searchRoot.resolved]);
+      || walk(["--files", "--iglob", spokenNameGlob(query), ...hidden, "--"]);
     if (names) {
       const found = await byName();
       if (found.error) return { error: found.error };
@@ -1577,7 +1635,7 @@ export class AgentToolRegistry {
     // b2 on the default VM 2026-12-10: "zip last month's invoices" searched "invoices" and found only Studio transcript
     // lines that mention the word; the invoices are in ~/Documents/Invoices, whose files are named by date and vendor.
     // Folders named that way are listed too (from the file name index; none when it is not up).
-    const [content, named, folders] = await Promise.all([this._ripgrep([...rgArgs, ...hidden, "--", query, searchRoot.resolved]), args?.regex ? null : byName(),
+    const [content, named, folders] = await Promise.all([walk([...rgArgs, ...hidden, "--", query]), args?.regex ? null : byName(),
       args?.regex ? null : this._namesFromIndex(spokenNameGlob(query), searchRoot.resolved, "folder")]);
     if (content.error) return { error: content.error };
     const matches = content.lines.slice(0, SEARCH_MAX_RESULTS);
@@ -1603,9 +1661,9 @@ export class AgentToolRegistry {
   }
 
   /** ripgrep's output lines, or { error }; exit code 1 (no matches) is an empty list. */
-  _ripgrep(rgArgs) {
+  _ripgrep(rgArgs, cwd = undefined) { // its globs are read from the folder it runs in
     return new Promise((resolve) => {
-      execFile("rg", rgArgs, { timeout: SHELL_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      execFile("rg", rgArgs, { env: childEnvironment(), cwd, timeout: SHELL_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
         if (err && err.code === "ENOENT") resolve({ error: "ripgrep ('rg') is not installed on this system -- search_files is unavailable." });
         else if (err && err.code === 1) resolve({ lines: [] });
         else if (err) resolve({ error: `Search failed: ${stderr?.toString() || err.message}` });
@@ -1617,14 +1675,15 @@ export class AgentToolRegistry {
   /** Anchored find/replace, not a diff format -- refuses (rather than guessing) if
    * `find` doesn't match exactly once, per the tool's own description. */
   async _editFile(args, scope) {
-    const { resolved, error } = this._resolveInScope(args?.path, scope);
+    const { resolved, allowed, error } = await this._checkedPlace("edit_file", args, scope);
     if (error) return { error };
     const find = String(args?.find ?? "");
     const replace = String(args?.replace ?? "");
     if (!find) return { error: "find must be a non-empty string." };
     let content;
     try {
-      content = await fs.readFile(resolved, "utf8");
+      const { handle } = await openChecked(resolved, { allowed });
+      try { content = await handle.readFile("utf8"); } finally { await handle.close(); }
     } catch (err) {
       return { error: `Failed to read '${resolved}': ${err.message}` };
     }
@@ -1638,7 +1697,7 @@ export class AgentToolRegistry {
     // a function replacement: `replace` is literal text, never a pattern ("$&" and "$1" stay as typed)
     const updated = content.replace(find, () => replace);
     try {
-      await fs.writeFile(resolved, updated, "utf8");
+      await this._replaceContent(resolved, updated, { allowed });
     } catch (err) {
       return { error: `Failed to write '${resolved}': ${err.message}` };
     }
@@ -1882,7 +1941,7 @@ export class AgentToolRegistry {
     }
     const targetThreadId = args.targetThreadId === "new" ? null : (args.targetThreadId || scope?.threadId || null);
     const label = typeof args.label === "string" && args.label.trim() ? args.label.trim().slice(0, 60) : null;
-    const trigger = await agentService.createTrigger({ createdByThreadId: scope?.threadId || null, targetThreadId, type: args.type, config, instruction: args.instruction, ...(label ? { label } : {}) });
+    const trigger = await agentService.createTrigger({ createdByThreadId: scope?.threadId || null, targetThreadId, type: args.type, config, instruction: args.instruction, setUpWords: setUpWords(scope, args.instruction), ...(label ? { label } : {}) });
     return { ok: true, trigger, ...(config.atISO ? { firesAt: config.atISO } : {}) };
   }
 
@@ -1981,7 +2040,7 @@ export class AgentToolRegistry {
           const tabTitle = terminalTabTitle(title, conversation);
           try {
             const session = await ptys.createDetachedSession(identity.requireCurrentUser(), { title: tabTitle, titleLocked: true, ...(clean ? { shell: CLEAN_SHELL[0], exactShell: true, closeBehavior: "terminate-on-close" } : { shell, exactShell: Boolean(sandbox) }), cols: 200, rows: 50, cwd: cwd || sandbox?.workspace || undefined },
-              clean ? { argv: CLEAN_SHELL.slice(1) } : sandbox ? {} : { environment: SHELL_ENVIRONMENT });
+              clean ? { argv: CLEAN_SHELL.slice(1) } : sandbox ? {} : { environment: { ...SHELL_ENVIRONMENT, APPMAGE_THREAD: String(threadId || "") } });
             if (sandboxId) this._sandboxBySession.set(session.id, sandboxId);
             return session.id;
           } catch (error) {
@@ -2050,7 +2109,8 @@ export class AgentToolRegistry {
   isCredentialPath(target, homeDir = "/", { containing = true } = {}) {
     const home = path.normalize(homeDir || "/");
     const p = path.normalize(resolveUserPath(home, String(target || "")));
-    return ALWAYS_HIDDEN.some((rel) => { const h = path.join(home, rel); return withinPath(p, h) || (containing && withinPath(h, p)); });
+    const hit = protectedAt(p, home, { containing });
+    return Boolean(hit) && hit.kind !== "instructions";
   }
 
   /** What a sandboxed command will need (folders, hosts), predicted before it runs. */
@@ -2082,7 +2142,7 @@ export class AgentToolRegistry {
     if (kind === "host") {
       if ((scope.permissionProfile || BUILT_IN_PROFILES[0])?.sandbox?.network === "none") return refuse("This conversation's profile turns the sandbox's network off; only the user can change the profile.");
       const host = raw.toLowerCase().replace(/^[a-z]+:\/\//u, "").replace(/[/:].*$/u, "");
-      if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u.test(host)) return refuse(`"${raw}" is not one host name (no wildcards, ports or paths).`);
+      if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]*$/u.test(host)) return refuse(`"${raw}" is not one host name (no address, wildcards, ports or paths).`);
       if (!grants.hosts.includes(host)) grants.hosts.push(host);
       this._sandboxGrants.set(threadId, grants);
       return { ok: true, granted: { kind, target: host }, note: "The next command's sandbox can reach this host." };
@@ -2094,7 +2154,7 @@ export class AgentToolRegistry {
     const mountable = withinPath(target, home) || OUTSIDE_HOME_ROOTS.some((root) => withinPath(target, root) && target !== root);
     if (!mountable) return refuse(`${target} is outside the places a sandbox mounts; system paths need run_privileged.`);
     if (kind === "write") {
-      const hidden = ALWAYS_HIDDEN.map((rel) => path.join(home, rel)).find((h) => withinPath(target, h) || withinPath(h, target));
+      const hidden = hiddenPlaces(home).find((h) => withinPath(target, h) || withinPath(h, target));
       if (hidden) return refuse(`${target} contains or is inside a hidden credentials path (${hidden}); it cannot be made writable.`);
       // A folder the task is about to create: create it (empty) now, so the sandbox can mount it.
       try { await fs.mkdir(target, { recursive: true }); } catch (error) { return refuse(`${target} could not be created (${error.code || error.message}).`); }
@@ -2142,33 +2202,62 @@ export class AgentToolRegistry {
     for (const argv of this._osCfgInvocations(line)) approved.delete(argv.join("\u0000"));
   }
 
-  /** The CLI contract's risk class for one os-cfg argument vector (rpc call: the method's). */
+  /**
+   * The class of one os-cfg argument vector: of the operation it runs, whichever way it is written. `rpc call`
+   * is the RPC itself, judged as os_rpc_call judges it (`riskOf`, the tool loop's); another command is at least
+   * what the methods it calls are.
+   */
   async osCfgRisk(argv) {
     if (!this._cliRisk) {
       const [cli, rpc] = await Promise.all([this.discovery.readShard("cli"), this.discovery.readShard("rpc")]);
       this._cliRisk = new Map(cli.commands.filter((c) => c.risk).map((c) => [c.path, { risk: c.risk, sensitive: c.sensitive === true }]));
-      this._rpcRiskByMethod = new Map(rpc.methods.filter((m) => m.risk).map((m) => [m.id, { risk: m.risk, sensitive: m.sensitive === true }]));
+      this._rpcRiskByMethod = new Map(rpc.methods.filter((m) => m.risk).map((m) => [m.id, { risk: m.risk, sensitive: m.sensitive === true, ...(m.runsCode ? { runsCode: true } : {}) }]));
     }
-    const command = osCfgCommand(["os-cfg", ...argv]);
+    const line = ["os-cfg", ...argv];
+    const command = osCfgCommand(line);
     if (!command) return null;
     const path = command.path.join(" ");
-    const risk = path.startsWith("rpc call ") ? this._rpcRiskByMethod.get(command.path[2]) : this._cliRisk.get(path);
-    return risk ? { path, ...risk } : null;
+    const call = rpcCallOf(line);
+    if (call) {
+      const args = { method: call.method, params: call.params };
+      // Without a tool loop nothing says what a call passes on, so a passed-on operation is asked about.
+      const risk = this.riskOf ? await this.riskOf("os_rpc_call", args, {}) : this._rpcRiskByMethod.get(call.method);
+      if (!risk) return null;
+      const unknown = (call.unreadable || !this.riskOf) && (Object.hasOwn(WRAPPERS, call.method) || startsProgram("os_rpc_call", args) || (call.unreadable && risk.risk !== "read"));
+      return { path, ...risk, sensitive: risk.sensitive === true, ...(unknown ? { runsCode: true } : {}) };
+    }
+    const own = this._cliRisk.get(path);
+    if (!own) return null;
+    if (command.help) return { path, ...own };
+    // A change of an event is sent to its guests: judged as the same change through os_rpc_call.
+    const change = eventChangeOf(line);
+    const sent = change ? (this.riskOf ? await this.riskOf("os_rpc_call", change, {}) : { risk: "outward" }) : null;
+    return worstOf([own, ...osCfgMethods(line).map((method) => this._rpcRiskByMethod.get(method)), sent].filter(Boolean), { path });
   }
 
-  /** run_shell_command made only of os-cfg calls carries their highest risk class. */
+  /**
+   * run_shell_command made only of os-cfg calls carries their highest risk class. In a line with other programs
+   * the sandbox decides about those; an os-cfg call in it that is more than a change on this computer still counts.
+   */
   async shellOperationRisk(line) {
     const { commands, parsed } = parseCommandLine(String(line || ""));
-    if (!parsed || !commands.length || commands.some((part) => !part.allowable || !part.argv.length || !isOsCfg(part.argv[0]))) return null;
-    let worst = null;
-    let sensitive = false;
-    for (const part of commands) {
+    if (!parsed || !commands.length) return null;
+    const calls = commands.filter((part) => part.argv.length && isOsCfg(part.argv[0]));
+    const only = calls.length === commands.length && commands.every((part) => part.allowable);
+    const risks = [];
+    for (const part of calls) {
       const risk = await this.osCfgRisk(part.argv.slice(1)).catch(() => null);
-      if (!risk) return null;
-      sensitive ||= risk.sensitive;
-      if (!worst || RISK_ORDER.indexOf(risk.risk) > RISK_ORDER.indexOf(worst)) worst = risk.risk;
+      if (risk) risks.push(risk); else if (only) return null;
     }
-    return { risk: worst, sensitive };
+    if (!risks.length) return null;
+    const worst = worstOf(risks);
+    if (only) return { ...worst, ...(risks.every((risk) => risk.everyday) ? { everyday: true } : {}) };
+    return worst.runsCode || worst.sensitive || RISK_ORDER.indexOf(worst.risk) > RISK_ORDER.indexOf("local-write") ? worst : null;
+  }
+
+  /** The folders a conversation may use besides the home (_threadProfiles keeps its live scope). */
+  _threadRoots(threadId) {
+    return [...(this._threadProfiles.get(threadId)?.roots || [])];
   }
 
   /** The sandbox's os-cfg broker asks here before running anything outside the sandbox. */
@@ -2176,16 +2265,29 @@ export class AgentToolRegistry {
     const approved = this._approvedOsCfg.get(threadId);
     const key = argv.join("\u0000");
     if (approved?.has(key) && Date.now() - approved.get(key) < APPROVED_OSCFG_TTL_MS) return { ok: true };
+    const own = ownServiceCall(["os-cfg", ...argv]);
+    if (own) return { ok: false, reason: own };
     const { profile = BUILT_IN_PROFILES[0], homeDir = "/" } = this._threadProfiles.get(threadId) || {};
     const risk = await this.osCfgRisk(argv).catch(() => null);
     const line = ["os-cfg", ...argv].map((a) => (/^[\w@%+=:,./-]+$/u.test(a) ? a : shellQuote(a))).join(" ");
     const call = { command: line, ...(cwd ? { cwd } : {}) };
-    const files = await lookUpFiles(filesNamed("run_shell_command", call, { homeDir }), homeDir);
+    const paths = await checkCallPaths("run_shell_command", call, { homeDir, extraRoots: this._threadRoots(threadId), declarationOf: (id) => this.declarationOf(id) });
+    const files = paths?.files || await lookUpFiles(filesNamed("run_shell_command", call, { homeDir }), homeDir);
+    if (paths?.refused) return { ok: false, reason: paths.refused };
+    if (paths?.sensitive) return { ok: false, reason: "it touches a protected file, which needs your approval each time. Run it as its own command, not from a script." };
     const match = matchRules(profile, "run_shell_command", call, { homeDir, files });
     if (match?.action === "deny") return { ok: false, reason: `the profile rule "${match.rule.pattern}" denies it.` };
     // Administrator work goes through os_rpc_call, which carries the password grant.
     if (risk?.risk === "privileged" || risk?.sensitive) return { ok: false, reason: `os-cfg ${risk.path} needs administrator rights or your approval and cannot run from a script. Run it as its own command, or call the RPC with os_rpc_call (it asks for the password once).` };
+    if (risk?.runsCode) return { ok: false, reason: `os-cfg ${risk.path} runs commands of its own, which needs your approval each time. Run it as its own command, not from a script.` };
     if (namesClimbingPath("run_shell_command", call)) return { ok: false, reason: "a path with \"..\" can lead to another file than it reads. Write the whole path." };
+    if (paths?.unreadable) return { ok: false, reason: "which files it touches could not be read from the command. Give its parameters as plain JSON." };
+    if (paths?.outside) return { ok: false, reason: `${paths.outside} is outside the home folder and the folders this conversation may use. Run it as its own command so it can be approved.` };
+    const address = await outwardAddress("run_shell_command", call, { trail: this.trailOf?.(threadId) || null, computed: true, declarationOf: (id) => this.declarationOf(id) });
+    if (address && !(match?.action === "allow" && match.rule.kind === "url")) return { ok: false, reason: `${address}. Run it as its own command, not from a script, so it can be approved.` };
+    const personal = await privateRead("run_shell_command", call, { trail: this.trailOf?.(threadId) || null, declarationOf: (id) => this.declarationOf(id) });
+    if (personal) return { ok: false, reason: `${privateReadReason(personal)} Run it as its own command, not from a script, so it can be approved.` };
+    if (await otherConversation("run_shell_command", call)) return { ok: false, reason: `it gives work to another conversation, which a script cannot do. Take this line out of the script and run it alone, as its own command: ${line}` };
     if (match?.action === "allow") return { ok: true };
     if (risk?.risk === "read" && match?.action !== "ask") return { ok: true };
     return { ok: false, reason: risk
@@ -2239,6 +2341,17 @@ export class AgentToolRegistry {
       if (service?.command) return service;
     }
     return null;
+  }
+
+  /** The address of the page a browser.page command acts on, or null when there is no such tab. */
+  async pageAddress(args, threadId) {
+    const { args: planned } = (this._helperTabs ??= new HelperTabs()).plan(args, threadId); // a helper's own tab
+    if (!planned) return null;
+    const tabs = (await this._browserController().catch(() => null))?.listTabs?.() || [];
+    const wanted = planned.value?.tabId;
+    const window = planned.target?.windowInstanceId;
+    const found = wanted ? tabs.filter((tab) => String(tab.id) === String(wanted)) : tabs.filter((tab) => tab.active && (!window || tab.windowInstanceId === window));
+    return found.length === 1 ? found[0].url || null : null;
   }
 
   /** Bind a website action to a single live Browser window, profile, tab and exact origin. */
@@ -2298,7 +2411,7 @@ export class AgentToolRegistry {
       }
     }
     const { value, site, typed, label, itemId, keyringPath } = await this.secrets().fillValue(scope?.threadId, args?.name, target.origin,
-      { expectedAccount: scope?.websiteIntent?.account, profileId: target.profileId, keyring: args?.keyring || null, userText: scope?.wakeSource ? "" : scope?.userText });
+      { expectedAccount: scope?.websiteIntent?.account, profileId: target.profileId, keyring: args?.keyring || null, userText: scope?.personText });
     const field = String(args?.field || "").trim();
     const ref = /^\d+$/u.test(field) ? Number(field) : null;
     let result;
@@ -2359,7 +2472,7 @@ export class AgentToolRegistry {
     const command = String(args?.command ?? "");
     const profile = scope.permissionProfile || BUILT_IN_PROFILES[0];
     const threadId = scope.threadId || "default";
-    this._threadProfiles.set(threadId, { profile, homeDir: scope.homeDir });
+    this._threadProfiles.set(threadId, { profile, homeDir: scope.homeDir, roots: scope.extraRoots || [] });
     // Unsandboxed only when asked for (the permission engine already asked the user or found
     // an unsandboxed allow rule) or when every part matches an unsandboxed allow rule.
     const home = scope.homeDir || "/";
@@ -2379,7 +2492,7 @@ export class AgentToolRegistry {
     const clean = !plan && (byRule || /\bos-cfg\b/u.test(command) || parseCommandLine(command).commands.some((part) => isOsCfg(part.argv[0])));
     const variant = plan ? `sandbox:${plan.key}` : clean ? CLEAN_VARIANT : unsandboxed ? "unsandboxed" : "plain";
     const where = plan ? { sandboxed: true } : unsandboxed ? { unsandboxed: true } : {};
-    if (unsandboxed) this.log?.info?.("Agent shell command runs unsandboxed", { threadId, command: command.slice(0, 300), requested: args?.unsandboxed === true });
+    if (unsandboxed) this.log?.info?.("Agent shell command runs unsandboxed", { threadId, characters: command.length, requested: args?.unsandboxed === true });
     this._noteApprovedOsCfg(threadId, command);
     const terminal = await this._agentTerminal();
     const wantsSecrets = args?.secret_env && Object.keys(args.secret_env).length > 0;
@@ -2726,27 +2839,6 @@ export class AgentToolRegistry {
     }
   }
 
-  async _osCfgCallRpc(args) {
-    const method = String(args?.method ?? "");
-    const [serviceName, methodName] = method.split(".");
-    if (!serviceName || !methodName) {
-      return { error: `'${method}' is not a valid '<ServiceName>.<methodName>' reference.` };
-    }
-    if (OS_CFG_RPC_BLOCKLIST.has(method) || isAssistantSelfService(serviceName) || isAssistantSelfService(method)) {
-      return { error: `'${method}' cannot be called via the agent's os-cfg tool (self-authorization/elevation methods are excluded).` };
-    }
-    try {
-      const service = await this.appServer.getService(serviceName);
-      if (!service || typeof service[methodName] !== "function") {
-        return { error: `Method '${method}' does not exist or is not registered.` };
-      }
-      const result = await service[methodName](args?.params || {});
-      return { method, result: result ?? null };
-    } catch (err) {
-      return { error: `Call to '${method}' failed: ${err.message}` };
-    }
-  }
-
   async _osRpcCall(args, scope = {}) {
     const method = String(args?.method || "");
     if (!/^[A-Z][A-Za-z0-9]*\.[a-z][A-Za-z0-9]*$/u.test(method)) {
@@ -2808,7 +2900,8 @@ export class AgentToolRegistry {
       const invoke = async () => {
         // threadId: which conversation made a change (settings history), so its "undo that"
         // walks back only that conversation's changes.
-        const capture = { missing: null, threadId: scope?.threadId || null };
+        // outsideText: whether that conversation holds somebody else's words, for what is saved as the person's own.
+        const capture = { missing: null, threadId: scope?.threadId || null, outsideText: Boolean(this.trailOf?.(scope?.threadId)?.heard?.().length) };
         const token = await this.rpcElevation?.tokenFor?.(method, params) || null;
         try {
           return { result: await elevationNeeds.run(capture, () => this.appServer.invokeRpc(method, structuredClone(params), token ? { elevationToken: token } : {})), token };

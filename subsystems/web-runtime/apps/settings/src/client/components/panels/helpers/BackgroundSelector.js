@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 /**
  * BackgroundSelector.js
  * Modular, theme-native background selector supporting images, solid colors,
@@ -55,7 +56,6 @@ export class BackgroundSelector {
     const activeSet = this.sets.find((set) => set.active) || null;
     const followItem = following ? (activeSet?.items.find((item) => item.id === value) || activeSet?.items[0] || null) : null;
     const isSelected = (set, item) => (following ? Boolean(set.active) && item.id === followItem?.id : value === item.url);
-    const escapeAttr = (text) => String(text).replace(/&/gu, "&amp;").replace(/"/gu, "&quot;").replace(/</gu, "&lt;");
 
     const colors = [
       "#1e1e2e", "#0f0f15", "#2d3250", "#352f44", "#222831", "#1a1a1a", "#424769", "#f07e56"
@@ -91,26 +91,26 @@ export class BackgroundSelector {
           <button class="bg-type-tab ${tab === 'dynamic' ? 'active' : ''}" data-type="dynamic" data-i18n="Dynamic" style="border: none; background: ${tab === 'dynamic' ? 'var(--os-accent, var(--bs-primary))' : 'transparent'}; color: ${tab === 'dynamic' ? 'var(--bs-primary-contrast, #fff)' : 'var(--os-text-primary, var(--bs-body-color))'}; padding: 6px 16px; border-radius: var(--os-radius-sm); cursor: pointer; font-weight: 600; font-size: var(--os-text-sm);">${shell.t("Dynamic")}</button>
         </div>
 
-        <div class="bg-panel" id="bg-panel-image-${target}" style="display: ${tab === 'image' ? 'block' : 'none'};">
+        <div class="bg-panel" id="bg-panel-image-${escapeHtml(target)}" style="display: ${tab === 'image' ? 'block' : 'none'};">
           <label class="settings-row bg-follow-style" style="margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer;">
             <span data-i18n="${target === "login" ? "Use the default wallpaper" : "Use the style's wallpaper (changes with the style)"}">${shell.t(target === "login" ? "Use the default wallpaper" : "Use the style's wallpaper (changes with the style)")}</span>
-            <input type="checkbox" class="form-check-input" id="bg-follow-style-${target}" ${following ? "checked" : ""}>
+            <input type="checkbox" class="form-check-input" id="bg-follow-style-${escapeHtml(target)}" ${following ? "checked" : ""}>
           </label>
           ${this.sets.map((set, index) => `
-            <h4 class="bg-set-title" ${index === 0 && set.active ? 'data-i18n="Style wallpapers"' : 'data-i18n-skip'} style="font-size: var(--os-text-sm); margin: 0 0 10px; color: var(--os-text-secondary, var(--bs-secondary-color));">${index === 0 && set.active ? shell.t("Style wallpapers") : escapeAttr(set.name)}</h4>
+            <h4 class="bg-set-title" ${index === 0 && set.active ? 'data-i18n="Style wallpapers"' : 'data-i18n-skip'} style="font-size: var(--os-text-sm); margin: 0 0 10px; color: var(--os-text-secondary, var(--bs-secondary-color));">${index === 0 && set.active ? shell.t("Style wallpapers") : escapeHtml(set.name)}</h4>
             <div class="preset-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 10px; margin-bottom: 16px;">
               ${set.items.map((item) => `
-                <button type="button" class="preset-item preset-image ${isSelected(set, item) ? 'selected' : ''}" data-val="${escapeAttr(item.url)}" data-item="${escapeAttr(item.id)}" data-follow="${set.active && target !== "login" ? "1" : ""}" title="${escapeAttr(shell.t(item.name))}" data-i18n-title="${escapeAttr(item.name)}" aria-label="${escapeAttr(shell.t(item.name))}" data-i18n-aria-label="${escapeAttr(item.name)}" style="height: 60px; padding: 0; overflow: hidden; border-radius: var(--os-radius-sm); cursor: pointer; background: var(--os-surface-2, var(--bs-tertiary-bg)); border: 2px solid ${isSelected(set, item) ? 'var(--os-accent, var(--bs-primary))' : 'transparent'}; box-shadow: 0 2px 5px color-mix(in srgb, var(--os-shadow-color) 15%, transparent);"><img class="preset-thumb" src="${escapeAttr(item.thumb || item.url)}" alt="" loading="lazy" decoding="async" width="160" height="90" draggable="false" style="display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none;"></button>
+                <button type="button" class="preset-item preset-image ${isSelected(set, item) ? 'selected' : ''}" data-val="${escapeHtml(item.url)}" data-item="${escapeHtml(item.id)}" data-follow="${set.active && target !== "login" ? "1" : ""}" title="${escapeHtml(shell.t(item.name))}" data-i18n-title="${escapeHtml(item.name)}" aria-label="${escapeHtml(shell.t(item.name))}" data-i18n-aria-label="${escapeHtml(item.name)}" style="height: 60px; padding: 0; overflow: hidden; border-radius: var(--os-radius-sm); cursor: pointer; background: var(--os-surface-2, var(--bs-tertiary-bg)); border: 2px solid ${isSelected(set, item) ? 'var(--os-accent, var(--bs-primary))' : 'transparent'}; box-shadow: 0 2px 5px color-mix(in srgb, var(--os-shadow-color) 15%, transparent);"><img class="preset-thumb" src="${escapeHtml(item.thumb || item.url)}" alt="" loading="lazy" decoding="async" width="160" height="90" draggable="false" style="display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none;"></button>
               `).join("")}
             </div>
           `).join("")}
           <div class="settings-row" style="margin-bottom: 12px;">
             <span data-i18n="Custom Image Path / URL">${shell.t("Custom Image Path / URL")}</span>
-            <input class="settings-input theme-input" id="custom-image-path-${target}" type="text" value="${following || presets.includes(value) ? '' : escapeAttr(value)}" data-i18n-placeholder="e.g. ~/Pictures/my_bg.jpg" placeholder="${shell.t("e.g. ~/Pictures/my_bg.jpg")}" style="max-width: 320px;">
+            <input class="settings-input theme-input" id="custom-image-path-${escapeHtml(target)}" type="text" value="${following || presets.includes(value) ? '' : escapeHtml(value)}" data-i18n-placeholder="e.g. ~/Pictures/my_bg.jpg" placeholder="${shell.t("e.g. ~/Pictures/my_bg.jpg")}" style="max-width: 320px;">
           </div>
           <div class="settings-row">
             <span data-i18n="Layout Style">${shell.t("Layout Style")}</span>
-            <select class="settings-select form-select" id="bg-layout-${target}" style="max-width: 200px;">
+            <select class="settings-select form-select" id="bg-layout-${escapeHtml(target)}" style="max-width: 200px;">
               <option value="cover" data-i18n="Fill / Cover" ${bgConfig.layout === 'cover' ? 'selected' : ''}>${shell.t("Fill / Cover")}</option>
               <option value="contain" data-i18n="Fit / Contain" ${bgConfig.layout === 'contain' ? 'selected' : ''}>${shell.t("Fit / Contain")}</option>
               <option value="stretch" data-i18n="Stretch" ${bgConfig.layout === 'stretch' ? 'selected' : ''}>${shell.t("Stretch")}</option>
@@ -120,7 +120,7 @@ export class BackgroundSelector {
           </div>
         </div>
 
-        <div class="bg-panel" id="bg-panel-color-${target}" style="display: ${tab === 'color' ? 'block' : 'none'};">
+        <div class="bg-panel" id="bg-panel-color-${escapeHtml(target)}" style="display: ${tab === 'color' ? 'block' : 'none'};">
           <h4 data-i18n="Select Curated Color" style="font-size: var(--os-text-sm); margin: 0 0 10px; color: var(--os-text-secondary, var(--bs-secondary-color));">${shell.t("Select Curated Color")}</h4>
           <div class="preset-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(50px, 1fr)); gap: 10px; margin-bottom: 16px;">
             ${colors.map(col => `
@@ -129,11 +129,11 @@ export class BackgroundSelector {
           </div>
           <div class="settings-row" style="display: flex; align-items: center; justify-content: space-between;">
             <span data-i18n="Custom Color Picker">${shell.t("Custom Color Picker")}</span>
-            <input type="color" id="custom-color-picker-${target}" value="${colors.includes(value) ? '#1e1e2e' : (value.startsWith('#') ? value : '#1e1e2e')}" style="border: 1px solid var(--os-border-color, var(--bs-border-color)); background: transparent; padding: 2px; border-radius: var(--os-radius-sm); width: 44px; height: 32px; cursor: pointer;">
+            <input type="color" id="custom-color-picker-${escapeHtml(target)}" value="${escapeHtml(colors.includes(value) ? '#1e1e2e' : (value.startsWith('#') ? value : '#1e1e2e'))}" style="border: 1px solid var(--os-border-color, var(--bs-border-color)); background: transparent; padding: 2px; border-radius: var(--os-radius-sm); width: 44px; height: 32px; cursor: pointer;">
           </div>
         </div>
 
-        <div class="bg-panel" id="bg-panel-gradient-${target}" style="display: ${tab === 'gradient' ? 'block' : 'none'};">
+        <div class="bg-panel" id="bg-panel-gradient-${escapeHtml(target)}" style="display: ${tab === 'gradient' ? 'block' : 'none'};">
           <h4 data-i18n="Select Curated Gradient" style="font-size: var(--os-text-sm); margin: 0 0 10px; color: var(--os-text-secondary, var(--bs-secondary-color));">${shell.t("Select Curated Gradient")}</h4>
           <div class="preset-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; margin-bottom: 16px;">
             ${gradients.map(grad => `
@@ -143,23 +143,23 @@ export class BackgroundSelector {
           <div class="settings-row" style="flex-direction: column; align-items: stretch; gap: 10px;">
             <span data-i18n="Custom Gradient Creator" style="font-weight: 600;">${shell.t("Custom Gradient Creator")}</span>
             <div style="display: flex; gap: 10px; align-items: center;">
-              <select class="settings-select form-select" id="grad-direction-${target}" style="padding: 6px 12px; border-radius: var(--os-radius-sm); max-width: 180px;">
+              <select class="settings-select form-select" id="grad-direction-${escapeHtml(target)}" style="padding: 6px 12px; border-radius: var(--os-radius-sm); max-width: 180px;">
                 <option value="135deg" data-i18n="Diagonal (135°)">${shell.t("Diagonal (135°)")}</option>
                 <option value="90deg" data-i18n="Horizontal (90°)">${shell.t("Horizontal (90°)")}</option>
                 <option value="180deg" data-i18n="Vertical (180°)">${shell.t("Vertical (180°)")}</option>
                 <option value="45deg" data-i18n="Diagonal Flipped (45°)">${shell.t("Diagonal Flipped (45°)")}</option>
               </select>
-              <input type="color" id="grad-color-1-${target}" value="#3a1c71" style="border: 1px solid var(--os-border-color, var(--bs-border-color)); border-radius: var(--os-radius-sm); width: 40px; height: 32px; cursor: pointer;">
-              <input type="color" id="grad-color-2-${target}" value="#ffaf7b" style="border: 1px solid var(--os-border-color, var(--bs-border-color)); border-radius: var(--os-radius-sm); width: 40px; height: 32px; cursor: pointer;">
-              <button class="settings-btn settings-btn-primary" id="btn-apply-custom-grad-${target}" data-i18n="Create" style="height: 32px;">${shell.t("Create")}</button>
+              <input type="color" id="grad-color-1-${escapeHtml(target)}" value="#3a1c71" style="border: 1px solid var(--os-border-color, var(--bs-border-color)); border-radius: var(--os-radius-sm); width: 40px; height: 32px; cursor: pointer;">
+              <input type="color" id="grad-color-2-${escapeHtml(target)}" value="#ffaf7b" style="border: 1px solid var(--os-border-color, var(--bs-border-color)); border-radius: var(--os-radius-sm); width: 40px; height: 32px; cursor: pointer;">
+              <button class="settings-btn settings-btn-primary" id="btn-apply-custom-grad-${escapeHtml(target)}" data-i18n="Create" style="height: 32px;">${shell.t("Create")}</button>
             </div>
           </div>
         </div>
 
-        <div class="bg-panel" id="bg-panel-dynamic-${target}" style="display: ${tab === 'dynamic' ? 'block' : 'none'};">
+        <div class="bg-panel" id="bg-panel-dynamic-${escapeHtml(target)}" style="display: ${tab === 'dynamic' ? 'block' : 'none'};">
           <div class="settings-row" style="margin-bottom: 12px;">
             <span data-i18n="Source Provider">${shell.t("Source Provider")}</span>
-            <select class="settings-select form-select" id="dyn-source-${target}" style="max-width: 220px;">
+            <select class="settings-select form-select" id="dyn-source-${escapeHtml(target)}" style="max-width: 220px;">
               ${canFollow ? `<option value="theme" data-i18n="Follow theme" ${bgConfig.dynamicConfig.source === 'theme' ? 'selected' : ''}>${shell.t("Follow theme")}</option>` : ""}
               <option value="wallhaven" data-i18n="Wallhaven" ${bgConfig.dynamicConfig.source === 'wallhaven' ? 'selected' : ''}>${shell.t("Wallhaven")}</option>
               <option value="bing" data-i18n="Bing Image of the Day" ${bgConfig.dynamicConfig.source === 'bing' ? 'selected' : ''}>${shell.t("Bing Image of the Day")}</option>
@@ -169,24 +169,24 @@ export class BackgroundSelector {
             </select>
           </div>
 
-          <div class="dyn-subpanel" id="dyn-sub-theme-${target}" style="display: ${bgConfig.dynamicConfig.source === 'theme' ? 'block' : 'none'}; margin-bottom: 12px;">
-            <p class="settings-hint bg-follow-status" id="bg-follow-status-${target}" role="status" style="margin: 0; font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color));">${this.followStatus(shell)}</p>
+          <div class="dyn-subpanel" id="dyn-sub-theme-${escapeHtml(target)}" style="display: ${bgConfig.dynamicConfig.source === 'theme' ? 'block' : 'none'}; margin-bottom: 12px;">
+            <p class="settings-hint bg-follow-status" id="bg-follow-status-${escapeHtml(target)}" role="status" style="margin: 0; font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color));">${escapeHtml(this.followStatus(shell))}</p>
           </div>
 
-          <div class="dyn-subpanel" id="dyn-sub-wallhaven-${target}" style="display: ${bgConfig.dynamicConfig.source === 'wallhaven' ? 'block' : 'none'}; margin-bottom: 12px;">
+          <div class="dyn-subpanel" id="dyn-sub-wallhaven-${escapeHtml(target)}" style="display: ${bgConfig.dynamicConfig.source === 'wallhaven' ? 'block' : 'none'}; margin-bottom: 12px;">
             <div class="settings-row" style="margin-bottom: 8px;">
               <span data-i18n="Categories">${shell.t("Categories")}</span>
               <div style="display: flex; gap: 12px;">
-                <label style="display: flex; align-items: center; gap: 6px; font-size: var(--os-text-sm);"><input type="checkbox" class="wh-cat-${target}" data-index="0" ${bgConfig.dynamicConfig.categories[0] === '1' ? 'checked' : ''}> <span data-i18n="General">${shell.t("General")}</span></label>
-                <label style="display: flex; align-items: center; gap: 6px; font-size: var(--os-text-sm);"><input type="checkbox" class="wh-cat-${target}" data-index="1" ${bgConfig.dynamicConfig.categories[1] === '1' ? 'checked' : ''}> <span data-i18n="Anime">${shell.t("Anime")}</span></label>
-                <label style="display: flex; align-items: center; gap: 6px; font-size: var(--os-text-sm);"><input type="checkbox" class="wh-cat-${target}" data-index="2" ${bgConfig.dynamicConfig.categories[2] === '1' ? 'checked' : ''}> <span data-i18n="People">${shell.t("People")}</span></label>
+                <label style="display: flex; align-items: center; gap: 6px; font-size: var(--os-text-sm);"><input type="checkbox" class="wh-cat-${escapeHtml(target)}" data-index="0" ${bgConfig.dynamicConfig.categories[0] === '1' ? 'checked' : ''}> <span data-i18n="General">${shell.t("General")}</span></label>
+                <label style="display: flex; align-items: center; gap: 6px; font-size: var(--os-text-sm);"><input type="checkbox" class="wh-cat-${escapeHtml(target)}" data-index="1" ${bgConfig.dynamicConfig.categories[1] === '1' ? 'checked' : ''}> <span data-i18n="Anime">${shell.t("Anime")}</span></label>
+                <label style="display: flex; align-items: center; gap: 6px; font-size: var(--os-text-sm);"><input type="checkbox" class="wh-cat-${escapeHtml(target)}" data-index="2" ${bgConfig.dynamicConfig.categories[2] === '1' ? 'checked' : ''}> <span data-i18n="People">${shell.t("People")}</span></label>
               </div>
             </div>
 
 
             <div class="settings-row" style="margin-bottom: 8px;">
               <span data-i18n="Sort Order">${shell.t("Sort Order")}</span>
-              <select class="settings-select form-select" id="wh-sorting-${target}" style="max-width: 200px;">
+              <select class="settings-select form-select" id="wh-sorting-${escapeHtml(target)}" style="max-width: 200px;">
                 <option value="random" data-i18n="Random" ${bgConfig.dynamicConfig.sorting === 'random' ? 'selected' : ''}>${shell.t("Random")}</option>
                 <option value="relevance" data-i18n="Relevance" ${bgConfig.dynamicConfig.sorting === 'relevance' ? 'selected' : ''}>${shell.t("Relevance")}</option>
                 <option value="views" data-i18n="Views" ${bgConfig.dynamicConfig.sorting === 'views' ? 'selected' : ''}>${shell.t("Views")}</option>
@@ -196,9 +196,9 @@ export class BackgroundSelector {
               </select>
             </div>
 
-            <div class="settings-row" id="wh-toprange-row-${target}" style="margin-bottom: 8px; display: ${bgConfig.dynamicConfig.sorting === 'toplist' ? 'flex' : 'none'};">
+            <div class="settings-row" id="wh-toprange-row-${escapeHtml(target)}" style="margin-bottom: 8px; display: ${bgConfig.dynamicConfig.sorting === 'toplist' ? 'flex' : 'none'};">
               <span data-i18n="Toplist Range">${shell.t("Toplist Range")}</span>
-              <select class="settings-select form-select" id="wh-toprange-${target}" style="max-width: 200px;">
+              <select class="settings-select form-select" id="wh-toprange-${escapeHtml(target)}" style="max-width: 200px;">
                 <option value="1d" data-i18n="1 Day" ${bgConfig.dynamicConfig.topRange === '1d' ? 'selected' : ''}>${shell.t("1 Day")}</option>
                 <option value="3d" data-i18n="3 Days" ${bgConfig.dynamicConfig.topRange === '3d' ? 'selected' : ''}>${shell.t("3 Days")}</option>
                 <option value="1w" data-i18n="1 Week" ${bgConfig.dynamicConfig.topRange === '1w' ? 'selected' : ''}>${shell.t("1 Week")}</option>
@@ -211,7 +211,7 @@ export class BackgroundSelector {
 
             <div class="settings-row" style="margin-bottom: 8px;">
               <span data-i18n="Aspect Ratio">${shell.t("Aspect Ratio")}</span>
-              <select class="settings-select form-select" id="wh-ratios-${target}" style="max-width: 200px;">
+              <select class="settings-select form-select" id="wh-ratios-${escapeHtml(target)}" style="max-width: 200px;">
                 <option value="16x9" data-i18n="16:9 (Standard Widescreen)" ${bgConfig.dynamicConfig.ratios === '16x9' ? 'selected' : ''}>${shell.t("16:9 (Standard Widescreen)")}</option>
                 <option value="16x10" data-i18n="16:10" ${bgConfig.dynamicConfig.ratios === '16x10' ? 'selected' : ''}>${shell.t("16:10")}</option>
                 <option value="21x9" data-i18n="21:9 (Ultra-wide)" ${bgConfig.dynamicConfig.ratios === '21x9' ? 'selected' : ''}>${shell.t("21:9 (Ultra-wide)")}</option>
@@ -222,36 +222,36 @@ export class BackgroundSelector {
 
             <div class="settings-row" style="flex-direction: column; align-items: stretch; gap: 8px;">
               <span data-i18n="Search query tags" style="font-weight: 600;">${shell.t("Search query tags")}</span>
-              <div class="tag-chips-container" id="bg-tags-container-${target}" style="display: flex; flex-wrap: wrap; gap: 6px;"></div>
-              <input class="settings-input theme-input" id="bg-tag-input-${target}" type="text" data-i18n-placeholder="Type search tag (e.g. nature) and press Enter" placeholder="Type search tag (e.g. nature) and press Enter" style="width: 100%;">
+              <div class="tag-chips-container" id="bg-tags-container-${escapeHtml(target)}" style="display: flex; flex-wrap: wrap; gap: 6px;"></div>
+              <input class="settings-input theme-input" id="bg-tag-input-${escapeHtml(target)}" type="text" data-i18n-placeholder="Type search tag (e.g. nature) and press Enter" placeholder="Type search tag (e.g. nature) and press Enter" style="width: 100%;">
               
               <span data-i18n="Quick Add Suggestion Tags:" style="font-size: var(--os-text-2xs); color: var(--os-text-secondary, var(--bs-secondary-color)); margin-top: 4px;">${shell.t("Quick Add Suggestion Tags:")}</span>
               <div class="suggested-tags-container" style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px;">
                 ${["nature", "cyberpunk", "space", "minimalism", "landscape", "sci-fi", "fantasy", "abstract", "cityscape", "cars", "sunset", "mountains", "ocean"].map(tag => `
-                  <button class="settings-btn suggested-tag-pill-${target}" data-tag="${tag}" style="padding: 2px 10px; font-size: var(--os-text-2xs); height: 26px; border-radius: var(--os-radius-md);">+ ${tag}</button>
+                  <button class="settings-btn suggested-tag-pill-${escapeHtml(target)}" data-tag="${tag}" style="padding: 2px 10px; font-size: var(--os-text-2xs); height: 26px; border-radius: var(--os-radius-md);">+ ${tag}</button>
                 `).join("")}
               </div>
             </div>
           </div>
 
-          <div class="dyn-subpanel" id="dyn-sub-folder-${target}" style="display: ${bgConfig.dynamicConfig.source === 'folder' ? 'block' : 'none'}; margin-bottom: 12px;">
+          <div class="dyn-subpanel" id="dyn-sub-folder-${escapeHtml(target)}" style="display: ${bgConfig.dynamicConfig.source === 'folder' ? 'block' : 'none'}; margin-bottom: 12px;">
             <div class="settings-row">
               <span data-i18n="Local Directory Path">${shell.t("Local Directory Path")}</span>
-              <input class="settings-input theme-input" id="dyn-folder-path-${target}" type="text" value="${bgConfig.dynamicConfig.folderPath || '/usr/share/backgrounds'}" style="max-width: 320px;">
+              <input class="settings-input theme-input" id="dyn-folder-path-${escapeHtml(target)}" type="text" value="${escapeHtml(bgConfig.dynamicConfig.folderPath || '/usr/share/backgrounds')}" style="max-width: 320px;">
             </div>
           </div>
 
           <div class="settings-row" style="margin-top: 10px; margin-bottom: 12px; gap: 8px;">
             <span data-i18n="Rotation Interval">${shell.t("Rotation Interval")}</span>
             <span style="display: flex; gap: 8px; align-items: center;">
-              <select class="settings-select form-select" id="dyn-interval-${target}" style="max-width: 220px;">${this.intervalOptions(shell, bgConfig.dynamicConfig)}</select>
-              <button type="button" class="settings-btn" id="dyn-interval-reset-${target}" data-i18n="Use the theme's interval" style="display: ${this.showIntervalReset(bgConfig.dynamicConfig) ? 'inline-flex' : 'none'}; height: 32px;">${shell.t("Use the theme's interval")}</button>
+              <select class="settings-select form-select" id="dyn-interval-${escapeHtml(target)}" style="max-width: 220px;">${this.intervalOptions(shell, bgConfig.dynamicConfig)}</select>
+              <button type="button" class="settings-btn" id="dyn-interval-reset-${escapeHtml(target)}" data-i18n="Use the theme's interval" style="display: ${this.showIntervalReset(bgConfig.dynamicConfig) ? 'inline-flex' : 'none'}; height: 32px;">${shell.t("Use the theme's interval")}</button>
             </span>
           </div>
 
           <div class="settings-row">
             <span data-i18n="Layout Style">${shell.t("Layout Style")}</span>
-            <select class="settings-select form-select" id="dyn-layout-${target}" style="max-width: 200px;">
+            <select class="settings-select form-select" id="dyn-layout-${escapeHtml(target)}" style="max-width: 200px;">
               <option value="cover" data-i18n="Fill / Cover" ${bgConfig.layout === 'cover' ? 'selected' : ''}>${shell.t("Fill / Cover")}</option>
               <option value="contain" data-i18n="Fit / Contain" ${bgConfig.layout === 'contain' ? 'selected' : ''}>${shell.t("Fit / Contain")}</option>
               <option value="stretch" data-i18n="Stretch" ${bgConfig.layout === 'stretch' ? 'selected' : ''}>${shell.t("Stretch")}</option>
@@ -295,7 +295,7 @@ export class BackgroundSelector {
       out.push(`<option value="" data-i18n-skip ${own ? "" : "selected"}>${label}</option>`);
     }
     for (const ms of choices) out.push(`<option value="${ms}" data-i18n-skip ${own === String(ms) ? "selected" : ""}>${BackgroundSelector.durationLabel(shell, ms)}</option>`);
-    if (own && !choices.map(String).includes(own)) out.push(`<option value="${own}" data-i18n-skip selected>${BackgroundSelector.durationLabel(shell, own)}</option>`);
+    if (own && !choices.map(String).includes(own)) out.push(`<option value="${escapeHtml(own)}" data-i18n-skip selected>${BackgroundSelector.durationLabel(shell, own)}</option>`);
     return out.join("");
   }
 
@@ -545,8 +545,8 @@ export class BackgroundSelector {
       tagsBox.innerHTML = bgConfig.dynamicConfig.queryTags.map(tag => {
         return `
           <div class="tag-chip" style="display: inline-flex; align-items: center; gap: 4px; background: var(--os-surface-3, var(--bs-tertiary-bg)); border: 1px solid var(--os-border-color, var(--bs-border-color)); color: var(--os-text-primary, var(--bs-body-color)); padding: 2px 8px; border-radius: var(--os-radius-md); font-size: var(--os-text-xs);">
-            <span>${tag}</span>
-            <span class="delete-bg-tag" data-tag="${tag}" style="cursor: pointer; font-weight: bold; opacity: 0.7;">&times;</span>
+            <span>${escapeHtml(tag)}</span>
+            <span class="delete-bg-tag" data-tag="${escapeHtml(tag)}" style="cursor: pointer; font-weight: bold; opacity: 0.7;">&times;</span>
           </div>
         `;
       }).join("");

@@ -144,9 +144,11 @@ impl<P: DataPlane, L: LkgCommit> Applier<P, L> {
 
     /// Bring the data plane to exactly `target` (used for rollback and for boot).
     fn converge(&mut self, from: &Generation, target: &Generation) -> Result<(), PlaneError> {
+        // The inbound set first: a peer never exists before the list that limits it. When the
+        // list can't be installed no peer is added.
+        self.plane.swap_acl(&target.inbound)?;
         let widen: Vec<PeerConfig> = target.peers.values().cloned().collect();
         self.plane.widen(&widen)?;
-        self.plane.swap_acl(&target.inbound)?;
         let gone: Vec<String> = from.peers.keys().filter(|k| !target.peers.contains_key(*k)).cloned().collect();
         if !gone.is_empty() {
             self.plane.remove_peers(&gone)?;

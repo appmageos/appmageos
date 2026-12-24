@@ -1,4 +1,4 @@
-import { OsAppShellBase, command, state } from "@appmage/app-sdk";
+import { OsAppShellBase, command, state, escapeHtml, textFieldOf } from "@appmage/app-sdk";
 import { appDialogs } from "@appmage/app-sdk/component";
 import { CalendarStateStore } from "../CalendarStateStore.js";
 import { CalendarSidebar } from "./CalendarSidebar.js";
@@ -15,6 +15,7 @@ import { CalendarConflictModal } from "./CalendarConflictModal.js";
 import { CalendarSettingsModal } from "./CalendarSettingsModal.js";
 import { IcsImportExportModal } from "./IcsImportExportModal.js";
 import { AddCalendarModal } from "./AddCalendarModal.js";
+import { guestMailOf } from "../guest-mail.js";
 import { CalendarModel, NOTIFY, RECURRENCES, SCOPES } from "../CalendarModel.js";
 import { CALENDAR_VIEWS, calendarWritable } from "../CalendarStateStore.js";
 /**
@@ -118,8 +119,8 @@ export class OsCalendarApp extends OsAppShellBase {
   }, input => this.model.readEvent(input));
 
   calendar_event_create = command({
-    id: "calendar.event.create", risk: "local-write",
-    description: "Create an event (title, start and end required; ISO date-times, or YYYY-MM-DD with allDay). Defaults to the default calendar. Remote calendars need acknowledgeRemoteWrite; attendees are only notified if notifyAttendees says so (default none). Confirmed by readback; remote delivery is not proven.",
+    id: "calendar.event.create", risk: "local-write", destinations: { title: "none", description: "none", location: "none", conferenceUrl: "none" },
+    description: "Create an event (title, start and end required; ISO date-times, or YYYY-MM-DD with allDay). Defaults to the default calendar. Remote calendars need acknowledgeRemoteWrite; the attendees are mailed an invitation only with notifyAttendees all (default none: no mail, though the event can still appear in their calendar). Confirmed by readback; remote delivery is not proven.",
     inputSchema: { type: "object", properties: { calendarId: id, ...eventFields }, required: ["title", "start", "end"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 20_000,
@@ -127,8 +128,8 @@ export class OsCalendarApp extends OsAppShellBase {
   }, input => this.model.createEvent(input));
 
   calendar_event_update = command({
-    id: "calendar.event.update", risk: "local-write",
-    description: "Change fields of one event by exact id (scope: this event, following, or whole series). Start and end change together. Only given fields change. Confirmed by readback.",
+    id: "calendar.event.update", risk: "local-write", destinations: { title: "none", description: "none", location: "none", conferenceUrl: "none" },
+    description: "Change fields of one event by exact id (scope: event is one day, named by that day's id; following is that day and all later ones; series is every day). Start and end change together. Only given fields change. On a remote calendar the attendees are mailed the change only with notifyAttendees all (default none). Confirmed by readback.",
     inputSchema: { type: "object", properties: { eventId: id, scope: { type: "string", enum: SCOPES }, ...eventFields }, required: ["eventId"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 20_000,
@@ -137,7 +138,7 @@ export class OsCalendarApp extends OsAppShellBase {
 
   calendar_event_delete = command({
     id: "calendar.event.delete", risk: "destructive",
-    description: "DESTRUCTIVE. Delete one event, occurrence or series by exact id. Remote calendars need acknowledgeRemoteWrite. Confirmed by the service no longer returning the event.",
+    description: "DESTRUCTIVE. Delete one event by exact id (scope: event is one day of a repeating event, named by that day's id; following is that day and all later ones; series is every day). Remote calendars need acknowledgeRemoteWrite; the attendees are mailed only with notifyAttendees all (default none). Confirmed by the service no longer returning the event.",
     inputSchema: { type: "object", properties: { eventId: id, scope: { type: "string", enum: SCOPES }, notifyAttendees: { type: "string", enum: NOTIFY }, acknowledgeRemoteWrite: { type: "boolean" } }, required: ["eventId"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 20_000,
@@ -145,7 +146,7 @@ export class OsCalendarApp extends OsAppShellBase {
   }, input => this.model.deleteEvent(input));
 
   calendar_calendar_create = command({
-    id: "calendar.calendar.create", risk: "local-write",
+    id: "calendar.calendar.create", destinations: { description: "none" }, risk: "local-write",
     description: "Create a local calendar (name 1-64 printable characters, optional #rrggbb color).",
     inputSchema: { type: "object", properties: { name: { type: "string", maxLength: 64 }, color: { type: "string", maxLength: 7 }, description: { type: "string", maxLength: 256 } }, required: ["name"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -468,13 +469,21 @@ export class OsCalendarApp extends OsAppShellBase {
         }
       },
       onDeleteRecurring: (occ) => {
-        RecurringEditScopeDialog.show("Delete", (scope) => this._deleteEvent(occ, scope));
+        RecurringEditScopeDialog.show("Delete", async (scope) => {
+          const notify = await this._askGuestMail(occ);
+          if (notify) await this._deleteEvent(occ, scope, notify);
+        });
       },
       onDelete: (occ) => this._confirmDelete(occ)
     });
   }
   /** Delete asks first and names the event (docs/usage.md, Delete). There is no Undo, so none is offered. */
   async _confirmDelete(occ) {
+    if (guestMailOf(this.store.state.calendars, occ)) {
+      const notify = await this._askGuestMail(occ);
+      if (notify) await this._deleteEvent(occ, undefined, notify);
+      return Boolean(notify);
+    }
     const ok = await appDialogs.confirm("Delete \"{title}\"?", {
       title: "Delete event",
       vars: { title: occ.title || appDialogs.t("event") },
@@ -483,10 +492,26 @@ export class OsCalendarApp extends OsAppShellBase {
     if (ok) await this._deleteEvent(occ);
     return ok;
   }
+  /** How the guests of a deleted event hear of it: "all" or "none"; null when the person cancels. Asks only when there are guests to mail. */
+  async _askGuestMail(occ) {
+    if (!guestMailOf(this.store.state.calendars, occ)) return "none";
+    const answer = await appDialogs.show("choice", "Delete \"{title}\"? It has guests.", {
+      title: "Delete event",
+      vars: { title: occ.title || appDialogs.t("event") },
+      isDestructive: true,
+      actions: [
+        { id: "cancel", value: "cancel", label: appDialogs.t("Cancel"), primary: true },
+        { id: "none", value: "none", label: appDialogs.t("Delete without email"), tone: "danger" },
+        { id: "all", value: "all", label: appDialogs.t("Delete and email guests"), tone: "danger" },
+      ],
+    });
+    const choice = answer && typeof answer === "object" ? answer.payload?.value ?? answer.value ?? answer.action : answer;
+    return ["all", "none"].includes(choice) ? choice : null;
+  }
   /** Runs the verified delete command; the notice reports what the service confirmed, or why it failed. */
-  async _deleteEvent(occ, scope) {
+  async _deleteEvent(occ, scope, notifyAttendees = "none") {
     try {
-      await this.store.execute("calendar.event.delete", { eventId: occ.id, ...(scope ? { scope } : {}), acknowledgeRemoteWrite: true, notifyAttendees: "default" });
+      await this.store.execute("calendar.event.delete", { eventId: occ.id, ...(scope ? { scope } : {}), acknowledgeRemoteWrite: true, notifyAttendees });
       this._showToast("Event deleted");
       return true;
     } catch (error) {
@@ -539,12 +564,10 @@ export class OsCalendarApp extends OsAppShellBase {
       if (toastContainer) toastContainer.innerHTML = "";
     }, 4000);
   }
-  _escape(value) {
-    return String(value ?? "").replace(/[&<>"'`]/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;" })[char]);
-  }
+  _escape(value) { return escapeHtml(value); }
   _setupKeyboardShortcuts() {
     const handler = (e) => {
-      if (e.target.matches("input, textarea, select") || document.querySelector(".event-editor-modal-backdrop") || document.querySelector(".event-quick-create-popover")) {
+      if (textFieldOf(e) || e.target.matches("input, textarea, select") || document.querySelector(".event-editor-modal-backdrop") || document.querySelector(".event-quick-create-popover")) {
         return;
       }
       if (e.altKey) return;

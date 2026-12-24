@@ -221,6 +221,8 @@ export const ComponentSchema = z.object({
     path: z.string()
   })).default([]),
   ephemeral: z.boolean().default(false),
+  // Somebody chose a throwaway VM: it is erased when it stops. `ephemeral` without this comes from an old default.
+  throwaway: z.boolean().default(false),
   networkMode: z.enum(["bridge", "host"]).default("bridge"),
   // Strict: an unsupported choice such as `privileged` is rejected, never silently downgraded to the unprivileged default.
   security: z.object({

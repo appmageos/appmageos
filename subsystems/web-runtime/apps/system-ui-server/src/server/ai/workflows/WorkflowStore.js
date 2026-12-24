@@ -14,7 +14,9 @@ const RUN_ID = /^(run|dry)-[A-Za-z0-9-]{4,80}$/u;
 export class WorkflowStore extends BaseClass {
   constructor(userConfigDir, appServer = null, { retention = RETENTION, now = () => Date.now() } = {}) {
     super(appServer);
+    // protected-place: the registered "assistant-store" of the settings folder it is given
     this.dir = path.join(userConfigDir, "ai-agent", "workflows");
+    // protected-place: the registered "assistant-store" of the settings folder it is given
     this.runsDir = path.join(userConfigDir, "ai-agent", "workflow-runs");
     this.retention = retention;
     this.now = now;

@@ -174,12 +174,20 @@ test("UserAccountService manages accounts, per-user isolation, Keyring credentia
   assert.ok(oauthSession.authUrl.includes("code_challenge="));
   assert.ok(oauthSession.state);
 
-  const oauthCompleted = await service.completeOAuthFlow({
-    providerId: "google",
-    code: "test_oauth_code_456",
-    state: oauthSession.state,
-    codeVerifier: oauthSession.codeVerifier
-  });
+  // The provider answers; no value in a request ever stands in for it.
+  const realFetch = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = async (url, options = {}) => {
+    asked.push(String(url));
+    return Response.json(options.method === "POST" ? { access_token: "tok", refresh_token: "ref", expires_in: 3600 } : { email: "ada@example.com", name: "Ada" });
+  };
+  let oauthCompleted;
+  try {
+    oauthCompleted = await service.completeOAuthFlow({ code: "test_oauth_code_456", state: oauthSession.state });
+    await assert.rejects(service.completeOAuthFlow({ code: "again", state: oauthSession.state }), /Invalid or expired/, "each sign-in is used once");
+  } finally { globalThis.fetch = realFetch; }
+  assert.equal(asked.length, 2, "the code was exchanged with the provider");
+  assert.equal(oauthCompleted.username, "ada@example.com");
   assert.ok(oauthCompleted.id);
   assert.equal(oauthCompleted.providerId, "google");
   assert.equal(oauthCompleted.health, "connected");
@@ -339,7 +347,7 @@ test("OAuth client secrets remain machine-local systemd configuration", () => {
   const google = fs.readFileSync(googlePath, "utf8");
 
   assert.match(unit, /EnvironmentFile=-\/etc\/appmage\/online-accounts\.env/);
-  assert.match(google, /APPMAGE_GOOGLE_CLIENT_SECRET/);
+  assert.match(google, /serverSecret\("APPMAGE_GOOGLE_CLIENT_SECRET"\)/); // read once, out of the environment (take-secrets.js)
   assert.doesNotMatch(google, /clientSecret\s*=\s*["'][^"']+["']/);
   assert.doesNotMatch(google, /clientSecret:\s*this\.clientSecret/);
 });
@@ -361,5 +369,32 @@ test("Google OAuth fails preflight without machine credentials and leaves no cal
     assert.equal(service._pendingOAuthSessions.size, 0);
   } finally {
     google.clientSecret = originalSecret;
+  }
+});
+
+test("the sign-in callback answers only a sign-in of this process, and a stray request ends nothing", async () => {
+  const appServer = new MockAppServer();
+  const service = new UserAccountService(appServer);
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "appmage-oauth-"));
+  const other = path.join(folder, "other.json");
+  fs.writeFileSync(other, JSON.stringify({ providerId: "google", clientId: "x", codeVerifier: "y", redirectUri: "z", createdAt: Date.now() }));
+  try {
+    const { state, redirectUri } = await service.startOAuthFlow({ providerId: "google" });
+    const outside = path.relative("/run/appmage/oauth", other).replace(/\.json$/u, "");
+    for (const wrong of ["unknown", outside, "", "__proto__"]) {
+      const answer = await fetch(`${redirectUri}?code=test_x&state=${encodeURIComponent(wrong)}`);
+      assert.equal(answer.status, 400, wrong);
+      await answer.text();
+    }
+    assert.ok(fs.existsSync(other), "no file is read or removed by a name from the address");
+    assert.equal(service.checkOAuthFlow(state).status, "waiting");
+    const denied = await fetch(`${redirectUri}?error=access_denied&state=${state}`);
+    assert.equal(denied.status, 400);
+    assert.equal(service.checkOAuthFlow(state).status, "failed");
+    assert.equal(service._loopbackServer, null, "the listener closes with the last sign-in");
+    assert.equal(service.listAccounts?.().length ?? 0, 0);
+  } finally {
+    await service.onServerStop();
+    fs.rmSync(folder, { recursive: true, force: true });
   }
 });

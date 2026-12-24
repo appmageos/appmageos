@@ -4,6 +4,9 @@ import { accountProviderRegistry } from "../accounts/AccountProviderRegistry.js"
 import { ChatStorage } from "../chat/ChatStorage.js";
 import { ChatBlobStore } from "../chat/ChatBlobStore.js";
 import { ChatMutationEngine } from "../chat/ChatMutationEngine.js";
+import path from "node:path";
+import { usingPlaces } from "../helpers/open-places.js";
+import { forAnApp } from "../permissions/ApprovedPlaces.js";
 import { resolveWhatsAppDisplayName, extractWhatsAppJidInfo, isPlaceholderTitle } from "../contacts/PhoneIdentity.js";
 
 // A contact's own name: aggregated contacts carry displayName (with isNamed false when it is only a number or
@@ -77,14 +80,8 @@ export default class UnifiedChatService extends BaseService {
         if (accountService) {
           const accounts = (await Promise.resolve(accountService.listAccounts?.() || [])).filter(Boolean);
           const chatAccounts = accounts.filter(acc => acc.providerId === "whatsapp");
-          const activeIds = new Set(chatAccounts.map(acc => acc.id));
-          const storedSources = await this.storage.getSources();
-          for (const stale of storedSources) {
-            if (stale.providerType !== "local" && !activeIds.has(stale.accountId)) {
-              await this.storage.purgeSource(stale.id);
-              this.appServer?.io?.emit("chat-source-removed", { sourceId: stale.id });
-            }
-          }
+          // An account missing from this list keeps its chats: the list is also empty when the accounts could not be
+          // read. Chats go only with "removed" below, when a person removes the account.
           for (const acc of chatAccounts) {
               const source = await this.storage.upsertSource({
                 id: acc.id,
@@ -127,6 +124,15 @@ export default class UnifiedChatService extends BaseService {
       }
     };
 
+    // Removing an account already takes its chats along (WhatsAppBridgeManager.removeAccount); this is for what is left.
+    const forgetAccount = async (accountId) => {
+      for (const source of await this.storage.getSources()) {
+        if (!accountId || source.providerType === "local" || source.accountId !== accountId) continue;
+        await this.storage.purgeSource(source.id);
+        this.appServer?.io?.emit("chat-source-removed", { sourceId: source.id });
+      }
+    };
+
     this._accountSyncTimer = setTimeout(() => {
       syncAccounts().catch(() => {});
     }, 100);
@@ -135,7 +141,7 @@ export default class UnifiedChatService extends BaseService {
     // Register HTTP handlers for media and blob streaming
     const fileServer = this.appServer?.getFileServer?.();
     if (fileServer?.registerHandler) {
-      fileServer.registerHandler("/api/chat/media/:filename", async (req, res) => {
+      fileServer.registerHandler("/api/chat/media/:filename", { access: "session", bytes: "remote" }, async (req, res) => {
         const filename = req.params?.filename;
         if (!filename) return res.status(400).send("Filename required");
         const fs = await import("fs");
@@ -147,7 +153,7 @@ export default class UnifiedChatService extends BaseService {
         return res.status(404).send("Media file not found");
       });
 
-      fileServer.registerHandler("/api/blobs/:id", async (req, res) => {
+      fileServer.registerHandler("/api/blobs/:id", { access: "session", bytes: "remote" }, async (req, res) => {
         const id = req.params?.id;
         if (!id) return res.status(400).send("Blob ID required");
         const blob = await this.storage.getBlob(id);
@@ -164,7 +170,10 @@ export default class UnifiedChatService extends BaseService {
     // Listen for real-time account additions / removals
     if (typeof this.appServer?.io?.on === "function") {
       this.appServer.io.on("user-accounts-changed", () => syncAccounts().catch(() => {}));
-      this.appServer.io.on("online-accounts-changed", () => syncAccounts().catch(() => {}));
+      this.appServer.io.on("online-accounts-changed", ({ action, accountId } = {}) => {
+        if (action !== "removed") return void syncAccounts().catch(() => {});
+        forgetAccount(accountId).catch((error) => this.log.warn("The chats of a removed account could not be removed", { error: error?.message }));
+      });
       // A contact named, renamed or merged: its direct chats take the name now, not at the chat's next message.
       this.appServer.io.on("contacts-changed", () => this.scheduleContactTitleRefresh());
       this.appServer.io.on("whatsapp-connection-state", ({ accountId, status, user }) => {
@@ -904,23 +913,13 @@ export default class UnifiedChatService extends BaseService {
 
     if (Array.isArray(media)) {
       for (const m of media) {
-        let blobId = m.blobId;
-        let providerFilePath = m.filePath || null;
-        if (!blobId && m.filePath) {
-          try {
-            const fs = await import("fs");
-            if (await fileExistsSafe(m.filePath)) {
-              const buffer = await readFile(m.filePath);
-              const stored = await this.blobStore.storeBlob(buffer, {
-                mimeType: m.mimeType,
-                originalFilename: m.filename || m.filePath.split("/").pop()
-              });
-              blobId = stored.id;
-              await this.storage.upsertBlob(stored);
-            }
-          } catch (err) {
-            this.log.warn(`Error reading attached file: ${err.message}`);
-          }
+        // Every channel gets a path in our own store, never the caller's: a named file is read once, here, whatever else is given.
+        let blobId = m.filePath ? null : m.blobId;
+        let providerFilePath = null;
+        if (m.filePath) {
+          const stored = await this.keepFile(m);
+          blobId = stored.id;
+          providerFilePath = stored.storagePath;
         } else if (!blobId && (m.buffer || m.dataUrl)) {
           const buffer = m.buffer || Buffer.from(String(m.dataUrl).split(",", 2)[1] || "", "base64");
           if (buffer.length > 32 * 1024 * 1024) throw new Error("Attachment exceeds the 32 MB Unified Chat limit");
@@ -936,7 +935,7 @@ export default class UnifiedChatService extends BaseService {
         }
 
         if (blobId && !providerFilePath) providerFilePath = (await this.storage.getBlob(blobId))?.storagePath || null;
-        providerMedia.push({ ...m, blobId, filePath: providerFilePath });
+        providerMedia.push({ ...m, ...(m.filePath ? { filename: m.filename || path.basename(m.filePath) } : {}), path: undefined, blobId, filePath: providerFilePath });
 
         parts.push({
           id: crypto.randomUUID(),
@@ -1087,7 +1086,24 @@ export default class UnifiedChatService extends BaseService {
   }
 
   async saveDraft(conversationId, text, replyToMessageId = null, attachments = []) {
-    return this.storage.saveDraft(conversationId, text, replyToMessageId, attachments);
+    // What an app names is kept as it is now: the person may send the draft much later.
+    const kept = !forAnApp() ? attachments : await Promise.all((attachments || []).map(async (item) => {
+      const filePath = item?.filePath || item?.path;
+      if (!filePath) return item;
+      const stored = await this.keepFile({ ...item, filePath });
+      return { ...item, path: undefined, filename: item.filename || path.basename(filePath), blobId: stored.id, filePath: stored.storagePath };
+    }));
+    return this.storage.saveDraft(conversationId, text, replyToMessageId, kept);
+  }
+
+  /** Reads the file that an attachment names, once, and keeps a copy in our own store: what is sent later is this copy. */
+  async keepFile({ filePath, mimeType, filename }) {
+    const buffer = await usingPlaces(async (places) => (await places.file(filePath)).handle.readFile()).catch((error) => {
+      throw Object.assign(new Error("The attached file could not be read"), { code: error.code || "ATTACHMENT_UNREADABLE" });
+    });
+    const stored = await this.blobStore.storeBlob(buffer, { mimeType, originalFilename: filename || path.basename(filePath) });
+    await this.storage.upsertBlob(stored);
+    return stored;
   }
 
   // --- SEARCH ---

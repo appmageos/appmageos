@@ -9,6 +9,7 @@
 // Assistant put on screen (`show`), a one-line type box, and the controls (mute / interrupt / talk, type,
 // open the turn in the Assistant, end). The controls show on hover or focus (always on touch screens and
 // while something needs an answer). The part names (`aga-vc-*`) are kept for automation (showcase tooling).
+import { remoteImageHtml } from "@appmage/app-sdk";
 import { SUBAGENT_ACTIVE } from "./AgentSubAgentsPanel.js";
 import { voiceCardView } from "./voiceCard.js";
 import { approveText, denyText } from "./planApproval.js";
@@ -444,11 +445,10 @@ export class AssistantIsland {
     } else if (item.kind === "text") {
       body.append(el("p", item.text));
     } else if (item.kind === "image") {
-      const img = el("img");
-      img.alt = item.title;
-      img.referrerPolicy = "no-referrer";
-      img.src = item.url;
-      body.append(img);
+      // A picture from outside is asked for only when the person clicks it (RemoteImages.js).
+      const holder = el("div");
+      holder.innerHTML = remoteImageHtml(item.url, { t: (key, values) => this.host.t(key, values) });
+      body.append(holder);
     } else {
       const label = item.kind === "link" ? item.url : item.path;
       const p = el("p", label);

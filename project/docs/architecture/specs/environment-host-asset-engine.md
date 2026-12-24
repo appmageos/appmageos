@@ -3,7 +3,7 @@ title: AppMageOS Experience Runtime & Asset Engine
 description: Frozen v1 implementation specification for an OS-native realtime 2D/3D Experience Runtime (Babylon.js/WebGL2) and content-addressed Asset Engine, giving AI agents instant-experience and persistent game-project capabilities through a normal Experience Project, Actions as lifecycle/control plane, a Runtime Bridge for live mutation, and a zero-resident Experience Host -- production default is a dynamically created WebView inside the existing appmage-desktop-shell process (Model B), with the standalone appmage-experience-host retained for fullscreen/game sessions and dev/test use.
 guide: architecture
 version: 1.2.0
-last_updated: 2026-12-19
+last_updated: 2026-12-23
 maturity: concept
 ---
 
@@ -1131,6 +1131,11 @@ asset://kenney/nature/tree-pine-01
 The Asset Engine resolves the reference.
 
 If ten projects use the same tree, only one physical cached object is required.
+
+Only root writes the store. The Asset Engine hands Root1 a file (`SharedAssetAdd`); root reads it with the caller's
+rights, hashes it while copying, and stores it only under that hash (`appmage_storage_server/shared_store.py`). So
+an object is what its name says, whoever added it. Objects from an older version are checked once after the update,
+and one that doesn't match its name is removed and downloaded again when it is needed.
 
 Private/user-generated assets must obey the platform resource-scope model and must not become publicly visible merely because the Asset Engine uses content addressing.
 

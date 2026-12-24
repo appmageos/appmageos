@@ -2,6 +2,7 @@
 // (user-home-persistence.md section 1b): readable by every account, written only by Root1's
 // SetAiDevicePolicy through the session agent's administrator window (verb ai-device-policy-set).
 // Per-user approvals and caches live in each account's own folders instead.
+// protected-place: the device folder is in ProtectedPlaces.js itself (outside every home).
 export const AI_DEVICE_POLICY_DIR = "/var/lib/appmage/ai-agent";
 
 /**

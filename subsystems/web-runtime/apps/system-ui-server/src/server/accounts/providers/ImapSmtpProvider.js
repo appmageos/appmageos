@@ -1,7 +1,11 @@
 import { BaseAccountProvider } from "../BaseAccountProvider.js";
 import { isExplicitRejection } from "../accountFailure.js";
+import { openMailConnection, mailArgument } from "../MailConnection.js";
 
 export default class ImapSmtpProvider extends BaseAccountProvider {
+  /** An extra certificate authority for tests; people add theirs to the computer's trust store. */
+  constructor({ ca } = {}) { super(); this._ca = ca; }
+
   static id = "imap-smtp";
   static name = "Custom Email (IMAP / SMTP / POP3)";
   static icon = "bi bi-envelope-at-fill";
@@ -79,39 +83,11 @@ export default class ImapSmtpProvider extends BaseAccountProvider {
     }
   }
 
-  async _probeSocket(host, port, useTls = true) {
-    const net = await import("net");
-    const tls = await import("tls");
-
-    return new Promise((resolve, reject) => {
-      let socket;
-      const timeout = 6000;
-      let timer = setTimeout(() => {
-        if (socket) socket.destroy();
-        reject(new Error("Connection timed out"));
-      }, timeout);
-
-      const onConnect = () => {
-        clearTimeout(timer);
-        if (socket) socket.end();
-        resolve(true);
-      };
-
-      try {
-        if (useTls) {
-          socket = tls.default.connect({ host, port, timeout, rejectUnauthorized: false }, onConnect);
-        } else {
-          socket = net.default.createConnection({ host, port, timeout }, onConnect);
-        }
-        socket.on("error", (err) => {
-          clearTimeout(timer);
-          reject(err);
-        });
-      } catch (err) {
-        clearTimeout(timer);
-        reject(err);
-      }
-    });
+  async _probeSocket(host, port, ssl = true) {
+    const { socket } = await openMailConnection({ protocol: "imap", host, port, ssl, timeoutMs: 6000, ca: this._ca });
+    socket.on("error", () => {});
+    socket.end();
+    return true;
   }
 
   async fetchMessages(credentials, options = {}, onTokenRefreshed = null) {
@@ -126,11 +102,10 @@ export default class ImapSmtpProvider extends BaseAccountProvider {
       throw new Error("Missing IMAP connection credentials (host, email, or password)");
     }
 
-    const net = await import("net");
-    const tls = await import("tls");
+    const login = [email, password].map(value => `"${mailArgument(value).replace(/[\\"]/g, "\\$&")}"`).join(" ");
+    const { socket, greeted } = await openMailConnection({ protocol: "imap", host, port, ssl: useSsl, ca: this._ca });
 
     return new Promise((resolve, reject) => {
-      let socket;
       const timeout = 12000;
       let timer = setTimeout(() => {
         if (socket) socket.destroy();
@@ -151,33 +126,33 @@ export default class ImapSmtpProvider extends BaseAccountProvider {
         socket.write(`${currentTag} ${cmd}\r\n`);
       };
 
-      const onConnect = () => {
-        // Wait for server greeting
-      };
-
-      const connectSocket = () => {
-        try {
-          if (useSsl) {
-            socket = tls.default.connect({ host, port, timeout, rejectUnauthorized: false }, onConnect);
-          } else {
-            socket = net.default.createConnection({ host, port, timeout }, onConnect);
-          }
-        } catch (err) {
-          clearTimeout(timer);
-          reject(err);
-        }
-      };
-
-      connectSocket();
-
       socket.on("data", (chunk) => {
         buffer += chunk.toString("utf-8");
 
         // Check if server greeting received
         if (tagCount === 0 && buffer.includes("* OK")) {
           buffer = "";
+          start();
+          return;
+        }
+
+        // Process active command response
+        if (currentTag && buffer.includes(`${currentTag} `)) {
+          const resp = buffer;
+          buffer = "";
+          const isOk = resp.includes(`${currentTag} OK`);
+          const cb = pendingCallback;
+          pendingCallback = null;
+          if (cb) {
+            if (isOk) cb(null, resp);
+            else cb(new Error(resp), resp);
+          }
+        }
+      });
+
+      const start = () => {
           // Step 1: Login
-          sendCommand(`LOGIN "${email.replace(/"/g, '\\"')}" "${password.replace(/"/g, '\\"')}"`, (err, res) => {
+          sendCommand(`LOGIN ${login}`, (err, res) => {
             if (err) {
               clearTimeout(timer);
               socket.end();
@@ -222,27 +197,13 @@ export default class ImapSmtpProvider extends BaseAccountProvider {
               });
             });
           });
-          return;
-        }
-
-        // Process active command response
-        if (currentTag && buffer.includes(`${currentTag} `)) {
-          const resp = buffer;
-          buffer = "";
-          const isOk = resp.includes(`${currentTag} OK`);
-          const cb = pendingCallback;
-          pendingCallback = null;
-          if (cb) {
-            if (isOk) cb(null, resp);
-            else cb(new Error(resp), resp);
-          }
-        }
-      });
+      };
 
       socket.on("error", (err) => {
         clearTimeout(timer);
         reject(err);
       });
+      if (greeted) start(); // the greeting came before STARTTLS
     });
   }
 
@@ -325,7 +286,6 @@ export default class ImapSmtpProvider extends BaseAccountProvider {
     const creds = credentials || {};
     const host = creds.smtpHost;
     const port = Number(creds.smtpPort || 587);
-    const useSsl = creds.smtpSsl !== false && (port === 465);
     const email = creds.email;
     const password = creds.password;
 
@@ -333,8 +293,6 @@ export default class ImapSmtpProvider extends BaseAccountProvider {
       throw new Error("Missing SMTP connection credentials (host, email, or password)");
     }
 
-    const net = await import("net");
-    const tls = await import("tls");
     const crypto = await import("crypto");
 
     const fromAddress = draft.from || email;
@@ -385,8 +343,10 @@ export default class ImapSmtpProvider extends BaseAccountProvider {
       }
     }
 
+    const envelope = [`MAIL FROM:<${mailArgument(fromAddress)}>`, ...allRecipients.map(r => `RCPT TO:<${mailArgument(r)}>`)];
+    const { socket, greeted } = await openMailConnection({ protocol: "smtp", host, port, timeoutMs: 15000, ca: this._ca });
+
     return new Promise((resolve, reject) => {
-      let socket;
       const timeout = 15000;
       let timer = setTimeout(() => {
         if (socket) socket.destroy();
@@ -399,27 +359,11 @@ export default class ImapSmtpProvider extends BaseAccountProvider {
         `AUTH LOGIN`,
         Buffer.from(email).toString("base64"),
         Buffer.from(password).toString("base64"),
-        `MAIL FROM:<${fromAddress}>`,
-        ...allRecipients.map(r => `RCPT TO:<${r}>`),
+        ...envelope,
         `DATA`,
         `${rawMime}\r\n.`,
         `QUIT`
       ];
-
-      const onConnect = () => {
-        // Wait for 220 banner
-      };
-
-      try {
-        if (useSsl) {
-          socket = tls.default.connect({ host, port, timeout, rejectUnauthorized: false }, onConnect);
-        } else {
-          socket = net.default.createConnection({ host, port, timeout }, onConnect);
-        }
-      } catch (err) {
-        clearTimeout(timer);
-        return reject(err);
-      }
 
       socket.on("data", (chunk) => {
         const line = chunk.toString("utf-8");
@@ -446,6 +390,7 @@ export default class ImapSmtpProvider extends BaseAccountProvider {
         clearTimeout(timer);
         reject(err);
       });
+      if (greeted) socket.write(`${steps[step++]}\r\n`); // the greeting came before STARTTLS
     });
   }
 

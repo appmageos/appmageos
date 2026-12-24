@@ -1,14 +1,17 @@
 import { formatsTag } from "@appmage/app-sdk/region-formats";
-import { TourHighlighter } from "./tourHighlight.js";
-import { surfacePlacement } from "@appmage/app-sdk/presets";
+import { hasStatusArea, isStatusApplet } from "../../statusArea.js";
+import { TourHighlighter, findTourTarget } from "./tourHighlight.js";
+import { appletForSurface, surfacePlacement } from "@appmage/app-sdk/presets";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { OsWindowManager, overlayBus, savePageCopy } from "@appmage/app-sdk/hosting";
-import { getEffectivePanel, OS_PRESETS } from "@appmage/app-sdk/presets";
+import { getEffectivePanel, getEffectivePanelSettings, OS_PRESETS } from "@appmage/app-sdk/presets";
 import { removeAppletFromPanelSettings } from "./panel-content-state.js";
 import { PanelMenuBar } from "./PanelMenuBar.js";
-import { edgeSurfaceCssPerLogical } from "../../CoordinateSpace.js";
+import { logicalRectToCss } from "../../CoordinateSpace.js";
+import { panelAnchor, panelCssPerLogical, panelLayout } from "../../PanelGeometry.js";
 import { contractError } from "@appmage/app-sdk/component";
 import { command, state } from "@appmage/app-sdk/component";
+import { shellSurfaceId } from "../../ShellSurface.js";
 
 const APPLET_TYPE_MAP = {
   launcher: "LauncherApplet",
@@ -20,6 +23,7 @@ const APPLET_TYPE_MAP = {
   recordingindicator: "RecordingIndicatorApplet",
   callindicator: "CallIndicatorApplet",
   leaseindicator: "LeaseIndicatorApplet",
+  remotesession: "RemoteSessionApplet",
   tray: "TrayApplet",
   clock: "ClockApplet",
   quicksettings: "QuickSettingsApplet",
@@ -50,14 +54,15 @@ const appletForMenu = component => Object.keys(PANEL_APPLET_MENUS).find(id => PA
 // listed it, so an active call never showed in the panel): the ongoing call and its time, one click back to Phone.
 // The lease indicator too (cloud-try-compute-pool.md §14.4): a machine that ends at a set time always
 // shows the time left; it hides itself on any other machine.
-const SYSTEM_APPLETS = ["leaseindicator", "callindicator", "recordingindicator"];
+// The remote session sign: whoever sits at the computer sees that its desktop is shown elsewhere, and can end it.
+const SYSTEM_APPLETS = ["leaseindicator", "remotesession", "callindicator", "recordingindicator"];
 export function withSystemApplets(layout) {
   let result = layout;
   for (const applet of SYSTEM_APPLETS) {
     const all = [...result.left, ...result.center, ...result.right];
     if (all.includes(applet)) continue;
     for (const section of ["right", "left", "center"]) {
-      const at = result[section].findIndex(id => ["tray", "quicksettings", "clock"].includes(id));
+      const at = result[section].findIndex(isStatusApplet);
       if (at >= 0) { result = { ...result, [section]: [...result[section].slice(0, at), applet, ...result[section].slice(at)] }; break; }
     }
   }
@@ -192,6 +197,29 @@ export class OsDesktopPanel extends DesktopComponentBase {
       orientation: ["left", "right"].includes(position) ? "vertical" : "horizontal",
       thickness: Number(this.panelSettings.height) || 48
     };
+  }
+
+  /** This panel's rectangle on its monitor (logical pixels), beside the panels that reserve space before it. */
+  outputRect() {
+    const screen = globalThis.window?.screen || {};
+    const preset = this.rawSettings?.presetMode || document.documentElement.dataset.preset || "classic";
+    const own = { id: this.panelId, position: this.panelContext?.position, height: this.panelContext?.thickness, autoHide: this.panelSettings?.autoHide };
+    const id = String(this.panelId);
+    return panelLayout(getEffectivePanelSettings(this.rawSettings, preset)?.panels, screen).panels.get(id) || panelLayout([own], screen).panels.get(id);
+  }
+
+  /** The anchor a popup request sends for a box or a point of this page: see PanelGeometry. */
+  anchorFor(box) {
+    return panelAnchor(box, this.outputRect());
+  }
+
+  /** What a popup of one of this panel's applets sends as its place: the applet's box, or none when it is not here. */
+  popupAnchor(overlay, appletId = null) {
+    const applet = appletId || appletForSurface(overlay);
+    const el = findTourTarget(this.applets, applet === "dock" ? ["dock:apps", "applet:launcher"] : [`applet:${applet}`]);
+    return el
+      ? { source: { coordinateSpace: "output", surface: shellSurfaceId() }, anchor: this.anchorFor(el.getBoundingClientRect()) }
+      : { source: { coordinateSpace: "screen", surface: shellSurfaceId() }, anchor: { x: 0, y: 0, width: 0, height: 0 } };
   }
 
   async render() {
@@ -439,7 +467,7 @@ export class OsDesktopPanel extends DesktopComponentBase {
 
     // Applets a person wrote and placed go on the panel with the status area (tray,
     // Quick Settings or clock), after the style's own applets in the section they asked for.
-    const statusPanel = ["tray", "quicksettings", "clock"].some(id => [...activeLayout.left, ...activeLayout.center, ...activeLayout.right].includes(id));
+    const statusPanel = hasStatusArea(activeLayout);
     if (statusPanel) {
       for (const [extensionId, placement] of Object.entries(this.extensionApplets || {})) {
         const section = ["left", "center", "right"].includes(placement?.section) ? placement.section : "right";
@@ -574,6 +602,8 @@ export class OsDesktopPanel extends DesktopComponentBase {
         type: "panel",
         x: e.clientX,
         y: e.clientY,
+        surface: shellSurfaceId(),
+        anchor: this.anchorFor({ x: e.clientX, y: e.clientY }),
         sourcePanelId: this.panelId,
         sourceEdge: this.panelContext.position,
         sourceThickness: this.panelContext.thickness
@@ -664,7 +694,7 @@ export class OsDesktopPanel extends DesktopComponentBase {
       };
       socket.on("transient-surface-open", this._onTransientOpen);
       socket.on("transient-surface-close", this._onTransientClose);
-      // the overlay host alone gets "transient-surface-close"; every client gets "transient-surface-ended"
+      // the overlay host alone gets "transient-surface-close"; every surface of the person's own gets "transient-surface-ended"
       socket.on("transient-surface-ended", this._onTransientClose);
 
       // A menu opened or closed by another page (the overlay itself, a shortcut).
@@ -731,16 +761,9 @@ export class OsDesktopPanel extends DesktopComponentBase {
       socket.on("screencast-stopped", this._onScreencastStopped);
 
       this._onForwardPanelClick = (data) => {
-        const pos = this.panelSettings.position || "top";
-        let localX = data.x;
-        let localY = data.y;
-
-        if (pos === "bottom") {
-          localY = data.y - (data.screenHeight - 60);
-        } else if (pos === "right") {
-          localX = data.x - (data.screenWidth - 60);
-        }
-
+        if (String(data?.panelId) !== String(this.panelId)) return;
+        const panel = this.outputRect();
+        const { x: localX, y: localY } = logicalRectToCss(data, { origin: panel, cssPerLogical: panelCssPerLogical(panel) });
         const el = document.elementFromPoint(localX, localY);
         if (el) {
           const clickTarget = el.closest("button, [data-action]") || el;
@@ -772,7 +795,7 @@ export class OsDesktopPanel extends DesktopComponentBase {
       };
       socket.on("SETTINGS_CHANGED", this._onSettingsChanged);
       // "show me how" and the welcome tour outline the real control on this panel.
-      this.tourHighlighter = new TourHighlighter({ getApplets: () => this.applets, getEdge: () => this.panelContext?.position, getPanelWindow: () => `panel_${this.panelId}` });
+      this.tourHighlighter = new TourHighlighter({ getApplets: () => this.applets, getEdge: () => this.panelContext?.position, getPanelWindow: () => `panel_${this.panelId}`, getPanelRect: () => this.outputRect() });
       this._onShowHow = (payload) => this.tourHighlighter.show(payload);
       this._onShowHowEnd = () => this.tourHighlighter.clear();
       socket.on("assistant:show-how", this._onShowHow);
@@ -959,8 +982,8 @@ export class OsDesktopPanel extends DesktopComponentBase {
       panelId: String(this.panelId),
       readEdge: () => this.panelContext?.position || "top",
       readViewport: () => ({ width: window.innerWidth, height: window.innerHeight }),
-      // The panel spans its edge, so its CSS pixel size is its length over the output's logical length.
-      readCssPerLogical: () => edgeSurfaceCssPerLogical({ edge: this.panelContext?.position || "top" }),
+      readCssPerLogical: () => panelCssPerLogical(this.outputRect()),
+      readOrigin: () => this.outputRect(),
       onSwitch: (component, appletId) => this.switchShellOverlay(component, appletId)
     });
     this._onMenuGeometry = (data) => this.menuBar?.noteGeometry(data);
@@ -988,8 +1011,7 @@ export class OsDesktopPanel extends DesktopComponentBase {
       component: overlay,
       ...(owner ? { owner } : {}),
       lane: "interactive",
-      source: { coordinateSpace: "screen" },
-      anchor: { x: 0, y: 0, width: 0, height: 0 },
+      ...this.popupAnchor(overlay, appletId),
       placement: "center",
       behavior: { keyboard: "exclusive", dismissOnEscape: true, dismissOnOutsideClick: true, dismissOnFocusLoss, toggle: false },
       props: { sourcePanelId: this.panelId, sourceEdge: this.panelContext.position, sourceRegion }
@@ -1037,8 +1059,7 @@ export class OsDesktopPanel extends DesktopComponentBase {
         ...(owner ? { owner } : {}),
         component: overlay,
         lane: "interactive",
-        source: { coordinateSpace: "screen" },
-        anchor: { x: 0, y: 0, width: 0, height: 0 },
+        ...this.popupAnchor(overlay),
         placement: "center",
         behavior: { keyboard: "exclusive", dismissOnEscape: true, dismissOnOutsideClick: true, dismissOnFocusLoss, toggle: true },
         props: { sourcePanelId: this.panelId, sourceEdge: this.panelContext.position, sourceRegion }

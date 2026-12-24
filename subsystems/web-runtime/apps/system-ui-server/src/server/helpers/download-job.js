@@ -23,6 +23,7 @@ export const DOWNLOAD_FAILURES = Object.freeze({
   "checksum-mismatch": "The downloaded file was damaged and has been discarded. Try again.",
   "disk-full": "There is not enough free disk space.",
   "write-failed": "The file could not be saved on this machine.",
+  "too-large": "The file is larger than allowed.",
   stalled: "The download stopped making progress. Try again.",
   cancelled: "The download was cancelled.",
   "transfer-failed": "The download could not be completed. Try again.",
@@ -49,7 +50,7 @@ export function failureCode(record) {
 const isOffline = (c) => c?.state === "unavailable" || c?.state === "blocked";
 
 // Failures another try cannot fix by itself, whatever the network does.
-const FINAL_FAILURES = new Set(["cancelled", "checksum-mismatch", "disk-full", "write-failed"]);
+const FINAL_FAILURES = new Set(["cancelled", "checksum-mismatch", "disk-full", "write-failed", "too-large"]);
 
 /**
  * Wait-for-network plumbing over PlatformCapabilityService (getConnectivity/onConnectivity).

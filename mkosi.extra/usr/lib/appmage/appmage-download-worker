@@ -20,20 +20,21 @@ commits after its own independent verification.
 
 import errno
 import hashlib
+import ipaddress
 import json
 import logging
 import os
 import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
 import threading
 import time
-import urllib.request
 
-from appmage_dbus_server.jobs import JobStore, TERMINAL_STATES, valid_job_id
+from appmage_dbus_server.jobs import JobStore, valid_job_id
 
 DESYNC = "/usr/lib/appmage/desync"
 CHUNK_CACHE = "/var/cache/appmage/chunk-store"
@@ -60,7 +61,9 @@ LOG = logging.getLogger("appmage-download-worker")
 # curl exit codes the resume loop treats specially.
 CURL_RANGE_ERROR = 33   # server answered a ranged GET with 200 (no range / If-Range mismatch)
 CURL_HTTP_ERROR = 22    # -f: HTTP status >= 400 (416 = stale .part larger than the object)
+CURL_TOO_LARGE = 63     # --max-filesize
 CURL_WRITE_ERROR = 23   # the local write failed (disk full, read-only, ...)
+CURL_REDIRECT = 47      # --max-redirs: the answer sends us to another address
 CURL_TIMEOUT = 28       # connect timeout, stall (--speed-limit/--speed-time) or --max-time
 
 # Every attempt has a deadline (First-Run spec §2 rule 3): a connect timeout,
@@ -90,6 +93,7 @@ SERVER_UNAVAILABLE = "server-unavailable"
 CHECKSUM_MISMATCH = "checksum-mismatch"
 DISK_FULL = "disk-full"
 WRITE_FAILED = "write-failed"
+TOO_LARGE = "too-large"
 TRANSFER_FAILED = "transfer-failed"
 
 FAILURE_MESSAGES = {
@@ -100,6 +104,7 @@ FAILURE_MESSAGES = {
     CHECKSUM_MISMATCH: "The downloaded file was damaged and has been discarded.",
     DISK_FULL: "There is not enough free disk space.",
     WRITE_FAILED: "The file could not be saved on this machine.",
+    TOO_LARGE: "The file is larger than allowed.",
     TRANSFER_FAILED: "Transfer failed.",
 }
 
@@ -140,6 +145,15 @@ def _write_failure(path):
     except OSError:
         return WRITE_FAILED
     return DISK_FULL if free < 64 * 1024 * 1024 else WRITE_FAILED
+
+
+def _space_left(path):
+    """False when writing on would leave the shared cache without its reserve (5 %, at most 512 MiB)."""
+    try:
+        usage = shutil.disk_usage(os.path.dirname(path) or "/")
+    except OSError:
+        return True
+    return usage.free > min(512 * 1024 * 1024, usage.total // 20)
 
 
 def _is_html(content_type):
@@ -188,7 +202,71 @@ def _response_validator(header_dump):
     return fields.get("last-modified", "")
 
 
-def _fetch_resumable(url, dest, update, expected_bytes=None):
+# One reading of an address for this program and curl: no user name, no unusual character in the host.
+_WEB_ADDRESS = re.compile(r"(https?)://(\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)(?::(\d{1,5}))?(?:[/?#][^\s\\]*)?", re.IGNORECASE)
+MAX_REDIRECTS = 10
+
+
+def _origin(url):
+    """(scheme, host, port) of a web address, or None when it is not a plain one."""
+    match = _WEB_ADDRESS.fullmatch(url or "")
+    if not match:
+        return None
+    scheme, host = match.group(1).lower(), match.group(2).lower()
+    return scheme, host, int(match.group(3) or (443 if scheme == "https" else 80))
+
+
+def _on_the_internet(address):
+    """False for this computer, the local network, a private network and every other special range."""
+    ip = ipaddress.ip_address(address.partition("%")[0])
+    if ip.version == 6:
+        inner = ip.ipv4_mapped or ip.sixtofour
+        if ip in ipaddress.ip_network("64:ff9b::/96"):  # an IPv4 address as a network without IPv4 writes it
+            inner = ipaddress.ip_address(int(ip) & 0xffffffff)
+        if inner is not None:
+            ip = inner
+        elif ip.is_site_local or ip in ipaddress.ip_network("::/96"):  # two outdated local forms
+            return False
+    return ip.is_global and not ip.is_multicast
+
+
+def _is_number(host):
+    """True for an address written as a number, in any of its forms; every other host is a name to look up."""
+    if host.startswith("["):
+        return True
+    try:
+        socket.inet_aton(host)
+        return True
+    except OSError:
+        return False
+
+
+def _pinned(url):
+    """The curl options that bind this one connection to an address of the internet. A download an account asked for
+    runs as root and is given to that account, so it must not reach what only this computer or its network can. The
+    portal this computer is set to use may be anywhere; an administrator chose it."""
+    from appmage_dbus_server.system_config import resolve_portal_url  # brings D-Bus: only when it is needed
+    origin = _origin(url)
+    if origin is None:
+        raise TransferError(REJECTED, "not a plain web address")
+    if origin == _origin(resolve_portal_url()):
+        return []
+    _scheme, host, port = origin
+    literal = _is_number(host)
+    try:
+        found = {row[4][0] for row in socket.getaddrinfo(host.strip("[]"), port, type=socket.SOCK_STREAM)}
+    except OSError as error:
+        raise TransferError(REJECTED if literal else NETWORK_UNAVAILABLE, "the host was not found") from error
+    usable = sorted(address for address in found if _on_the_internet(address))
+    if not usable:
+        # A network's sign-in page gives every name an address of its own: that is a network to wait for.
+        raise TransferError(REJECTED if literal else NETWORK_UNAVAILABLE, "the host is not on the internet")
+    if literal:
+        return []
+    return ["--resolve", f"{host}:{port}:" + ",".join(f"[{a}]" if ":" in a else a for a in usable)]
+
+
+def _fetch_resumable(url, dest, update, expected_bytes=None, max_bytes=None, internet_only=False):
     """Download url to dest, resuming a partial <dest>.part with a Range
     request. The validator (ETag/Last-Modified) of the response that started
     the .part is kept in <dest>.part.validator and sent as If-Range, so a
@@ -199,27 +277,47 @@ def _fetch_resumable(url, dest, update, expected_bytes=None):
     Every attempt has a connect timeout, a stall limit and an overall limit.
     Raises TransferError: NETWORK_UNAVAILABLE after MAX_IDLE_ATTEMPTS attempts
     in a row that could not reach the source (the .part is kept for the next
-    job), or the real failure (not found, refused, disk full, ...) at once."""
+    job), or the real failure (not found, refused, disk full, ...) at once.
+
+    internet_only: every address, also each one a redirect names, is looked up
+    and checked here, and curl connects to exactly what was checked."""
+    # verified-by: handle_http (expectedSha256) and handle_desync_blob (caibxSha256, then the root hash)
     tmp = dest + ".part"
     validator_path = tmp + ".validator"
     headers_path = tmp + ".headers"
     idle = 0
     last = NETWORK_UNAVAILABLE
+    at, redirects = url, 0
     while idle < MAX_IDLE_ATTEMPTS:
         if stop.is_set():
             return False
+        source, at = at, url  # each attempt starts at the source again; only a redirect goes on from here
+        pinned = []
+        if internet_only:
+            try:
+                pinned = ["--max-redirs", "0", *_pinned(source)]
+            except TransferError as error:
+                if error.code != NETWORK_UNAVAILABLE:
+                    raise
+                idle, redirects, last = idle + 1, 0, error.code
+                if idle < MAX_IDLE_ATTEMPTS:
+                    time.sleep(min(30, 2 ** idle))
+                continue
         have = os.path.getsize(tmp) if os.path.exists(tmp) else 0
         if not have:
             _discard(validator_path)
         validator = _read_text(validator_path) if have else ""
-        cmd = ["curl", "-fL", "--retry", "0", "-C", str(have), "-o", tmp,
+        # Only web addresses, also after a redirect; the address is never read as an option.
+        cmd = ["curl", "--proto", "=http,https", "--proto-redir", "=http,https", "-fL", "--retry", "0", "-C", str(have), "-o", tmp,
                "--connect-timeout", str(CONNECT_TIMEOUT_S),
                "--speed-limit", str(STALL_BYTES_PER_S), "--speed-time", str(STALL_SECONDS),
                "--max-time", str(ATTEMPT_MAX_SECONDS),
-               "-D", headers_path, "-w", "%{http_code} %{content_type}"]
+               "-D", headers_path, "-w", "%{http_code} %{content_type}\n%{redirect_url}", *pinned]
+        if max_bytes:
+            cmd += ["--max-filesize", str(max(1, max_bytes - have))]
         if validator:
             cmd += ["-H", f"If-Range: {validator}"]
-        cmd.append(url)
+        cmd += ["--", source]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         while proc.poll() is None:
             if stop.is_set() or paused.is_set():
@@ -227,17 +325,33 @@ def _fetch_resumable(url, dest, update, expected_bytes=None):
                 proc.wait(timeout=10)
                 return False
             cur = os.path.getsize(tmp) if os.path.exists(tmp) else 0
+            if max_bytes and (cur > max_bytes or not _space_left(tmp)):
+                proc.terminate()
+                proc.wait(timeout=10)
+                _discard(tmp, validator_path, headers_path)
+                raise TransferError(TOO_LARGE if cur > max_bytes else DISK_FULL, f"stopped at {cur} bytes")
             if expected_bytes:
                 update(progress=min(99, int(cur * 100 / expected_bytes)),
                        phase="downloading",
                        metadata_merge={"bytesDone": cur, "bytesTotal": expected_bytes})
             time.sleep(1)
+        # The signal goes to the whole unit, so curl ends too: that is no failure of the transfer.
+        if stop.is_set() or paused.is_set():
+            return False
         out = (proc.stdout.read() or "").strip() if proc.stdout else ""
         if proc.stdout:
             proc.stdout.close()
-        status, _sep, content_type = out.partition(" ")
+        answer, _sep, redirect = out.partition("\n")
+        status, _sep, content_type = answer.partition(" ")
         dump = _read_text(headers_path)
         _discard(headers_path)
+        if internet_only and proc.returncode == CURL_REDIRECT:
+            redirects += 1
+            if redirects > MAX_REDIRECTS:
+                raise TransferError(REJECTED, "too many redirects")
+            at = redirect.strip()
+            continue
+        redirects = 0
         if status in ("200", "206") and _is_html(content_type) and not url.lower().endswith((".html", ".htm")):
             # Rule 5: a network sign-in page answers with HTML. Never keep it
             # as (part of) the file: cut the .part back to what it was.
@@ -265,6 +379,9 @@ def _fetch_resumable(url, dest, update, expected_bytes=None):
             if not total or int(total.group(1)) != have:
                 _discard(tmp, validator_path)
                 continue
+        if proc.returncode == CURL_TOO_LARGE or (max_bytes and os.path.exists(tmp) and os.path.getsize(tmp) > max_bytes):
+            _discard(tmp, validator_path)
+            raise TransferError(TOO_LARGE, f"more than {max_bytes} bytes")
         if proc.returncode == 0:
             os.replace(tmp, dest)
             _discard(validator_path)
@@ -296,7 +413,7 @@ def _fetch_resumable(url, dest, update, expected_bytes=None):
     raise TransferError(last, f"no progress after {MAX_IDLE_ATTEMPTS} attempts")
 
 
-def _relax_cache_permissions(dest):
+def _relax_cache_permissions(dest, account_folder=None):
     """This worker runs as root under UMask=0077 (needed for the
     internal-update-target/block-device job class -- see the unit's own
     comment), so os.makedirs()/os.replace() leave every newly-created
@@ -307,12 +424,14 @@ def _relax_cache_permissions(dest):
     final shared location -- and a 0700 directory it can't even traverse
     makes that move fail with a bare EACCES. Only ever called for the
     'download.http' artifact path, never for a desync-blob block-device
-    target (that one must stay root-only).
+    target (that one must stay root-only). The account's own folder keeps the
+    mode the DownloadManager gave it: only that account enters.
     """
     os.chmod(dest, 0o644)
     d = os.path.dirname(dest)
     while d and d != "/" and d != CACHE_ROOT:
-        os.chmod(d, 0o755)
+        if d != account_folder:
+            os.chmod(d, 0o755)
         d = os.path.dirname(d)
 
 
@@ -324,15 +443,15 @@ def _sha256(path):
     return h.hexdigest()
 
 
-def _try_sources(sources, dest, update, expected_bytes):
+def _try_sources(sources, dest, update, expected_bytes, max_bytes=None, internet_only=False):
     errors = []
     for url in sources:
         try:
-            if _fetch_resumable(url, dest, update, expected_bytes):
+            if _fetch_resumable(url, dest, update, expected_bytes, max_bytes, internet_only):
                 return True
             return False  # cancelled/paused
         except TransferError as error:  # try the next mirror
-            if error.code in (DISK_FULL, WRITE_FAILED):
+            if error.code in (DISK_FULL, WRITE_FAILED, TOO_LARGE):
                 raise  # another mirror cannot fix the local disk
             LOG.warning("source failed: %s", error)
             errors.append(error)
@@ -346,14 +465,15 @@ def _try_sources(sources, dest, update, expected_bytes):
 def handle_http(md, update):
     dest = md["destinationPath"]
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    if not _try_sources(md["sources"], dest, update, md.get("expectedBytes")):
+    if not _try_sources(md["sources"], dest, update, md.get("expectedBytes"), md.get("maxBytes"),
+                        internet_only=bool(md.get("accountFolder"))):  # asked for by an account, not by root itself
         return "stopped"
     if md.get("expectedSha256"):
         got = _sha256(dest)
         if got != md["expectedSha256"]:
             os.unlink(dest)
             raise TransferError(CHECKSUM_MISMATCH, f"got {got}, want {md['expectedSha256']}")
-    _relax_cache_permissions(dest)
+    _relax_cache_permissions(dest, md.get("accountFolder"))
     update(progress=100, phase="complete",
            metadata_merge={"bytesDone": os.path.getsize(dest)})
     return True
@@ -372,6 +492,7 @@ def _is_network_error(stderr_text):
 def handle_desync_blob(md, update):
     """Reconstruct a blob (file or block device) from a remote chunk store,
     seeded against the currently-active data so only changed chunks move."""
+    # verified-by: the index hash from the signed manifest below, then dm-verity in the finalize step
     target = md["destinationPath"]
     caibx_url = md["caibxUrl"]
     store_url = md["chunkStoreUrl"]
@@ -467,6 +588,8 @@ def handle_desync_blob(md, update):
             except OSError:
                 pass
             time.sleep(3)
+        if stop.is_set():
+            return "stopped"
         if proc.returncode == 0:
             break
         err = (proc.stderr.read() or "").strip()
@@ -494,8 +617,8 @@ def main():
 
     store = JobStore()
     job_id = sys.argv[1]
-    record = store.get(job_id)
-    if record["state"] in TERMINAL_STATES:
+    record = store.begin(job_id, "Transfer started.")
+    if record is None:
         return 0
     handler = HANDLERS.get(record["kind"])
     if handler is None:
@@ -519,8 +642,6 @@ def main():
         if changes:
             store.update(job_id, **changes)
 
-    store.update(job_id, state="running", phase="starting",
-                 startedAt=int(time.time() * 1000), message="Transfer started.")
     return run_job(store, job_id, handler, record, update)
 
 

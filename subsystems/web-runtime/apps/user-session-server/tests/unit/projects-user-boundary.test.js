@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import os from 'node:os';
-import { authenticateGatewayIdentity } from '../../src/session/main.js';
+import { authenticateGatewayIdentity, authenticateGatewayRequest } from '../../src/session/main.js';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
@@ -14,6 +14,15 @@ describe('Projects per-user process boundary', () => {
     const identity = authenticateGatewayIdentity({ uid, user: 'different-name', appId: 'org.appmage.Agent' });
     expect(identity.osUser.uid).toBe(uid);
     expect(identity.osUser.home).toBe(os.userInfo().homedir);
+  });
+
+  // The session decides by this name who is an administrator and whose password is checked.
+  test('a caller cannot name another account', () => {
+    const own = os.userInfo().username;
+    const uid = process.getuid();
+    expect(authenticateGatewayIdentity({ uid, user: 'someone-else', local: true }).osUser.username).toBe(own);
+    const headers = { 'x-appmage-uid': String(uid), 'x-appmage-user': 'someone-else' };
+    expect(authenticateGatewayRequest(new Request('http://session/rpc', { headers })).osUser.username).toBe(own);
   });
 
   test('production service and Projects RPC have no caller-selected home/UID path', async () => {

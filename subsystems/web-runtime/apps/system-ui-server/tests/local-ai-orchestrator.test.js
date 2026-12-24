@@ -49,6 +49,7 @@ function makeFakeDownloadService({ shouldFail = false, delayMs = 0 } = {}) {
 function makeFakeRegistry(initialStates = {}) {
   const overlay = new Map(Object.entries(initialStates));
   return {
+    reconcile: async () => {},
     getState: (id) => overlay.get(id) || { state: ModelState.NOT_DOWNLOADED },
     markDownloading: (id) => overlay.set(id, { state: ModelState.DOWNLOADING }),
     markError: (id, reason) => overlay.set(id, { state: ModelState.ERROR, reason }),
@@ -71,6 +72,13 @@ function makeOrchestrator(overrides = {}) {
     ...overrides,
   });
 }
+
+test("a model that root has proven since the session looked is used, not downloaded again", async () => {
+  const downloadService = makeFakeDownloadService(), registry = makeFakeRegistry();
+  registry.reconcile = async () => { registry.markDownloaded("model-a", { hfFile: "a.gguf" }); };
+  await makeOrchestrator({ downloadService, registry, downloadOnDemand: false }).ensureRunner("llm-model-a", "model-a");
+  expect(downloadService.calls).toEqual([]);
+});
 
 describe("LocalAiOrchestrator._execCommandFor — live-verified against a real llama-server (test laptop, 2026-09-13)", () => {
   test("an llm entry produces the exact confirmed-working llama-server invocation", async () => {

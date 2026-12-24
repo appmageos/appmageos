@@ -1,7 +1,10 @@
 import { permissionGate } from "../../../system-ui-server/src/server/permissions/PermissionGate.js";
+import { withApprovedPlaces } from "../../../system-ui-server/src/server/permissions/ApprovedPlaces.js";
 import { isPermissionTag } from "../../../system-ui-server/src/server/permissions/AppPermissions.js";
 import { assertPermission } from "../shared/permissions.js";
+import { assertMayCall } from "../shared/audience.js";
 import { createPermissionPrompter } from "../../../system-ui-server/src/server/permissions/PermissionPrompt.js";
+import { refusedForMarkedProgram } from "../../../system-ui-server/src/core/agent-self-services.js";
 import { randomUUID } from "node:crypto";
 import { DEFAULT_LIMITS, MessageType, errorEnvelope, resultEnvelope, protocolError } from "../shared/protocol.js";
 import { validate, invalidParams } from "../runtime-kit/Validation.js";
@@ -85,6 +88,8 @@ export class RpcRouter {
     if (typeof message.method !== "string" || !message.method.includes(".")) throw protocolError("INVALID_METHOD", "RPC method must be Component.method");
     const descriptor = this.registry.getRpcMethod(message.method);
     if (!state.identity?.userId || !state.identity?.appId || state.closed) throw protocolError("RPC_CONTEXT_UNAVAILABLE","Authenticated RPC context is required");
+    // The login screen calls only what is declared for it (`loginScreen: true`), before any module loads.
+    assertMayCall(state.identity, message.method, descriptor.metadata);
     // Tag-level refusal before any module loads (an installed app never loads a system-only module).
     requireCapability(state.identity, descriptor.metadata);
     const refused = permissionGate.refusal(state.identity, descriptor);
@@ -92,30 +97,32 @@ export class RpcRouter {
     if (descriptor.ownerAppId && signal.aborted) throw protocolError("REQUEST_CANCELLED","Request cancelled before module loading");
     const definition = descriptor.RpcClass ? descriptor : await this.registry.resolveRpcMethod(message.method);
     requireCapability(state.identity, definition.metadata);
-    refuseForAgentActor(message, definition.metadata);
+    refuseForAgentActor(message, state.identity, definition.metadata);
     if (definition.ownerAppId && signal.aborted) throw protocolError("REQUEST_CANCELLED","Request cancelled during module loading");
     const params = await validateAsync(definition.metadata.schema, message.params ?? {});
     // With the parameters known: scoped grants (folders, settings), own-data, first-use consent.
-    refuseUnless(await permissionGate.authorize(state.identity, definition, params), message.method);
+    const decision = await permissionGate.authorize(state.identity, definition, params);
+    refuseUnless(decision, message.method);
     const socket = this.transport.createSocketFacade(state);
     const req = { socket, signal, identity: state.identity, requestId: message.id };
     return this.context.run({
       requestId: String(message.id), rpcMethod: message.method, userId: state.identity.userId,
       appId: state.identity.appId, osUser: state.identity.osUser, user: state.identity.user,
       session: socket.session, signal, rpcState: state,
-    }, async () => {
+    }, () => withApprovedPlaces(decision.places, async () => {
       const server=definition.appServerFor ? definition.appServerFor(this.appServer) : this.appServer;
       const rpc = new definition.RpcClass(req, server);
       rpc.session = socket.session;
       await rpc.initialize?.();
       if (definition.ownerAppId && signal.aborted) throw protocolError("REQUEST_CANCELLED","Request cancelled during RPC initialization");
-      return rpc[definition.name](params, { ...message.context, signal, identity: state.identity });
-    });
+      const actor = actorOf(message, state.identity);
+      return rpc[definition.name](params, { ...message.context, ...(actor ? { actor } : {}), signal, identity: state.identity });
+    }));
   }
 }
 
 // A session capability ("area.verb" / "area:verb") is checked against the identity's own list, as
-// before phase 3: the greeter and job scopes carry a fixed list, a signed-in user "*". It comes
+// before phase 3: job scopes carry a fixed list, a signed-in user "*", the login screen none. It comes
 // from `capability:` (alongside an app-permission tag, e.g. the AI call bridge: system-only for
 // apps, voip.agent.use so the login screen is refused too) or from a `permission:` that is not a tag.
 function requireCapability(identity, metadata = {}) {
@@ -123,15 +130,20 @@ function requireCapability(identity, metadata = {}) {
   if (metadata.permission && !isPermissionTag(metadata.permission)) assertPermission(identity, metadata.permission);
 }
 
-// A request marked as the Assistant's or a stored automation's (os-cfg run with APPMAGE_ACTOR,
-// which the Assistant's sandbox broker and every terminal the Assistant starts set) never reaches
-// a method closed to agents (agent: false), whoever's socket it arrives on. The mark only ever
-// narrows: a request without it is checked as before (security review 2026-12-07).
+// A request of the Assistant's or a stored automation's never reaches a method closed to agents
+// (`agent: false`, or one of the Assistant's own controls), whoever's socket it arrives on. The mark is
+// the request's own (os-cfg run with APPMAGE_ACTOR, which the Assistant's sandbox broker and every
+// terminal the Assistant starts set) or the kernel's (session/peer.js). It only ever narrows.
 const AGENT_ACTORS = new Set(["assistant", "automation"]);
-function refuseForAgentActor(message, metadata = {}) {
-  const actor = message?.context?.actor;
-  if (!AGENT_ACTORS.has(actor) || metadata.agent !== false) return;
-  throw protocolError("NOT_FOR_AGENTS", `${message.method} is for the person only; the ${actor === "assistant" ? "Assistant" : "automation"} cannot call it`);
+const actorOf = (message, identity) => [message?.context?.actor, identity?.actor].find((actor) => AGENT_ACTORS.has(actor)) || null;
+
+function refuseForAgentActor(message, identity, metadata = {}) {
+  const actor = actorOf(message, identity);
+  if (actor && (metadata.agent === false || refusedForMarkedProgram(message.method))) {
+    throw protocolError("NOT_FOR_AGENTS", `${message.method} is for the person only; the ${actor === "assistant" ? "Assistant" : "automation"} cannot call it`);
+  }
+  // An answer that must be the person's own (`pageOnly: true`) comes from one of their surfaces, never from a program.
+  if (metadata.pageOnly === true && identity?.page !== true) throw protocolError("PAGE_ONLY", `${message.method} is the person's own answer: it comes from a window of this computer, a notification or their phone, never from a program`);
 }
 
 function refuseUnless(decision, method) {

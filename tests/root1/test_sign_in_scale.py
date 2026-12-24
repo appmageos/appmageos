@@ -7,6 +7,8 @@ import appmage_sign_in_scale as scale
 from appmage_dbus_server import sign_in_scale as operations
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import dbus_isolation
+from real_dbus import answer  # noqa: E402
+from root1_call import Root  # noqa: E402
 
 PATCHES = []
 BASE = ROOT / "mkosi.extra/etc/greetd/wayfire-login.ini"
@@ -74,18 +76,21 @@ class RememberedScale(Machine):
         self.assertEqual(self.greeter(), {})
 
     def test_a_scale_that_does_not_fit_becomes_the_largest_step_that_does(self):
+        self.assertEqual((scale.MIN_LOGICAL_WIDTH, scale.MIN_LOGICAL_HEIGHT), (800, 505), "the measured sign-in page (TASK-925)")
         self.screen()
         for kept in (1.75, 2):
             self.keep(eDP_1=kept)
-            self.assertEqual(self.greeter(), {"eDP-1": 1.5}, f"1920x1080 kept at {kept}")
+            self.assertEqual(self.greeter(), {"eDP-1": kept}, f"1920x1080 kept at {kept}: the page fits")
         self.keep(eDP_1=1.25)
         self.assertEqual(self.greeter(), {"eDP-1": 1.25}, "never larger than what was kept")
         self.keep(eDP_1=2)
         self.screen(mode="2560x1440")
         self.assertEqual(self.greeter(), {"eDP-1": 2.0}, "more pixels: the kept scale itself")
-        for small in ("1366x768", "1280x720", "1024x600"):
+        for small, step in (("1366x768", 1.5), ("1280x720", 1.25)):
             self.screen(mode=small)
-            self.assertEqual(self.greeter(), {}, f"{small}: nothing larger fits")
+            self.assertEqual(self.greeter(), {"eDP-1": step}, f"{small} kept at 2: the largest step that fits")
+        self.screen(mode="1024x600")
+        self.assertEqual(self.greeter(), {}, "1024x600: nothing larger fits")
         self.screen(mode="")
         self.assertEqual(self.greeter(), {}, "size unknown")
 
@@ -151,15 +156,27 @@ class RememberedScale(Machine):
 class StartLoginShell(Machine):
     """The real end of start-login-shell, with this machine's folders and a compositor that only says how it was started."""
 
-    def start(self, helper=None):
+    def start(self, helper=None, keyboard_helper=None, vconsole=None):
         source = (APPMAGE / "start-login-shell").read_text()
-        tail = source[source.index("scaled_config="):] if "scaled_config=" in source else source[source.index("exec wayfire"):]
+        tail = source[source.index("greeter_config="):]
         module = self.root / "helper.py"
         text = (APPMAGE / "appmage_sign_in_scale.py").read_text()
         for old, new in {"/var/lib/appmage/config/sign-in-scale.json": self.state, "/sys/class/drm": self.drm, "/etc/greetd/wayfire-login.ini": BASE}.items():
             self.assertIn(f'"{old}"', text); text = text.replace(f'"{old}"', f'"{new}"')
         module.write_text(helper if helper is not None else text)
-        tail = tail.replace("/usr/lib/appmage/appmage_sign_in_scale.py", str(module)).replace("timeout -k 1 4", "timeout -k 1 2")
+        # The system keyboard (appmage_keyboard.py) from this machine's own vconsole.conf.
+        keyboard = self.root / "keyboard.py"
+        keyboard_text = (APPMAGE / "appmage_keyboard.py").read_text()
+        for old, new in {"/etc/vconsole.conf": self.root / "vconsole.conf", "/etc/X11/xorg.conf.d/00-keyboard.conf": self.root / "00-keyboard.conf"}.items():
+            self.assertIn(f'"{old}"', keyboard_text); keyboard_text = keyboard_text.replace(f'"{old}"', f'"{new}"')
+        keyboard.write_text(keyboard_helper if keyboard_helper is not None else keyboard_text)
+        if vconsole is not None:
+            (self.root / "vconsole.conf").write_text(vconsole)
+        # The shipped configuration stays /etc/greetd/wayfire-login.ini for the compositor; helpers read the repo's copy.
+        tail = tail.replace('greeter_config=/etc/greetd/wayfire-login.ini', f'greeter_config=/etc/greetd/wayfire-login.ini; shipped={BASE}', 1)
+        tail = tail.replace('--greeter-config "$greeter_config"', '--greeter-config "$shipped"')
+        tail = tail.replace('--base "$greeter_config"', '--base "${keyboard_config:-$shipped}"')
+        tail = tail.replace("/usr/lib/appmage/appmage_sign_in_scale.py", str(module)).replace("/usr/lib/appmage/appmage_keyboard.py", str(keyboard)).replace("timeout -k 1 4", "timeout -k 1 2")
         tools = self.root / "bin"; tools.mkdir(exist_ok=True)
         (tools / "wayfire").write_text('#!/bin/sh\necho "STARTED $2"\ncase "$2" in /etc/*) ;; *) cat "$2";; esac\n'); (tools / "wayfire").chmod(0o755)
         done = subprocess.run(["bash", "-c", "set -euo pipefail\n" + tail], capture_output=True, text=True, timeout=20,
@@ -188,6 +205,28 @@ class StartLoginShell(Machine):
         for helper in ("raise SystemExit(3)", "syntax error here", "import time; time.sleep(60)", "print('/nowhere/at.all')"):
             self.assertEqual(self.start(helper), self.DEFAULT, helper)
 
+    def test_the_system_keyboard_reaches_the_login_screen(self):
+        """TASK-897: the layout chosen at install, not a fixed us."""
+        self.screen()
+        out = self.start(vconsole='KEYMAP=de-latin1-nodeadkeys\nXKBLAYOUT=de\nXKBVARIANT=nodeadkeys\n')
+        self.assertTrue(out.startswith("STARTED " + str(self.root / "run/wayfire-login-keyboard.ini")), out)
+        self.assertIn("[input]\nxkb_layout = de\nxkb_variant = nodeadkeys\n", out)
+        self.assertNotIn("xkb_layout = us", out)
+        self.assertIn("appmage_login_shell = /usr/bin/shell --login-mode", out, "the rest of the shipped configuration")
+
+    def test_the_keyboard_and_a_kept_scale_both_apply(self):
+        self.screen(); self.keep(eDP_1=1.5)
+        out = self.start(vconsole="XKBLAYOUT=gb\n")
+        self.assertIn("xkb_layout = gb", out)
+        self.assertIn("[output:eDP-1]\nscale = 1.500000\n", out)
+
+    def test_us_or_an_unreadable_keyboard_starts_the_normal_screen(self):
+        self.screen()
+        self.assertEqual(self.start(vconsole="KEYMAP=us\nXKBLAYOUT=us\n"), self.DEFAULT)
+        self.assertEqual(self.start(vconsole="XKBLAYOUT=$(reboot)\n"), self.DEFAULT)
+        for helper in ("raise SystemExit(3)", "syntax error here", "import time; time.sleep(60)", "print('/nowhere/at.all')"):
+            self.assertEqual(self.start(keyboard_helper=helper), self.DEFAULT, helper)
+
 
 class Bus:
     """logind with the given sessions: (uid, seat, properties)."""
@@ -198,8 +237,10 @@ class Bus:
             def interface(self, _interface): return self
             def ListSessions(self, timeout):
                 if bus.broken: raise operations.dbus.exceptions.DBusException("no reply")
-                return [(str(i), s[0], "person", s[1], f"/s/{i}") for i, s in enumerate(bus.sessions)]
-            def GetAll(self, _interface, timeout): return bus.sessions[int(path.rsplit("/", 1)[1])][2]
+                return answer("org.freedesktop.login1.Manager", "ListSessions",
+                              [(str(i), s[0], "person", s[1], f"/s/{i}") for i, s in enumerate(bus.sessions)])
+            def GetAll(self, _interface, timeout):
+                return answer("org.freedesktop.DBus.Properties", "GetAll", bus.sessions[int(path.rsplit("/", 1)[1])][2])
         return Target()
 
 
@@ -208,19 +249,19 @@ REQUEST = json.dumps({"screens": [{"output": "eDP-1", "scale": 1.5}]})
 
 
 class Service:
-    def __init__(self, *sessions, deny=False, broken=False):
-        self.bus, self.deny, self.calls, self.log = Bus(*sessions, broken=broken), deny, [], mock.Mock()
-    def authorize(self, sender, action, session_agent=False):
-        self.calls.append((sender, action, session_agent))
-        if self.deny: raise operations.dbus.exceptions.DBusException("no", name="org.appmage.Root1.Error.NotAuthorized")
+    def __init__(self, *sessions, agent=True, broken=False):
+        self.bus, self.root, self.log = Bus(*sessions, broken=broken), Root(admin=False, agent=agent), mock.Mock()
     def sender_uid(self, _sender): return 1000
+
+
+ACTION = "org.appmage.display.sign-in-scale"
 
 
 class Root1Method(unittest.TestCase):
     def ask(self, service, payload=REQUEST):
         self.saved = []
         ops = operations.SignInScaleOperations(service, remember=lambda scales: self.saved.append(scales) or list(scales))
-        return json.loads(ops.set(payload, ":1.5"))
+        return json.loads(service.root.call("SignInScaleSet", ops.set, payload))
 
     def refused(self, name, service, payload=REQUEST):
         with self.assertRaises(operations.dbus.exceptions.DBusException) as caught: self.ask(service, payload)
@@ -231,10 +272,10 @@ class Root1Method(unittest.TestCase):
         service = Service((1000, "seat0", HERE))
         self.assertEqual(self.ask(service), {"ok": True, "saved": ["eDP-1"]})
         self.assertEqual(self.saved, [{"eDP-1": 1.5}])
-        self.assertEqual(service.calls, [(":1.5", "org.appmage.display.sign-in-scale", True)])
+        self.assertEqual(service.root.asked, [("org.appmage.display.sign-in-scale", True)])
 
     def test_everyone_else_is_refused(self):
-        self.refused("NotAuthorized", Service((1000, "seat0", HERE), deny=True))
+        self.refused("NotAuthorized", Service((1000, "seat0", HERE), agent=False))
         self.refused("NotAuthorized", Service())
         self.refused("NotAuthorized", Service((1001, "seat0", HERE)))
         self.refused("NotAuthorized", Service((1000, "", HERE)))
@@ -253,10 +294,10 @@ class Root1Method(unittest.TestCase):
 
     def test_the_action_is_closed_to_everyone_but_the_agent(self):
         policy = (ROOT / "mkosi.extra/usr/share/polkit-1/actions/org.appmage.subsystem.policy").read_text()
-        action = policy.split(f'<action id="{operations.ACTION}">')[1].split("</action>")[0]
+        action = policy.split(f'<action id="{ACTION}">')[1].split("</action>")[0]
         self.assertEqual(re.findall(r"<allow_\w+>(\w+)<", action), ["no", "no", "no"])
         rule = (ROOT / "mkosi.extra/usr/share/polkit-1/rules.d/35-appmage-session-agent.rules").read_text()
-        self.assertIn(f'action.id === "{operations.ACTION}"', rule)
+        self.assertIn(f'action.id === "{ACTION}"', rule)
 
 
 if __name__ == "__main__":

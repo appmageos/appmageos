@@ -19,7 +19,17 @@ const EMPTY_INPUT = Object.freeze({ type: "object", additionalProperties: false 
 // background: true -- its effect needs no window on screen (Media's playback.open: music plays in
 // the panel's media control). When the app has to be started for it, its window is created hidden;
 // the app opens only when the person asks for it (for example "play some focus music").
-const COMMAND_FIELDS = new Set(["id", "description", "inputSchema", "enabled", "verify", "timeoutMs", "intents", "evidence", "agent", "everyday", "risk", "humanOnly", "runsCode", "background"]);
+const COMMAND_FIELDS = new Set(["id", "description", "inputSchema", "enabled", "verify", "timeoutMs", "intents", "evidence", "agent", "everyday", "risk", "humanOnly", "runsCode", "background", "paths", "destinations", "returns", "private", "overlaps"]);
+// paths, destinations -- which inputs name a file or an address, and how it is used: { filePath: "read",
+// "attachments[].path": "read", url: "fetch" }. The permission gates read them (app-spec §11.3.1).
+const DECLARED_INPUTS = { paths: ["read", "read-tree", "write", "write-tree", "none"], destinations: ["fetch", "none"] };
+// overlaps: true -- may run while another of the app's commands is still running, and does not hold others
+// back: for a command whose component settles overlap itself (the newest camera choice wins, a setting is
+// one assignment). Without it a command waits its turn (COMMAND_BUSY), so one that never finishes, such as
+// opening a camera that sends nothing, would block every other control of the app.
+// returns: "own" -- a finished run answers only with our own fixed words, numbers and ids, the names of
+// apps and settings, and what it was given: never a title, a name or a text somebody else wrote. Without it
+// the answer counts as something that was read (app-spec §11.3.1).
 const DECLARED_RISKS = new Set(["read", "local-write", "outward", "destructive", "privileged"]);
 const STATE_FIELDS = new Set(["id", "description", "inputSchema", "subscribe"]);
 
@@ -66,6 +76,7 @@ function define(kind, metadata, callback) {
   if (copy.evidence !== undefined && copy.evidence !== "event" && copy.evidence !== "result") {
     throw contractError("INVALID_DEFINITION", "Capability evidence must be \"event\" or \"result\"");
   }
+  if (copy.overlaps !== undefined && copy.overlaps !== true) throw contractError("INVALID_DEFINITION", "Capability overlaps may only be true");
   if (copy.everyday !== undefined && copy.everyday !== true) throw contractError("INVALID_DEFINITION", "Capability everyday may only be true");
   if (copy.humanOnly !== undefined && copy.humanOnly !== true) throw contractError("INVALID_DEFINITION", "Capability humanOnly may only be true");
   if (copy.humanOnly && copy.everyday) throw contractError("INVALID_DEFINITION", "A human-only command is the person's approval; it cannot also be everyday");
@@ -74,6 +85,11 @@ function define(kind, metadata, callback) {
   if (copy.runsCode !== undefined && copy.runsCode !== true) throw contractError("INVALID_DEFINITION", "Capability runsCode may only be true");
   if (copy.runsCode && (copy.everyday || !["outward", "destructive", "privileged"].includes(copy.risk))) throw contractError("INVALID_DEFINITION", "A command that runs code is outward or worse, never everyday");
   if (copy.background !== undefined && copy.background !== true) throw contractError("INVALID_DEFINITION", "Capability background may only be true");
+  for (const [field, modes] of Object.entries(DECLARED_INPUTS)) if (copy[field] !== undefined) {
+    if (!copy[field] || typeof copy[field] !== "object" || Array.isArray(copy[field]) || Object.values(copy[field]).some((mode) => !modes.includes(mode))) throw contractError("INVALID_DEFINITION", `Capability ${field} must name inputs with ${modes.join(", ")}`);
+    copy[field] = Object.freeze({ ...copy[field] });
+  }
+  if (copy.returns !== undefined && copy.returns !== "own") throw contractError("INVALID_DEFINITION", "Capability returns may only be \"own\"");
   if (copy.agent !== undefined && copy.agent !== false) throw contractError("INVALID_DEFINITION", "Capability agent may only be false");
   if (copy.risk !== undefined && !DECLARED_RISKS.has(copy.risk)) throw contractError("INVALID_DEFINITION", "Capability risk must be read, local-write, outward, destructive or privileged");
   if (copy.risk !== undefined && copy.risk !== "local-write" && copy.everyday) throw contractError("INVALID_DEFINITION", "An everyday command is a local change; it cannot also be outward or worse");

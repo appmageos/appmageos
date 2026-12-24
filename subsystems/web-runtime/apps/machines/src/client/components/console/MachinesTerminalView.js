@@ -1,8 +1,6 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { TerminalSurface } from "@appmage/app-sdk/surfaces";
 
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
 /** Runtime names the Machines service generates: `am-<id>-<name>` from lowercase letters, digits and hyphens. */
 export const RUNTIME_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/u;

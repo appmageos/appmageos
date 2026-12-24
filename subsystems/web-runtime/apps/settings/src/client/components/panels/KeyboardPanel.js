@@ -1,3 +1,4 @@
+import { bindingTakesTextKey } from "@appmage/app-sdk/component";
 import {
   ShortcutManager,
   DEFAULT_SHORTCUTS,
@@ -181,8 +182,12 @@ export default class KeyboardPanel {
       }
 
       const formatted = ShortcutManager.formatShortcut(recorded, "native");
+      // A global shortcut on a key such as Ctrl+C or Ctrl+Shift+Left would take it from every text field.
+      const forText = Boolean(recorded.key) && bindingTakesTextKey(ShortcutManager.formatShortcut(recorded, "system"));
+      if (forText) recorded.key = "";
       if (displayBox) {
-        displayBox.textContent = formatted || shell.t("Listening for keys...");
+        displayBox.textContent = forText ? shell.t("{keys} is used for typing and selecting text. Choose another shortcut.", { keys: formatted })
+          : formatted || shell.t("Listening for keys...");
       }
 
       if (saveBtn) {
@@ -190,6 +195,7 @@ export default class KeyboardPanel {
       }
     };
 
+    // not-a-text-field: records the next keys while its dialog is open; the dialog has no field
     window.addEventListener("keydown", handleKeydown);
 
     if (cancelBtn) cancelBtn.onclick = cleanup;

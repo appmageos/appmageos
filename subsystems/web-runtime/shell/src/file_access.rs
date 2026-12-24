@@ -1,6 +1,5 @@
 use crate::disk_queue::DiskQueue;
 use gtk4::gio;
-use gtk4::glib;
 use gtk4::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -14,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use uuid::Uuid;
 use webkit6::prelude::*;
 use webkit6::{
-    javascriptcore, URISchemeResponse, UserContentInjectedFrames, UserContentManager,
+    URISchemeResponse, UserContentInjectedFrames, UserContentManager,
     UserScript, UserScriptInjectionTime, WebContext, WebView,
 };
 
@@ -410,29 +409,7 @@ fn install_with(content_manager: &UserContentManager, webview: &WebView, policy:
         &[],
     );
     content_manager.add_script(&script);
-    // The page's own world: WebKit reads a NULL world name as the page world, but "" as a separate
-    // named world the page never sees (window.webkit.messageHandlers.appmageFS was undefined, so
-    // AppMageFS threw "Native filesystem bridge unavailable" in every app). The binding only takes
-    // &str, so call the C function with NULL, as register_script_message_handler(name, None) does.
-    unsafe {
-        use webkit6::glib::translate::ToGlibPtr;
-        webkit6::ffi::webkit_user_content_manager_register_script_message_handler_with_reply(
-            content_manager.to_glib_none().0,
-            c"appmageFS".as_ptr(),
-            std::ptr::null(),
-        );
-    }
-    content_manager.connect_script_message_with_reply_received(Some("appmageFS"), move |_, value, reply| {
-        let Some(context) = value.context() else {
-            reply.return_error_message("filesystem bridge context unavailable");
-            return false;
-        };
-        let (result, reply) = (requests.answer(&value.to_string()), reply.clone());
-        glib::spawn_future_local(async move {
-            reply.return_value(&javascriptcore::Value::new_string(&context, Some(&result.await)));
-        });
-        true
-    });
+    crate::native_bridge::register_with_reply(content_manager, "appmageFS", &crate::native_bridge::system_origins(), move |message| requests.answer(message));
 }
 
 fn revoke_view(owner_view: usize) {

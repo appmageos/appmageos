@@ -183,7 +183,6 @@ class BuildDefinitionTest(unittest.TestCase):
 
     def test_build_script_prunes(self):
         build = (REPO / "scripts/build-os.sh").read_text()
-        self.assertIn("src/client/smoke-tests", build)
         self.assertIn("test_umd2.js", build)
         for suffix in ("*.js.map", "*.mjs.map", "*.cjs.map", "*.css.map", "*.d.ts", "*.d.mts", "*.d.cts"):
             self.assertIn(f"'{suffix}'", build)

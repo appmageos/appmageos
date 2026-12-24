@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { gb } from "./format.js";
 import { t } from "./i18n.js";
 
@@ -116,9 +117,6 @@ export function canConfirmStrategy({ strategy }) {
   return true;
 }
 
-const escapeHtml = value => String(value ?? "")
-  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-  .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 
 // The existing OS's own partition size, right now (post-shrink if a
 // shrink is selected) -- sourced the same way the shrink note computes
@@ -174,9 +172,9 @@ function renderDiskUsageBar(disk, strategy) {
       <div class="segment free" data-usage-free style="inline-size:${seg.freePct.toFixed(3)}%" title="${t("Free space")}"></div>
     </div>
     <div class="installer-disk-usage-legend">
-      <span><i class="installer-usage-dot used"></i>${osLabel} &middot; <span data-usage-used-label>${gb(seg.otherOsBytes)}</span></span>
-      <span><i class="installer-usage-dot appmage"></i>${t("AppMageOS")} &middot; <span data-usage-appmage-label>${gb(seg.appmageBytes)}</span></span>
-      <span><i class="installer-usage-dot free"></i>${t("Free space")} &middot; <span data-usage-free-label>${gb(seg.remainingFree)}</span></span>
+      <span><i class="installer-usage-dot used"></i>${osLabel} &middot; <span data-usage-used-label>${escapeHtml(gb(seg.otherOsBytes))}</span></span>
+      <span><i class="installer-usage-dot appmage"></i>${t("AppMageOS")} &middot; <span data-usage-appmage-label>${escapeHtml(gb(seg.appmageBytes))}</span></span>
+      <span><i class="installer-usage-dot free"></i>${t("Free space")} &middot; <span data-usage-free-label>${escapeHtml(gb(seg.remainingFree))}</span></span>
     </div>
   </div>`;
 }
@@ -191,8 +189,8 @@ export function renderStrategyForm(disk, strategy) {
     <p>${escapeHtml(t("{system} stays as it is. AppMageOS uses only the space you choose below.", { system: osLabel }))}</p></div>
     ${renderDiskUsageBar(disk, strategy)}
     <div class="installer-coexist-slider">
-      <label for="coexist-space-range"><span>${t("AppMageOS gets")}</span><strong data-coexist-space-value>${gb(strategy.useFreeSpaceBytes)}</strong></label>
-      <input id="coexist-space-range" type="range" min="${ROUGH_REQUIRED_BYTES}" max="${Math.max(totalAvailable, ROUGH_REQUIRED_BYTES)}" step="${1024 ** 3}" value="${strategy.useFreeSpaceBytes}">
+      <label for="coexist-space-range"><span>${t("AppMageOS gets")}</span><strong data-coexist-space-value>${escapeHtml(gb(strategy.useFreeSpaceBytes))}</strong></label>
+      <input id="coexist-space-range" type="range" min="${ROUGH_REQUIRED_BYTES}" max="${Math.max(totalAvailable, ROUGH_REQUIRED_BYTES)}" step="${1024 ** 3}" value="${escapeHtml(strategy.useFreeSpaceBytes)}">
       <div class="installer-coexist-slider-labels"><span>${escapeHtml(t("{size} minimum", { size: gb(ROUGH_REQUIRED_BYTES) }))}</span><span>${escapeHtml(candidates.length ? t("{size} available after resizing", { size: gb(totalAvailable) }) : t("{size} available", { size: gb(totalAvailable) }))}</span></div>
     </div>
     ${candidates.length ? `<p class="installer-coexist-shrink-note" data-shrink-note>${willShrink

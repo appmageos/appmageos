@@ -1,4 +1,4 @@
-import { DesktopComponentBase, path, fileTypes } from "@appmage/app-sdk";
+import { DesktopComponentBase, path, fileTypes, fieldOwnsKey } from "@appmage/app-sdk";
 import { openQuickLook } from "../QuickLookOpen.js";
 import { overlayBus } from "@appmage/app-sdk/hosting";
 import { watchSessionFormats, sessionFormatsTag } from "@appmage/app-sdk/region-formats";
@@ -1159,6 +1159,7 @@ export class FileBrowser extends DesktopComponentBase {
 
   // --- Keyboard Shortcuts & Operations ---
   handleKeyDown(e) {
+    if (fieldOwnsKey(e)) return;
     const readOnly = Boolean(this.app.currentTab.readOnly);
     if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
       e.preventDefault();

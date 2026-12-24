@@ -17,6 +17,7 @@
 // asked only while online), then the country of the chosen language or keyboard.
 // The picker itself never uses the network, and a guess never replaces a zone the person picked.
 
+import { escapeHtml } from "../core/Security.js";
 const RECENT_KEY = "appmage.timezone.recent";
 const RECENT_MAX = 5;
 const RESULT_MAX = 40;
@@ -30,9 +31,6 @@ function translate(key, replacements = null, own = null) {
   return String(key).replace(/\{\{?(\w+)\}?\}/g, (match, name) => (name in replacements ? String(replacements[name]) : match));
 }
 
-const escapeHtml = value => String(value ?? "")
-  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-  .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 
 /** Lower case, no accents, "_" "/" "-" as spaces: "São_Paulo" and "sao paulo" compare equal. */
 export function normalizeQuery(text) {
@@ -627,7 +625,7 @@ export class TimezonePickerController {
     }
     // Home/End go to the first/last place while moving through the list (an option is active, or
     // the search is empty); while typing they move the caret in the search as usual.
-    if ((event.key === "Home" || event.key === "End") && count && (this.active >= 0 || !this.input.value)) {
+    if ((event.key === "Home" || event.key === "End") && !event.shiftKey && !event.ctrlKey && count && (this.active >= 0 || !this.input.value)) {
       event.preventDefault();
       this.setActive(event.key === "Home" ? 0 : count - 1);
       return;

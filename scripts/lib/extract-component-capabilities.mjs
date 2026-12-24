@@ -179,7 +179,7 @@ export async function extractComponentCapabilities(componentFile, root, { packag
             const key = property.key?.name ?? property.key?.value;
             const allowed = kind === "command"
               // intents, evidence, everyday, agent, risk, humanOnly, runsCode, background: catalogue metadata (TASK-640; ComponentCapabilities).
-              ? ["id", "description", "inputSchema", "enabled", "verify", "timeoutMs", "intents", "evidence", "everyday", "agent", "risk", "humanOnly", "runsCode", "background"]
+              ? ["id", "description", "inputSchema", "enabled", "verify", "timeoutMs", "intents", "evidence", "everyday", "agent", "risk", "humanOnly", "runsCode", "background", "paths", "destinations", "returns", "private", "overlaps"]
               : ["id", "description", "inputSchema", "subscribe"];
             if (!["ObjectProperty", "ObjectMethod"].includes(property.type) || property.computed || typeof key !== "string"
               || !allowed.includes(key) || properties.has(key) || (property.type === "ObjectMethod" && property.kind !== "method")) supported = false;
@@ -198,7 +198,7 @@ export async function extractComponentCapabilities(componentFile, root, { packag
               description, inputSchema: schema === unknown ? null : schema,
               schemaCoverage: schema === unknown ? "not-detected" : "source-derived",
               verification: kind === "command" && properties.has("verify"),
-              ...Object.fromEntries(["intents", "evidence", "everyday", "agent", "risk", "humanOnly", "runsCode", "background"].filter((k) => properties.has(k))
+              ...Object.fromEntries(["intents", "evidence", "everyday", "agent", "risk", "humanOnly", "runsCode", "background", "paths", "destinations", "returns", "private"].filter((k) => properties.has(k))
                 .map((k) => [k, literal(properties.get(k).value)]).filter(([, v]) => v !== unknown)),
               schemaExpression: schemaNode ? source.slice(schemaNode.start, schemaNode.end) : "{ type: \"object\", additionalProperties: false }" };
             (kind === "command" ? commands : states).push(entry);

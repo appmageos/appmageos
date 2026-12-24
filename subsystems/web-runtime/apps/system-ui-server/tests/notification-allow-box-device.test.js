@@ -11,6 +11,6 @@ test("Allow on a Box device notice reaches Machines by its app id", async () => 
     return { boxManager: { allowBoxDevice: async (boxId, device) => { calls.push([boxId, device]); return { taskId: "t" }; } } };
   } } };
   const params = { boxId: "0123abcd-0000-4000-8000-0123456789ab", device: "microphone" };
-  assert.deepEqual(await OSNotificationService.prototype._callRpc.call(self, "MachinesComponentRpc.allowBoxDevice", params), { taskId: "t" });
+  assert.deepEqual(await OSNotificationService.prototype._callRpc.call(self, "MachinesComponentRpc.allowBoxDevice", params, "system"), { taskId: "t" });
   assert.deepEqual(calls, [[params.boxId, "microphone"]]);
 });

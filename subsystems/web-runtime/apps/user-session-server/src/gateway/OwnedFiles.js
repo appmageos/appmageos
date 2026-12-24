@@ -1,4 +1,4 @@
-// Files the root gateway reads from a tree an account controls (its data home: chat media, Experience
+// Files a session serves from the tree of its account (its data home: chat media, Experience
 // projects, installed apps' state). Review 2026-12-16: a plain open there follows a link the account
 // planted (to /etc/shadow, say) and blocks on a FIFO. Every such read goes through here: the path
 // resolves inside the given root, the final open never follows a link and never blocks, and the
@@ -54,6 +54,6 @@ export async function readOwnedText(root, relative, uid, limit = 1024 * 1024) {
 
 /** A response body that reads the already-opened descriptor and closes it at the end. */
 export function ownedFileBody(file) {
-  const stream = file.handle.createReadStream({ autoClose: true });
+  const stream = file.handle.createReadStream({ autoClose: true, start: 0 });
   return stream;
 }

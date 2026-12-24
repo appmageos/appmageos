@@ -29,6 +29,8 @@ MODULES = ROOT / "mkosi.extra/usr/lib/appmage"
 sys.path.insert(0, str(MODULES))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from dbus_isolation import FakeDBusException, fake_dbus_module, isolate, restore  # noqa: E402
+from memory_folder import memory_folder  # noqa: E402
+import real_dbus  # noqa: E402
 
 _had_dbus = "dbus" in sys.modules
 sys.modules.setdefault("dbus", fake_dbus_module())
@@ -68,7 +70,7 @@ class Computer(unittest.TestCase):
     OWNER = os.geteuid()
 
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = memory_folder()
         self.addCleanup(temp.cleanup)
         self.var = pathlib.Path(temp.name) / "var"
         self.run = pathlib.Path(temp.name) / "run"
@@ -1246,7 +1248,7 @@ class LookupTests(unittest.TestCase):
                     owner_identity.homed_record("alice")
             answer.side_effect = None
             for raw in ("{}", "[]", "x", '{"userName":"bob"}'):
-                answer.return_value = (raw, False, "/")
+                answer.return_value = real_dbus.answer("org.freedesktop.home1.Manager", "GetUserRecordByName", raw, False, "/")
                 with self.assertRaises(owner_identity.IdentityUnavailable):
                     owner_identity.homed_record("alice")
 

@@ -8,6 +8,7 @@
 //   - Wayfire's `idle` plugin turns the screen off (dpms_timeout), natively in the compositor;
 //   - swayidle (a user unit, appmage-idle) dims, locks, sets logind's IdleHint and asks the session
 //     to suspend (the session decides: Allow suspend, logind inhibitors, remote sessions).
+// The lock before every sleep has a swayidle of its own (appmage-sleep-lock), which no change of these restarts.
 import { setIniKeys } from "../helpers/os-config/CompositorAnimations.js";
 import { withPlugin } from "../helpers/os-config/WindowSnapping.js";
 
@@ -129,8 +130,21 @@ export const LOCK_COMMAND = "systemctl --user start os-shell-lock.service";
 const DIM_COMMAND = "b=$(brightnessctl g) && [ \"$b\" -gt 0 ] && brightnessctl -q -s set $((b * 40 / 100 + 1))";
 const UNDIM_COMMAND = "brightnessctl -q -r";
 
+const quoted = (cmd) => `'${cmd.replace(/'/gu, "'\\''")}'`;
+const WRITTEN_BY = "# Written by AppMageOS (Settings > Power). Changes here are replaced.\n";
+
 /**
- * swayidle's config (its -C file), or null when nothing is to be done on idle. Seconds throughout.
+ * The config of the swayidle that locks before sleep, or null when the person turned that off (lockAfterScreenOff:
+ * false). The screen locks before every sleep, whoever asked for it (a menu, the lid, logind itself, a command) and
+ * whatever the timers, the power source and Allow suspend say. Nothing else belongs in here: its holder must never
+ * have to restart for a change, because a sleep in that moment would not lock.
+ */
+export function sleepLockConfig(settings) {
+  return powerSettings(settings).lockAfterScreenOff ? `${WRITTEN_BY}before-sleep ${quoted(LOCK_COMMAND)}\n` : null;
+}
+
+/**
+ * The config of the swayidle with the timers (its -C file), or null when it has nothing to do. Seconds throughout.
  * Dimming starts 30 seconds before the screen turns off; locking follows the screen turning off;
  * the idle suspend is the session's own check (shortcut idle_suspend), never a bare systemctl.
  */
@@ -139,16 +153,15 @@ export function idleConfig(settings, { onBattery = false, suspendAllowed = true,
   const screenOff = s.screenOffMinutes * 60;
   const suspendMinutes = suspendAllowed ? (onBattery ? s.suspendOnBatteryMinutes : s.suspendOnAcMinutes) : 0;
   const lines = [];
-  const q = (cmd) => `'${cmd.replace(/'/gu, "'\\''")}'`;
+  const q = quoted;
   if (s.dimWhenIdle && hasBacklight && screenOff > 0) lines.push(`timeout ${Math.max(screenOff - 30, 20)} ${q(DIM_COMMAND)} resume ${q(UNDIM_COMMAND)}`);
   const locks = s.lockAfterScreenOff && screenOff > 0;
   if (locks) lines.push(`timeout ${screenOff + 5} ${q(LOCK_COMMAND)}`);
   if (suspendMinutes > 0) lines.push(`timeout ${suspendMinutes * 60} ${q(shortcutCommand("idle_suspend"))}`);
-  if (!lines.length) return null;
   // logind's IdleHint follows the first idle stage, so `loginctl` and agents see an idle session.
-  lines.push(`idlehint ${screenOff > 0 ? screenOff : suspendMinutes * 60}`);
-  if (locks && suspendAllowed) lines.push(`before-sleep ${q(LOCK_COMMAND)}`);
-  return `# Written by AppMageOS (Settings > Power). Changes here are replaced.\n${lines.join("\n")}\n`;
+  if (lines.length) lines.push(`idlehint ${screenOff > 0 ? screenOff : suspendMinutes * 60}`);
+  if (!lines.length) return null;
+  return `${WRITTEN_BY}${lines.join("\n")}\n`;
 }
 
 /** wayfire.ini with the screen-off timer (idle plugin) and the power-button binding. */

@@ -1,5 +1,6 @@
-import fs from "node:fs";
-import { access, readFile, writeFile, mkdir } from "node:fs/promises";
+import { access, readFile, writeFile } from "node:fs/promises";
+import { execFile } from "child_process";
+import { xkbRegistry, LAYOUT_CODE, VARIANT_CODE } from "../xkb-registry.js";
 
 async function fileExistsSafe(targetPath) {
   try {
@@ -9,11 +10,33 @@ async function fileExistsSafe(targetPath) {
     return false;
   }
 }
-import { exec } from "child_process";
+
+/** A layout or variant code as Wayfire and localed take it, or "" when it is not one. */
+export const cleanLayout = (value) => (LAYOUT_CODE.test(String(value || "").toLowerCase()) ? String(value).toLowerCase() : "");
+export const cleanVariant = (value) => (VARIANT_CODE.test(String(value || "")) ? String(value) : "");
+
+/**
+ * wayfire.ini text with [input] xkb_layout = LAYOUT and xkb_variant = VARIANT (removed when there
+ * is none). A file without [input] gets one at the end.
+ */
+export function withXkbInput(text, layout, variant = "") {
+  const lines = String(text || "").split("\n");
+  const wanted = [`xkb_layout = ${layout}`, ...(variant ? [`xkb_variant = ${variant}`] : [])];
+  const start = lines.findIndex((line) => line.trim() === "[input]");
+  if (start === -1) {
+    while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
+    return [...lines, ...(lines.length ? [""] : []), "[input]", ...wanted, ""].join("\n");
+  }
+  let end = lines.findIndex((line, index) => index > start && /^\s*\[.+\]\s*$/u.test(line));
+  if (end === -1) end = lines.length;
+  const body = lines.slice(start + 1, end).filter((line) => !/^\s*xkb_(layout|variant)\s*=/u.test(line));
+  return [...lines.slice(0, start + 1), ...wanted, ...body, ...lines.slice(end)].join("\n");
+}
 
 export default class KeyboardLayout {
-  constructor(service) {
+  constructor(service, { registry = xkbRegistry } = {}) {
     this.service = service;
+    this.registry = registry;
     this.boundSettingsName = "keyboard-layout";
   }
 
@@ -22,88 +45,56 @@ export default class KeyboardLayout {
   }
 
   async onSettingsChanged(settings, context) {
-    if (!settings || !settings.layout) return;
-    const layout = settings.layout.toLowerCase().replace(/[^a-z0-9_-]/g, "");
+    const layout = cleanLayout(settings?.layout);
+    if (!layout) return;
+    const variant = cleanVariant(settings?.variant);
 
     // The keyboard is the person's own: only their compositor config changes.
     // The system keymap (localectl) is the greeter's and new users' default; the installer sets it
     // at install time and nothing changes it at runtime.
     const user = context?.user || this.service.identity.requireCurrentUser();
-    // Persist to wayfire.ini [input] section for instant compositor reloading
+    // wayfire.ini [input]: Wayfire reloads the file, so the next key press uses the layout.
     const wayfireConfigPath = this.service.getCurrentUserPath(user, ".config", "wayfire.ini");
     if (await fileExistsSafe(wayfireConfigPath)) {
-      let content = await readFile(wayfireConfigPath, "utf8");
-      const lines = content.split("\n");
-      const newLines = [];
-      let inInputSection = false;
-      let hasXkbLayout = false;
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed === "[input]") {
-          inInputSection = true;
-          newLines.push(line);
-          continue;
-        } else if (inInputSection && trimmed.startsWith("[") && trimmed.endsWith("]")) {
-          inInputSection = false;
-          if (!hasXkbLayout) {
-            // Append xkb_layout before the next section
-            newLines.splice(newLines.length - 1, 0, `xkb_layout = ${layout}`);
-          }
-        }
-
-        if (inInputSection && trimmed.startsWith("xkb_layout")) {
-          newLines.push(`xkb_layout = ${layout}`);
-          hasXkbLayout = true;
-          continue;
-        }
-        newLines.push(line);
-      }
-
-      // If at end of file and still in input section
-      if (inInputSection && !hasXkbLayout) {
-        newLines.push(`xkb_layout = ${layout}`);
-      }
-
-      await writeFile(wayfireConfigPath, newLines.join("\n"), "utf8");
-      this.service.log.info(`KeyboardLayout Helper: Persisted xkb_layout = ${layout} to wayfire.ini`);
+      const content = await readFile(wayfireConfigPath, "utf8");
+      const next = withXkbInput(content, layout, variant);
+      if (next !== content) await writeFile(wayfireConfigPath, next, "utf8");
+      this.service.log.info("KeyboardLayout Helper: persisted the keyboard layout to wayfire.ini", { layout, variant });
     }
   }
 
-  /** The person's own layout (their "keyboard-layout" settings), else the system default. */
-  async getKeyboardState() {
+  /** The person's own layout (their "keyboard-layout" settings), else the system default, and every
+   *  layout of the system's XKB registry named in LANGUAGE (default: the person's language). */
+  async getKeyboardState({ language } = {}) {
     const own = await Promise.resolve(this.service.getSettings?.("keyboard-layout")).catch(() => null);
-    const layout = typeof own?.layout === "string" && own.layout ? own.layout : null;
-    return layout ? this.layoutState(layout) : this.systemKeyboardState();
+    const layout = cleanLayout(own?.layout);
+    const current = layout ? { layout, variant: cleanVariant(own?.variant) } : await this.systemKeyboard();
+    let lang = language;
+    if (!lang) {
+      const locale = await Promise.resolve(this.service.getSettings?.("locale")).catch(() => null);
+      lang = typeof locale?.language === "string" ? locale.language : "en";
+    }
+    const layoutsList = await this.registry.list(lang).catch(() => []);
+    return this.layoutState(current.layout, current.variant, layoutsList);
   }
 
-  systemKeyboardState() {
+  /** The system's X11 layout and variant (localed; set by the installer), "us" when unknown. */
+  systemKeyboard() {
     return new Promise((resolve) => {
-      exec("localectl status", (err, stdout) => {
-        let currentLayout = "us";
-        if (!err && stdout) {
-          const match = stdout.match(/X11 Layout:\s+(\S+)/);
-          if (match) {
-            currentLayout = match[1];
-          }
-        }
-        resolve(this.layoutState(currentLayout));
+      execFile("localectl", ["status"], (err, stdout) => {
+        const field = (name) => (!err && stdout ? stdout.match(new RegExp(`X11 ${name}:\\s+(\\S+)`, "u"))?.[1] : "") || "";
+        resolve({ layout: cleanLayout(field("Layout").split(",")[0]) || "us", variant: cleanVariant(field("Variant").split(",")[0]) });
       });
     });
   }
 
-  /** The layout and a curated list of popular layouts. */
-  layoutState(currentLayout) {
-    const layoutsList = [
-      { code: "us", name: "English (US)" },
-      { code: "gb", name: "English (UK)" },
-      { code: "fr", name: "French" },
-      { code: "de", name: "German" },
-      { code: "in", name: "Indian (English)" },
-      { code: "jp", name: "Japanese" },
-      { code: "es", name: "Spanish" },
-      { code: "it", name: "Italian" }
-    ];
-    return { layout: currentLayout, layoutsList };
+  async systemKeyboardState() {
+    const { layout, variant } = await this.systemKeyboard();
+    return this.layoutState(layout, variant, await this.registry.list("en").catch(() => []));
+  }
+
+  /** The layout, its variant ("" for the layout's own) and the layouts to choose from. */
+  layoutState(currentLayout, variant = "", layoutsList = []) {
+    return { layout: currentLayout, variant: variant || "", layoutsList };
   }
 }

@@ -7,7 +7,7 @@ export default class CalendarRpc extends BaseRpc {
     return this.appServer.getService("UnifiedCalendarService");
   }
 
-  @rpcMethod({ permission: "calendar.read",
+  @rpcMethod({ risk: "read", permission: "calendar.read",
     description: "List all calendars (local and synchronized accounts)",
     schema: z.object({
       accountId: z.string().optional(),
@@ -21,7 +21,7 @@ export default class CalendarRpc extends BaseRpc {
     return s.listCalendars(filter);
   }
 
-  @rpcMethod({ permission: "calendar.read",
+  @rpcMethod({ risk: "read", permission: "calendar.read",
     description: "Get a specific calendar by ID",
     schema: z.object({
       calendarId: z.string()
@@ -32,7 +32,7 @@ export default class CalendarRpc extends BaseRpc {
     return s.getCalendar(calendarId);
   }
 
-  @rpcMethod({ permission: "calendar.write",
+  @rpcMethod({ destinations: { description: "none" }, permission: "calendar.write",
     description: "Create a new local calendar",
     schema: z.object({
       name: z.string(),
@@ -47,7 +47,7 @@ export default class CalendarRpc extends BaseRpc {
     return s.createCalendar(data);
   }
 
-  @rpcMethod({ permission: "calendar.write",
+  @rpcMethod({ destinations: { "patch.description": "none" }, permission: "calendar.write",
     description: "Update a calendar's metadata, color, or visibility. A hidden calendar (isVisible false or isHidden) is left out of every event query and nothing is written or uploaded to it.",
     schema: z.object({
       calendarId: z.string(),
@@ -79,7 +79,7 @@ export default class CalendarRpc extends BaseRpc {
     return s.deleteCalendar(calendarId);
   }
 
-  @rpcMethod({ permission: "calendar.read",
+  @rpcMethod({ risk: "read", permission: "calendar.read",
     description: "Query event occurrences within a time range, dynamically expanding recurrences. Hidden calendars are left out.",
     schema: z.object({
       start: z.string().optional(),
@@ -94,7 +94,7 @@ export default class CalendarRpc extends BaseRpc {
     return s.getOccurrences(query);
   }
 
-  @rpcMethod({ permission: "calendar.read",
+  @rpcMethod({ risk: "read", permission: "calendar.read",
     description: "Get a specific event by ID",
     schema: z.object({
       eventId: z.string()
@@ -105,8 +105,8 @@ export default class CalendarRpc extends BaseRpc {
     return s.getEvent(eventId);
   }
 
-  @rpcMethod({ permission: "calendar.write", evidence: "result",
-    description: "Create a new calendar event with optimistic local persistence",
+  @rpcMethod({ destinations: { title: "none", description: "none", location: "none", recurrence: "none", conference: "none", attendees: "none", reminders: "none", links: "none" }, permission: "calendar.write", evidence: "result",
+    description: "Create a new calendar event with optimistic local persistence. An online account mails the attendees unless notifyAttendees is \"none\"",
     schema: z.object({
       calendarId: z.string().nullable().optional(),
       title: z.string(),
@@ -134,8 +134,8 @@ export default class CalendarRpc extends BaseRpc {
     return s.createEvent(eventData);
   }
 
-  @rpcMethod({ permission: "calendar.write",
-    description: "Update an event or recurring series/occurrence",
+  @rpcMethod({ destinations: { "patch.title": "none", "patch.description": "none", "patch.location": "none", "patch.recurrence": "none", "patch.conference": "none", "patch.attendees": "none", "patch.reminders": "none", "patch.links": "none" }, permission: "calendar.write",
+    description: "Update an event or recurring series/occurrence. An online account mails the attendees unless notifyAttendees is \"none\"",
     schema: z.object({
       eventId: z.string(),
       patch: z.object({
@@ -167,7 +167,7 @@ export default class CalendarRpc extends BaseRpc {
   }
 
   @rpcMethod({ permission: "calendar.write",
-    description: "Delete an event, occurrence, or recurring series",
+    description: "Delete an event, occurrence, or recurring series. An online account mails the attendees unless notifyAttendees is \"none\"",
     schema: z.object({
       eventId: z.string(),
       scope: z.enum(["event", "following", "series"]).optional(),
@@ -192,7 +192,7 @@ export default class CalendarRpc extends BaseRpc {
     return s.respondToEvent(eventId, response);
   }
 
-  @rpcMethod({ permission: "calendar.read",
+  @rpcMethod({ risk: "read", permission: "calendar.read",
     description: "Get upcoming agenda occurrences for widgets or clock panel",
     schema: z.object({
       from: z.string().optional(),
@@ -206,7 +206,7 @@ export default class CalendarRpc extends BaseRpc {
     return s.getUpcoming(query);
   }
 
-  @rpcMethod({ permission: "calendar.read",
+  @rpcMethod({ risk: "read", permission: "calendar.read",
     description: "Get month day marker dots and activity counts for panel clock/calendar",
     schema: z.object({
       year: z.number(),
@@ -220,7 +220,7 @@ export default class CalendarRpc extends BaseRpc {
     return s.getMonthMarkers({ year, month, calendarIds, includeHidden });
   }
 
-  @rpcMethod({ permission: "calendar.read",
+  @rpcMethod({ risk: "read", permission: "calendar.read",
     description: "Get upcoming meetings with a specific Contact",
     schema: z.object({
       contactId: z.string(),
@@ -233,7 +233,7 @@ export default class CalendarRpc extends BaseRpc {
     return s.getUpcomingForContact(contactId, limit, { includeHidden });
   }
 
-  @rpcMethod({ permission: "calendar.read",
+  @rpcMethod({ risk: "read", permission: "calendar.read",
     description: "Get upcoming meetings for a list of Contacts (People widget)",
     schema: z.object({
       contactIds: z.array(z.string()),
@@ -246,7 +246,7 @@ export default class CalendarRpc extends BaseRpc {
     return s.getUpcomingForContacts(contactIds, limit, { includeHidden });
   }
 
-  @rpcMethod({ permission: "calendar.read",
+  @rpcMethod({ risk: "read", permission: "calendar.read",
     description: "Query aggregated free/busy intervals across calendars",
     schema: z.object({
       start: z.string(),
@@ -260,7 +260,7 @@ export default class CalendarRpc extends BaseRpc {
     return s.getFreeBusy({ start, end, calendarIds, includeHidden });
   }
 
-  @rpcMethod({ permission: "calendar.read",
+  @rpcMethod({ risk: "read", permission: "calendar.read",
     description: "Full-text search events across title, description, location, organizer, and attendees",
     schema: z.object({
       query: z.string(),
@@ -311,7 +311,7 @@ export default class CalendarRpc extends BaseRpc {
     return { success: result?.ok === true, coalesced: result?.coalesced === true, accounts: Array.isArray(result?.accounts) ? result.accounts : [], timestamp: new Date().toISOString() };
   }
 
-  @rpcMethod({ permission: "calendar.read",
+  @rpcMethod({ destinations: { manualPayload: "none" }, permission: "calendar.write", risk: "outward", evidence: "result",
     description: "Resolve a 3-way synchronization conflict",
     schema: z.object({
       conflictId: z.string(),

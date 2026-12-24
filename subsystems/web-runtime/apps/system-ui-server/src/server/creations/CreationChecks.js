@@ -22,6 +22,7 @@ import { isIconFile, readPackageIcon } from "./AppIcons.js";
 import { fileURLToPath } from "node:url";
 import { definedTokens, lintText, unknownTokens } from "./UiKitLint.js";
 import { COMPLIANCE_BAR, scoreApp } from "./AppCompliance.js";
+import { localOrigin, siteFetch } from "./AppScope.js";
 
 
 /** The text of the first {...} object literal at or after `from` (braces balanced, strings skipped). */
@@ -267,7 +268,7 @@ async function checkApp(folder, creation, deps, result) {
   }
   if (manifest.kind === "web") {
     // Exempt from the look-and-feel check: it is someone else's page. It must answer.
-    const fetcher = deps.fetch || fetch;
+    const fetcher = deps.fetch || siteFetch(localOrigin(manifest.url)); // the page of the app being made
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 6000);
     try {
@@ -379,7 +380,7 @@ export function siteIcon(html, pageUrl) {
  * icon that the manifest check accepts is written; anything else leaves app.json as it was.
  * Returns the icon written, or null.
  */
-export async function fillSiteIcon(folder, { fetch: fetcher = fetch, timeoutMs = 6000 } = {}) {
+export async function fillSiteIcon(folder, { fetch: given = null, timeoutMs = 6000 } = {}) {
   const file = path.join(folder, "app.json");
   const { value: raw } = await readJson(file);
   const tabIcon = /^https:\/\/[^?#]+\.ico([?#]|$)/iu.test(String(raw?.icon || ""));
@@ -388,7 +389,7 @@ export async function fillSiteIcon(folder, { fetch: fetcher = fetch, timeoutMs =
   try { url = new URL(String(raw.url)); } catch { return null; }
   if (url.protocol !== "https:") return null;
   try {
-    const response = await fetcher(url.href, { method: "GET", redirect: "follow", signal: AbortSignal.timeout(timeoutMs) });
+    const response = await (given || siteFetch(localOrigin(url.href)))(url.href, { method: "GET", redirect: "follow", signal: AbortSignal.timeout(timeoutMs) });
     if (!response || response.status >= 400 || typeof response.text !== "function") return null;
     const icon = siteIcon(await response.text(), response.url || url.href);
     if (!icon || icon === raw.icon || (tabIcon && /\.ico([?#]|$)/iu.test(icon))) return null;

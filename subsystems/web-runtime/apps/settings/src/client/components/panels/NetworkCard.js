@@ -6,8 +6,10 @@
 // Settings like every machine-level control (machineAccountAdmin.js); MeshRpc.setEnabled carries the
 // unlock's approval (mesh.manage) and the server, session agent and Root1 check it again. Joining
 // and leaving the account stay on the card above; peers and Leave the mesh are on Settings › Mesh.
+import { escapeHtml } from "@appmage/app-sdk";
 import { machineLock, machineLockHtml, machineAccountRpc, unlockSettings } from "./helpers/machineAccountAdmin.js";
 import { meshStateText, meshTone } from "./helpers/meshState.js";
+import { controlChannelText, controlChannelCanRetry } from "@appmage/app-sdk/component";
 import { accordionRowHtml, accordionBadgeHtml, bindAccordion, OpenRows } from "./helpers/settingsAccordion.js";
 
 export default class NetworkCard {
@@ -26,7 +28,7 @@ export default class NetworkCard {
   get log() { return this.panel.log; }
   get shell() { return this.panel.shell; }
   t(key, replacements) { return this.panel.t(key, replacements); }
-  esc(value) { const n = document.createElement("span"); n.textContent = String(value ?? ""); return n.innerHTML; }
+  esc(value) { return escapeHtml(value); }
 
   /**
    * `summary`: one row that opens Settings › Mesh (the AppMage Account page). `withMesh: false`:
@@ -40,6 +42,7 @@ export default class NetworkCard {
     this.knownMesh = mesh;
     if (focus) this.openRows.add("network");
     await this.refresh();
+    this.linkOpened();
     if (focus) this.host?.scrollIntoView?.({ block: "start", behavior: "auto" });
   }
 
@@ -96,8 +99,12 @@ export default class NetworkCard {
     const lock = machineLock(this.shell);
     const off = lock.locked || this.busy ? "disabled" : "";
     const linked = s.agentConnected === true;
-    const link = linked ? this.badge("connected", this.t("Connected")) : this.badge("warning", s.agentLink?.label || this.t("Joined, can't reach the portal"));
+    const link = linked ? this.badge("connected", this.t("Connected")) : this.badge("warning", this.t(s.agentLink?.label || "Joined, can't reach the portal"));
     const remote = s.remoteAccessEnabled === true && linked;
+    const linkWords = linked ? "" : this.retrying ? this.t("Trying to connect…")
+      : controlChannelText(s.agentLink, (k, r) => this.t(k, r), { lang: globalThis.document?.documentElement?.lang || "en" });
+    const retry = controlChannelCanRetry(s)
+      ? ` <button class="settings-btn" data-net-act="retry-link" ${this.retrying ? 'disabled aria-busy="true"' : ""}><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> ${this.esc(this.t("Try again"))}</button>` : "";
     const err = (text) => `<span class="row-desc err">${this.esc(text)}</span>`;
     const meshRow = this.withMesh ? this.row("Mesh",
       `<span data-testid="network-mesh-state">${this.badge(this.meshBadgeState(mesh), meshWords)}</span>
@@ -106,7 +113,7 @@ export default class NetworkCard {
     const kv = (label, value) => `<div class="aa-kv"><span>${this.esc(this.t(label))}</span><span class="mono">${this.esc(value || "-")}</span></div>`;
     const body = `
       ${this.withMesh && lock.locked ? `<div class="settings-row">${machineLockHtml(this.shell, lock, (v) => this.esc(v))}</div>` : ""}
-      ${this.row("Link to your account", link, linked || !s.agentLink?.reason ? "" : err(s.agentLink.reason))}
+      ${this.row("Link to your account", `${link}${retry}`, linkWords ? `<span class="row-desc${this.retrying ? "" : " err"}" role="status">${this.esc(linkWords)}</span>` : "")}
       ${meshRow}
       ${this.row("Remote access", this.badge(remote ? "connected" : "disabled", remote ? this.t("Enabled") : this.t("Disabled")))}
       <details class="aa-details" ${this.detailsOpen ? "open" : ""}>
@@ -130,6 +137,7 @@ export default class NetworkCard {
       open: this.openRows.isOpen("network", false),
       attrs: 'data-testid="network-card"',
     });
+    this.watchLink();
     bindAccordion(this.host, this.openRows);
     const details = this.host.querySelector?.(".aa-details");
     details?.addEventListener?.("toggle", () => { this.detailsOpen = details.open; });
@@ -151,9 +159,56 @@ export default class NetworkCard {
     bindAccordion(this.host, null, { onOpen: (panel) => this.shell?.openPanel?.(panel) });
   }
 
-  /** refresh | mesh-on | mesh-off. On and off go only while Settings is unlocked (S7). */
+  /** While the page shows the link down, read its state every 10 s: it reconnects by itself, and no
+   *  event says so when the machine agent holds it. Redrawn only when it changed. */
+  watchLink() {
+    clearTimeout(this._linkTimer);
+    if (!this.host?.isConnected || !controlChannelCanRetry(this.status)) return;
+    this._linkTimer = setTimeout(async () => {
+      const fresh = this.retrying || this.busy ? null : await Promise.resolve(this.shell.rpc("SupernetRpc.getStatus")).catch(() => null);
+      if (!this.host) return;
+      const shown = (s) => JSON.stringify([s?.enrolled, s?.agentConnected, s?.agentLink?.state, s?.agentLink?.code, s?.agentLink?.nextAttemptAt]);
+      if (typeof fresh?.enrolled === "boolean" && shown(fresh) !== shown(this.status)) { this.status = fresh; this.paint(); }
+      else this.watchLink();
+    }, 10_000);
+  }
+
+  /** The page was opened while the link is down: one try now. Its owner allows one every 15 s. */
+  async linkOpened() {
+    if (this.retrying || !controlChannelCanRetry(this.status)) return;
+    const answer = await Promise.resolve(this.shell.rpc("SupernetRpc.retryConnection", { opened: true })).catch((err) => {
+      this.log.warn("SupernetRpc.retryConnection on opening failed:", err?.message || err);
+      return null;
+    });
+    if (typeof answer?.status?.enrolled !== "boolean" || this.retrying || this.busy || !this.host?.isConnected) return;
+    this.status = answer.status;
+    this.paint();
+  }
+
+  /** "Try again" on the link to the account: the row shows trying, then connected or why not. */
+  async retryLink() {
+    if (this.retrying) return { ok: false, busy: true };
+    this.retrying = true;
+    this.paint();
+    let out;
+    try {
+      const answer = await this.shell.rpc("SupernetRpc.retryConnection");
+      if (typeof answer?.status?.enrolled === "boolean") this.status = answer.status;
+      out = { ok: answer?.result === "connected", result: answer?.result || "failed" };
+    } catch (err) {
+      this.log.warn("SupernetRpc.retryConnection failed:", err?.message || err);
+      out = { ok: false, result: "failed" };
+    } finally {
+      this.retrying = false;
+      this.paint();
+    }
+    return out;
+  }
+
+  /** refresh | retry-link | mesh-on | mesh-off. On and off go only while Settings is unlocked (S7). */
   async act(what) {
     if (this.busy) return { ok: false, busy: true };
+    if (what === "retry-link") return this.retryLink();
     if (what === "refresh") { await this.refresh(); return { ok: true }; }
     if (what !== "mesh-on" && what !== "mesh-off") return { ok: false };
     const enabled = what === "mesh-on";
@@ -175,5 +230,5 @@ export default class NetworkCard {
     return out;
   }
 
-  destroy() { this.host = null; }
+  destroy() { clearTimeout(this._linkTimer); this.host = null; }
 }

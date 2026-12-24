@@ -3,7 +3,7 @@ title: Repository Layout
 description: Why the repo root is shaped the way it is, what belongs at each level, and why AppMageOS is Apache-2.0.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-15
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -22,14 +22,13 @@ mkosi itself expects to find at the root of a project it's building.
 - `mkosi.repart/` — partition layout (ESP, root, `/var`) via `systemd-repart`.
 - `mkosi.extra/` — a filesystem tree overlaid directly onto the built image (systemd units, default configs, compositor config for Wayfire, etc.).
 - `mkosi.profiles/{dev,release,vm,hardware,...}/` — per-profile overrides (dev gets a writable ext4 root for fast sync/iteration; release gets the real immutable EROFS root; `vm`/`hardware`/`vmware`/`virtualbox`/`hyperv` add guest-specific packages).
-- `mkosi.pacman/`, `mkosi.initrd.conf`, `mkosi.initrd.include/`, `mkosi.postinst` — pacman/keyring config, initrd composition, and post-install hooks.
+- `mkosi.initrd.conf`, `mkosi.initrd.include/`, `mkosi.postinst` — initrd composition, and post-install hooks.
 - `mkosi.version` — the current version string mkosi reads directly.
 
 This is universal to mkosi, not Arch-specific: mkosi builds images from
 Debian, Ubuntu, Fedora, and openSUSE too, by changing `Distribution=` and
 the package list. A Debian-based mkosi project would have the same
-top-level shape, with an apt-flavored counterpart to `mkosi.pacman/`
-instead. Arch was chosen for AppMageOS specifically (rolling release,
+top-level shape. Arch was chosen for AppMageOS specifically (rolling release,
 minimal base, current packages), not because mkosi requires it.
 
 ## Where the actual application code lives

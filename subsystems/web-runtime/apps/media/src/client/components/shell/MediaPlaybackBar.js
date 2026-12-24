@@ -90,7 +90,7 @@ export class MediaPlaybackBar {
           <div class="media-bar-title media-truncate" title="${esc(title)}">${esc(title)}</div>
           <div class="media-bar-artist media-truncate" title="${esc(artist)}">${esc(artist)}</div>
         </div>
-        <div class="media-oscilloscope-container" title="${this._visualizerTitle()}" style="cursor: pointer;">
+        <div class="media-oscilloscope-container" title="${esc(this._visualizerTitle())}" style="cursor: pointer;">
           <canvas class="media-oscilloscope-canvas" width="110" height="34"></canvas>
         </div>
       </div>
@@ -121,15 +121,15 @@ export class MediaPlaybackBar {
               <div class="media-seek-buffer" style="width: 0%"></div>
               <div class="media-seek-progress" style="width: 0%"></div>
             </div>
-            <input type="range" class="media-seek-slider" aria-label="${this.t("Playback position")}" min="0" max="${this.playbackState.duration || 100}" step="0.1" value="0" ${isLive ? "disabled" : ""}>
+            <input type="range" class="media-seek-slider" aria-label="${this.t("Playback position")}" min="0" max="${esc(this.playbackState.duration || 100)}" step="0.1" value="0" ${isLive ? "disabled" : ""}>
           </div>
           <span class="media-time-label media-time-total">${isLive ? "LIVE" : this._formatTime(this.playbackState.duration)}</span>
         </div>
       </div>
 
       <div class="media-bar-right">
-        <button type="button" class="media-btn-icon media-btn-rate" title="${this.t("Playback speed: {rate}x", { rate: this.playbackState.playbackRate })}">
-          <span class="media-rate-label">${this.playbackState.playbackRate}x</span>
+        <button type="button" class="media-btn-icon media-btn-rate" title="${esc(this.t("Playback speed: {rate}x", { rate: this.playbackState.playbackRate }))}">
+          <span class="media-rate-label">${esc(this.playbackState.playbackRate)}x</span>
         </button>
         <button type="button" class="media-btn-icon media-btn-queue ${this.workspaceState.activeTab === "queue" ? "active" : ""}" title="Play Queue" data-i18n-title="Play Queue">
           <i class="bi bi-music-note-list"></i>
@@ -138,7 +138,7 @@ export class MediaPlaybackBar {
           <button type="button" class="media-btn-icon media-btn-volume" title="Mute / Unmute (M)" data-i18n-title="Mute / Unmute (M)">
             <i class="bi ${volIcon}"></i>
           </button>
-          <input type="range" class="media-volume-slider" aria-label="${this.t("Volume")}" min="0" max="1" step="0.01" value="${this.playbackState.muted ? 0 : this.playbackState.volume}">
+          <input type="range" class="media-volume-slider" aria-label="${this.t("Volume")}" min="0" max="1" step="0.01" value="${esc(this.playbackState.muted ? 0 : this.playbackState.volume)}">
         </div>
         <div class="media-video-extra-buttons" style="display: ${track?.kind === "video" ? "flex" : "none"}; gap: 6px;">
           <button type="button" class="media-btn-icon media-btn-pip" title="Picture in Picture" data-i18n-title="Picture in Picture">

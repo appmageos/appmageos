@@ -92,6 +92,30 @@ export function wrapExtensionHtml(html, themeCss = "") {
   return `<!doctype html><html><head>${head}</head><body>${html}</body></html>`;
 }
 
+/** Where the desktop loads one extension's frame. A page of its own, with its own policy, so the
+ * desktop's stricter one (no inline scripts) stays the desktop's. */
+export const FRAME_PATH = "/api/extensions/frame";
+export const extensionFrameUrl = (id, themeCss = "") => `${FRAME_PATH}?${new URLSearchParams({ id, theme: themeCss })}`;
+
+/** Answers FRAME_PATH: the wrapped markup, sandboxed even when it is opened outside the desktop. */
+export function extensionFrameHandler({ home, packages, log }) {
+  return async (req, res) => {
+    // The same for every answer, errors included.
+    res.set("Content-Security-Policy", `sandbox allow-scripts; ${EXTENSION_CSP}`);
+    res.set("X-Content-Type-Options", "nosniff");
+    res.set("Cache-Control", "no-store");
+    const id = String(req.query?.id || ""), theme = String(req.query?.theme || "");
+    if (!ID_PATTERN.test(id) || theme.length > 8192) return res.status(400).send("Bad request");
+    let page;
+    try { page = await readInstalled(await home(), id, await packages()); } catch (error) {
+      log?.warn?.("Extension frame not available", { id, error: error?.message });
+      return res.status(404).send("Not found");
+    }
+    res.set("Content-Type", "text/html; charset=utf-8");
+    return res.send(wrapExtensionHtml(page.html, theme.replace(/<\/?style/giu, "")));
+  };
+}
+
 async function readFolder(folder) {
   let manifest;
   try {
@@ -165,7 +189,7 @@ export async function installFolder(home, folder, options = {}) {
   }
   if (Object.hasOwn(manifest, "appmageAsset")) throw problem("BAD_PACKAGE", "Reserved extension metadata.");
   const data = Buffer.from(html);
-  const source = options.publicFiles && { data, signed: options.publicFiles.find(([file]) => file === entry) };
+  const source = options.publicPackage && { data, envelope: options.publicPackage, signed: options.publicPackage.body.files.find(([file]) => file === entry) };
   const marker = path.join(target, MANIFEST);
   return changeDesktopAsset({ packages: options.packages, kind: manifest.kind, id: manifest.id, marker, source }, async ref => {
     const staging = target + ".installing";

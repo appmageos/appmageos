@@ -6,6 +6,7 @@
  * machine-level controls: locked, they show the lock and Unlock; unlocked, they carry the unlock's
  * approval (mesh.manage) and the server, session agent and Root1 check it again.
  */
+import { escapeHtml } from "@appmage/app-sdk";
 import { machineLock, machineLockHtml, unlockSettings } from "./helpers/machineAccountAdmin.js";
 import { meshStateText, meshTone } from "./helpers/meshState.js";
 import NetworkCard from "./NetworkCard.js";
@@ -47,9 +48,7 @@ export default class MeshPanel {
     }
   }
 
-  _esc(value) {
-    return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[c]);
-  }
+  _esc(value) { return escapeHtml(value); }
 
   _detailsHtml(status) {
     if (status.ok === false) {

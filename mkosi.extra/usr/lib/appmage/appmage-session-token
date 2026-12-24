@@ -4,11 +4,13 @@
 A desktop session normally receives its token from the greeter after PAM. A
 session that starts without one -- the live image's autologin, or a greeter
 that could not mint -- asks the gateway for its own. The gateway identifies the
-caller by the kernel UID of this connection and only ever issues a token for
-that same account, so this grants nothing the account does not already have.
+caller by the kernel UID of this connection and by the account's session secret,
+a file only this account can read, and only ever issues a token for that same
+account. The secret is made before the account's user manager starts
+(ensure-session-secret); one that was replaced meanwhile is read again once.
 
 Prints the token on stdout and nothing else; exits 1 when none could be had.
-Never logs the token.
+Never logs the token or the secret.
 """
 import json
 import os
@@ -19,14 +21,31 @@ import urllib.error
 import urllib.request
 
 GATEWAY = "http://127.0.0.1:7070/rpc"
+SECRETS = "/run/appmage/session-secrets"
+
+
+def session_secret():
+    try:
+        with open(f"{SECRETS}/{os.getuid()}", encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+def needs_secret(error):
+    try:
+        return json.loads(error.read())["error"]["code"] == "SESSION_SECRET_REQUIRED"
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def request_token(username):
+    # unsigned-download: a request to this computer's own gateway, nothing is kept or run
     body = json.dumps({
         "v": 1,
         "id": 1,
         "method": "AuthRpc.issueGreetdSessionToken",
-        "params": {"username": username},
+        "params": {"username": username, "sessionSecret": session_secret()},
     }).encode()
     req = urllib.request.Request(GATEWAY, data=body, method="POST",
                                  headers={"Content-Type": "application/json"})
@@ -38,6 +57,7 @@ def request_token(username):
 def main():
     username = pwd.getpwuid(os.getuid()).pw_name
     deadline = time.monotonic() + float(os.environ.get("APPMAGE_SESSION_TOKEN_WAIT_S", "20"))
+    asked_again = False
     while True:
         try:
             token = request_token(username)
@@ -45,7 +65,11 @@ def main():
                 sys.stdout.write(token)
                 return 0
             return 1
-        except urllib.error.HTTPError:
+        except urllib.error.HTTPError as error:
+            # Read again, once.
+            if not asked_again and needs_secret(error):
+                asked_again = True
+                continue
             # The gateway answered and refused: waiting will not change that.
             return 1
         except (OSError, ValueError):

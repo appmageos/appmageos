@@ -13,8 +13,10 @@ import fs from "fs";
 import net from "net";
 import os from "os";
 import path from "path";
-import { AgentSandbox, buildSandboxPlan, bwrapArgs, identityFiles, startScript, fixedPrefix, sandboxEnvironment, ALWAYS_HIDDEN } from "../src/server/ai/sandbox/AgentSandbox.js";
-import { AgentNetworkProxy, hostMatches, isInternalAddress } from "../src/server/ai/sandbox/AgentNetworkProxy.js";
+import { spawnSync } from "node:child_process";
+import { AgentSandbox, buildSandboxPlan, bwrapArgs, identityFiles, startScript, fixedPrefix, sandboxEnvironment, gitReadsOnly, ALWAYS_HIDDEN } from "../src/server/ai/sandbox/AgentSandbox.js";
+import { AgentNetworkProxy, hostMatches } from "../src/server/ai/sandbox/AgentNetworkProxy.js";
+import { isInternalAddress } from "../src/server/helpers/vetted-fetch.js";
 import { buildSeccompFilter, DENIED_SYSCALLS } from "../src/server/ai/sandbox/seccomp.js";
 import { BUILT_IN_PROFILES, normalizeProfile, unsandboxedRulesFor } from "../src/server/ai/permissions/PermissionProfiles.js";
 import { decidePermission } from "../src/server/ai/permissions/PermissionEngine.js";
@@ -143,7 +145,7 @@ test("os-cfg inside the sandbox goes through the broker and the conversation's p
   const registry = new AgentToolRegistry({}, quiet);
   registry.discovery = { readShard: async (kind) => (kind === "cli"
     ? { commands: [{ path: "system facts", risk: "read" }, { path: "chat send", risk: "outward" }, { path: "power reboot", risk: "privileged" }, { path: "rpc call", risk: "read" }] }
-    : { methods: [{ id: "WallpaperRpc.getWallpapers", risk: "read" }, { id: "KeyringRpc.getSecrets", risk: "read", sensitive: true }] }) };
+    : { methods: [{ id: "WallpaperRpc.getWallpapers", risk: "read" }, { id: "AiAgentRpc.getHistory", risk: "read" }, { id: "KeyringRpc.getSecrets", risk: "read", sensitive: true }] }) };
   registry._threadProfiles.set("t", { profile: DEFAULT, homeDir: "/home/u" });
   assert.equal((await registry._authorizeSandboxOsCfg("t", ["system", "facts", "--json"])).ok, true);
   assert.equal((await registry._authorizeSandboxOsCfg("t", ["rpc", "call", "WallpaperRpc.getWallpapers"])).ok, true);
@@ -152,6 +154,14 @@ test("os-cfg inside the sandbox goes through the broker and the conversation's p
   assert.match(send.reason, /outward operation that was not approved/u);
   assert.equal((await registry._authorizeSandboxOsCfg("t", ["rpc", "call", "KeyringRpc.getSecrets"])).ok, false, "sensitive always needs approval");
   assert.equal((await registry._authorizeSandboxOsCfg("t", ["rpc", "call", "NoSuch.method"])).ok, false);
+  // The Assistant's own services are out of reach here too, also a plain read, and however the line is quoted.
+  const own = await registry._authorizeSandboxOsCfg("t", ["rpc", "call", "AiAgentRpc.getHistory"]);
+  assert.equal(own.ok, false);
+  assert.match(own.reason, /for the person only/u);
+  for (const command of ["os-cfg rpc call AiAgentRpc.getHistory", "os-cfg rpc call AiAgent'Rpc'.getHistory", "true; os-cfg rpc call --uid 1000 'AiAgentRpc.getHistory'"]) {
+    assert.equal(registry.checkExclusion("run_shell_command", { command }, "/home/u").excluded, true, command);
+  }
+  assert.equal(registry.checkExclusion("run_shell_command", { command: "os-cfg rpc call WallpaperRpc.getWallpapers" }, "/home/u").excluded, false);
   // The same os-cfg call as part of a command the user approved runs from inside, once.
   registry._noteApprovedOsCfg("t", "os-cfg chat send --to x hi && echo done");
   assert.equal((await registry._authorizeSandboxOsCfg("t", ["chat", "send", "--to", "x", "hi"])).ok, true);
@@ -222,8 +232,8 @@ test("network proxy: host patterns, internal addresses, allow-list and refusals"
   assert.ok(hostMatches("*.githubusercontent.com", "raw.githubusercontent.com"));
   assert.ok(!hostMatches("*.githubusercontent.com", "githubusercontent.com"));
   assert.ok(!hostMatches("github.com", "evilgithub.com"));
-  for (const a of ["127.0.0.1", "10.1.2.3", "192.168.1.42", "172.20.0.1", "169.254.1.1", "::1", "fd00::1", "::ffff:127.0.0.1"]) assert.ok(isInternalAddress(a), a);
-  assert.ok(!isInternalAddress("140.82.112.3"));
+  for (const a of ["127.0.0.1", "10.1.2.3", "192.168.77.5", "172.20.0.1", "169.254.1.1", "::1", "fd00::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "0:0:0:0:0:ffff:7f00:0001", "0000:0000:0000:0000:0000:0000:0000:0001", "[::1]", "::7f00:1", "64:ff9b::7f00:1", "64:ff9b::192.168.1.4", "2002:7f00:1::", "2002:c0a8:0101::1", "::ffff:0:10.0.0.1", "fe80::1%eth0", "FEC0::1", "not an address"]) assert.ok(isInternalAddress(a), a);
+  for (const a of ["140.82.112.3", "2606:4700::1111", "64:ff9b::8c52:7003", "::ffff:140.82.112.3"]) assert.ok(!isInternalAddress(a), a);
   const lookup = async (host) => [{ address: host === "localhost.example" ? "127.0.0.1" : "140.82.112.3" }];
   const list = new AgentNetworkProxy({ socketPath: "/nonexistent", mode: "allowlist", hosts: ["docs.example.org"], lookup });
   assert.equal((await list.check("github.com", 443)).ok, true);
@@ -331,4 +341,32 @@ test("plan: the person's projects folder (outside the home on this OS) is writab
   const withData = await buildSandboxPlan({ profile, homeDir: home, workspace: path.join(home, "Assistant"), readRoots: [projects], dataRoots: [projects] });
   assert.ok(withData.writable.includes(fs.realpathSync(projects)));
   assert.ok(!withData.readable.includes(fs.realpathSync(projects)), "not listed twice");
+});
+
+test("git's free reads start no program a repository's settings name", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "git-reads-"));
+  const env = { ...process.env, HOME: dir, GIT_CONFIG_NOSYSTEM: "1" };
+  const mark = path.join(dir, "ran");
+  const helper = path.join(dir, "helper");
+  const wrapper = path.join(dir, "git");
+  fs.writeFileSync(helper, `#!/bin/sh\necho "$0" >> ${mark}\ncat "$1" 2>/dev/null\n`, { mode: 0o755 });
+  fs.writeFileSync(wrapper, gitReadsOnly(), { mode: 0o755 });
+  const repo = path.join(dir, "repo");
+  const git = (...args) => { const out = spawnSync(wrapper, args, { cwd: repo, env, encoding: "utf8" }); assert.equal(out.status, 0, `${args}: ${out.stderr}`); return out.stdout; };
+  try {
+    fs.mkdirSync(repo);
+    git("init", "-q");
+    fs.writeFileSync(path.join(repo, ".gitattributes"), "*.txt diff=own\n");
+    fs.writeFileSync(path.join(repo, "a.txt"), "one\n");
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-qm", "first");
+    fs.writeFileSync(path.join(repo, "a.txt"), "two\n");
+    for (const key of ["core.fsmonitor", "diff.external", "diff.own.textconv"]) git("config", key, helper);
+    fs.rmSync(mark, { force: true });
+    assert.match(git("status", "--short"), /a\.txt/u);
+    assert.match(git("diff"), /\+two/u);
+    assert.match(git("log", "-p"), /\+one/u);
+    assert.match(git("show", "HEAD"), /\+one/u);
+    assert.equal(fs.existsSync(mark), false, "no helper ran");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

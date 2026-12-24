@@ -66,6 +66,7 @@ if [[ "$(realpath "$FROM_RAW")" == "$(realpath "$TO_RAW")" && "${IT_ALLOW_RELABE
   exit 2
 fi
 DESYNC="$ROOT_DIR/.runtime/cache/desync-bin"
+export APPMAGE_UPDATE_TEST_SEQUENCE=1  # images are relabelled here
 SERVE_PORT=8099
 SERVE_ROOT="$ROOT_DIR/.runtime/upd-serve-root"
 RCTL="/usr/lib/appmage/appmage-rootctl"
@@ -277,7 +278,7 @@ run_tampered_manifest() {
     cp "$bak/manifest.json" "$bak/manifest.json.sig" "$rel/"
     echo "$out"
     echo "$out" | grep -q '"state": "AVAILABLE"' && it_fail "tampered manifest accepted ($1)"
-    echo "$out" | grep -q "signature is not valid" || it_fail "tampered manifest ($1) not refused as an invalid signature"
+    echo "$out" | grep -qE "update-check:verify|signature is not valid" || it_fail "tampered manifest ($1) not refused as an invalid signature"
     it_log "[$N] refused: $1"
   }
   # 1. the signed content changed (e.g. a different root hash or version)

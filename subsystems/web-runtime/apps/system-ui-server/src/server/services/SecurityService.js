@@ -1,4 +1,4 @@
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { execFile, spawn } from "child_process";
 import { promisify } from "util";
 import fs from "fs";
@@ -148,6 +148,7 @@ export default class SecurityService extends BaseService {
       if (isDir && !isCancelled) {
         estimatedTotal = await new Promise((resolve) => {
           findProc = spawn("find", [resolvedPath, "-type", "f"], {
+            env: childEnvironment(),
             stdio: ["ignore", "pipe", "ignore"]
           });
           let count = 0;
@@ -206,7 +207,7 @@ export default class SecurityService extends BaseService {
       await new Promise((resolve, reject) => {
         if (isCancelled) return resolve();
         resolveScan = resolve;
-        child = spawn(scanBinary, scanArgs, { detached: true });
+        child = spawn(scanBinary, scanArgs, { env: childEnvironment(), detached: true });
         this.activeScanChild = child;
         let stdout = "";
         let stderr = "";

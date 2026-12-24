@@ -4,7 +4,7 @@ import { actorFrom } from "../helpers/agent-actor.js";
 export default class KeyringRpc extends BaseRpc {
   static ownerApps = ["org.appmage.Browser", "org.appmage.Wallet"];
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get list of all registered keyring databases",
     schema: z.object({}).optional()
   })
@@ -23,7 +23,7 @@ export default class KeyringRpc extends BaseRpc {
     return service.resetUnavailableDefault({ actor: actorFrom(context?.actor) });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { path: "none" }, permission: "system-only",
     description: "Create a new encrypted database file",
     schema: z.object({
       name: z.string(),
@@ -36,7 +36,7 @@ export default class KeyringRpc extends BaseRpc {
     return service.createDatabase({ name, path, passphrase });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { path: "read" }, permission: "system-only",
     description: "Register an existing database file",
     schema: z.object({
       name: z.string(),
@@ -48,7 +48,7 @@ export default class KeyringRpc extends BaseRpc {
     return service.addDatabase({ name, path });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { path: "none" }, permission: "system-only",
     description: "Unregister a database file (keeps it on disk)",
     schema: z.object({
       path: z.string()
@@ -59,7 +59,7 @@ export default class KeyringRpc extends BaseRpc {
     return service.removeDatabase({ path });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { path: "none" }, permission: "system-only",
     sensitive: true,
     description: "Unlock an encrypted database",
     schema: z.object({
@@ -72,7 +72,7 @@ export default class KeyringRpc extends BaseRpc {
     return service.unlockDatabase({ path, passphrase });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { path: "none" }, permission: "system-only",
     description: "Lock a database, clearing plain secrets from RAM",
     schema: z.object({
       path: z.string()
@@ -83,7 +83,7 @@ export default class KeyringRpc extends BaseRpc {
     return service.lockDatabase({ path });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", paths: { path: "none" }, permission: "system-only",
     sensitive: true,
     description: "List the credentials of an unlocked database: labels, attributes and whether a password is stored. Never the stored values (those need the person's own login password, revealSecret).",
     schema: z.object({
@@ -106,7 +106,7 @@ export default class KeyringRpc extends BaseRpc {
     return service.confirmOwnPassword({ password, windowId }, { actor: actorFrom(context?.actor), socket: this.socket });
   }
 
-  @rpcMethod({ permission: "system-only", agent: false,
+  @rpcMethod({ paths: { path: "none", destination: "write" }, permission: "system-only", agent: false,
     sensitive: true,
     risk: "privileged",
     description: "Wallet: export an unlocked keyring to a new file in the person's home, locked with a passphrase they choose, to open it on another computer or after a reinstall (Open Keyring). Needs a live grant from confirmOwnPassword. Human-only.",
@@ -117,7 +117,7 @@ export default class KeyringRpc extends BaseRpc {
     return service.exportDatabase({ path, destination, passphrase, grant, windowId }, { actor: actorFrom(context?.actor), socket: this.socket });
   }
 
-  @rpcMethod({ permission: "system-only", agent: false,
+  @rpcMethod({ paths: { path: "none" }, permission: "system-only", agent: false,
     sensitive: true,
     risk: "read",
     description: "Wallet: one saved password, for the person's own eyes or clipboard, only with a live grant from confirmOwnPassword. Human-only.",
@@ -138,7 +138,7 @@ export default class KeyringRpc extends BaseRpc {
     return service.endRevealGrant({ grant }, { socket: this.socket });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { path: "none" }, permission: "system-only",
     sensitive: true,
     description: "Save or update a secret card",
     schema: z.object({
@@ -158,7 +158,7 @@ export default class KeyringRpc extends BaseRpc {
     return service.saveSecret({ path, item, keepSecret: keepSecret === true });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { path: "none" }, permission: "system-only",
     description: "Delete a secret card by ID",
     schema: z.object({
       path: z.string(),
@@ -170,7 +170,7 @@ export default class KeyringRpc extends BaseRpc {
     return service.deleteSecret({ path, itemId });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { source: "none" }, permission: "system-only",
     risk: "local-write",
     description: "Wallet reports that a stored secret is shown on screen (open) or hidden again; while shown, the Assistant's screen captures and text recognition refuse.",
     schema: z.object({

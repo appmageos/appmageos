@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-export function buildGrimArgs({ type, region, showCursor, filePath }) {
+export function buildGrimArgs({ type, region, output = null, showCursor, filePath }) {
   const args = [];
   if (showCursor) args.push("-c");
   if (type !== "screen") {
@@ -17,6 +17,8 @@ export function buildGrimArgs({ type, region, showCursor, filePath }) {
       throw Object.assign(new Error("Screenshot region is invalid"), { code: "SCREENSHOT_REGION_INVALID" });
     }
     args.push("-g", `${x},${y} ${width}x${height}`);
+  } else if (output) {
+    args.push("-o", output);
   }
   args.push(filePath);
   return args;

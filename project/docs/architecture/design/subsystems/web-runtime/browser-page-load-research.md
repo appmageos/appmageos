@@ -3,7 +3,7 @@ title: Browser page-load speed research (WebKitGTK vs mainstream browsers)
 description: Why os.appmage.online loads slower in the AppMageOS Browser (WebKitGTK 2.54.3 + libsoup 3.8.1) than in Chrome, what is under our control, and how to measure it.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-13
+last_updated: 2026-12-23
 maturity: concept
 ---
 
@@ -360,7 +360,7 @@ estimates; §7 shows how to replace them with a trace.
 | Network session | One persistent `NetworkSession::new(dir, dir)` per profile; data and cache in the same dir; ITP on | `webkit_network_session_new(profile, cache_dir)`, ITP from settings |
 | DNS prefetch while typing | **None** | `webkit_network_session_prefetch_dns()` from `src/ephy-location-entry.c` `do_dns_prefetch()` |
 | Memory pressure | Own context limit of RAM/3 (768–4096 MB), thresholds 0.5/0.75/1.0 | Defaults |
-| Console | `enable-write-console-messages-to-stdout` on every content tab (`bridge.rs` `setup_webview_logging`): a synchronous write per page console message | Off |
+| Console | A tab's console was written to the log: a synchronous write per page console message | Off on every image (`view_profile.rs`, `Tab`); use the inspector |
 | User scripts | Several `AllFrames` scripts at document start (language override, tab lifecycle, RTC guard, password manager) | One web-process extension |
 | Hardware acceleration | `Always` | Policy from settings |
 
@@ -416,7 +416,7 @@ Every step goes through `just run --instance <test-laptop>`, under a test reserv
 2. **Main-thread attribution in WebKitGTK.**
    - **Web Inspector Timelines** (best; `ENABLE_REMOTE_INSPECTOR=ON` in our CMakeCache):
      - Start the Browser with `WEBKIT_INSPECTOR_HTTP_SERVER=127.0.0.1:9222` through a unit drop-in. Open the frontend
-       from a browser on the same machine, or use the in-app inspector, since `developer-extras` is already on.
+       from a browser on the same machine, or use the in-app inspector, which the `Tab` profile allows.
      - Timelines: record "JavaScript & Events", "Layout & Rendering", "Network" and "CPU", with *Reload*. That gives
        script evaluate/compile per URL, style/layout/paint durations and the network waterfall with initiators.
      - Use `WEBKIT_INSPECTOR_SERVER` only for the legacy remote protocol.

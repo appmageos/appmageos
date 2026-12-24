@@ -2,49 +2,8 @@
 // answer, named on the confirm button, and for a person only when the dialog is.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { OsUnifiedDialog } from "../src/client/components/overlays/OsUnifiedDialog.js";
 import { DesktopComponentBase } from "../../system-ui-server/src/client/components/DesktopComponentBase.js";
-
-/** Just enough DOM for activate(): elements with attributes, children, dataset, listeners. */
-class FakeNode {
-  constructor(tag) { this.tag = tag; this.children = []; this.attributes = {}; this.dataset = {}; this.listeners = {}; this.className = ""; this.textContent = ""; this.classList = { add: c => { this.className += ` ${c}`; }, toggle() {} }; }
-  setAttribute(name, value) { this.attributes[name] = String(value); }
-  append(...nodes) { this.children.push(...nodes); }
-  replaceChildren(...nodes) { this.children = nodes; }
-  addEventListener(event, handler) { (this.listeners[event] ||= []).push(handler); }
-  removeEventListener() {}
-  set innerHTML(value) { this.children = [...String(value).matchAll(/<(\w+)/g)].map(m => new FakeNode(m[1])); }
-  querySelector(selector) { return this.all().find(node => matches(node, selector)) || null; }
-  querySelectorAll(selector) { return this.all().filter(node => matches(node, selector)); }
-  all() { return this.children.flatMap(child => [child, ...child.all()]); }
-  focus() { globalThis.document.activeElement = this; }
-  click() { this.onclick?.(); }
-}
-function matches(node, selector) {
-  return selector.split(",").map(s => s.trim()).some(one => {
-    const action = one.match(/^\[data-action="([^"]+)"\]$/);
-    if (action) return node.dataset.action === action[1];
-    if (one.startsWith("button")) return node.tag === "button" && !(one.includes(":not(:disabled)") && node.disabled);
-    return node.tag === one;
-  });
-}
-
-function dialog(t, props) {
-  const old = globalThis.document;
-  globalThis.document = { activeElement: null, createElement: tag => new FakeNode(tag) };
-  t.after(() => { globalThis.document = old; });
-  const view = Object.create(OsUnifiedDialog.prototype);
-  const finished = [];
-  view.t = s => s;
-  view.rpc = async (method, params) => { finished.push({ method, action: params.action, payload: params.payload }); };
-  view.element = new FakeNode("section");
-  view.activate({ requestId: "r1", generation: 1, props });
-  const buttons = view.element.all().filter(node => node.tag === "button");
-  const card = view.element.all().find(node => node.className === "oud-card");
-  const key = k => card.listeners.keydown.forEach(handler => handler({ key: k, preventDefault() {}, stopPropagation() {} }));
-  return { view, finished, buttons, key, byAction: a => buttons.find(b => b.dataset.action === a) };
-}
-
+import { dialog } from "./helpers/dialog-fixture.js";
 
 const OPTION = { type: "destructive", title: "Delete dee?", message: "m", humanOnly: true,
   labels: { primary: "Delete user", secondary: "Cancel" }, option: { label: "Also erase", primary: "Delete user and erase data" } };
@@ -94,6 +53,22 @@ test("without the option the dialog answers as before", t => {
   assert.equal(box(d.view), undefined);
   d.byAction("confirm").click();
   assert.deepEqual(d.finished.at(-1).payload, { value: true });
+});
+
+test("a question with switches starts them as it says, answers with all of them, and Enter on one answers nothing", t => {
+  const props = { type: "choice", title: "Pair this device?", message: "m", humanOnly: true, actions: [{ id: "deny", label: "Don't allow", primary: true }, { id: "allow", label: "Allow" }],
+    switches: [{ id: "desktop", label: "Remote desktop", on: true }, { id: "assistant", label: "Assistant", on: true }, { id: "remember", label: "Remember", on: false }] };
+  const d = dialog(t, props);
+  const boxes = d.view.element.all().filter(node => node.type === "checkbox");
+  assert.deepEqual(boxes.map(b => b.checked), [true, true, false]);
+  assert.equal(d.view.element.all().filter(node => node.className.includes("oud-switch")).every(row => row.attributes["data-human-only"] === ""), true);
+  boxes[1].checked = false;
+  globalThis.document.activeElement = boxes[1];
+  d.key("Enter");
+  assert.equal(d.finished.length, 0);
+  d.buttons.find(b => b.textContent === "Allow").click();
+  assert.deepEqual([d.finished.at(-1).action, d.finished.at(-1).payload.switches], ["allow", { desktop: true, assistant: false, remember: false }]);
+  assert.equal(dialog(t, { ...props, actions: undefined }).view.element.all().filter(node => node.type === "checkbox").length, 0, "only a question with its own answers has switches");
 });
 
 test("destructiveOptionDialog: null, off, on, and a fallback dialog without the checkbox means off", async t => {

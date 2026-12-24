@@ -5,7 +5,7 @@ title: Web Browser
 description: Fast, private, native web browsing with AI assistant integration in AppMageOS.
 guide: user
 version: 0.2.0
-last_updated: 2026-12-16
+last_updated: 2026-12-22
 maturity: preview
 ---
 
@@ -138,6 +138,8 @@ These rules are the specification the Browser's code and tests implement. Tests 
 - **B-SEC-2** A page cannot open a tab or window on a `data:`, `javascript:` or `file:` address (a `file:` page may still open other `file:` pages). You can still type such an address yourself. WebKit already refuses these when a page navigates its own tab; the Browser applies the same rule when a page asks for a new tab (link with `target=_blank`, Ctrl/middle-click, Shift-click).
 - **B-SEC-3** Text that comes from a page or a site (titles, addresses, origins, bookmark and folder names) is always shown as text, never as HTML, in tabs, history, bookmarks, menus, prompts and panels.
 - **B-SEC-4** Saved passwords are filled only into the site they were saved for: the fill is checked against the page's own origin at the moment of filling, so a page that changed origin meanwhile gets nothing.
+- **B-SEC-5** A page opened from a file loads nothing from the web by itself, whoever wrote it. When it wants to, the Browser names the file and the web hosts and asks; Allow holds for that file in this window, and is asked again next time. A link you click in such a page opens as usual.
+- **B-SEC-6** The Assistant fills in ordinary fields on a site you named or had open when you asked. On any other site it needs your approval first, as for sending something. Passwords, payment details, one-time codes and the choice of a file to upload stay yours: it never types those itself.
 
 ### Site permissions (B-PERM)
 
@@ -166,12 +168,15 @@ These rules are the specification the Browser's code and tests implement. Tests 
 
 - **B-CLEAR-1** Site Permissions → *Clear data* removes that site's cookies, caches, local storage, session storage and IndexedDB. WebKit keeps this data per site (the registrable domain, for example `example.com` for `www.example.com:8443`), so the whole site is cleared, including its subdomains.
 - **B-CLEAR-2** The result is reported honestly: when nothing was stored for that site it says so; it never reports success without having removed something or confirmed there was nothing to remove.
+- **B-CLEAR-3** *Delete browsing data* removes only what falls in the chosen time range, also from History and the closed tabs. An address visited both before and in the range is removed completely.
 
 ### Tabs, history and session (B-TAB)
 
 - **B-TAB-1** `Ctrl+Shift+T` reopens the most recently closed tab of a normal window (up to 25 are remembered). Private windows remember nothing after they close.
 - **B-TAB-2** A visit is recorded once per navigation, newest first, with repeat visits moved to the top rather than duplicated. Private windows record no history.
 - **B-TAB-3** A page that could not load is not a visit: it is not in History, Most Visited or synced history, and an earlier visit to the same address keeps its title and count. It is recorded when the page really loads (Try again, back online, or Proceed on a certificate warning).
+- **B-TAB-4** When the Browser restores your last session, only the tab you were looking at loads. The other tabs keep their title, address and icon but load nothing (no page, no network request) until you select one; a tab marked *Keep active* loads at once.
+- **B-TAB-5** Site icons in the tab strip, History and New Tab's Most Visited come only from icons this profile already saw. No icon service on the internet is asked (it would learn every site you visit, and shows nothing offline); a site with no saved icon shows the globe.
 
 ### When a page can't load (B-NET)
 

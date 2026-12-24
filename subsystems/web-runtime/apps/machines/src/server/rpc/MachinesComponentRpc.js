@@ -29,10 +29,10 @@ export default class MachinesComponentRpc extends BaseRpc {
     this.appId = "org.appmage.Machines";
   }
 
-  @rpcMethod({ permission: "system-only", description: "List all private application Boxes without waking guests. An empty list means none exist. Set details for installed apps and assigned access. Only isDefault marks a default Box.", schema: z.object({ details: z.boolean().optional() }).strict().optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List all private application Boxes without waking guests. An empty list means none exist. Set details for installed apps and assigned access. Only isDefault marks a default Box.", schema: z.object({ details: z.boolean().optional() }).strict().optional() })
   async listBoxes(params) { return (await this.service()).boxManager.list(params); }
 
-  @rpcMethod({ permission: "system-only", description: "List the current user's scanned Box homes available for a fresh Box. Use the exact key and matching profile.", schema: z.object({}).strict().optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List the current user's scanned Box homes available for a fresh Box. Use the exact key and matching profile.", schema: z.object({}).strict().optional() })
   async listBoxRecoveries() { return (await this.service()).boxManager.recovery.list(); }
 
   @rpcMethod({ permission: "system-only", check: "TaskRunnerRpc.listTasks", description: "Create a Box in a Machines workload. Network defaults to on for Linux and Wine. Default Linux and Wine Boxes share standard folders read/write. Pass folders as an empty list for private storage.", schema: z.object({
@@ -63,7 +63,7 @@ export default class MachinesComponentRpc extends BaseRpc {
     return await this.appServer.getService("MachinesService");
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get OS component catalog presets",
     schema: z.object({
       runtimeType: z.string().optional(),
@@ -76,20 +76,20 @@ export default class MachinesComponentRpc extends BaseRpc {
     return s.componentCatalog.list(params);
   }
 
-  @rpcMethod({ permission: "system-only", description: "List components in a workload", schema: z.object({ workloadId: machineId.optional(), scope: MachineScope.optional() }).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List components in a workload", schema: z.object({ workloadId: machineId.optional(), scope: MachineScope.optional() }).optional() })
   async list(params = {}) {
     const s = await this.service();
     const components = await s.componentManager.listComponents(params.workloadId, params.scope || "user", this.context?.uid);
     return components.map(c => c.box ? { ...c, boxIcon: s.boxManager.icon(c) } : c);
   }
 
-  @rpcMethod({ permission: "system-only", description: "Get component by ID", schema: z.object({ id: machineId, scope: MachineScope.optional() }) })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get component by ID", schema: z.object({ id: machineId, scope: MachineScope.optional() }) })
   async get(params) {
     const s = await this.service();
     return await s.componentManager.getComponent(params.id, params.scope || "user", this.context?.uid);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { source: "fetch", hardware: "none" }, paths: { "source.isoPath": "read", "source.hostPath": "read-tree" }, permission: "system-only",
     description: "Create a new component",
     schema: z.object({
       environmentId: machineId,
@@ -161,7 +161,7 @@ export default class MachinesComponentRpc extends BaseRpc {
     return await s.componentManager.execComponent(params.id, params.command, params.scope || "user", this.context?.uid);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get logs from a component",
     schema: z.object({
       id: machineId,
@@ -174,7 +174,7 @@ export default class MachinesComponentRpc extends BaseRpc {
     return await s.componentManager.getComponentLogs(params.id, params.tail || 100, params.scope || "user", this.context?.uid);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { lifecyclePolicy: "none" }, permission: "system-only",
     description: "Update component lifecycle policy (autoStart, restartPolicy, shutdownTimeoutSeconds)",
     schema: z.object({
       id: machineId,
@@ -190,7 +190,7 @@ export default class MachinesComponentRpc extends BaseRpc {
   // A typed hardware input. It used to take any object, so {memoryMb: 2048} was
   // accepted, stored and never applied. The app command's short names (cpuCores, memoryMb,
   // memoryGb) are taken here too and turned into the stored form.
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { "hardware.gpu": "none" }, permission: "system-only",
     intents: ["give the VM more memory", "set the VM CPU cores", "resize the virtual machine"],
     check: "MachinesComponentRpc.get",
     description: "Update a VM or container's hardware: id, hardware {cpuCores?, memoryMb? | memoryGb?} (or the stored form {cpu: {cores}, memory: {sizeBytes, sizeString}, disk, gpu}).",

@@ -15,6 +15,7 @@ import { initialActionState, applyAction, applySettingsChange, markUndone, worki
 import { TourStage, TOUR_STAGE_STYLES, targetInOverlay, tourCardSpot } from "./tourStage.js";
 import { TourSpark } from "./tourSpark.js";
 import { overlayBus } from "@appmage/app-sdk/hosting";
+import { fieldOwnsKey } from "@appmage/app-sdk/component";
 import { TOUR_TARGET_KEY, TOUR_CLICKED_KEY, TOUR_CLOSED_KEY } from "../panel/tourHighlight.js";
 
 const STRIP_HIDE_MS = 6000;
@@ -849,7 +850,7 @@ export class AssistantActionOverlay {
 
   /** Keyboard: arrows move (mirrored in RTL), Enter goes on, Escape skips. */
   _tourKey(event) {
-    if (!this._tour || menuOpen()) return;
+    if (!this._tour || menuOpen() || fieldOwnsKey(event)) return;
     const rtl = document.dir === "rtl" || document.documentElement?.dir === "rtl";
     const forward = rtl ? "ArrowLeft" : "ArrowRight";
     const backward = rtl ? "ArrowRight" : "ArrowLeft";

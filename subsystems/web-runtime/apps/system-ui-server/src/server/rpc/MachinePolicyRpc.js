@@ -7,6 +7,6 @@ import { machineRestrictions } from "../helpers/machine-policy.js";
 export default class MachinePolicyRpc extends BaseRpc {
   static agentScope = "global";
 
-  @rpcMethod({ permission: "system-only", intents: ["what is turned off on this computer", "how long is left on this computer", "when does this trial end"], description: "This machine's limits from its profile: lease {label, endsAt, wipedAtEnd} or null, and off [{feature, words}] for every switch turned off.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", intents: ["what is turned off on this computer", "how long is left on this computer", "when does this trial end"], description: "This machine's limits from its profile: lease {label, endsAt, wipedAtEnd} or null, and off [{feature, words}] for every switch turned off.", schema: z.object({}).optional() })
   async getRestrictions() { return machineRestrictions(); }
 }

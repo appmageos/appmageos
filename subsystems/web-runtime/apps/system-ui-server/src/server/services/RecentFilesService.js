@@ -3,7 +3,8 @@ import path from "node:path";
 import { readFile, stat } from "node:fs/promises";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { BaseService, writeAtomic, withFileLock } from "../../../../user-session-server/src/runtime-kit/index.js";
-import { ALWAYS_HIDDEN, OUTSIDE_HOME_ROOTS } from "../ai/sandbox/AgentSandbox.js";
+import { OUTSIDE_HOME_ROOTS } from "../ai/sandbox/AgentSandbox.js";
+import { hiddenPlacesNow } from "../ai/permissions/ProtectedPlaces.js";
 
 /** Settings > File search: the "Recent files" switch lives in the file index's group. */
 export const RECENT_FILES_SETTING = { group: "file-index", key: "recentFiles" };
@@ -69,7 +70,7 @@ export default class RecentFilesService extends BaseService {
     const settings = await index?.settings?.().catch?.(() => null);
     const resolve = (p) => (p.startsWith("~/") ? path.join(home, p.slice(2)) : p);
     return [
-      ...ALWAYS_HIDDEN.map((rel) => path.join(home, rel)),
+      ...await hiddenPlacesNow(home),
       ...(settings?.excludedFolders || []).filter((p) => typeof p === "string").map(resolve).filter((p) => path.isAbsolute(p)),
     ].map((p) => path.resolve(p));
   }

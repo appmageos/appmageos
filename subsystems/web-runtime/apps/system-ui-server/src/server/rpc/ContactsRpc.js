@@ -10,7 +10,7 @@ export default class ContactsRpc extends BaseRpc {
     return this.appServer.getService("UnifiedContactsService");
   }
 
-  @rpcMethod({ permission: "contacts.read",
+  @rpcMethod({ risk: "read", permission: "contacts.read",
     description: "List aggregated contacts with optional filtering by list, source, starred, or search",
     schema: z.object({
       listId: z.string().optional(),
@@ -30,7 +30,7 @@ export default class ContactsRpc extends BaseRpc {
     return s.listContacts(options);
   }
 
-  @rpcMethod({ permission: "contacts.read",
+  @rpcMethod({ risk: "read", permission: "contacts.read",
     description: "Legacy backwards-compatible endpoint to query deduplicated contacts",
     schema: z.object({
       accountId: z.string().optional(),
@@ -48,7 +48,7 @@ export default class ContactsRpc extends BaseRpc {
     return res.contacts;
   }
 
-  @rpcMethod({ permission: "contacts.read",
+  @rpcMethod({ risk: "read", permission: "contacts.read",
     description: "Search contacts with ranked relevance scoring across names, phones, emails, organizations, and notes",
     schema: z.object({
       query: z.string(),
@@ -72,7 +72,7 @@ export default class ContactsRpc extends BaseRpc {
     return s.searchContacts({ query: term, limit: 10 });
   }
 
-  @rpcMethod({ permission: "contacts.read",
+  @rpcMethod({ risk: "read", permission: "contacts.read",
     description: "Get full contact details, all linked phone/email identities, and source provenance",
     schema: z.object({
       contactId: z.string()
@@ -83,7 +83,7 @@ export default class ContactsRpc extends BaseRpc {
     return s.getContact(contactId);
   }
 
-  @rpcMethod({ permission: "contacts.write",
+  @rpcMethod({ destinations: { notes: "none", addresses: "none" }, permission: "contacts.write",
     description: "Create a new local contact in AppMageOS Local Contacts",
     schema: z.object({
       displayName: z.string().optional(),
@@ -116,7 +116,7 @@ export default class ContactsRpc extends BaseRpc {
     return s.createContact(payload);
   }
 
-  @rpcMethod({ permission: "contacts.write",
+  @rpcMethod({ destinations: { notes: "none" }, permission: "contacts.write",
     description: "Update an aggregate contact (writes local raw contact / overrides without touching cloud sources)",
     schema: z.object({
       contactId: z.string(),
@@ -172,7 +172,7 @@ export default class ContactsRpc extends BaseRpc {
     return s.setFavorite(contactId || id, starred);
   }
 
-  @rpcMethod({ permission: "contacts.write",
+  @rpcMethod({ risk: "destructive", permission: "contacts.write",
     description: "Manually merge contacts into a single unified identity",
     schema: z.object({
       contactIdA: z.string().optional(),
@@ -244,7 +244,7 @@ export default class ContactsRpc extends BaseRpc {
     return s.separateContacts(rawContactIdA, rawContactIdB);
   }
 
-  @rpcMethod({ permission: "contacts.read",
+  @rpcMethod({ risk: "read", permission: "contacts.read",
     description: "Resolve active communication routes (Phone, WhatsApp, Telegram, Signal, Email, SIP) for a contact",
     schema: z.object({
       contactId: z.string()
@@ -255,7 +255,7 @@ export default class ContactsRpc extends BaseRpc {
     return s.getRoutes(contactId);
   }
 
-  @rpcMethod({ permission: "contacts.read",
+  @rpcMethod({ risk: "read", permission: "contacts.read",
     description: "List all configured contact sources (Local, Google, Microsoft, CardDAV)",
     schema: z.object({}).optional()
   })
@@ -264,7 +264,7 @@ export default class ContactsRpc extends BaseRpc {
     return s.listSources();
   }
 
-  @rpcMethod({ permission: "contacts.read",
+  @rpcMethod({ risk: "read", permission: "contacts.read",
     description: "List custom user-defined contact lists",
     schema: z.object({}).optional()
   })
@@ -346,7 +346,7 @@ export default class ContactsRpc extends BaseRpc {
     return s.setSourceSyncEnabled(sourceId, enabled, purgeContacts);
   }
 
-  @rpcMethod({ permission: "contacts.read",
+  @rpcMethod({ private: "chats", risk: "read", permission: "contacts.read",
     description: "Get cross-service communication timeline (emails, chats, calls, meetings) for a contact",
     schema: z.object({
       contactId: z.string(),

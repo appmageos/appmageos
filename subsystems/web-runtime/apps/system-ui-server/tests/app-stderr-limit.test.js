@@ -4,9 +4,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { withStderrLimit } from "../src/server/helpers/app-stderr-limit.js";
 
-const quote = (value) => `'${String(value).replace(/'/g, "'\\''")}'`;
 const lines = (text) => text.split("\n").filter(Boolean);
-const run = (command, options) => spawnSync("bash", ["-c", withStderrLimit(command, quote, options)], { encoding: "utf8", timeout: 20_000 });
+/** Runs a program (and its arguments) with its stderr limited. */
+const start = (argv, options) => { const [file, ...args] = withStderrLimit(argv, options); return spawnSync(file, args, { encoding: "utf8", timeout: 20_000 }); };
+const run = (script, options) => start(["bash", "-c", script], options);
 
 test("a flood is cut to the limit and the crash message at its end is kept", () => {
   const out = lines(run("for i in $(seq 1000); do echo line-$i >&2; done; echo 'it'\\''s CRASHED' >&2; exit 3", { max: 50, keep: 5 }).stderr);
@@ -22,8 +23,12 @@ test("a quiet app's stderr, exit status and blank lines pass unchanged", () => {
   assert.equal(result.stderr, "a\n\nb\n");
 });
 
-test("the script survives a double-quoted sh -c, the form used for another user's session", () => {
-  const script = withStderrLimit("echo kept >&2", quote);
-  const result = spawnSync("sh", ["-c", `sh -c ${JSON.stringify(`bash -c ${quote(script)}`)}`], { encoding: "utf8", timeout: 20_000 });
-  assert.equal(result.stderr, "kept\n");
+test("the app gets its arguments exactly as given, whatever is in them", () => {
+  const given = ["two words", "it's", '"', "$HOME", "`x`", "$(x)", "a\nb", "-n", "", "தமிழ்", "ملف"];
+  const result = start([process.execPath, "-e", "process.stdout.write(JSON.stringify(process.argv.slice(1)))", "--", ...given]);
+  assert.deepEqual(JSON.parse(result.stdout), given);
+});
+
+test("the unit's description stays one line", () => {
+  assert.ok(withStderrLimit(["/usr/bin/true"]).every((part) => !part.includes("\n")));
 });

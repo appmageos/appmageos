@@ -2,6 +2,7 @@
 // size, position and workspace (separate options), reopening the open apps after a restart, apps
 // remembering their own state, and the saved window layouts (placement profiles).
 // Design: project/docs/architecture/design/ui/window-memory-snapping-and-app-state.md
+import { escapeHtml as esc } from "@appmage/app-sdk";
 const GROUP = "desktop-behavior";
 
 const TOGGLES = [
@@ -28,7 +29,6 @@ const FROZEN_WAITS = [3, 5, 10, 20, 30];
 
 const GRID_SIZES = [["fine", "Fine"], ["medium", "Medium"], ["coarse", "Coarse"]];
 
-const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 export function isOn(behavior, toggle) {
   const value = behavior?.[toggle.key];

@@ -1,3 +1,5 @@
+import { fieldOwnsKey, textFieldOf } from "@appmage/app-sdk/component";
+
 export class OfficeShortcutManager {
   constructor(controller) {
     this.controller = controller;
@@ -35,6 +37,10 @@ export class OfficeShortcutManager {
   }
 
   handleKeyDown(e) {
+    // Undo, copy, paste and select all act on the document, not on a text box around it (the
+    // document's name, search, the formula bar, a dialog). An editable document is the document.
+    if (fieldOwnsKey(e) && !textFieldOf(e).isContentEditable) return;
+
     // Determine key token
     let key = e.key.toLowerCase();
     if (key === "+" || key === "=") key = "plus";

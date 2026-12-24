@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 // Settings > AI Agent > Permissions: the user's Assistant permission profiles.
 //
 // Lists the built-in and own profiles; makes one the default for new conversations;
@@ -70,7 +71,7 @@ export class PermissionProfilesEditor {
   render() {
     if (!this.root) return;
     const t = this.t;
-    const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+    const esc = escapeHtml;
     const cards = this.data.profiles.map((p) => {
       const isDefault = p.id === this.data.defaultId;
       return `<div class="aia-profile-card${isDefault ? " is-default" : ""}${this.editing?.id === p.id ? " is-editing" : ""}" data-profile="${esc(p.id)}">
@@ -109,9 +110,9 @@ export class PermissionProfilesEditor {
         <select class="settings-select form-select" data-field="kind" aria-label="${esc(t("Kind"))}">${KINDS.map((k) => `<option value="${k.id}"${rule.kind === k.id ? " selected" : ""}>${esc(t(k.label))}</option>`).join("")}</select>
         <input class="settings-input" data-field="pattern" value="${esc(rule.pattern)}" placeholder="${esc(KINDS.find((k) => k.id === rule.kind)?.placeholder || "")}" aria-label="${esc(t("Pattern"))}" spellcheck="false">
         ${["command", "fileRead", "fileWrite"].includes(rule.kind)
-          ? `<select class="settings-select form-select aia-rule-scope" data-field="scope" data-value="${rule.scope || "sandboxed"}" aria-label="${esc(t("Where it applies"))}">${SCOPES.filter((sc) => !sc.commandOnly || rule.kind === "command").map((sc) => `<option value="${sc.id}"${(rule.scope || "sandboxed") === sc.id ? " selected" : ""}>${esc(t(sc.label))}</option>`).join("")}</select>`
+          ? `<select class="settings-select form-select aia-rule-scope" data-field="scope" data-value="${escapeHtml(rule.scope || "sandboxed")}" aria-label="${esc(t("Where it applies"))}">${SCOPES.filter((sc) => !sc.commandOnly || rule.kind === "command").map((sc) => `<option value="${sc.id}"${(rule.scope || "sandboxed") === sc.id ? " selected" : ""}>${esc(t(sc.label))}</option>`).join("")}</select>`
           : `<span></span>`}
-        <select class="settings-select form-select aia-rule-action" data-field="action" data-value="${rule.action}" aria-label="${esc(t("Action"))}">${ACTIONS.map((a) => `<option value="${a.id}"${rule.action === a.id ? " selected" : ""}>${esc(t(a.label))}</option>`).join("")}</select>
+        <select class="settings-select form-select aia-rule-action" data-field="action" data-value="${escapeHtml(rule.action)}" aria-label="${esc(t("Action"))}">${ACTIONS.map((a) => `<option value="${a.id}"${rule.action === a.id ? " selected" : ""}>${esc(t(a.label))}</option>`).join("")}</select>
         <button type="button" class="settings-btn aia-rule-remove" data-act="remove-rule" aria-label="${esc(t("Remove rule"))}"><i class="bi bi-x-lg"></i></button>
         <p class="aia-rule-idle"${this._hasNoEffect(rule) ? "" : " hidden"}>${esc(t("This rule has no effect. Outside the sandbox and as administrator, a saved rule cannot allow a command."))}</p>
       </div>`).join("");

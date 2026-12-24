@@ -1,9 +1,11 @@
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { accountProviderRegistry } from "../accounts/AccountProviderRegistry.js";
 import { MailStorage } from "../mail/MailStorage.js";
-import { readFile, stat, realpath } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { serverText } from "../desktop/serverText.js";
+import { usingPlaces } from "../helpers/open-places.js";
 import { assertMachineFeature } from "../helpers/machine-policy.js";
 import { OnlineGate, isNetworkError } from "../helpers/online-gate.js";
 import { AccountSyncBackoff } from "./AccountSyncBackoff.js";
@@ -25,17 +27,20 @@ export async function readPathAttachments(attachments, { home = os.homedir() } =
   let total = 0;
   const out = [];
   for (const a of list) {
-    if (!byPath.includes(a)) { out.push(a); continue; }
-    const wanted = path.resolve(root, a.path.replace(/^~(?=\/|$)/u, root));
-    let real;
-    try { real = await realpath(wanted); } catch { throw Object.assign(new Error(`No file to attach at ${wanted}`), { code: "ATTACHMENT_NOT_FOUND" }); }
-    if (real !== root && !real.startsWith(`${root}${path.sep}`)) throw Object.assign(new Error(`Only files in your home folder can be attached: ${wanted}`), { code: "ATTACHMENT_OUTSIDE_HOME" });
-    const info = await stat(real);
-    if (!info.isFile()) throw Object.assign(new Error(`Not a file: ${wanted}`), { code: "ATTACHMENT_NOT_FILE" });
-    total += info.size;
-    if (total > ATTACH_LIMITS.totalBytes) throw Object.assign(new Error(`Attachments over ${ATTACH_LIMITS.totalBytes / 1024 / 1024} MB; zip them or send a link`), { code: "ATTACHMENTS_TOO_LARGE" });
-    const filename = a.filename || path.basename(real);
-    out.push({ filename, contentType: a.contentType || CONTENT_TYPES[path.extname(filename).toLowerCase()] || "application/octet-stream", size: info.size, dataBase64: (await readFile(real)).toString("base64") });
+    if (!byPath.includes(a)) { const { path: _name, ...given } = a; out.push(given); continue; } // its content is given: the name is not used
+    const wanted = path.resolve(home, a.path.replace(/^~(?=\/|$)/u, home));
+    const refused = (code, message) => Object.assign(new Error(message), { code });
+    await usingPlaces(async (places) => {
+      const missing = (error) => { throw error.code === "ENOENT" || error.code === "ENOTDIR" ? refused("ATTACHMENT_NOT_FOUND", `No file to attach at ${wanted}`) : error; };
+      const { real } = await places.target(wanted).catch(missing);
+      if (real !== root && !real.startsWith(`${root}${path.sep}`)) throw refused("ATTACHMENT_OUTSIDE_HOME", `Only files in your home folder can be attached: ${wanted}`);
+      const { handle } = await places.file(wanted).catch((error) => { if (["EISDIR", "NOT_A_REGULAR_FILE"].includes(error.code)) throw refused("ATTACHMENT_NOT_FILE", `Not a file: ${wanted}`); return missing(error); });
+      const { size } = await handle.stat();
+      total += size;
+      if (total > ATTACH_LIMITS.totalBytes) throw refused("ATTACHMENTS_TOO_LARGE", `Attachments over ${ATTACH_LIMITS.totalBytes / 1024 / 1024} MB; zip them or send a link`);
+      const filename = a.filename || path.basename(real);
+      out.push({ filename, contentType: a.contentType || CONTENT_TYPES[path.extname(filename).toLowerCase()] || "application/octet-stream", size, dataBase64: (await handle.readFile()).toString("base64") });
+    });
   }
   return out;
 }
@@ -424,6 +429,8 @@ export default class UnifiedMailService extends BaseService {
         allDrafts: metrics.allDrafts,
         totalMessages: metrics.totalMessages
       },
+      // Accounts mails were written with that are not connected any more: a draft of one says which.
+      gone: [...this.storage.accounts.values()].filter((a) => a.email && !a.email.endsWith("@appmage.local") && !accountRows.some((r) => r.accountId === a.id)).map((a) => ({ accountId: a.id, email: a.email })),
       accounts: accountRows
     };
   }
@@ -571,8 +578,10 @@ export default class UnifiedMailService extends BaseService {
     }
     let targetAccountId = draft.accountId;
     let account = this.userAccountService?.getAccount?.(targetAccountId);
+    // No other address is ever taken in place of a chosen one (usage.md M8).
+    if (!account && targetAccountId && targetAccountId !== "default") throw await this._accountGone(draft);
     if (!account) {
-      // Fall back to first enabled mail account if draft.accountId was 'default' or not found
+      // No account was named: the first enabled mail account.
       const allAccs = (this.userAccountService ? this.userAccountService.listAccounts() : []).filter(a => {
         const provider = accountProviderRegistry.getProvider(a.providerId);
         const supported = provider?.supportedServices || provider?.constructor?.supportedServices || [];
@@ -687,8 +696,32 @@ export default class UnifiedMailService extends BaseService {
       inReplyTo: refId,
       references: [message.references, refId].filter(Boolean).join(" ") || null,
       threadId: message.threadId || null,
+    }).catch(async (error) => {
+      if (error?.code === "ACCOUNT_REMOVED") await this._tellAccountGone(subject, error.details.account);
+      throw error;
     });
     return result?.queued ? { ...result, success: true } : result;
+  }
+
+  /** What to answer when the chosen account is not connected any more. The mail is kept in Drafts; the person chooses another account. */
+  async _accountGone(draft) {
+    const account = this.storage.accounts.get(draft.accountId)?.email || draft.accountId;
+    const kept = await this.saveDraft(draft);
+    const files = draft.attachments?.length ? " Its files must be attached again." : "";
+    return Object.assign(new Error(`The account ${account} is no longer connected, so the mail was not sent. It is in Drafts.${files} Choose the account to send it from.`), { code: "ACCOUNT_REMOVED", details: { account, accountId: draft.accountId, draftId: kept?.id || null } });
+  }
+
+  /** A quick answer has no window of its own: its notice says what is missing. */
+  async _tellAccountGone(subject, account) {
+    try {
+      const notifications = await this.appServer?.getService?.("OSNotificationService");
+      if (!notifications?.addNotification) return;
+      const t = await serverText(this.appServer);
+      await notifications.addNotification({
+        title: t("Mail not sent: {subject}", { subject: subject || t("(No Subject)") }), text: t("{account} is no longer connected. The mail is in Drafts. Choose the account to send it from.", { account }),
+        appName: "Mail", icon: "appmage-mail", appId: "org.appmage.Mail", category: "mail"
+      });
+    } catch (error) { this.log?.warn?.("The notice about an unsent mail was not shown", { error: error?.message }); }
   }
 
   /** Cancels a queued email that has not gone yet: it is removed from the outbox and will not be retried. */

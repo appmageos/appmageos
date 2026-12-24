@@ -53,6 +53,12 @@ STATE_LOCK_DIR = pathlib.Path("/run/appmage/disk-protection")
 
 # Firmware state, read from efivarfs (4 attribute bytes, then the value).
 EFIVARS = pathlib.Path("/sys/firmware/efi/efivars")
+# One firmware variable per protected install, named after the partition its UKI starts from (random per
+# install), so appmage-initrd-var-unlock can tell that this disk's var must be encrypted. It is kept in
+# the computer, not on the disk. Value: the prompt language. The initrd script has the same two names.
+ENCRYPTED_INSTALL_VARIABLE = "AppMageEncryptedInstall"
+ENCRYPTED_INSTALL_GUID = "6d0c1a52-5c1e-4c39-9d3e-0b7f6a2e8f41"
+LOADER_GUID = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
 EFI_GLOBAL_GUID = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
 
 # The build's disk-unlock PCR public key (scripts/prepare-pcr-unlock-key.sh).
@@ -234,6 +240,86 @@ def secure_boot_enabled(efivars=None):
     if secure_boot is None:
         return None
     return secure_boot == 1 and _efi_byte("SetupMode", efivars) != 1
+
+
+def boot_partition_uuid(efivars=None):
+    """The partition this boot's UKI came from, as the initrd reads it, or None."""
+    for name in ("StubDevicePartUUID", "LoaderDevicePartUUID"):
+        try:
+            data = (pathlib.Path(efivars or EFIVARS) / f"{name}-{LOADER_GUID}").read_bytes()[4:]
+        except OSError:
+            continue
+        value = data.decode("utf-16-le", "ignore").strip("\0").lower()
+        return value if re.fullmatch(r"[0-9a-f-]{36}", value) else None
+    return None
+
+
+def remember_started_entry(entry_id, efivars=None):
+    """Make the boot entry this system was started with the one `default @saved` starts from now on.
+
+    systemd-boot remembers the last entry in LoaderEntryLastBooted, but not when it was started by
+    LoaderEntryOneShot, as an update's first start is (boot.c save_selected_entry). Without this the next
+    plain start goes back to the system before the update. The variable stays systemd-boot's own, so an entry
+    a person picks in the menu later is remembered as before. Raises when it can't be written."""
+    folder = pathlib.Path(efivars or EFIVARS)
+    started = (folder / f"LoaderEntrySelected-{LOADER_GUID}").read_bytes()[4:]
+    name = started.decode("utf-16-le", "ignore").strip("\0")
+    if name != entry_id:
+        raise RuntimeError(f"started from {name[:80] or 'an unknown entry'}, not from {entry_id}")
+    path = folder / f"LoaderEntryLastBooted-{LOADER_GUID}"
+    if path.exists():
+        if path.read_bytes()[4:] == started:
+            return
+        # efivarfs may protect it with the immutable flag.
+        subprocess.run(["chattr", "-i", str(path)], capture_output=True, check=False, timeout=30)
+    # Non-volatile, boot and runtime access; attributes and value go in one write.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, (0x7).to_bytes(4, "little") + started)
+    finally:
+        os.close(fd)
+
+
+def _encrypted_install_file(partuuid, efivars=None):
+    return pathlib.Path(efivars or EFIVARS) / f"{ENCRYPTED_INSTALL_VARIABLE}-{partuuid.lower()}-{ENCRYPTED_INSTALL_GUID}"
+
+
+def remember_encrypted_install(language=None, efivars=None):
+    """Record in the firmware that the disk this system started from has an encrypted var. Called on every
+    start of a protected install; writes once. Firmware that refuses only loses the clear message: the
+    initrd closes the TPM2 slot before it uses any var."""
+    partuuid = boot_partition_uuid(efivars)
+    if not partuuid:
+        return False
+    path = _encrypted_install_file(partuuid, efivars)
+    if path.exists():
+        return False
+    # Non-volatile, boot and runtime access; attributes and value go in one write.
+    data = (0x7).to_bytes(4, "little") + (language_tag(language) or "en").encode()
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+    except OSError as error:
+        log_failure("remember encrypted install", error)
+        with contextlib.suppress(OSError):
+            path.unlink()
+        return False
+    return True
+
+
+def forget_encrypted_installs(partuuids, efivars=None):
+    """The disk with these partitions now holds an install without encryption. A record that can't be
+    removed is an error: that install would not start."""
+    for partuuid in partuuids:
+        path = _encrypted_install_file(partuuid, efivars)
+        if not path.exists():
+            continue
+        # efivarfs protects variables it doesn't know with the immutable flag.
+        subprocess.run(["chattr", "-i", str(path)], capture_output=True, check=False, timeout=30)
+        path.unlink()
 
 
 class StateLockBusy(RuntimeError):

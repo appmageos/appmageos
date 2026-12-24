@@ -114,7 +114,7 @@ export default class AccountSyncRpc extends BaseRpc {
     return this.guard(async () => (await this.service()).otherTabs());
   }
 
-  @rpcMethod({ permission: "system-only", agent: false, risk: "local-write",
+  @rpcMethod({ paths: { "items[].data.folder": "none" }, destinations: { "items[].data.url": "none", "items[].url": "none" }, permission: "system-only", agent: false, risk: "local-write",
     description: "The Browser's sync step for one kind: hands what it holds now, gets back what it should hold (for tabs: every computer's).",
     schema: z.object({
       kind: KIND,

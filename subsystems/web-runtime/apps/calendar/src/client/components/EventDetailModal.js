@@ -18,11 +18,11 @@ export class EventDetailModal {
       ? `${new Date(occurrence.startDate).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })} (All Day)`
       : `${new Date(occurrence.startAtUtc).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })} · ${new Date(occurrence.startAtUtc).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: !use24h })} – ${new Date(occurrence.endAtUtc).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: !use24h })}`;
     backdrop.innerHTML = `
-      <div class="osa-modal-card" style="background:var(--os-surface-overlay, #181822); border:1px solid var(--os-border-color, rgba(255,255,255,0.12)); border-top:4px solid ${color}; border-radius:var(--os-radius-md); width:100%; max-width:500px; max-height:85vh; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 24px 60px color-mix(in srgb, var(--os-shadow-color) 60%, transparent);">
+      <div class="osa-modal-card" style="background:var(--os-surface-overlay, #181822); border:1px solid var(--os-border-color, rgba(255,255,255,0.12)); border-top:4px solid ${esc(color)}; border-radius:var(--os-radius-md); width:100%; max-width:500px; max-height:85vh; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 24px 60px color-mix(in srgb, var(--os-shadow-color) 60%, transparent);">
         <!-- Header Actions -->
         <div style="padding:14px 18px; border-bottom:1px solid var(--os-border-color, rgba(255,255,255,0.08)); display:flex; align-items:center; justify-content:space-between;">
-          <div style="display:flex; align-items:center; gap:8px; background:${color}18; color:${color}; padding:4px 10px; border-radius:var(--os-radius-lg); font-size:var(--os-text-xs); font-weight:700;">
-            <span style="width:8px; height:8px; border-radius:50%; background:${color};"></span>
+          <div style="display:flex; align-items:center; gap:8px; background:${esc(color)}18; color:${esc(color)}; padding:4px 10px; border-radius:var(--os-radius-lg); font-size:var(--os-text-xs); font-weight:700;">
+            <span style="width:8px; height:8px; border-radius:50%; background:${esc(color)};"></span>
             <span>${esc(cal?.name || "Calendar")}</span>
           </div>
           <div style="display:flex; align-items:center; gap:6px;">

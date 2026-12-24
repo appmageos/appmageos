@@ -3,7 +3,6 @@ export default {
   description: "Unauthenticated login and greeter-safe AppMageOS access.",
   permissions: {
     rpc: [
-      "AuthRpc.authenticate",
       "AuthRpc.issueGreetdSessionToken",
       "AuthRpc.unlock",
       "WallpaperRpc.getWallpapers",
@@ -19,6 +18,7 @@ export default {
       "DesktopWindowRpc.triggerShortcut",
       "DesktopWindowRpc.switchWorkspace",
       "NotificationRpc.receiveNotification",
+      "RemoteSignRpc.getLoginSign",
       "DesktopWindowRpc.updateTrayItems",
       "DesktopWindowRpc.interactWithTrayItem",
       "DesktopWindowRpc.setSuperKeyState",

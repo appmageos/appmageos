@@ -1,4 +1,4 @@
-import { Logger } from "../../../../../../user-session-server/src/runtime-kit/index.js";
+import { Logger, childEnvironment } from "../../../../../../user-session-server/src/runtime-kit/index.js";
 import { access, realpath } from "node:fs/promises";
 import { basename } from "node:path";
 import { execFile } from "node:child_process";
@@ -49,7 +49,7 @@ export class IncusGraphicsConfigurator {
       const { stdout = "", stderr = "" } = await execFileAsync(
         "qemu-system-x86_64",
         ["-display", "help"],
-        { timeout: 3000, maxBuffer: 64 * 1024 }
+        { env: childEnvironment(), timeout: 3000, maxBuffer: 64 * 1024 }
       );
       return `${stdout}\n${stderr}`.split(/\s+/).includes(backend);
     } catch (error) {

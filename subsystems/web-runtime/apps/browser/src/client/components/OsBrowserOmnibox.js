@@ -1,5 +1,6 @@
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { resolveAddressInput } from "../OsBrowserSettingsStore.js";
+import { isNewTabUrl } from "../BrowserTabLifecycle.js";
 import { errorPageBadge } from "../BrowserNetworkNotice.js";
 
 /**
@@ -99,6 +100,8 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
   _setupInputListeners() {
     this.urlInput.addEventListener("keydown", (e) => {
       const items = this.currentSuggestions || [];
+      // Only plain Up and Down choose a suggestion; with a modifier they belong to the field.
+      if (e.key.startsWith("Arrow") && (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey)) return;
       if (e.key === "ArrowDown") {
         e.preventDefault();
         if (items.length) {
@@ -125,9 +128,14 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
 
     this.urlInput.addEventListener("input", () => this._handleOmniboxInput(this.urlInput.value));
     this.urlInput.addEventListener("focus", () => {
+      // The window coming back gives the field its focus again: what was selected stays selected.
+      if (this._windowLeft) { this._windowLeft = false; return; }
       this.urlInput.select();
     });
     this.urlInput.addEventListener("blur", () => {
+      // The field stays the active element when the keyboard went to the page or another window.
+      this._windowLeft = document.activeElement === this.urlInput;
+      this._showHeldAddress();
       clearTimeout(this._blurTimer);
       this._blurTimer = setTimeout(() => this._setSuggestionsOpen(false), 150);
     });
@@ -153,6 +161,7 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
   }
 
   setActiveTab(tabId) {
+    if (tabId !== this.activeTabId) { this._heldAddress = null; this._otherTab = true; }
     this.activeTabId = tabId;
     this._renderLoginKey();
   }
@@ -185,6 +194,7 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
 
   submitUrl(raw) {
     const parsed = this.parseUrlOrSearch(raw);
+    this._heldAddress = null;
     this.urlInput.value = parsed;
     this.updateSecurityBadge(parsed);
     const targetTabId = this.activeTabId || this.bus?.activeTabId;
@@ -340,19 +350,31 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
   // Confirmed live 2026-08-26: "new page shows as insecure even though its
   // browser's local page."
   static isInternalUrl(url) {
-    return !url || url === "about:newtab" || url === "about:blank" || url.includes("OsBrowserNewTab") || /^about:/i.test(url);
+    return isNewTabUrl(url) || /^about:/i.test(url);
   }
 
+  /**
+   * Shows the page's address. While a person is in the field the text and the selection are theirs
+   * (as in Epiphany's location entry): a redirect or a page changing its address is held until they
+   * leave the field. Another tab's address is shown at once.
+   */
   setValue(url) {
+    const shown = OsBrowserOmnibox.isInternalUrl(url) ? "" : url || "";
+    if (document.activeElement === this.urlInput && document.hasFocus() && !this._otherTab) this._heldAddress = shown === this.urlInput.value ? null : { text: shown };
+    else { this._heldAddress = null; this.urlInput.value = shown; }
+    this._otherTab = false;
     if (OsBrowserOmnibox.isInternalUrl(url)) {
-      this.urlInput.value = "";
       this.securityBadge.dataset.secure = "true";
       this.securityBadge.innerHTML = '<i class="bi bi-compass"></i>';
       this.securityBadge.title = this.t("AppMageOS New Tab");
       return;
     }
-    this.urlInput.value = url || "";
     this.updateSecurityBadge(url);
+  }
+
+  _showHeldAddress() {
+    if (this._heldAddress) this.urlInput.value = this._heldAddress.text;
+    this._heldAddress = null;
   }
 
   focusAndSelect() {

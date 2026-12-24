@@ -50,7 +50,7 @@ pub struct CreateSessionParams {
     pub session_id: String,
     pub signaling_url: String,
     pub signaling_token: String,
-    pub source_type: String, // "shadow" | "private" | "spice"
+    pub source_type: String, // "shadow" | "input" | "private" | "spice"
     #[serde(default)]
     pub source_config: serde_json::Value,
     #[serde(default)]

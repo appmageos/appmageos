@@ -28,6 +28,7 @@ IMAGE="${2:?Usage: $0 <dev|release> <image-path> <version>}"
 VERSION="${3:?Usage: $0 <dev|release> <image-path> <version>}"
 [[ "$PROFILE" == "dev" || "$PROFILE" == "release" ]] || { echo "profile must be dev or release" >&2; exit 2; }
 [[ -f "$IMAGE" ]] || { echo "No such image: $IMAGE" >&2; exit 1; }
+[[ "$PROFILE" == "dev" ]] || scripts/check-image-packages.py releasable "$IMAGE"
 
 # Discoverable Partitions Specification type UUIDs (x86-64) -- same
 # constants appmage-installerd.py uses (_ROOT_PARTTYPE etc.), duplicated

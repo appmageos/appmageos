@@ -2,7 +2,7 @@
 """Run one Cloud Drive mount from an opaque, root-owned drive record."""
 import os, pathlib, pwd, signal, socket, subprocess, sys, tempfile, time
 from appmage_storage_server.drives import DriveStore,eligible_user_uids
-from appmage_storage_server.store import AccountStore
+from appmage_storage_server.store import AccountStore,account_for
 from appmage_storage_server.secrets import SecretStore
 from appmage_storage_server.providers import rclone_config
 
@@ -11,7 +11,7 @@ drive_id,uid_text=sys.argv[1].rsplit(":",1);assigned_uid=int(uid_text)
 drive=DriveStore().get(drive_id)
 allowed=(drive["assignmentMode"]=="all-users" and assigned_uid in eligible_user_uids()) or assigned_uid in drive["assignedUids"]
 if not allowed:raise SystemExit("user is not assigned to Cloud Drive")
-account=AccountStore().get(drive["accountId"])
+account=account_for(AccountStore(),drive)
 if account.get("health") not in {"usable","degraded"}: raise SystemExit("storage account is not usable")
 gid=pwd.getpwuid(assigned_uid).pw_gid
 user_root=pathlib.Path("/run/appmage/cloud-drives")/str(assigned_uid)

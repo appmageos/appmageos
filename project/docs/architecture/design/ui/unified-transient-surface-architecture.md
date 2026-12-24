@@ -85,6 +85,10 @@ component; invoking a different component replaces it atomically.
 Ordinary user-owned menus have no implicit timeout. A deadline exists only
 when the caller explicitly requests one for a time-sensitive transaction.
 
+A request with `mustShow` (every question that only the person here can answer) also
+ends as `not-shown`: the overlay did not report it on a monitor within five seconds.
+That is not an answer. See [Monitors](monitors.md), "A question is seen, or it was not asked".
+
 ## Lanes and arbitration
 
 | Lane | Examples | Rule |

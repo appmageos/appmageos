@@ -652,7 +652,7 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
         return;
       }
       const cutNow = this._lastCut && Date.now() - this._lastCut.at < 60_000 ? this._lastCut : null;
-      if (this.agentService?.steerVoice?.(this.threadId, text, cutNow ? { heard: cutNow.heard } : null)) {
+      if (this.agentService?.steerVoice?.(this.threadId, text, cutNow ? { heard: cutNow.heard } : null, this.requestContext?.turnOrigin || null)) {
         this._lastCut = null; // the steer carries what was heard
         this.log.info("Voice: the utterance joins the running turn as a steer");
         turn.muted = false;
@@ -1074,6 +1074,8 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
           controller: this.currentTurnController,
           voiceMode: true,
           voiceSessionId: this.voiceSessionId,
+          // A call from a device: its turns end when that device's access does.
+          ...(this.requestContext?.turnOrigin ? { origin: this.requestContext.turnOrigin } : {}),
           ...(extra.untrustedSource ? { untrustedSource: extra.untrustedSource } : {}),
           ...(extra.voiceCut ? { voiceCut: extra.voiceCut } : {}),
           callIntent: this.callIntent,

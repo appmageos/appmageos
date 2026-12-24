@@ -335,7 +335,7 @@ export class EndScheduler {
 /**
  * A logind "delay" inhibitor for shutdowns that do not come from our UI (power button,
  * `systemctl poweroff`, another tool): held only while activities exist, so logind waits at
- * most InhibitDelayMaxSec (default 5 s) for us to save and notify. Never a "block" lock.
+ * most InhibitDelayMaxSec (15 s here) for us to save and notify. Never a "block" lock.
  * `spawn` starts `systemd-inhibit --mode=delay ... -- <waits on stdin>`; the lock is held as long
  * as that child lives, and the child exits on its own when this process dies (stdin closes).
  */

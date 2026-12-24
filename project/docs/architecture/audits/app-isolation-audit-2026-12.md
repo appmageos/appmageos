@@ -3,7 +3,7 @@ title: App Isolation Audit (December 2026)
 description: What app, applet, widget, experience and web-page code can reach outside the RPC permission gate — shell bridges, the gateway, shared origin storage and legacy loaders — with two urgent gateway findings.
 guide: architecture
 version: 1.0.0
-last_updated: 2026-12-06
+last_updated: 2026-12-23
 maturity: implemented
 ---
 
@@ -64,7 +64,7 @@ current code.
 
 ### U2. Anyone can mint a session token for any user
 
-**Fixed 2026-12-06.** The gateway identifies the minting caller by the kernel UID of its loopback socket (`/proc/net/tcp`, `CallerIdentity.js`): root may mint for any person, an account for itself, the greeter only with a per-boot secret (`/run/appmage-greeter-token/secret`, root:greeter 0640, from `user-session-runtime-key.service`). Requests with an `Origin`, for system accounts, or from anyone else are refused; with no secret file greeter minting fails closed. Only a greeter login starts a new login generation; other mints reuse the active one, so `os-cfg` and remote sessions no longer invalidate the running desktop. The session runtime's `AuthRpc.issueGreetdSessionToken` no longer has a development-mode fallback. Sessions without a greeter token (live autologin, remote sessions) use `/usr/lib/appmage/appmage-session-token`.
+**Fixed 2026-12-06.** The gateway identifies the minting caller by the kernel UID of its loopback socket (`/proc/net/tcp`, `CallerIdentity.js`): root may mint for any person, an account for itself and only with its session secret (`/run/appmage/session-secrets/<uid>`, readable by that account alone, made by the gateway), the greeter only with a per-boot secret (`/run/appmage-greeter-token/secret`, root:greeter 0640, from `user-session-runtime-key.service`). Requests with an `Origin`, for system accounts, or from anyone else are refused; with no secret file greeter minting fails closed. Only a greeter login starts a new login generation; other mints reuse the active one, so `os-cfg` and remote sessions no longer invalidate the running desktop. The session runtime's `AuthRpc.issueGreetdSessionToken` no longer has a development-mode fallback. Sessions without a greeter token (live autologin, remote sessions) use `/usr/lib/appmage/appmage-session-token`.
 
 `handleIssueGreetdSessionToken` (`GatewayServer.js:452`) checks the greeter
 secret only when `APPMAGE_GREETER_TOKEN_SECRET` is set:
@@ -136,6 +136,10 @@ Fix direction: an installed app's window gets only `appmageWindow` (its own
 window), `appmageDialog` and `appmageFS`. `desktop`/`overlay` stay with the
 desktop shell's own surfaces. Native handlers check the sender's window id
 against the action's target.
+
+Done since: no window is made with inline HTML, apps make no windows, one list says who may send each
+action, and the handlers are out of every frame's reach
+([App specification](../design/subsystems/web-runtime/app-spec.md), "Bridge checks").
 
 ### F4. Browser developer tools are always on
 

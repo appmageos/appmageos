@@ -19,13 +19,22 @@ const systemdDirCandidates = [
 ];
 const SYSTEMD_DIR = systemdDirCandidates.find(p => fsSync.existsSync(p)) || systemdDirCandidates[0];
 
-test("Stage 2: appmage-job@.service capability bounds grant only minimum CAP_SETUID/CAP_SETGID", async () => {
+// A root unit with filters keeps only its ambient rights, so the bounding set alone would not do. SETUID, SETGID and KILL are
+// for the one job that reads a file with the rights of the person who hands it over; the worker gives them up in every other
+// job before it starts anything (tests/root1/test_job_rights.py proves it with a real process).
+test("Stage 2: appmage-job@.service has exactly these rights, and only one job keeps those to act as a person", async () => {
   const servicePath = path.join(SYSTEMD_DIR, "appmage-job@.service");
   const content = await fs.readFile(servicePath, "utf8");
   
-  assert.match(content, /CapabilityBoundingSet=.*CAP_SETUID.*CAP_SETGID/, "Bounding set must contain CAP_SETUID and CAP_SETGID");
-  assert.doesNotMatch(content, /AmbientCapabilities=.*CAP_SETUID/, "AmbientCapabilities must NOT contain CAP_SETUID");
-  assert.doesNotMatch(content, /AmbientCapabilities=.*CAP_SETGID/, "AmbientCapabilities must NOT contain CAP_SETGID");
+  const rights = ["CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_DAC_READ_SEARCH", "CAP_FOWNER", "CAP_KILL", "CAP_SETGID", "CAP_SETUID"];
+  for (const name of ["CapabilityBoundingSet", "AmbientCapabilities"]) {
+    const lines = content.split("\n").filter((line) => line.startsWith(`${name}=`));
+    assert.equal(lines.length, 1, name);
+    assert.deepEqual(lines[0].slice(name.length + 1).split(" ").sort(), rights, name);
+  }
+  assert.match(content, /^NoNewPrivileges=yes$/m, "without it a started program would get the given-up rights back");
+  const worker = await fs.readFile(path.join(APP_MAGE_DIR, "appmage-job-worker"), "utf8");
+  assert.match(worker, /^ACTS_AS_PERSON = frozenset\(\{"storage\.shared\.add-model"\}\)$/m);
 });
 
 test("Stage 2: Personal FUSE Cloud Drive mount enforces strict UID/GID and permission isolation", async () => {

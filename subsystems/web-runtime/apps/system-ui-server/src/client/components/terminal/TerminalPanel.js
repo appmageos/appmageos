@@ -110,12 +110,10 @@ export class TerminalPanel extends DesktopComponentBase {
       await this.newTab(launch);
       return;
     }
-    const startupIntent = this.config.startupIntent || new URLSearchParams(location.search).get("startup") || "default";
-    
-    // Check if a startup command is passed via the URL query parameters
-    const urlParams = new URLSearchParams(location.search);
-    const tabParam = urlParams.get("tab");
-    if (tabParam) return this.openLaunchTab(tabParam);
+    const startupIntent = this.config.startupIntent || this.launchParameter("startup") || "default";
+
+    // A Box, command or folder comes only with the server's launch intent, never from the address.
+    if (this.launchIntent.tab) return this.openLaunchTab(this.launchIntent.tab);
 
     if (startupIntent !== "new") {
       // the saved selection is matched by restore identity, never by position

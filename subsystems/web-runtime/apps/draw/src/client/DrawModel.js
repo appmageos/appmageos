@@ -1,6 +1,18 @@
 const VALID_TOOLS = ["select", "brush", "line", "arrow", "rect", "circle", "triangle", "text", "eraser"];
 const VALID_STROKE_STYLES = ["solid", "dashed", "dotted"];
 
+const MAX_ELEMENTS = 1000;
+const SHAPES = new Set(["path", "eraser", "rect", "circle", "line", "arrow", "triangle", "text"]);
+
+/** Whether Draw shows everything a file holds: an empty file, or a list of only its own shapes. */
+export function isOwnDrawing(text) {
+  if (!text.trim()) return true;
+  let data;
+  try { data = JSON.parse(text); } catch { return false; }
+  return Array.isArray(data?.elements) && data.type === undefined && data.elements.length <= MAX_ELEMENTS
+    && data.elements.every((element) => SHAPES.has(element?.type));
+}
+
 export class DrawModel {
   constructor(initial = {}, app = null) {
     this._app = app;
@@ -53,7 +65,7 @@ export class DrawModel {
 
   _identifyElements(elements) {
     const ids = new Set();
-    return (Array.isArray(elements) ? elements : []).slice(0, 1000).map(element => {
+    return (Array.isArray(elements) ? elements : []).slice(0, MAX_ELEMENTS).map(element => {
       let id = element?.id;
       if (typeof id !== "string" || !id || id.length > 128 || ids.has(id)) id = crypto.randomUUID();
       ids.add(id);
@@ -207,7 +219,7 @@ export class DrawModel {
     if (!element || typeof element !== "object" || typeof element.type !== "string") {
       throw new Error("element must be an object with a string type property");
     }
-    if (this._drawElements.length >= 1000) {
+    if (this._drawElements.length >= MAX_ELEMENTS) {
       throw new Error("Maximum document element limit (1000) reached");
     }
     this._pushUndo();

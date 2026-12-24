@@ -147,7 +147,26 @@ reach only trusted channels, and the answer withdraws the request everywhere. Ne
 channels (phone app, WhatsApp, calls) are notification-router channels, not approval-router
 channels. See [Assistant durable jobs and notification router](assistant-durable-jobs-and-notification-router.md).
 
+## An approval covers what was shown
+
+- An approval is bound to the full action. A channel that can't show all of it (cut text, a
+  changed file) can't approve it: the request says so and opens the Assistant's window, and the
+  server refuses a yes from anywhere else. A no is taken from every channel.
+- The sentence for writing or changing a file names the file, not the text, so a yes is given only
+  where the card shows the text (`showsAll` in `ActionDescription.js`).
+- What a sentence leaves out is marked with "…" (`requestSentence`), and a marked request is approved only in
+  the full card. The check goes by the name of each input, so a new input or a new tool counts as left out
+  until the sentence says it.
+- The sentence says every address a request goes to. When they do not all fit it says how many more there are
+  ("and 4 more"), and the request is approved only in the full card. A date in another year is said with its year.
+- A yes to use a saved secret lasts for the current task.
+- A reminder, trigger or job may do what the person approved when they set it up. Anything beyond
+  that asks when it fires.
+
 ## The Assistant can't answer its own requests
+
+- An answer is taken only from a page of this session, a notification the person pressed, or their
+  phone (`pageOnly` RPCs). A program is refused, whoever started it.
 
 - `os_rpc_call` refuses `AiAgentRpc.*`, and any `NotificationRpc.*` call that names
   an `agent-approval-…` notification.

@@ -19,8 +19,6 @@ export function localeEnvironmentFile(env) {
   return `LANG=${lang}\nLANGUAGE=${env.LANGUAGE || "en"}\nLC_MESSAGES=${lang}\n${formats}`;
 }
 
-const formatsAssignments = (env, quote) => (env.LC_TIME ? FORMAT_CATEGORIES.map((category) => ` ${category}=${quote(env[category])}`).join("") : "");
-
 export default class NativePreferences {
   constructor(service) {
     this.service = service;
@@ -89,25 +87,21 @@ export default class NativePreferences {
       this.service.log.error("Failed to write user locale environment.d:", err);
     }
 
-    await processService.runUserCommand(
-      [
-        `systemctl --user set-environment LANG=${this.shellQuote(lang)} LANGUAGE=${this.shellQuote(language)} LC_MESSAGES=${this.shellQuote(lang)}${formatsAssignments(env, this.shellQuote)}`,
-        // Formats no longer set here: the system's own (/etc/locale.conf) apply again.
-        ...(env.LC_TIME ? [] : [`systemctl --user unset-environment ${FORMAT_CATEGORIES.join(" ")}`]),
-        `gsettings set org.gnome.desktop.interface color-scheme ${this.shellQuote(mode)}`,
-        `gsettings set org.gnome.desktop.interface gtk-theme ${this.shellQuote(gtkTheme)}`,
-        `gsettings set org.gnome.desktop.interface icon-theme ${this.shellQuote(appearance.iconTheme || "Adwaita")}`,
-        `gsettings set org.gnome.desktop.interface cursor-theme ${this.shellQuote(appearance.cursorTheme || "Adwaita")}`,
-        `gsettings set org.gnome.desktop.interface font-name ${this.shellQuote(`${uiFamily} ${uiSize}`)}`,
-        `gsettings set org.gnome.desktop.interface monospace-font-name ${this.shellQuote(`${monoFamily} ${terminalSize}`)}`,
-        `gsettings set org.gnome.desktop.interface enable-animations ${animations}`
-      ].join("; "),
-      { user }
-    );
-  }
-
-
-  shellQuote(value) {
-    return `'${String(value).replace(/'/g, "'\\''")}'`;
+    const setting = (key, value) => ["gsettings", "set", "org.gnome.desktop.interface", key, String(value)];
+    const commands = [
+      ["systemctl", "--user", "set-environment", `LANG=${lang}`, `LANGUAGE=${language}`, `LC_MESSAGES=${lang}`,
+        ...(env.LC_TIME ? FORMAT_CATEGORIES.map((category) => `${category}=${env[category]}`) : [])],
+      // Formats no longer set here: the system's own (/etc/locale.conf) apply again.
+      ...(env.LC_TIME ? [] : [["systemctl", "--user", "unset-environment", ...FORMAT_CATEGORIES]]),
+      setting("color-scheme", mode),
+      setting("gtk-theme", gtkTheme),
+      setting("icon-theme", appearance.iconTheme || "Adwaita"),
+      setting("cursor-theme", appearance.cursorTheme || "Adwaita"),
+      setting("font-name", `${uiFamily} ${uiSize}`),
+      setting("monospace-font-name", `${monoFamily} ${terminalSize}`),
+      setting("enable-animations", animations),
+    ];
+    // One that fails (a theme this system does not have) does not keep the others from being set.
+    for (const command of commands) await processService.runUserCommand(command, { user });
   }
 }

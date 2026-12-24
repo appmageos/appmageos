@@ -1084,7 +1084,7 @@ pub fn get_socket_path() -> PathBuf {
         PathBuf::from(runtime_dir).join(DEFAULT_SOCKET_NAME)
     } else {
         let uid = nix::unistd::getuid();
-        PathBuf::from(format!("/tmp/appmage-wakeword-{}.sock", uid))
+        PathBuf::from(format!("/run/user/{uid}")).join(DEFAULT_SOCKET_NAME)
     }
 }
 

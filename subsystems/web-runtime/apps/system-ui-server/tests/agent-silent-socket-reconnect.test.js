@@ -30,7 +30,7 @@ test("a socket silent for longer than three heartbeats is terminated so the agen
   assert.equal(socketIsSilent(now - LINK_ACK_FRESH_MS - 1, now), true);
   assert.equal(svc._dropSilentSocket(now), true);
   assert.equal(ws.terminated, 1);
-  assert.match(svc._lastError, /stopped answering/);
+  assert.equal(svc._lastCause, "silent");
 });
 
 test("no socket, a closed socket, or no frame yet is never terminated", () => {

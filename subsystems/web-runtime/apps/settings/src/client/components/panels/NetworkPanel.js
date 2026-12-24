@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 export default class NetworkPanel {
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("NetworkPanel") : (window.Logger ? new window.Logger("NetworkPanel") : console));
@@ -25,7 +26,7 @@ export default class NetworkPanel {
         <div class="settings-list-heading"><strong data-i18n="Wired">${shell.t("Wired")}</strong></div>
         <div class="settings-device-list">
           ${interfaces.filter(item => item.name !== "lo" && !item.name.startsWith("wl")).map(item => `
-            <div class="settings-network-row"><i class="bi bi-ethernet"></i><span><strong>${item.name}</strong><small>${item.operationalState === "routable" ? `${shell.t("Connected")}${item.address ? ` · ${item.address}` : ""}` : item.operationalState === "no-carrier" ? shell.t("Cable unplugged") : shell.t(item.operationalState || "Disconnected")}</small></span><button class="settings-btn" data-interface="${item.name}" title="${shell.t("Connection details")}"><i class="bi bi-gear"></i></button></div>`).join("") || `<p class="settings-empty" data-i18n="No wired adapter detected">${shell.t("No wired adapter detected")}</p>`}
+            <div class="settings-network-row"><i class="bi bi-ethernet"></i><span><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.operationalState === "routable" ? `${shell.t("Connected")}${item.address ? ` · ${item.address}` : ""}` : item.operationalState === "no-carrier" ? shell.t("Cable unplugged") : shell.t(item.operationalState || "Disconnected"))}</small></span><button class="settings-btn" data-interface="${escapeHtml(item.name)}" title="${shell.t("Connection details")}"><i class="bi bi-gear"></i></button></div>`).join("") || `<p class="settings-empty" data-i18n="No wired adapter detected">${shell.t("No wired adapter detected")}</p>`}
         </div>
         <div class="settings-device-actions">
           <button class="settings-row-button" disabled title="${shell.t("VPN profile support is not installed")}"><i class="bi bi-shield-lock"></i><span data-i18n="VPN">${this.t("VPN")}</span><small data-i18n="Unavailable">${shell.t("Unavailable")}</small></button>

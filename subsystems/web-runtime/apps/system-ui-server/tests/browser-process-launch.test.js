@@ -38,12 +38,14 @@ test("a Browser launch starts the Browser's own process and opens its window the
   expect(result.success).toBe(true);
   // Dock and launcher re-dispatch desktop-launch-app for "component": a second window.
   expect(result.mode).toBe("process");
-  expect(commands).toHaveLength(1);
-  const [command] = commands;
-  expect(command.startsWith("systemctl --user start appmage-browser.service && /usr/bin/shell --browser-mode ")).toBe(true);
-  expect(command).toContain("--window-instance 'shared-org.appmage.Browser'");
-  expect(command).toMatch(/--app-url 'http:\/\/localhost:7070\/browser\?windowInstanceId=shared-org\.appmage\.Browser&[^']*initialUrl=https%3A%2F%2Fwww\.bbc\.com%2F/);
-  expect(command).toContain("--width 1200 --height 800");
+  expect(commands).toHaveLength(2);
+  expect(commands[0]).toEqual(["systemctl", "--user", "start", "appmage-browser.service"]);
+  const [program, mode, ...rest] = commands[1];
+  expect([program, mode]).toEqual(["/usr/bin/shell", "--browser-mode"]);
+  const option = (name) => rest[rest.indexOf(name) + 1];
+  expect(option("--window-instance")).toBe("shared-org.appmage.Browser");
+  expect(option("--app-url")).toMatch(/^http:\/\/localhost:7070\/browser\?windowInstanceId=shared-org\.appmage\.Browser&.*initialUrl=https%3A%2F%2Fwww\.bbc\.com%2F/);
+  expect([option("--width"), option("--height")]).toEqual(["1200", "800"]);
   expect(emitted.filter((e) => e.event === "desktop-launch-app")).toEqual([]);
   // The open window still gets the URL as a tab.
   expect(emitted.find((e) => e.event === "app:open-tab")?.data).toMatchObject({ appId: "org.appmage.Browser", url: "https://www.bbc.com/", windowInstanceId: "shared-org.appmage.Browser" });
@@ -76,6 +78,7 @@ test("other apps never go to the Browser process", async () => {
 
 test("a window title cannot break out of the launcher's arguments", async () => {
   const { service, commands } = await registry();
-  await service.openInBrowserProcess({ windowInstanceId: "w1", url: "http://localhost:7070/browser?windowInstanceId=w1", title: "x'; rm -rf ~; echo '", width: 900, height: 600 });
-  expect(commands[0]).toContain(`--title 'x'\\''; rm -rf ~; echo '\\'''`);
+  await service.openInBrowserProcess({ windowInstanceId: "w1", url: "http://localhost:7070/browser?windowInstanceId=w1", title: "x'; echo no; '", width: 900, height: 600 });
+  const command = commands[1];
+  expect(command[command.indexOf("--title") + 1]).toBe("x'; echo no; '");
 });

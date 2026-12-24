@@ -6,15 +6,20 @@ import json
 import http.client
 import os
 import pathlib
+import socket
 import ssl
+import struct
 import threading
 import time
 import urllib.parse
+
+import fcntl
 
 import dbus
 from gi.repository import GLib
 
 from appmage_dbus_server.connectivity import ConnectivityMonitor
+from appmage_dbus_server.lanes import on_main
 from appmage_dbus_server.system_config import resolve_portal_url
 
 
@@ -40,6 +45,7 @@ class PlatformOperations:
     def __init__(self, service, static_path=STATIC, state_path=STATE):
         self.service, self.static_path, self.state_path = service, pathlib.Path(static_path), pathlib.Path(state_path)
         self._lock, self.generation, self._fingerprint = threading.RLock(), 0, None
+        self._identity, self._network_changed_at = None, 0
         self._probe_running=False
         self._probe={"state":"unknown","reason":"not-probed","observedAt":0,"validUntil":0,
                      "providerState":"unknown","providerReason":"not-probed","reachable":0,"configured":0}
@@ -69,7 +75,11 @@ class PlatformOperations:
             service.bus.add_signal_receiver(self._changed,signal_name="JobRemoved",
                 dbus_interface="org.freedesktop.systemd1.Manager")
         except Exception: pass
+        # A change a refresh(emit=False) saw first (the storage scheduler's thread) and no session has
+        # heard yet: the next emitting refresh sends it, or "back online" could be lost between them.
+        self._unsent = False
         self.refresh(emit=False)
+        self._unsent = False  # nobody listens before the service is up; watchers read the state first
 
     def _changed(self, *_args, **_kwargs):
         # D-Bus callbacks run on Root1's GLib loop. Every probe is a bounded
@@ -119,6 +129,7 @@ class PlatformOperations:
         return sorted(result)
 
     def _probe_worker(self,origins):
+        # unsigned-download: a HEAD request that only says whether the origin answers
         reachable=0
         context=ssl.create_default_context()
         for host,port in origins:
@@ -193,6 +204,37 @@ class PlatformOperations:
             dns = any(line.strip().startswith("nameserver ") for line in pathlib.Path("/etc/resolv.conf").read_text().splitlines())
         except OSError: dns = False
         return links, route, dns
+
+    @staticmethod
+    def _network_identity():
+        """Which network this is, from local state: each default route's interface, gateway and
+        this computer's IPv4 address on it. Compared here only, never published."""
+        found = set()
+        try:
+            for fields in (line.split() for line in pathlib.Path("/proc/net/route").read_text().splitlines()[1:]):
+                if len(fields) < 3 or fields[1] != "00000000": continue
+                address = ""
+                try:
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                        answer = fcntl.ioctl(probe.fileno(), 0x8915, struct.pack("256s", fields[0][:15].encode()))  # SIOCGIFADDR
+                    address = socket.inet_ntoa(answer[20:24])
+                except OSError: pass
+                found.add((fields[0], fields[2], address))
+        except OSError: pass
+        try:
+            for fields in (line.split() for line in pathlib.Path("/proc/net/ipv6_route").read_text().splitlines()):
+                if len(fields) >= 10 and fields[0] == "0" * 32 and fields[1] == "00" and fields[9] != "lo":
+                    found.add((fields[9], fields[4], ""))
+        except OSError: pass
+        return tuple(sorted(found))
+
+    def _note_network(self):
+        """Remember when this computer last came onto a network or changed to another one (ms)."""
+        identity = self._network_identity()
+        if identity != self._identity:
+            self._identity = identity
+            if identity: self._network_changed_at = max(now_ms(), self._network_changed_at + 1)
+        return self._network_changed_at
 
     def _metered(self):
         try:
@@ -288,8 +330,13 @@ class PlatformOperations:
                 except Exception:pass
 
     def refresh(self, emit=True):
+        # It asks other services over the bus: on the main loop, also for a method in its lane.
+        return on_main(lambda: self._refresh(emit))
+
+    def _refresh(self, emit):
         with self._lock:
             static, links, route, dns = self._static(), *self._network()
+            network_changed_at = self._note_network()
             self._maybe_probe(route,dns)
             internet_state, internet_reason = self._internet()
             connectivity = self.connectivity.snapshot()
@@ -316,13 +363,12 @@ class PlatformOperations:
             static_facts = sorted((key, value.get("state"), value.get("usable")) for key, value in
                                   (static.get("capabilities") or {}).items() if isinstance(value, dict)) if static else "unknown"
             facts = {"static": static_facts, "links": bool(links),
-                     "route": route, "dns": dns, "internet": internet_state, "connectivity": [connectivity["reason"], connectivity["captivePortalUrl"], connectivity["clockSuspect"]], "metered":metered_state,
+                     "route": route, "dns": dns, "network": network_changed_at, "internet": internet_state, "connectivity": [connectivity["reason"], connectivity["captivePortalUrl"], connectivity["clockSuspect"]], "metered":metered_state,
                      "providers":provider_state,"power":power_state,"homes":home_state,"accounts":account[:2],"mounts":mounts[:2],"disk": disk_state,"signatures":signatures[:2],"scanner":scanner[:2],"firewall":firewall[:2],"gateway":gateway[:2]}
             fingerprint = json.dumps(facts, sort_keys=True)
             changed = fingerprint != self._fingerprint
             if changed:
                 self.generation += 1
-                self._fingerprint = fingerprint
             generation = self.generation
             dynamic = {
                 "network.link": leaf("network.link", "available" if links else "unavailable", "carrier-present" if links else "no-active-link", generation, evidence={"count": len(links)}),
@@ -349,13 +395,23 @@ class PlatformOperations:
             sync_state="available" if all(value=="available" for value in sync_hard) else ("degraded" if all(value in {"available","degraded"} for value in sync_hard) else ("unknown" if "unknown" in sync_hard else "blocked"))
             dynamic["storage.sync"] = leaf("storage.sync",sync_state,"dependencies-ready" if sync_state=="available" else "dependency-not-ready",generation,dependencies=["storage.objectAccounts","storage.accounts","disk.varSpace","power.backgroundWork"])
             payload = {"schemaVersion": 1, "generation": generation, "static": static,
-                       "operational": dynamic, "connectivity": connectivity, "observedAt": now_ms()}
+                       "operational": dynamic, "connectivity": connectivity,
+                       # A new Wi-Fi or address with the internet reachable before and after changes
+                       # nothing above; a connection that is waiting to retry needs to know.
+                       "networkChangedAt": network_changed_at,
+                       # When the internet was last probed: a caller that asked for a new check
+                       # (PlatformRefresh) knows from it whether this is that check's answer.
+                       "connectivityCheckedAt": self.connectivity.checked_at, "observedAt": now_ms()}
             self.state_path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
             temporary = self.state_path.with_suffix(".tmp")
             temporary.write_text(json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
             os.chmod(temporary, 0o644); os.replace(temporary, self.state_path)
+            # Only now: when writing failed, the next refresh still sees and sends the change.
+            self._fingerprint = fingerprint
+            self._unsent = self._unsent or changed
             if scanner[0]=="available":self._resume_security_jobs()
-            if changed and emit and hasattr(self.service, "PlatformStateChanged"):
+            if self._unsent and emit and hasattr(self.service, "PlatformStateChanged"):
+                self._unsent = False
                 self.service.PlatformStateChanged(json.dumps(payload))
             if changed:
                 self.service.log.event("info", "platform.state.changed", "Operational platform state changed.", generation=generation)
@@ -363,4 +419,5 @@ class PlatformOperations:
                     self.service.storage_scheduler.wake()
             return payload
 
-    def get(self): return json.dumps(self.refresh(emit=False))
+    # A change first noticed by a reader is still a change: every session hears it, not only the reader.
+    def get(self): return json.dumps(self.refresh())

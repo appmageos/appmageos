@@ -1,4 +1,4 @@
-import { writeJsonAtomic } from "@appmage/app-sdk/server";
+import { writeJsonAtomic, childEnvironment } from "@appmage/app-sdk/server";
 import { accessBindings, accessMounts } from "./BoxProject.js";
 import { execFile, spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
@@ -159,7 +159,7 @@ export class LinuxBox {
         ? ["/usr/bin/nice", "-n", "10", "/usr/bin/ionice", "-c", "2", "-n", "7", "/usr/bin/podman"]
         : ["/usr/bin/podman"];
       return exec(cmd[0], [...cmd.slice(1), ...this.podmanArgs, ...args], {
-        timeout: 600000, maxBuffer, env: { ...process.env, TMPDIR: this.scratch }
+        timeout: 600000, maxBuffer, env: childEnvironment({ TMPDIR: this.scratch })
       });
     });
   }
@@ -226,7 +226,7 @@ export class LinuxBox {
     // (ENXIO on reopen). Give Podman a real pipe and propagate either failure.
     return spawn("/usr/bin/bash", ["-o", "pipefail", "-c", '/usr/bin/podman "$@" | /usr/bin/cat',
       "box-home-export", ...this.podmanArgs, "volume", "export", volume], {
-      env: { ...process.env, TMPDIR: this.scratch }, stdio: ["ignore", "pipe", "ignore"], timeout: 1800000
+      env: childEnvironment({ TMPDIR: this.scratch }), stdio: ["ignore", "pipe", "ignore"], timeout: 1800000
     });
   }
 

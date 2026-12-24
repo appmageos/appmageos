@@ -1481,7 +1481,10 @@ export default class AccountSyncService extends BaseService {
     if ((await this.loadState()).recoverySavedFor === keyIdOf(key)) {
       if (!password) throw problem("SYNC_PASSWORD_NEEDED", "Type your password to see your recovery code.");
       const check = this.passwordCheck || ((pw) => verifyOwnPassword(this.appServer, pw));
-      if (!(await check(password))) throw problem("SYNC_PASSWORD_WRONG", "That password isn't right.");
+      const right = await check(password).catch((error) => {
+        throw error?.code === "TOO_MANY_ATTEMPTS" ? problem("SYNC_PASSWORD_WAIT", "Too many attempts. Wait a few minutes, then try again.") : error;
+      });
+      if (!right) throw problem("SYNC_PASSWORD_WRONG", "That password isn't right.");
     }
     return { ok: true, code: syncCodeOf(key) };
   }

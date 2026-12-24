@@ -11,7 +11,7 @@
 //   appmage.on("locale", ({ language }) => ...);
 //   appmage.on("theme", ({ mode, tokens }) => ...);  // the OS look, applied as --os-* CSS variables
 //   appmage.on("network", ({ online, state, captivePortalUrl }) => ...);  // the OS's one connectivity
-//                                                    // signal (needs "network"); "unknown" counts as online
+//                                                    // signal; "unknown" counts as online
 //   appmage.on("data-changed", ({ version }) => reload());  // a backend command changed its data
 //                                                    // (the Assistant's, another window's); the app shell reloads by itself
 //
@@ -195,7 +195,7 @@ async function watchChanges() {
  * (the app's origin has no event channel) while anyone listens for "network", raising
  * { online, state, reason, captivePortalUrl, clockSuspect, since, generation } on every change.
  * online is false only for "unavailable" and "blocked"; "unknown" is never offline. Paused while the
- * window is hidden. An app without the "network" permission (or an older OS) stops quietly.
+ * window is hidden. Needs no permission; on an older OS it stops quietly.
  */
 let watchingNetwork = false;
 async function watchNetwork() {
@@ -228,7 +228,7 @@ async function watchNetwork() {
 
 // The OS look: the person's theme as --os-* CSS variables on the page's root, so an app styled
 // with var(--os-...) follows theme, accent, fonts and light/dark like the built-in apps. Needs
-// the "settings.read" permission (granted at install); without it the page keeps its fallbacks.
+// no permission.
 let lastTokens = "";
 async function applyTheme() {
   try {
@@ -242,7 +242,7 @@ async function applyTheme() {
     document.documentElement.style.colorScheme = mode;
     emit("theme", { mode, tokens });
   } catch {
-    // No settings.read grant, or offline: the app's own fallbacks stay.
+    // Not available (an older OS, a restart): the app's own fallbacks stay.
   }
 }
 

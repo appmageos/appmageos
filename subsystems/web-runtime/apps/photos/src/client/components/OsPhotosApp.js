@@ -1,4 +1,4 @@
-import { OsAppShellBase, command, state, path } from "@appmage/app-sdk";
+import { OsAppShellBase, command, state, path, escapeHtml } from "@appmage/app-sdk";
 import {
   adjustmentFilter,
   clamp,
@@ -332,7 +332,7 @@ export class OsPhotosApp extends OsAppShellBase {
   }, async () => this.model.redo());
 
   saveDocument = command({
-    id: "photos.save", risk: "local-write",
+    id: "photos.save", risk: "local-write", paths: { filePath: "write" },
     description: "Save the current image to its active document path or a specified destination.",
     inputSchema: fileTargetSchema,
     enabled: () => this.model.hasImage,
@@ -345,7 +345,7 @@ export class OsPhotosApp extends OsAppShellBase {
   }, async (payload) => this.model.save(payload));
 
   exportDocument = command({
-    id: "photos.export", risk: "local-write",
+    id: "photos.export", risk: "local-write", paths: { filePath: "write" },
     description: "Export copy of the image as PNG to a specified destination or user download.",
     inputSchema: fileTargetSchema,
     enabled: () => this.model.hasImage,
@@ -772,7 +772,7 @@ export class OsPhotosApp extends OsAppShellBase {
     panel.appendChild(toolsCard);
 
     const configCard = this.el("div", "photos-card");
-    configCard.innerHTML = `<label><span>${this.t("Color")}</span><input type="color" data-paint-color value="${this.primaryColor}"></label><div class="photos-colors"><span class="photos-color-preview" style="background:${this.primaryColor}"></span><code>${this.primaryColor}</code></div><label for="photo-stroke"><span>${this.t("Size")}</span><output data-stroke-output>${this.strokeWidth}px</output></label><input id="photo-stroke" type="range" min="1" max="80" value="${this.strokeWidth}" data-stroke-width>`;
+    configCard.innerHTML = `<label><span>${this.t("Color")}</span><input type="color" data-paint-color value="${escapeHtml(this.primaryColor)}"></label><div class="photos-colors"><span class="photos-color-preview" style="background:${escapeHtml(this.primaryColor)}"></span><code>${escapeHtml(this.primaryColor)}</code></div><label for="photo-stroke"><span>${this.t("Size")}</span><output data-stroke-output>${escapeHtml(this.strokeWidth)}px</output></label><input id="photo-stroke" type="range" min="1" max="80" value="${escapeHtml(this.strokeWidth)}" data-stroke-width>`;
     panel.appendChild(configCard);
 
     const actionGrid = this.el("div", "photos-action-grid");

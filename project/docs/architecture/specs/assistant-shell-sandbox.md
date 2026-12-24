@@ -9,7 +9,7 @@ created: 2026-12-03T05:56:44.524Z
 updated: 2026-12-03T05:56:44.524Z
 tags: [assistant, sandbox, security, permissions]
 links: []
-last_updated: 2026-12-03
+last_updated: 2026-12-23
 maturity: preview
 ---
 # Assistant shell sandbox
@@ -78,7 +78,7 @@ Filesystem:
 | `~/Assistant` (the workspace, the default cwd) | read-write |
 | each `fileWrite` allow rule's fixed prefix | read-write (`~/Projects/**/*.md` → `~/Projects`) |
 | rc files, `.config/systemd`, `.config/autostart`, `.gitconfig`; `.git/hooks` and `.git/config` of repos up to 3 levels into a writable root | read-only |
-| the always-hidden set (`ALWAYS_HIDDEN`): ssh, gnupg, keyrings, password stores, cloud CLIs (`.aws`, `.kube`, `.docker`, `gh`, `rclone`), `.netrc`, `.npmrc`, `.git-credentials`, browser and messenger profiles, `.config/appmage/keyring`, `.config/appmage/ai-agent`, homed identity files | masked (tmpfs or `/dev/null`) |
+| the always-hidden set (`ALWAYS_HIDDEN`): ssh, gnupg, keyrings, password stores, cloud CLIs (`.aws`, `.kube`, `.docker`, `gh`, `rclone`), `.netrc`, `.npmrc`, `.git-credentials`, browser and messenger profiles, homed identity files, and every registered `secret`, `assistant-control` and `private` store (`helpers/user-data-paths.js`) | masked (tmpfs or `/dev/null`) |
 | `/run/appmage-agent` | this sandbox's sockets and scripts, read-only |
 
 - Roots outside home are allowed only under `/mnt`, `/media`, `/srv` and `/run/media`.

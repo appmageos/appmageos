@@ -16,8 +16,8 @@
   </action>
   <action id="org.appmage.subsystem.control">
     <description>Start or stop an operating-system subsystem</description>
-    <message>An active local session is required to control this subsystem.</message>
-    <defaults><allow_any>yes</allow_any><allow_inactive>yes</allow_inactive><allow_active>yes</allow_active></defaults>
+    <message>Administrator authentication is required to start or stop this subsystem.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>auth_admin_keep</allow_active></defaults>
   </action>
   <action id="org.appmage.subsystem.reset">
     <description>Reset operating-system subsystem data</description>
@@ -64,6 +64,11 @@
     <message>Administrator authentication is required to change whether this computer accepts remote logins.</message>
     <defaults><allow_any>no</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>auth_admin_keep</allow_active></defaults>
   </action>
+  <action id="org.appmage.printers.manage">
+    <description>Add, remove or pause the printers of this computer</description>
+    <message>Administrator authentication is required to change the printers of this computer.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>auth_admin_keep</allow_active></defaults>
+  </action>
   <action id="org.appmage.mesh.manage">
     <description>Manage the AppMage mesh on this computer</description>
     <message>Administrator authentication is required to turn the mesh on or off or to leave it.</message>
@@ -90,9 +95,15 @@
     <defaults><allow_any>no</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>auth_admin_keep</allow_active></defaults>
   </action>
   <action id="org.appmage.system.update">
-    <description>Check for, download, and apply AppMageOS system updates</description>
-    <message>An active local session is required to manage system updates.</message>
+    <description>Check for AppMageOS system updates and read their state</description>
+    <message>Checking for system updates was not allowed.</message>
     <defaults><allow_any>yes</allow_any><allow_inactive>yes</allow_inactive><allow_active>yes</allow_active></defaults>
+  </action>
+  <!-- Changes the system everyone here uses. The timer that downloads automatically runs as root, which is never asked. -->
+  <action id="org.appmage.system.update.apply">
+    <description>Download, cancel or install an AppMageOS system update</description>
+    <message>Administrator authentication is required to change the system update.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>auth_admin_keep</allow_active></defaults>
   </action>
   <action id="org.appmage.system.update.policy">
     <description>Change AppMageOS automatic-update policy</description>
@@ -107,9 +118,9 @@
   <!-- Joining this computer to an AppMage Account, its joining key, releasing it and who may
        remote-login to it: an administrator of this computer, kept for a few minutes like realmd's
        org.freedesktop.realmd.configure-realm. Reached from the desktop through the session agent
-       and its administrator window (35-appmage-session-agent.rules; Root1 authorize_admin). -->
+       and its administrator window (35-appmage-session-agent.rules; Root1's authorization table). -->
   <!-- Isolated-egress networks for untrusted guests (Root1 MachinesNetworkIsolate). Creating or changing
-       one is Incus admin work, root-equivalent, so it needs the administrator window (authorize_admin). -->
+       one is Incus admin work, root-equivalent, so it needs the administrator window (Root1's authorization table). -->
   <action id="org.appmage.machines.network">
     <description>Create or change an isolated network for virtual machines</description>
     <message>An administrator of this computer must approve changing an isolated network.</message>
@@ -123,22 +134,17 @@
   <action id="org.appmage.download.create">
     <description>Start a managed download</description>
     <message>An active local session is required to start a download.</message>
-    <defaults><allow_any>yes</allow_any><allow_inactive>yes</allow_inactive><allow_active>yes</allow_active></defaults>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
   </action>
   <action id="org.appmage.download.cancel">
     <description>Pause, resume, or cancel a managed download</description>
     <message>An active local session is required to manage a download.</message>
-    <defaults><allow_any>yes</allow_any><allow_inactive>yes</allow_inactive><allow_active>yes</allow_active></defaults>
-  </action>
-  <action id="org.appmage.ai.model.manage">
-    <description>Download, enable, disable, or delete a shared local AI model</description>
-    <message>An active local session is required to manage local AI models.</message>
-    <defaults><allow_any>yes</allow_any><allow_inactive>yes</allow_inactive><allow_active>yes</allow_active></defaults>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
   </action>
   <action id="org.appmage.remote-session.control">
     <description>Manage AppMageOS remote desktop sessions</description>
-    <message>Remote desktop session authorization is required.</message>
-    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
+    <message>Administrator authentication is required to open, watch or end a remote desktop session.</message>
+    <defaults><allow_any>auth_admin</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>auth_admin</allow_active></defaults>
   </action>
   <!-- machine-groups-and-sync.md §22.2: lock every session and home after the account reported
        this computer lost. 31-appmage-machine-lost.rules lets only the machine agent through
@@ -147,6 +153,13 @@
     <description>Lock this computer after it was reported lost</description>
     <message>Administrator authentication is required to lock every session and home.</message>
     <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+  </action>
+  <!-- The account removed this computer: its enrolment goes. Only the machine agent
+       (31-appmage-machine-lost.rules); people use org.appmage.account.manage-machine. -->
+  <action id="org.appmage.machine-removed.clear">
+    <description>Give up this computer's enrolment after its account removed it</description>
+    <message>Only the machine agent carries out a removal by the account.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
   </action>
   <!-- Mount the person's own installed app images (read-only, nodev, nosuid) for
        their session, through the session agent (35-appmage-session-agent.rules). The daemon
@@ -164,6 +177,13 @@
     <message>An active local session is required to change the sign-in screen's display scale.</message>
     <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
   </action>
+  <!-- The login screen's settings and picture. Only through the session agent, and Root1 checks the
+       administrator's open approval (light or dark alone: a person at this computer). -->
+  <action id="org.appmage.login-screen.manage">
+    <description>Change the login screen</description>
+    <message>Administrator authentication is required to change the login screen.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
+  </action>
   <action id="org.appmage.apps.mount">
     <description>Open an installed app</description>
     <message>An active local session is required to open an installed app.</message>
@@ -175,7 +195,7 @@
     <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
   </action>
   <!-- disk-encryption-and-home-storage.md §5.7, §5.8: this computer's recovery key, automatic
-       unlock and home folder limits. auth_admin, never _keep: Root1's authorize_admin also needs
+       unlock and home folder limits. auth_admin, never _keep: Root1's authorization table also needs
        the session agent's fresh administrator window (35-appmage-session-agent.rules). -->
   <action id="org.appmage.disk.recovery-key.show">
     <description>Show this computer's recovery key</description>

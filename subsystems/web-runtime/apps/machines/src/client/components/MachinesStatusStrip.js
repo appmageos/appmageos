@@ -1,7 +1,5 @@
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
+import { escapeHtml } from "@appmage/app-sdk";
 /**
  * MachinesStatusStrip — Ongoing operations status bar at bottom of Machines shell (UX Correction #19)
  * Follows the agent-app modular pattern: (host, callbacks) + mount(parentEl) + render(state).

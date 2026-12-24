@@ -5,10 +5,11 @@
 // Secrets: a password manager marks what it copies with x-kde-passwordManagerHint. Such a
 // clipboard is never returned or stored (the history store skips it: CLIPBOARD_STATE=sensitive).
 import os from "node:os";
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { spawn } from "node:child_process";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { usingPlaces } from "../helpers/open-places.js";
 import { readUserDirectories } from "../helpers/user-dirs.js";
 
 export const SECRET_HINT = "x-kde-passwordManagerHint";
@@ -111,7 +112,7 @@ export default class ClipboardService extends BaseService {
   }
 
   env() {
-    return { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`, WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || "wayland-1" };
+    return childEnvironment({ XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`, WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || "wayland-1" });
   }
 
   async home() {
@@ -163,12 +164,12 @@ export default class ClipboardService extends BaseService {
     let r;
     let expect;
     if (imagePath) {
-      const info = await stat(imagePath).catch(() => null);
-      if (!info?.isFile()) return { ok: false, code: "NOT_FOUND", error: `No file at ${imagePath}` };
+      const picture = await usingPlaces(async (places) => (await places.file(imagePath)).handle.readFile()).catch((error) => { if (String(error.code).startsWith("PLACE_")) throw error; return null; });
+      if (!picture) return { ok: false, code: "NOT_FOUND", error: `No file at ${imagePath}` };
       const ext = path.extname(imagePath).slice(1).toLowerCase();
       const type = Object.entries(EXTENSIONS).find(([, e]) => e === ext || (ext === "jpeg" && e === "jpg"))?.[0];
       if (!type) return { ok: false, code: "NOT_AN_IMAGE", error: "Give a PNG, JPEG, WebP, GIF or BMP picture, or use filePaths to copy the file itself." };
-      r = await this.runner("wl-copy", ["--type", type], { env, input: await readFile(imagePath), timeoutMs: 10000 });
+      r = await this.runner("wl-copy", ["--type", type], { env, input: picture, timeoutMs: 10000 });
       expect = { kind: "image" };
     } else if (filePaths?.length) {
       const uris = filePaths.map((p) => `file://${encodeURI(path.resolve(p))}`).join("\r\n");

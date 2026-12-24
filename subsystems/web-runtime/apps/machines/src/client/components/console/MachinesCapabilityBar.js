@@ -1,7 +1,5 @@
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
+import { escapeHtml } from "@appmage/app-sdk";
 /**
  * MachinesCapabilityBar — Segmented Capability Switcher with VM Controls & Auto-Hiding Fullscreen HUD
  *

@@ -5,6 +5,6 @@ import { readAgentSystemFacts } from "../system/AgentSystemFacts.js";
 export default class AgentSystemFactsRpc extends BaseRpc {
   static agentScope = "global";
 
-  @rpcMethod({ permission: "system-only", description: "Return observed AppMageOS identity, root profile, provisioning and safe agent management boundaries without secrets.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Return observed AppMageOS identity, root profile, provisioning and safe agent management boundaries without secrets.", schema: z.object({}).optional() })
   async getFacts() { return readAgentSystemFacts(); }
 }

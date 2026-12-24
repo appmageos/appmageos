@@ -1,0 +1,10 @@
+[
+  "wss://portal.example/agent/worker/7?token=CANARY-value",
+  "GET /auth/callback/oauth?code=CANARY.x&state=CANARY1 failed",
+  "rtsp://admin:CANARY@192.0.2.4/stream",
+  "Authorization: Bearer CANARYcanary12345",
+  "Failed to run command env APPMAGE_ELEVATION_TOKEN='CANARY' /usr/bin/x",
+  "{\"accessToken\":\"CANARY\",\"ok\":true}",
+  "password: CANARY",
+  "signed with eyJDQU5BUlk5OTk5.eyJDQU5BUlk5OTk5.CANARY"
+]

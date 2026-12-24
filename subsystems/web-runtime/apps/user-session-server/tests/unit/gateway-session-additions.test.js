@@ -4,11 +4,11 @@ import { SessionRouter } from "../../src/gateway/SessionRouter.js";
 import { AppRegistry } from "../../src/gateway/AppRegistry.js";
 import { CapabilityVerifier } from "../../src/gateway/CapabilityVerifier.js";
 import { SessionServer } from "../../src/session/SessionServer.js";
-import os from "node:os";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
+import { account } from "../account.js";
 
 describe("gateway and session additions", () => {
   let root;
@@ -45,13 +45,13 @@ describe("gateway and session additions", () => {
   });
 
   test("GatewayServer responds to /api/health", async () => {
-    const response = await gateway.fetch(new Request("http://local/api/health"));
+    const response = await gateway.fetch(new Request("http://localhost:7070/api/health"));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: "ok", ready: true, appId: "com.appmage.core" });
   });
 
   test("GatewayServer intercepts AuthRpc.issueGreetdSessionToken and issues a token", async () => {
-    const username = os.userInfo().username;
+    const username = account().username;
     const body = {
       v: 1,
       id: 42,
@@ -62,7 +62,7 @@ describe("gateway and session additions", () => {
       }
     };
 
-    const response = await gateway.fetch(new Request("http://local/rpc", {
+    const response = await gateway.fetch(new Request("http://localhost:7070/rpc", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body)
@@ -90,12 +90,12 @@ describe("gateway and session additions", () => {
       id: 43,
       method: "AuthRpc.issueGreetdSessionToken",
       params: {
-        username: os.userInfo().username,
+        username: account().username,
         greeterSecret: "wrong-secret"
       }
     };
 
-    const response = await gateway.fetch(new Request("http://local/rpc", {
+    const response = await gateway.fetch(new Request("http://localhost:7070/rpc", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body)
@@ -118,23 +118,35 @@ describe("gateway and session additions", () => {
     try {
       await sessions.activateCapability({ uid, sessionId });
       const expired = verifier.issue({ uid, user: "ada", appId: "core", sessionId, expiresAt: now - 1 });
-      const renewed = await sessions.refreshCapability(new Request("http://local/api/session/refresh", {
+      const renewed = await sessions.refreshCapability(new Request("http://localhost:7070/api/session/refresh", {
         method: "POST",
         headers: { authorization: `Bearer ${expired}` },
       }), now + 60_000);
       expect(verifier.verify(renewed.token)?.sessionId).toBe(sessionId);
 
-      const response = await gateway.fetch(new Request("http://local/api/session/refresh", {
+      const response = await gateway.fetch(new Request("http://localhost:7070/api/session/refresh", {
         method: "POST",
         headers: { authorization: `Bearer ${expired}` },
       }));
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(response.headers.get("set-cookie")).toContain("appmage_session=");
+      // Page script cannot read it, and another site's request does not carry it.
+      expect(response.headers.get("set-cookie")).toContain("HttpOnly");
+      expect(response.headers.get("set-cookie")).toContain("SameSite=Strict");
       expect((await response.json()).sessionToken).toBeDefined();
 
+      // A page is known by that cookie. It is renewed, and the token is not in the answer.
+      const page = await gateway.fetch(new Request("http://localhost:7070/api/session/refresh", {
+        method: "POST",
+        headers: { cookie: `appmage_session=${encodeURIComponent(expired)}` },
+      }));
+      expect(page.status).toBe(200);
+      expect(page.headers.get("set-cookie")).toContain("appmage_session=");
+      expect(Object.keys(await page.json()).sort()).toEqual(["expiresIn", "success", "uid"]);
+
       await sessions.activateCapability({ uid, sessionId: "login-generation-2" });
-      await expect(sessions.refreshCapability(new Request("http://local/api/session/refresh", {
+      await expect(sessions.refreshCapability(new Request("http://localhost:7070/api/session/refresh", {
         method: "POST",
         headers: { authorization: `Bearer ${expired}` },
       }), now + 60_000)).rejects.toMatchObject({ status: 401 });
@@ -148,7 +160,7 @@ describe("gateway and session additions", () => {
     const sessionId = "login-generation-736";
     await sessions.activateCapability({ uid, sessionId });
     const token = verifier.issue({ uid, user: "ada", appId: "core", sessionId, expiresAt: now + 60_000 });
-    const request = () => new Request("http://local/api/session/refresh", {
+    const request = () => new Request("http://localhost:7070/api/session/refresh", {
       method: "POST",
       headers: { authorization: `Bearer ${token}` },
     });

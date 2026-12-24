@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.appmage
+Exec=/usr/bin/false
+SystemdService=appmage-capture-portal.service

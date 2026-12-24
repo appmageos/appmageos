@@ -20,7 +20,7 @@
 // ("Freeing this computer's seat in the portal…", "Signing this computer out here…", "Updating the
 // account details…"; the leave steps come from the server's appmage-account-progress events), the
 // card's other actions are disabled meanwhile, and the end says it worked or why it did not.
-import { runWithProgress, progressLabelHtml } from "@appmage/app-sdk/component";
+import { runWithProgress, progressLabelHtml, escapeHtml } from "@appmage/app-sdk/component";
 // Machine-level actions (join, release, remote access) sit behind the Settings lock, like every
 // other administrator setting; personal sign-in never does.
 // Laid out as collapsible rows like Settings › AI Agent: "Account" (badge: the
@@ -65,7 +65,7 @@ export default class AppMageAccountCard {
 
   get log() { return this.panel.log; }
   t(key, replacements) { return this.panel.t(key, replacements); }
-  esc(value) { const n = document.createElement("span"); n.textContent = String(value ?? ""); return n.innerHTML; }
+  esc(value) { return escapeHtml(value); }
   rpc(method, params) { return this.panel.shell.rpc(`AppMageAccountRpc.${method}`, params); }
 
   async mount(host) {

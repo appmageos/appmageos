@@ -6,6 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import UnifiedCalendarService from "../../system-ui-server/src/server/services/UnifiedCalendarService.js";
+import { plainAction } from "../../system-ui-server/src/server/ai/tools/ActionDescription.js";
 import { RecurrenceEngine } from "../../system-ui-server/src/server/calendar/RecurrenceEngine.js";
 
 const range = { start: "2031-03-01T00:00:00.000Z", end: "2031-05-01T00:00:00.000Z" };
@@ -115,4 +116,41 @@ test("account sync reports each account; one failing account fails the sync with
   assert.match(first.accounts[0].error, /credentials/u);
   assert.equal(synced.length, 1, "the good account still synchronized");
   assert.equal(joined.coalesced, true, "a call during a running sync is marked as joined, not a fresh sync");
+});
+
+test("a series named by its own id: nothing changes until it is said which days are meant", async t => {
+  for (const providerType of ["local", "google"]) {
+    const f = await fixture(t, { providerType });
+    const refused = error => error.code === "RECURRENCE_SCOPE_NEEDED" && [f.occurrenceId(0), "following", "series"].every(word => error.message.includes(word));
+    for (const scope of ["event", undefined, "following"]) {
+      await assert.rejects(f.service.deleteEvent(f.master.id, scope, "none"), refused, `delete, ${scope}`);
+      await assert.rejects(f.service.updateEvent(f.master.id, { title: "X" }, scope, "none"), refused, `change, ${scope}`);
+    }
+    await assert.rejects(f.service.updateEvent(f.master.id, { title: "X" }, null, "none"), refused);
+    assert.deepEqual((await f.occurrences()).map(item => item.title), ["Standup", "Standup", "Standup"]);
+    assert.deepEqual(await f.service.storage.getPendingMutations(), []);
+    assert.equal((await f.service.deleteEvent(f.master.id, "series", "none")).deleted, true);
+    assert.deepEqual(await f.occurrences(), []);
+  }
+});
+
+test("the question to the person names the days a delete is for", () => {
+  const say = (params) => plainAction({ op: { id: "rpc:CalendarRpc.deleteEvent", method: "CalendarRpc.deleteEvent", params }, entry: { description: "Delete an event" }, target: "Standup", timeZone: "UTC" });
+  assert.equal(say({ eventId: "e1", scope: "series" }), "Delete an event: \"Standup\", every day of it");
+  assert.match(say({ eventId: "e1_2031-03-21T09:00:00.000Z", scope: "event" }), /^Delete an event: "Standup", only Fri 21 Mar 2031, 9:00 am$/u);
+  assert.match(say({ eventId: "e1_2031-03-21", scope: "following" }), /^Delete an event: "Standup", .*21 Mar.* and all later days$/u);
+  assert.equal(say({ eventId: "e1", scope: "event" }), "Delete an event: \"Standup\"");
+});
+
+test("the days of a change are said once, and a scope the sentence has no words for is shown", () => {
+  const say = (params, { id = "rpc:CalendarRpc.deleteEvent", target = "Standup" } = {}) => plainAction({ op: { id, params }, entry: { description: "Delete an event" }, target, timeZone: "UTC" });
+  const day = "e1_2031-03-21T09:00:00.000Z";
+  assert.equal(say({ eventId: "e1", scope: "series" }), "Delete an event: \"Standup\", every day of it");
+  assert.doesNotMatch(say({ eventId: day, scope: "following" }), /scope/u);
+  assert.match(say({ eventId: "e1", scope: "following" }), /\(scope: "following"\)$/u, "no day to name");
+  assert.match(say({ eventId: day, scope: "following" }, { target: null }), /scope: "following"/u, "no event to name");
+  assert.match(say({ eventId: day, scope: "all" }), /^Delete an event: "Standup" \(scope: "all"\)$/u, "an unknown value");
+  assert.match(say({ eventId: day, scope: "event", patch: { scope: "event" } }), /only .*\(scope: "event"\)$/u, "one inside a group of values");
+  assert.equal(say({ eventId: "e1", scope: "series" }, { id: "app:org.appmage.Calendar:calendar.event.delete" }), "Delete an event: \"Standup\", every day of it");
+  assert.match(say({ eventId: day, scope: "event" }, { id: "app:com.example.Rota:rota.delete" }), /^Delete an event: "Standup" \(scope: "event"\)$/u, "another app's command");
 });

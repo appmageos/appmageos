@@ -1,4 +1,5 @@
 import { esc, safeImageSrc } from "../escape.js";
+import { deleteContacts, deleteQuestion } from "../contactDeletion.js";
 import { ComponentBase, state as agentState } from "@appmage/app-sdk";
 /**
  * ContactsListPane
@@ -106,14 +107,13 @@ export class ContactsListPane extends ComponentBase {
 
     // Batch Delete Button
     this.container.querySelector("#btn-batch-delete")?.addEventListener("click", () => {
-      const count = this.store.getState().selectedContactIds.size;
+      const { selectedContactIds, contacts } = this.store.getState();
+      const ids = [...selectedContactIds];
       this.store.openConfirmModal({
-        title: "Delete Contacts",
-        message: `Are you sure you want to permanently delete the ${count} selected contacts?`,
-        confirmText: `Delete ${count} Contacts`,
+        ...deleteQuestion(ids.map(id => contacts.find(contact => contact.id === id) || { id }), (key, params) => this.t(key, params)),
         confirmColor: "#ef4444",
         onConfirm: async () => {
-          await this.store.execute("contacts.contact.delete", { contactIds: Array.from(this.store.getState().selectedContactIds).slice(0, 50) });
+          await deleteContacts(this.store, ids);
         }
       });
     });
@@ -351,7 +351,7 @@ export class ContactsListPane extends ComponentBase {
             <input type="checkbox" class="contact-checkbox contact-item-checkbox" data-id="${esc(c.id)}" ${isChecked ? 'checked' : ''} style="cursor:pointer; width:16px; height:16px;">
           ` : ''}
           ${avatarSrc ? `
-            <img src="${esc(avatarSrc)}" class="avatar-circle" style="width:38px; height:38px; border-radius:50%; object-fit:cover;" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+            <img src="${esc(avatarSrc)}" class="avatar-circle" style="width:38px; height:38px; border-radius:50%; object-fit:cover;" data-img-fallback="next">
             <div class="avatar-circle" style="display:none; width:38px; height:38px; border-radius:50%; background:var(--os-accent, #6366f1); color:var(--os-on-color); align-items:center; justify-content:center; font-weight:700; font-size:var(--os-text-sm);">${esc(initials)}</div>
           ` : `
             <div class="avatar-circle" style="width:38px; height:38px; border-radius:50%; background:var(--os-accent, #6366f1); color:var(--os-on-color); display:flex; align-items:center; justify-content:center; font-weight:700; font-size:var(--os-text-sm);">${esc(initials)}</div>

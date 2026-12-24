@@ -2,8 +2,11 @@
 Description=Establish AppMageOS writable etc before switch-root
 DefaultDependencies=no
 Requires=sysroot.mount dev-disk-by\x2dpartlabel-var.device
-After=sysroot.mount dev-disk-by\x2dpartlabel-var.device
-Before=initrd-switch-root.target
+# Nothing of var is used before its unlock is decided and the TPM slot is closed (§5.3).
+Requires=appmage-initrd-var-unlock.service
+After=sysroot.mount dev-disk-by\x2dpartlabel-var.device appmage-initrd-var-unlock.service
+# initrd-root-fs.target only waits for this unit because of this line (DefaultDependencies=no).
+Before=initrd-root-fs.target initrd-switch-root.target
 OnFailure=emergency.target
 OnFailureJobMode=replace-irreversibly
 

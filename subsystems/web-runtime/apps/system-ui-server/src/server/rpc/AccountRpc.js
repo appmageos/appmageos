@@ -8,7 +8,7 @@ export default class AccountRpc extends BaseRpc {
     return this.appServer.getService("UserAccountService");
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List all connected online accounts with service health status and capabilities",
     schema: z.object({
       providerId: z.string().optional(),
@@ -24,7 +24,7 @@ export default class AccountRpc extends BaseRpc {
     return s.listAccounts(query);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get service-scoped default account mapping",
     schema: z.object({}).optional()
   })
@@ -56,7 +56,7 @@ export default class AccountRpc extends BaseRpc {
     return s.clearDefault(service);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get detailed configuration for a specific connected account",
     schema: z.object({
       accountId: z.string()
@@ -67,7 +67,7 @@ export default class AccountRpc extends BaseRpc {
     return s.getAccount(accountId);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get catalog of supported providers, category groupings, and auth specifications",
     schema: z.object({
       category: z.string().optional(),
@@ -83,7 +83,7 @@ export default class AccountRpc extends BaseRpc {
     };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List all available account providers matching filters",
     schema: z.object({
       category: z.string().optional(),
@@ -96,7 +96,7 @@ export default class AccountRpc extends BaseRpc {
     return accountProviderRegistry.listProviders(query);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get specific provider definition by ID",
     schema: z.object({
       providerId: z.string()
@@ -134,7 +134,7 @@ export default class AccountRpc extends BaseRpc {
     return s.upsertApiKeyAccount(payload);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { credentials: "none", "credentials.server": "fetch", "credentials.stunServer": "fetch", "credentials.turnServer": "fetch", config: "fetch", avatarUrl: "fetch" }, permission: "system-only",
     description: "Add and authenticate a new online account across any supported authMode",
     schema: z.object({
       providerId: z.string(),
@@ -161,7 +161,7 @@ export default class AccountRpc extends BaseRpc {
     return s.addAccount(payload);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { config: "fetch" }, permission: "system-only",
     description: "Update account label, enabled services, agentAccess, or config",
     schema: z.object({
       accountId: z.string(),
@@ -223,7 +223,7 @@ export default class AccountRpc extends BaseRpc {
     return s.resumeAccount(accountId);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Test live connection and service reachability for an account",
     schema: z.object({
       accountId: z.string()
@@ -261,7 +261,6 @@ export default class AccountRpc extends BaseRpc {
     description: "Initiate OAuth2 PKCE authorization flow for supported providers",
     schema: z.object({
       providerId: z.string(),
-      redirectUri: z.string().optional(),
       clientId: z.string().optional(),
       clientSecret: z.string().optional()
     })
@@ -284,7 +283,7 @@ export default class AccountRpc extends BaseRpc {
     return s.completeOAuthFlow(payload);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Check the result of an active OAuth2 authorization flow without exposing credentials",
     schema: z.object({
       state: z.string()
@@ -301,7 +300,7 @@ export default class AccountRpc extends BaseRpc {
     return bridgeManager.startPairing(payload?.accountId || `wa_${Date.now().toString(36)}`);
   }
 
-  @rpcMethod({ permission: "system-only",description: "Get real-time WhatsApp bridge connection and pairing status", schema: z.object({ accountId: z.string().optional() }).optional()})
+  @rpcMethod({ risk: "read", permission: "system-only",description: "Get real-time WhatsApp bridge connection and pairing status", schema: z.object({ accountId: z.string().optional() }).optional()})
   async getWhatsAppBridgeStatus(payload = {}) {
     const bridgeManager = await this.appServer.getService("WhatsAppBridgeManager");
     return bridgeManager.getStatus(payload?.accountId || "default");
@@ -319,7 +318,7 @@ export default class AccountRpc extends BaseRpc {
     return bridgeManager.logout(accountId);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { options: "fetch" }, permission: "system-only",
     description: "Start transactional onboarding for a CLI session account (Claude Code, OpenAI Codex)",
     schema: z.object({
       providerId: z.string(),
@@ -332,7 +331,7 @@ export default class AccountRpc extends BaseRpc {
     return s.startCliOnboarding(payload);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Check status of an active CLI onboarding session",
     schema: z.object({
       onboardingId: z.string()
@@ -343,7 +342,7 @@ export default class AccountRpc extends BaseRpc {
     return s.checkCliOnboarding(onboardingId);
   }
 
-  @rpcMethod({ permission: "system-only", agent: false,
+  @rpcMethod({ destinations: { config: "fetch" }, permission: "system-only", agent: false,
     description: "Complete CLI session onboarding and commit online account",
     schema: z.object({
       onboardingId: z.string(),
@@ -369,7 +368,7 @@ export default class AccountRpc extends BaseRpc {
     return s.cancelCliOnboarding(onboardingId);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Check if the underlying CLI tool (Claude Code, OpenAI Codex) is installed via AppCenter",
     schema: z.object({
       providerId: z.string()

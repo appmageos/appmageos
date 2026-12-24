@@ -1,8 +1,5 @@
-import { DesktopComponentBase } from "@appmage/app-sdk";
+import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk";
 
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
 /**
  * Built-in VM Catalog Presets (fallback & initial baseline)
@@ -201,7 +198,7 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
     this.selectedRam = initialItem?.hardware?.memory?.sizeString || "4GiB";
     this.selectedDisk = initialItem?.hardware?.disk?.sizeString || "20GiB";
     this.enable3d = initialItem?.hardware?.gpu?.type === "virgl";
-    this.isEphemeral = true;
+    this.isThrowaway = false; // a new VM keeps its disk unless the person chooses otherwise
     this.enableSecureBoot = Boolean(initialItem?.security?.secureboot);
     this.enableTpm = Boolean(initialItem?.security?.tpm);
     this.enableNesting = false;
@@ -323,7 +320,7 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
             <div style="display:grid; grid-template-columns:1.2fr 1fr 1fr; gap:12px;">
               <div class="machines-form-group">
                 <label class="machines-form-label">${escapeHtml(this.t("Virtual Machine Name"))}</label>
-                <input type="text" class="machines-form-input" id="vm-name" value="${this.getDefaultVmName()}" />
+                <input type="text" class="machines-form-input" id="vm-name" value="${escapeHtml(this.getDefaultVmName())}" />
               </div>
               <div class="machines-form-group">
                 <label class="machines-form-label">${escapeHtml(this.t("Target Environment"))}</label>
@@ -479,24 +476,24 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
 
           <!-- TAB 3: STORAGE & MOUNTS -->
           <div class="tab-content" style="display:${this.activeTab === "overlays" ? "flex" : "none"}; flex-direction:column; gap:14px;">
-            <!-- Persistence vs Ephemeral CoW Overlay -->
+            <!-- What happens to the disk when the VM stops -->
             <div style="padding:12px; background:var(--os-surface-2, #f1f5f9); border-radius:var(--os-radius-sm); border:1px solid var(--machines-border);">
               <div style="font-size:0.8125rem; font-weight:700; color:var(--os-text-primary); margin-bottom:6px;">
-                ${escapeHtml(this.t("Persistence Mode"))}
+                ${escapeHtml(this.t("When the VM stops"))}
               </div>
               <div style="display:flex; flex-direction:column; gap:8px;">
                 <label style="font-size:0.8125rem; display:flex; align-items:flex-start; gap:8px; cursor:pointer;">
-                  <input type="radio" name="vm-persist" value="ephemeral" ${this.isEphemeral ? "checked" : ""} style="accent-color:var(--machines-primary, var(--os-accent, #6366f1)); margin-top:2px;" />
+                  <input type="radio" name="vm-persist" value="persistent" ${!this.isThrowaway ? "checked" : ""} style="accent-color:var(--machines-primary, var(--os-accent, #6366f1)); margin-top:2px;" />
                   <div>
-                    <strong>Ephemeral Base + Disposable CoW Overlay <span style="font-size:0.6875rem; color:var(--machines-primary, var(--os-accent, #6366f1)); font-weight:700;" data-i18n="(Recommended)">(Recommended)</span></strong>
-                    <div style="font-size:0.6875rem; color:var(--machines-muted);" data-i18n="Base image is read-only. Runtime writes are absorbed by a disposable overlay. Enables instant 1-click reset to clean baseline.">Base image is read-only. Runtime writes are absorbed by a disposable overlay. Enables instant 1-click reset to clean baseline.</div>
+                    <strong>${escapeHtml(this.t("Keep its disk"))}</strong>
+                    <div style="font-size:0.6875rem; color:var(--machines-muted);">${escapeHtml(this.t("Everything in the VM stays when it stops or this computer restarts."))}</div>
                   </div>
                 </label>
                 <label style="font-size:0.8125rem; display:flex; align-items:flex-start; gap:8px; cursor:pointer;">
-                  <input type="radio" name="vm-persist" value="persistent" ${!this.isEphemeral ? "checked" : ""} style="accent-color:var(--machines-primary, var(--os-accent, #6366f1)); margin-top:2px;" />
+                  <input type="radio" name="vm-persist" value="throwaway" ${this.isThrowaway ? "checked" : ""} style="accent-color:var(--machines-primary, var(--os-accent, #6366f1)); margin-top:2px;" />
                   <div>
-                    <strong data-i18n="Persistent Virtual Machine">Persistent Virtual Machine</strong>
-                    <div style="font-size:0.6875rem; color:var(--machines-muted);" data-i18n="All filesystem writes are preserved across boots in a private disk image.">All filesystem writes are preserved across boots in a private disk image.</div>
+                    <strong>${escapeHtml(this.t("Throwaway VM: delete it when it stops"))}</strong>
+                    <div style="font-size:0.6875rem; color:var(--os-danger);">${escapeHtml(this.t("Stop, a shutdown inside the VM or a restart of this computer deletes the VM and everything in it. This can't be undone."))}</div>
                   </div>
                 </label>
               </div>
@@ -738,9 +735,6 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
       submitBtn.disabled = true;
       submitBtn.innerHTML = `<span class="spinner-border spinner-border-sm" style="width:12px; height:12px; border-width:2px; margin-inline-end:6px;"></span> ${escapeHtml(this.t("Dispatching Provisioning..."))}`;
 
-      const persistVal = this.container.querySelector("input[name='vm-persist']:checked")?.value;
-      const isEphemeral = persistVal === "ephemeral";
-
       let workloadId = this.container.querySelector("#vm-workload")?.value;
       // No workload chosen: the create command makes "<name>-stack" and removes it again if creation fails.
       if (workloadId === "__new__") workloadId = undefined;
@@ -796,7 +790,7 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
         environmentId: this.targetEnvId,
         workloadId,
         runtimeType: "incus-vm",
-        ephemeral: isEphemeral,
+        ephemeral: this.container.querySelector("input[name='vm-persist']:checked")?.value === "throwaway",
         source: sourceConfig,
         hardware: {
           cpu: { cores: Number(this.selectedCpus) || 2 },

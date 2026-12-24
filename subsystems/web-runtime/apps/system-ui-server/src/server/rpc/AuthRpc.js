@@ -1,59 +1,8 @@
-import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseRpc, rpcMethod, z, serverSecret } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { verifyOwnPassword } from "../helpers/own-password.js";
-import { runPasswordHelper } from "../../../../user-session-server/src/runtime-kit/password-helper.js";
 import { timingSafeEqual } from "node:crypto";
 
 export default class AuthRpc extends BaseRpc {
-  @rpcMethod({ permission: "system-only", agent: false,
-    sensitive: true,
-    description: "Authenticate username and password",
-    schema: z.object({
-      username: z.string(),
-      password: z.string()
-    })
-  })
-  async authenticate({ username, password }) {
-    this.log.info(`Authenticating user '${username}'`);
-    try {
-      if (process.getuid && process.getuid() !== 0) {
-        this.log.info(`Delegating authentication for '${username}' to root framework service on port 7070`);
-        const response = await fetch("http://localhost:7070/rpc", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            method: "AuthRpc.authenticate",
-            params: { username, password },
-            id: 1
-          })
-        });
-        if (!response.ok) {
-          this.log.error(`Delegation failed with status ${response.status}`);
-          return { success: false };
-        }
-        const data = await response.json();
-        if (data.error) {
-          this.log.error("Delegation returned error:", data.error);
-          return { success: false };
-        }
-        return { success: !!data.result?.success };
-      }
-
-      // Password on stdin, never argv (readable by every local user through /proc).
-      const { code } = await runPasswordHelper(username, password);
-      const result = { status: code };
-      if (result.status === 0) {
-        try {
-          const osConfig = await this.appServer.getService("OSConfigurationService");
-          await osConfig.recordLastLoginUser(username);
-        } catch {}
-      }
-      return { success: result.status === 0 };
-    } catch (err) {
-      this.log.error("Authentication execution failed:", err);
-      return { success: false };
-    }
-  }
-
   @rpcMethod({ permission: "system-only", agent: false,
     risk: "privileged",
     description: "Issue an OS session token after native greetd/PAM authentication has succeeded.",
@@ -66,7 +15,7 @@ export default class AuthRpc extends BaseRpc {
     // Fail closed (audit U2). Real minting is done by the gateway,
     // which checks the caller's kernel UID; a session runtime never holds the
     // greeter secret, so this path refuses unless one is explicitly configured.
-    const expectedSecret = process.env.APPMAGE_GREETER_TOKEN_SECRET || "";
+    const expectedSecret = serverSecret("APPMAGE_GREETER_TOKEN_SECRET");
     const given = Buffer.from(String(greeterSecret || ""));
     const expected = Buffer.from(expectedSecret);
     if (expected.length < 32 || given.length !== expected.length || !timingSafeEqual(given, expected)) {
@@ -108,7 +57,7 @@ export default class AuthRpc extends BaseRpc {
     return verifyOwnPassword(this.appServer, password);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only", loginScreen: true,
     description: "Retrieves client-side configuration",
     schema: z.object({})
   })
@@ -138,7 +87,7 @@ export default class AuthRpc extends BaseRpc {
     };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only", loginScreen: true,
     description: "Checks if the current session is still valid.",
     schema: z.object({})
   })
@@ -161,35 +110,13 @@ export default class AuthRpc extends BaseRpc {
     return { isLoggedIn: false };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only", loginScreen: true,
     description: "Retrieves the role-based permissions for the current user.",
     schema: z.object({})
   })
   async getUserRolePermissions() {
-    const isGreeter = this.socket?.session?.user?.roles?.includes("os:greeter") || this.socket?.session?.user?.role === "os:greeter";
-    if (isGreeter) {
-      return {
-        routes: ["/login"],
-        components: ["*"],
-        rpc: [
-          "AuthRpc.authenticate",
-          "AuthRpc.issueGreetdSessionToken",
-          "AuthRpc.unlock",
-          "WallpaperRpc.getWallpapers",
-          "DesktopSessionRpc.getSessionState",
-          "DesktopSessionRpc.requestAction",
-          "OSConfigurationRpc.getGreeterSettings",
-          "OSConfigurationRpc.getLoginUsers",
-          "DesktopWindowRpc.triggerShortcut",
-          "DesktopWindowRpc.switchWorkspace",
-          "NotificationRpc.receiveNotification",
-          "DesktopWindowRpc.updateTrayItems",
-          "DesktopWindowRpc.interactWithTrayItem",
-          "DesktopWindowRpc.setSuperKeyState",
-          "DesktopWindowRpc.getTrayMenu"
-        ]
-      };
-    }
+    // What a page draws and asks for. The session decides every call itself (shared/audience.js).
+    if (this.socket?.session?.user?.roles?.includes("os:greeter")) return { routes: ["/login"], components: ["*"], rpc: ["*"] };
     return {
       routes: ["*"],
       components: ["*"],
@@ -197,7 +124,7 @@ export default class AuthRpc extends BaseRpc {
     };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only", loginScreen: true,
     description: "Subscribes the current socket to authorized channels.",
     schema: z.object({})
   })

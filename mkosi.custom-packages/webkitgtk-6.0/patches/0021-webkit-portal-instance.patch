@@ -1,0 +1,59 @@
+Every process gets the portal identity of a process that runs. The data behind /.flatpak-info was made once and kept, so
+every later web process and its D-Bus proxy carried the instance-id of the first one. Once that process has ended, the
+desktop portal refuses every camera and screen request ("Unable to pidfd"). The D-Bus proxy, which the portal sees as the
+caller, now names the web process it works for, as in Flatpak. Not repaired upstream on 2026-12-23.
+--- a/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
++++ b/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
+@@ -170,21 +170,17 @@
+ 
+ static int createFlatpakInfo(const char* instanceID)
+ {
+-    static NeverDestroyed<GUniquePtr<char>> data;
+-    static size_t size;
++    // Made anew for every process: the portals look up the process that instance-id names.
++    GUniquePtr<GKeyFile> keyFile(g_key_file_new());
++    g_key_file_set_string(keyFile.get(), "Application", "name", WTF::applicationID().data());
++    g_key_file_set_string(keyFile.get(), "Instance", "instance-id", instanceID);
+ 
+-    if (!data.get()) {
+-        GUniquePtr<GKeyFile> keyFile(g_key_file_new());
+-        g_key_file_set_string(keyFile.get(), "Application", "name", WTF::applicationID().data());
+-        g_key_file_set_string(keyFile.get(), "Instance", "instance-id", instanceID);
+-
+-        if (remoteInspectorEnabled())
+-            g_key_file_set_string(keyFile.get(), "Context", "shared", "network;");
+-
+-        data->reset(g_key_file_to_data(keyFile.get(), &size, nullptr));
+-    }
++    if (remoteInspectorEnabled())
++        g_key_file_set_string(keyFile.get(), "Context", "shared", "network;");
+ 
+-    return createSealedMemFdWithData("flatpak-info", data->get(), size);
++    size_t size;
++    GUniquePtr<char> data(g_key_file_to_data(keyFile.get(), &size, nullptr));
++    return createSealedMemFdWithData("flatpak-info", data.get(), size);
+ }
+ 
+ enum class BindFlags {
+@@ -912,7 +908,9 @@
+     // The easiest method is for us to pretend to be a flatpak and if that
+     // fails just blocking portals entirely as it just becomes a sandbox escape.
+     GUniquePtr<char> instanceID(g_strdup_printf("webkit-%d-%" PRIu64, getpid(), launchOptions.processIdentifier.toUInt64()));
+-    int flatpakInfoFd = createFlatpakInfo(instanceID.get());
++    // The portals see the D-Bus proxy as the caller, so it names the web process it works for.
++    auto webProcessInstanceID = launchOptions.extraInitializationData.get("webProcessInstanceID"_s).utf8();
++    int flatpakInfoFd = createFlatpakInfo(webProcessInstanceID.length() ? webProcessInstanceID.data() : instanceID.get());
+     if (flatpakInfoFd != -1) {
+         g_subprocess_launcher_take_fd(launcher, flatpakInfoFd, flatpakInfoFd);
+         GUniquePtr<char> flatpakInfoFdStr(g_strdup_printf("%d", flatpakInfoFd));
+--- a/Source/WebKit/UIProcess/Launcher/glib/XDGDBusProxy.cpp
++++ b/Source/WebKit/UIProcess/Launcher/glib/XDGDBusProxy.cpp
+@@ -222,6 +222,8 @@
+ 
+     ProcessLauncher::LaunchOptions launchOptions { WebCore::ProcessIdentifier::generate() };
+     launchOptions.processType = ProcessLauncher::ProcessType::DBusProxy;
++    // The same name as in bubblewrapSpawn() for the web process.
++    launchOptions.extraInitializationData.set("webProcessInstanceID"_s, makeString("webkit-"_s, getpid(), '-', webProcessLaunchOptions.processIdentifier.toUInt64()));
+ 
+ #if USE(ATSPI)
+     launchOptions.extraInitializationData.set("accessibilityBusAddress"_s, webProcessLaunchOptions.extraInitializationData.get("accessibilityBusAddress"_s));

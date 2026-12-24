@@ -60,7 +60,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 test("a machine with a security chip: the switch is on, says what it does, and the machine key row follows", async t => {
   const { app } = await setup(t);
-  app.plan = PLAN({ available: true, enabled: true, reason: null }, { recoveryKey: { revealId: "r1", mustBeSaved: true } });
+  app.plan = PLAN({ available: true, enabled: true, reason: null }, { recoveryKey: { revealId: "encryption-1", mustBeSaved: true } });
   const review = app.renderReviewStep();
   assert.match(review, /data-testid="installer-review-encryption"><dt>Encryption<\/dt><dd>Encrypted \(unlocks automatically\)<\/dd>/);
   assert.match(review, /<label class="installer-encryption-switch" for="installer-encrypt"><strong>Encrypt this computer<\/strong>/);
@@ -80,7 +80,7 @@ test("turned off: the plain warning, no key row; erasing an encrypted drive says
   assert.doesNotMatch(review, /id="installer-encrypt"[^>]*checked/);
   assert.match(review, /Your files won&#39;t be encrypted, so anyone who takes the drive out of this computer can read them\. Turn this on to lock them to this computer; you&#39;ll then need to keep a recovery key safe\./);
   assert.doesNotMatch(review, /installer-recovery-key-row/);
-  app.plan = PLAN({ available: true, enabled: true, reason: null }, { recoveryKey: { revealId: "r2" }, replacesEncryptedDrive: true });
+  app.plan = PLAN({ available: true, enabled: true, reason: null }, { recoveryKey: { revealId: "encryption-2" }, replacesEncryptedDrive: true });
   review = app.renderReviewStep();
   assert.match(review, /data-testid="installer-old-key-stops">The old recovery key for this drive stops working\./);
 });
@@ -116,7 +116,7 @@ test("a USB drive is never encrypted and a kept drive only shows its state", asy
 
 test("the switch with the keyboard alone: Tab reaches it, Space turns it off, and the new plan opts out with the same lineage", async t => {
   const { app, doc, host } = await setup(t);
-  app.plan = PLAN({ available: true, enabled: true, reason: null }, { recoveryKey: { revealId: "r1" } });
+  app.plan = PLAN({ available: true, enabled: true, reason: null }, { recoveryKey: { revealId: "encryption-3" } });
   app._lastPlanId = app.plan.id;
   app.rpc = async (method, params) => {
     app.calls.push({ method, params });
@@ -210,7 +210,7 @@ test("encryption is off unless the person turns it on, and the plan says so", as
 
 test("installing encrypted opens the recovery key first when it was never shown, and the confirmation names it", async t => {
   const { app } = await setup(t);
-  app.plan = PLAN({ available: true, enabled: true, reason: null }, { recoveryKey: { revealId: "r1" } });
+  app.plan = PLAN({ available: true, enabled: true, reason: null }, { recoveryKey: { revealId: "encryption-4" } });
   const order = [];
   app.showRecoveryKey = async () => { order.push("key"); app._keySeen = true; };
   app.confirmInstall = async confirmation => { order.push("confirm"); app._lastConfirmation = confirmation; return false; };

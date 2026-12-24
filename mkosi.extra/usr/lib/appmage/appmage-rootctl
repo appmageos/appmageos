@@ -26,9 +26,9 @@ args = sys.argv[1:]
 command = args[0] if args else "list"
 if command in {"remote-agent-enroll", "remote-agent-migrate", "remote-agent-clear"}:
     pass
-elif command == "machine-lost-lock":
+elif command in {"machine-lost-lock", "machine-removed"}:
     if len(args) != 1:
-        fail("Usage: appmage-rootctl machine-lost-lock")
+        fail(f"Usage: appmage-rootctl {command}")
 elif args == ["job-list", "--restores"]:
     pass
 elif command in {"job-list", "job-watch"}:
@@ -129,6 +129,8 @@ try:
         result = api.RemoteAgentClear(timeout=30)
     elif command == "machine-lost-lock" and len(args) == 1:
         result = api.MachineLostLock(timeout=60)
+    elif command == "machine-removed" and len(args) == 1:
+        result = api.MachineRemoved(timeout=30)
     elif command == "job-list":
         result = api.JobList(timeout=30)
         if args[1:]:
@@ -158,8 +160,10 @@ try:
         from gi.repository import GLib
         def changed(payload):
             json.loads(str(payload));print(str(payload),flush=True)
-        print(str(api.PlatformGetState(timeout=30)),flush=True)
+        # Listen first, then read: a change between the two was never seen. One that arrives
+        # twice is dropped by its generation.
         api.connect_to_signal("PlatformStateChanged",changed)
+        print(str(api.PlatformGetState(timeout=30)),flush=True)
         GLib.MainLoop().run()
         raise SystemExit(0)
     elif command == "disk-inventory" and len(args) == 1:
@@ -223,10 +227,10 @@ try:
         result = api.List(timeout=30)
     elif command == "status" and len(args) == 2:
         result = api.Status(args[1], timeout=30)
-    elif command == "install" and len(args) == 3:
-        result = api.Install(args[1], args[2], timeout=1800)
-    elif command == "update" and len(args) == 3:
-        result = api.Update(args[1], args[2], timeout=1800)
+    elif command == "install" and len(args) == 2:
+        result = api.Install(args[1], timeout=1800)
+    elif command == "update" and len(args) == 2:
+        result = api.Update(args[1], timeout=1800)
     elif command == "uninstall" and len(args) == 2:
         result = api.Uninstall(args[1], timeout=180)
     elif command in {"enable", "disable"} and len(args) == 2:
@@ -240,11 +244,11 @@ try:
     elif command == "system-update-status" and len(args) == 1:
         result = api.UpdateStatus(timeout=30)
     elif command == "system-update-apply" and len(args) == 1:
-        result = api.ApplyPendingUpdate(timeout=30)
+        result = api.ApplyPendingUpdate(timeout=300)
     elif command == "system-update-start" and len(args) == 1:
-        result = api.StartUpdate(timeout=60)
+        result = api.StartUpdate(timeout=300)
     elif command == "system-update-cancel" and len(args) == 1:
-        result = api.CancelUpdate(timeout=30)
+        result = api.CancelUpdate(timeout=300)
     elif command == "system-update-history" and len(args) == 1:
         result = api.GetUpdateHistory(timeout=30)
     elif command == "system-update-mark-boot-result" and len(args) == 1:
@@ -256,7 +260,7 @@ try:
     elif command == "system-portal-set" and len(args) == 2:
         result = api.SetPortalUrl(args[1], timeout=15)
     else:
-        fail("Usage: appmage-rootctl {list|status|install|update|uninstall|enable|disable|start|stop|unfreeze|reset|job-list|job-get|job-cancel|storage-account-list|storage-account-get|storage-drive-list|storage-drive-get|remote-agent-enroll|remote-agent-migrate|remote-agent-clear|machine-lost-lock|system-update-check|system-update-status|system-update-apply} [arguments]")
+        fail("Usage: appmage-rootctl {list|status|install|update|uninstall|enable|disable|start|stop|unfreeze|reset|job-list|job-get|job-cancel|storage-account-list|storage-account-get|storage-drive-list|storage-drive-get|remote-agent-enroll|remote-agent-migrate|remote-agent-clear|machine-lost-lock|machine-removed|system-update-check|system-update-status|system-update-apply} [arguments]")
     json.loads(str(result))
     print(str(result))
 except dbus.DBusException as error:

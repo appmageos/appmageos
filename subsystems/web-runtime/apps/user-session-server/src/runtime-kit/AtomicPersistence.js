@@ -188,6 +188,18 @@ export function writeAtomicSync(filePath, data, options = {}) {
 }
 
 /**
+ * Gives a new file the mode of the one it replaces; the session's umask had cut it. Some drives and shares allow that
+ * to nobody: the file is then saved with the tighter mode.
+ *
+ * @param {fs.promises.FileHandle} handle
+ * @param {number} mode
+ */
+export async function keepMode(handle, mode) {
+  if (((await handle.stat()).mode & 0o777) === mode) return;
+  try { await handle.chmod(mode); } catch (error) { if (!["EPERM", "ENOTSUP", "EOPNOTSUPP"].includes(error?.code)) throw error; }
+}
+
+/**
  * Asynchronously writes data to target path atomically with restrictive mode
  * from creation and dual fsync (file + parent directory).
  *
@@ -196,7 +208,8 @@ export function writeAtomicSync(filePath, data, options = {}) {
  * @param {object} [options]
  * @param {number} [options.mode=0o600] - File permissions mode
  * @param {string} [options.encoding="utf8"] - Data encoding if string
- * @param {boolean} [options.preserveMode=true] - Inherit mode from existing target if present
+ * @param {boolean} [options.preserveMode=true] - Inherit mode from existing target if present, less what the umask takes away. `true`,
+ *   said by the caller, keeps it exactly: for a person's own files
  * @param {boolean} [options.rebuildable=false] - Only for state the OS can make again: no sync, so a save never
  *   waits for a slow disk. A power cut can lose the last saves or leave a file that cannot be read, so read it
  *   with readJsonSafe and a fallback. Never for settings, accounts, keys or anything a person entered.
@@ -236,6 +249,7 @@ export async function writeAtomic(filePath, data, options = {}) {
     // 2. Write payload
     const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data, options.encoding || "utf8");
     await handle.writeFile(buffer);
+    if (options.preserveMode === true && targetUid !== null) await keepMode(handle, targetMode);
 
     // 3. Fsync file
     if (!options.rebuildable) await handle.sync();

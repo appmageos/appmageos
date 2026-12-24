@@ -50,6 +50,18 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(("available", "internet-reachable", None), (result["state"], result["reason"], result["captivePortalUrl"]))
         self.assertEqual([c.PROBE_HTTP_URL, HEALTH], [url for url, _ in calls])
 
+    def test_the_network_never_names_this_computer_as_its_sign_in_page(self):
+        own = ("http://127.0.0.1:4036/", "http://localhost/", "http://LOCALHOST./x", "http://a.localhost/", "http://[::1]/", "http://0.0.0.0/",
+               "http://[::ffff:127.0.0.1]/", "http://127.1/", "http://2130706433/", "http://0x7f000001/", "http://127.0.0.0x1/",
+               "http://127.0.0.1./", "http://%31%32%37.0.0.1/", "http://\uff11\uff12\uff17.0.0.1/", "http://h:99999/", "file:///etc/passwd")
+        for address in own:
+            with self.subTest(address):
+                self.assertEqual(("portal", c.PROBE_HTTP_URL), c.classify_http(response(302, headers={"Location": address})))
+                run = mock.Mock(return_value=types.SimpleNamespace(stdout=json.dumps({"CaptivePortal": address})))
+                self.assertIsNone(c.networkd_captive_portal(run))
+        for address in ("http://192.168.1.1/login", "http://10.0.0.1:8080/", "https://login.hotel.test/", "http://[fe80::1]/", "http://wifi/"):
+            self.assertEqual(("portal", address), c.classify_http(response(302, headers={"Location": address})))
+
     def test_redirect_is_a_captive_portal_with_its_location(self):
         result, calls = probe({c.PROBE_HTTP_URL: response(302, headers={"Location": "https://login.hotel.test/?r=1"})})
         self.assertEqual("blocked", result["state"])
@@ -241,6 +253,17 @@ class MonitorTests(unittest.TestCase):
         callback, args = glib.idle.pop(0)
         callback(*args)
         self.assertEqual("unknown", monitor.snapshot()["state"])
+
+    def test_a_failure_while_publishing_does_not_stop_the_probe_for_good(self):
+        monitor, glib, _, _ = self.monitor([{"state": "unavailable", "reason": "internet-unreachable"},
+                                            {"state": "available", "reason": "internet-reachable"}])
+        monitor._on_change = mock.Mock(side_effect=OSError("no space left"))
+        with self.assertRaises(OSError):
+            self.run_once(monitor, glib)
+        self.assertEqual(1, len(glib.timeouts), "the next probe is scheduled")
+        monitor._on_change = lambda: None
+        self.run_once(monitor, glib)
+        self.assertEqual("available", monitor.snapshot()["state"])
 
 
 class PlatformWiringTests(unittest.TestCase):

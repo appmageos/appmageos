@@ -4,17 +4,26 @@ id: architecture/specs/linux-boxes
 title: Boxes and application runtimes
 description: Shared application management across Linux, Android, Wine and virtualized Windows, with rootless feasibility measurements and release gates.
 guide: architecture
-version: 0.1.0
+version: 0.1.1
 created: 2026-12-14T17:32:00.445Z
 updated: 2026-12-14T18:43:47Z
 tags: []
 links: []
-last_updated: 2026-12-17
+last_updated: 2026-12-24
 maturity: preview
 ---
 # Boxes and application runtimes
 
-**Draft for review, 2026-12-15.** Android, Windows through Wine and curated CLI tools must use Boxes for 0.3. The file ID reflects the original Linux proposal. Section 7 separates development evidence from the target behavior. Release qualification remains open.
+**Draft for review, 2026-12-15.** Android, Windows through Wine and curated CLI tools must use Boxes for 0.3. The file ID reflects the original Linux proposal. Section 7 separates development evidence from the target behavior; its dated entries describe the code of their day.
+
+## 0. As built in 0.3.1
+
+- **Store.** Each account has its own container store, `/var/lib/appmage/containers/<name>`; the folder is private to the account ([where things live](../design/subsystems/storage/user-home-persistence.md)). Each account downloads its own base images. A Linux or Wine Box is the container `am-box-<id>` with its private home in the volume `am-box-<id>-home`.
+- **Confinement of Linux and Wine Boxes.** Rootless, with a read-only root file system, no capabilities, no way to gain new privileges, at most 512 processes, and 2 GiB of memory for a Linux Box or 3 GiB for Wine. Packages are installed by a separate short-lived container that sees no Box home, project or display.
+- **Folders and network.** Only the folders the person granted are mounted, at `/files` (F: in Wine), with no program start from them (`noexec,nosuid,nodev`) and without other drives mounted below them. A project is read-only at `/project`. The network is on by default and can be turned off for each Linux or Wine Box. With it on, no port is forwarded between the Box and this computer in either direction. Android has no network switch. Android's own port rules: [A Box's own ports](container-and-virtualization-support.md#5a-a-boxs-own-ports).
+- **Camera and sound.** The camera is off in a new Box and no camera device is passed to a Linux or Wine Box: [Machines guide](../../user/apps/machines/usage.md).
+- **Graphics card.** No GPU device is passed to a Linux or Wine Box. A GPU grant is planned.
+- **A deleted account.** Its Box store is set aside or erased with it, and its subordinate ID ranges are never given to somebody else, so a new account with the same number finds no old Box ([When an account is deleted](../design/subsystems/storage/user-home-persistence.md#when-an-account-is-deleted)).
 
 ## 1. One user model
 
@@ -45,7 +54,7 @@ Machines owns the hierarchy **Environment → Workload → Component**. A Box is
 
 Extend the existing Machines command group with a single `machines box` family for Box management. Use the existing `app` family for software, including plan, install, launch and remove. No top-level box alias, second AI API or parallel package manager. Generic component mutations must route Box targets through the same checks, and discovery should direct agents to the canonical Box action only. Parent workload actions still respect active sessions.
 
-Illustrative interaction, pending contract review. These commands are proposals.
+These commands exist; the generated agent catalogue lists all of them with their options.
 
 ```sh
 os-cfg machines box create ubuntu --name work
@@ -150,7 +159,7 @@ Local tests injected memory pressure for Wine and disk exhaustion for Android. B
 
 Use unmodified upstream distribution OCI images from an approved source pinned by architecture and digest. Verify source provenance and integrity before activation. Record integration dependencies separately. Keep the base immutable. Persist installed files, package database, configuration and private home together across stop, reboot and OS updates. A replacement container must never discard the only writable layer.
 
-Current rootless per-user storage reuses layers within one account. The 0.3 target downloads each verified base image once for the computer and then gives every account its own full Box instance; accounts never run from one copy ([shared application storage](shared-application-storage.md)). Keep every graph private. Qualify the default first account (a subvolume home, [Disk Encryption and Home Storage](disk-encryption-and-home-storage.md)) and a second account independently. Packages added inside a Box stay private to that Box across updates and restarts. Never expose another user's writable graphroot. The common download saves bandwidth and time, not installed disk space; that tradeoff is accepted and tracked separately.
+Current rootless per-user storage reuses layers within one account. Each account downloads its own base images. Planned, not in 0.3: one verified download for the computer, from which every account gets its own full Box instance; accounts never run from one copy ([shared application storage](shared-application-storage.md)). Keep every graph private. Qualify the default first account (a subvolume home, [Disk Encryption and Home Storage](disk-encryption-and-home-storage.md)) and a second account independently. Packages added inside a Box stay private to that Box across updates and restarts. Never expose another user's writable graphroot. A common download would save bandwidth and time, not installed disk space; that tradeoff is accepted and tracked separately.
 
 Ubuntu and Arch package tasks accept cancellation while waiting, checking the plan and downloading. Stop only the disposable installer by its full container ID and remove it through the normal cleanup path. Check capacity before transfer. Close cancellation before creating a missing default Box, recording mutation intent or applying packages. A cancelled download leaves no new Box and keeps the previous package root. An idle Box stopped for maintenance may remain stopped.
 
@@ -170,7 +179,7 @@ Check available space separately for download scratch, unpacking, package caches
 
 Keep private guest storage and an ordinary guest identity. Never mount the entire host home, session bus, management sockets, devices, host network namespace or inherited credentials. Limit CPU, processes and memory using Machines policies. Show effective access as the intersection of device policy, workload policy, explicit Box grants and runtime capabilities. Never silently broaden a grant. A shared Box is one trust domain. Use another Box for less trusted software. A container shares the kernel and is insufficient for hostile code requiring a VM.
 
-New default Ubuntu, Arch and Wine Boxes share existing top-level Documents, Downloads, Pictures, Music, Videos and Projects folders read/write unless explicitly overridden. Exclude nonstandard XDG mappings from automatic grants. Explicit grants use visible home-relative paths, a read-only or read/write mode, ownership checks and directory identity. Reject overlapping folders, hidden path components, Desktop, traversal and symlinked roots. A read/write folder allows deletion. Every file inside the grant, including hidden files and project secrets, is accessible to all programs with that grant. Network access can transmit them. Use nonrecursive mounts with nodev, nosuid and noexec. Named Boxes and previously created Boxes gain no implicit grants. Package maintenance workers and home exports receive none. Linux exposes these paths under `/files` and Wine maps them under F:. Android uses explicit grants under `/storage/emulated/0/AppMage`. The verified configuration is Vanilla with a directory-backed home on Btrfs. Apply changes only while stopped. The provider sends relative grants and decimal device and inode identifiers through the existing display lease. Root1 checks the owner, guest process and data root, pins both endpoints and delegates attachment to an isolated helper in the guest mount namespace. Map the host owner to the primary Android media provider without changing host permissions. Reject links, unexpected mounts, nonempty targets and changed identities. Recheck grants on launch and adoption. Stopping destroys the guest mounts. Android storage permissions still apply.
+New default Ubuntu, Arch and Wine Boxes share existing top-level Documents, Downloads, Pictures, Music, Videos and Projects folders read/write unless explicitly overridden. Exclude nonstandard XDG mappings from automatic grants. Explicit grants use visible home-relative paths, a read-only or read/write mode, ownership checks and directory identity. The stored identity of a folder or project is its path, inode number and birth time, never the device number, which can differ after each start of the computer. Where a file system reports no birth time the device number stays part of it, and the person allows the folder again when it changes. A grant from 0.3.0 is accepted once when it fits the same folder with another device number, and is then stored anew. Reject overlapping folders, hidden path components, Desktop, traversal and symlinked roots. A read/write folder allows deletion. Every file inside the grant, including hidden files and project secrets, is accessible to all programs with that grant. Network access can transmit them. Use nonrecursive mounts with nodev, nosuid and noexec. Named Boxes and previously created Boxes gain no implicit grants. Package maintenance workers and home exports receive none. Linux exposes these paths under `/files` and Wine maps them under F:. Android uses explicit grants under `/storage/emulated/0/AppMage`. The verified configuration is Vanilla with a directory-backed home on Btrfs. Apply changes only while stopped. The provider sends relative grants and decimal device and inode identifiers through the existing display lease. Root1 checks the owner, guest process and data root, pins both endpoints and delegates attachment to an isolated helper in the guest mount namespace. Map the host owner to the primary Android media provider without changing host permissions. Reject links, unexpected mounts, nonempty targets and changed identities. Recheck grants on launch and adoption. Stopping destroys the guest mounts. Android storage permissions still apply.
 
 Allow scoped managed project folders read-only by default. On revocation stop affected processes and reconstruct mounts before reporting enforcement. Reject unsafe path traversal and untrusted symlink resolution. Preserve native exit codes, signals, arguments, terminal size, file ownership and permitted working directories. Explain unmapped paths. Do not pass arbitrary desktop Exec strings to a host shell.
 
@@ -204,7 +213,7 @@ The private watcher accepts StatusNotifierItem registration by object path or ow
 
 Local Ubuntu and Arch guests registered an object path, supplied an icon pixmap, received activation and served a menu selection using a fixture host watcher. Isolated bus tests also checked service-name registration, duplicate registration, rejection of another client's name, status updates and cleanup. These checks do not establish live panel rendering. Test with the desktop watcher on the test VM before release.
 
-A GPU grant allows a compatible render device and guest libraries. Detect software fallback and report the actual renderer. Qualify Linux, Wine 32/64-bit Vulkan and Direct3D translation, and Android graphics separately. Never treat a working Linux EGL probe as proof of Windows acceleration.
+Planned, not in 0.3.1: a GPU grant that allows a compatible render device and guest libraries. Detect software fallback and report the actual renderer. Qualify Linux, Wine 32/64-bit Vulkan and Direct3D translation, and Android graphics separately. Never treat a working Linux EGL probe as proof of Windows acceleration.
 
 Use isolated networking, explicit egress policy and no inbound ports by default. A userspace VPN proxy covers cooperating apps only. A future Box-local tunnel needs an isolated network namespace and tightly scoped tunnel control. Verify DNS, routing and failure isolation before enabling. Device-wide routing belongs to a reviewed host integration through the existing privilege boundary. No package installer can grant itself this access.
 
@@ -271,6 +280,16 @@ Machines owns the common Box detail page. Show identity, status, apps, effective
 | Repository and distro-specific options | Linux provider section. Reuse App Center repository operations for the selected Box. |
 
 The provider declares optional sections through its runtime descriptor. Resolve stable section IDs to trusted, packaged client components under Machines' app contract. No executable UI from a guest or repository. The host supplies the selected Box ID, scoped state and shared action bindings. Components use the same command/state helpers, approvals, task IDs, translations and Assistant discovery as the rest of Machines. No switches on runtime names in the common view. Missing optional sections leave the common page usable. On selection change detach subscriptions and reject late results for the previous Box. Verify two Boxes of the same type cannot change each other's settings.
+
+### Display connection
+
+A Box's display connection offers window protocols only. Input injection, clipboard control without
+focus, screen capture, the window list and layers over the desktop are never offered to a Box: Linux,
+Windows or Android. The compositor decides by where the program runs (a Box has its own PID namespace),
+before it looks at the program's path or account, which are the Box's own. The offered protocols are one
+list, `CONTAINER_GLOBALS` in `subsystems/wayfire-remote/src/capture/client-policy.hpp`; a protocol the
+compositor gains later is refused to Boxes until it is added there. A Box is never started in the host's
+PID namespace.
 
 ## 6. Pre-change audit and clean replacement
 
@@ -428,7 +447,7 @@ Each phase ends with a working user journey on a reserved instance. Build common
 
 ### Revised scope for 0.3 and 0.4
 
-The first four phases above and the [shared storage work](shared-application-storage.md) take priority. Keep the working default and named Linux Box flows, Terminal, individual GUI windows, Android home and official Ubuntu and Arch package operations that pass qualification. Test discovery, signed installs, exports, coherent upgrades, removal and reuse of the common base download. Hide unsupported capabilities consistently in the provider, UI, CLI and Assistant. A missing optional feature can wait. An exposed feature still needs its safety, recovery and integration tests.
+The first four phases above take priority. The common base download is not in 0.3 ([shared application storage](shared-application-storage.md)). Keep the working default and named Linux Box flows, Terminal, individual GUI windows, Android home and official Ubuntu and Arch package operations that pass qualification. Test discovery, signed installs, exports, coherent upgrades and removal. Hide unsupported capabilities consistently in the provider, UI, CLI and Assistant. A missing optional feature can wait. An exposed feature still needs its safety, recovery and integration tests.
 
 Before the first user install, fix the durable boundaries. Keep account and Box IDs, provider and source identities, installation IDs, generation ownership, private directories, grants, backup format and export targets independent of physical sharing. Verify restore on private storage. Capability additions must default to unavailable without changing the identity or grants of existing Boxes. Reject any deferral that would require replacing a user's only writable layer, changing saved app IDs or migrating profiles.
 

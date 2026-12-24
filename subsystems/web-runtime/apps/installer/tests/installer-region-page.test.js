@@ -488,7 +488,7 @@ test("the location answer filling the zone applies it and the formats that follo
   assert.deepEqual(calls.find(c => c.method === "OSConfigurationRpc.setSetting" && c.params.key === "formats")?.params, { group: "locale", key: "formats", value: "en_IN.UTF-8" });
   const source = fs.readFileSync(new URL("../src/client/components/OsInstallerApp.js", import.meta.url), "utf8");
   assert.match(source, /suggestInstallerFormats\(this\);\s*this\.refreshRegionPickers\(\{ only: "formats" \}\);\s*this\.applyTimezone\(\);\s*if \(!this\.formatsChosen\) this\.applyFormats\(\);/, "a picked zone applies at once");
-  assert.match(source, /on\("#installer-keyboard-select", "change", event => \{\s*this\.profile\.keyboard = [^;]+;\s*this\.applyLanguageAndKeyboard\(\);/, "a keyboard applies when picked");
+  assert.match(source, /querySelector\("#installer-keyboard-select"\)\?\.addEventListener\("change", event => \{\s*this\.profile\.keyboard = [^;]+;\s*this\.profile\.keyboardVariant = "";\s*this\.applyLanguageAndKeyboard\(\);/, "a keyboard applies when picked");
   assert.match(source, /this\.profile\.language = String\(event\.currentTarget\.value \|\| this\.profile\.language\);\s*this\.applyLanguageAndKeyboard\(\);/, "a language applies when picked");
 });
 

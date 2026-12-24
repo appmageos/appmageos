@@ -3,7 +3,7 @@ title: The Assistant
 description: Talk or type to the Assistant, choose how much it may do on its own, and keep it safe.
 guide: user
 version: 0.3.0
-last_updated: 2026-12-19
+last_updated: 2026-12-21
 maturity: preview
 ---
 
@@ -76,4 +76,5 @@ computer.
 ## More detail
 
 The [Assistant guide](../apps/agent/usage.md) covers permission profiles, the
-sandbox, wake-ups, helpers, memory and voice in full.
+sandbox, wake-ups, helpers, memory and voice in full. For a short overview,
+see [Linux with a built-in AI assistant](https://os.appmage.online/linux-with-ai-assistant).

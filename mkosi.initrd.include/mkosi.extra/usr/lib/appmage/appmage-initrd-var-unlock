@@ -11,7 +11,8 @@
 #    its disk never appeared; a known boot disk without a var (a live stick
 #    next to an installed disk) never borrows another disk's var.
 # 2. Not LUKS (live media, unprotected installs, portable drives, 0.2
-#    machines): touch nothing.
+#    machines): touch nothing. But when this computer's firmware remembers that
+#    the disk it booted from was installed with encryption, stop with a message.
 # 3. LUKS: the TPM2 slot first (systemd-cryptsetup, headless). It is signed
 #    for the enter-initrd phase only (§5.3), so this is the only place that
 #    can use it.
@@ -19,6 +20,8 @@
 #    in the language recorded in the LUKS header (appmage-locale token), and
 #    keep asking: never a timeout into emergency mode. A wrong key says so and
 #    asks again. The key goes to cryptsetup on stdin, never argv or a log.
+#    However var was decided, PCR 11 is extended with "var-decided" before
+#    anything reads or runs content of var, so the TPM2 slot is closed by then.
 # 5. /run/appmage/var-unlock.json {"method": "tpm2"|"recovery"} for the
 #    first-boot re-seal service (the initrd's /run survives switch-root), and
 #    /run/appmage/var-device for appmage-initrd-etc-setup.
@@ -52,6 +55,14 @@ PCREXTEND=${APPMAGE_PCREXTEND:-/usr/lib/systemd/systemd-pcrextend}
 # for every extension it makes (none when --graceful found no TPM).
 MEASURE_LOG=${APPMAGE_MEASURE_LOG:-/run/log/systemd/tpm2-measure.log}
 PCREXTEND_MARKER=${APPMAGE_PCREXTEND_MARKER:-/run/appmage/var-unlock-pcrextend}
+# The phase after the decision; scripts/mkosi-tools/ukify signs the later phases with it, so
+# systemd-creds keeps working in the booted system.
+DECIDED_PHASE=var-decided
+DECIDED_MARKER=${APPMAGE_DECIDED_MARKER:-/run/appmage/var-decided}
+# appmage_disk_protection.remember_encrypted_install() writes one variable per protected install, named
+# after the partition its UKI starts from; the value is the prompt language.
+ENCRYPTED_VAR_PREFIX=AppMageEncryptedInstall
+ENCRYPTED_VAR_GUID=6d0c1a52-5c1e-4c39-9d3e-0b7f6a2e8f41
 KEY_ALPHABET='cbdefghijklnrtuv'
 
 mark() { /usr/lib/appmage/appmage-boot-mark "$1" || true; }
@@ -189,6 +200,46 @@ ensure_enter_initrd_measured() {
   "$PCREXTEND" --graceful enter-initrd || log "systemd-pcrextend failed (exit $?)"
 }
 
+# Ends the time in which the TPM2 slot can be unsealed. Nothing of var may be read or run before this.
+# An unmeasured boot can't unseal it at all. A TPM that is missing or doesn't answer is logged and the
+# boot goes on: an unprotected computer with a broken TPM must start.
+close_unseal_window() {
+  local deadline=$((SECONDS + TPM_WAIT_S))
+  [[ -e "$DECIDED_MARKER" ]] && return 0
+  : > "$DECIDED_MARKER"
+  [[ "$(systemctl show -P ConditionResult "$PCRPHASE_UNIT" 2>/dev/null || true)" == "yes" ]] || return 0
+  until [[ -e "$TPM_DEVICE" ]]; do
+    (( SECONDS >= deadline )) && { log "measured boot without a TPM device; $DECIDED_PHASE not measured"; return 0; }
+    sleep "$POLL_S"
+  done
+  ensure_enter_initrd_measured
+  timeout --kill-after=5 "$TPM_WAIT_S" "$PCREXTEND" --graceful "$DECIDED_PHASE" \
+    || log "$DECIDED_PHASE could not be measured (exit $?)"
+}
+
+# Prints the prompt language when the disk this boot came from was installed with encryption.
+encrypted_install_language() {
+  local uuid file
+  uuid=$(boot_partuuid) || return 1
+  file="$EFIVARS/$ENCRYPTED_VAR_PREFIX-$uuid-$ENCRYPTED_VAR_GUID"
+  [[ -e "$file" ]] || return 1
+  tail -c +5 "$file" 2>/dev/null | tr -cd 'a-z'
+}
+
+# The encrypted var of this install is gone. Never continue with another one, never ask for the key.
+refuse_replaced_var() {
+  local text
+  LANGUAGE=${1:-en}
+  text=$(say replaced)
+  log "this computer was installed with encryption, but its var partition is not encrypted; startup stopped"
+  mark var-unlock-refused
+  while :; do
+    splash_message "$text"
+    [[ -w /dev/console ]] && printf '\n%s\n' "$text" > /dev/console 2>/dev/null
+    sleep 30
+  done
+}
+
 try_tpm2() {
   local device="$1" deadline=$((SECONDS + TPM_WAIT_S)) rc
   has_tpm2_token "$device" || return 1
@@ -268,25 +319,32 @@ ask_recovery_key() {
 }
 
 main() {
-  local device type
+  local device="" type="" language
   install -d -m0700 /run/appmage
   if [[ -b "/dev/mapper/$MAPPER_NAME" ]]; then
+    close_unseal_window
     exit 0
   fi
-  if ! device=$(resolve_var); then
-    log "no var partition found"
-    exit 0  # appmage-initrd-etc-setup reports a missing var itself
+  if device=$(resolve_var); then
+    printf '%s\n' "$device" > "$DEVICE_FILE"
+    type=$(blkid -p -s TYPE -o value "$device" 2>/dev/null || true)
+  else
+    log "no var partition found"  # appmage-initrd-etc-setup reports a missing var itself
   fi
-  printf '%s\n' "$device" > "$DEVICE_FILE"
-  type=$(blkid -p -s TYPE -o value "$device" 2>/dev/null || true)
   if [[ "$type" != "crypto_LUKS" ]]; then
+    close_unseal_window
+    if language=$(encrypted_install_language); then
+      refuse_replaced_var "$language"
+    fi
     exit 0
   fi
   mark var-unlock-start
   if try_tpm2 "$device"; then
+    close_unseal_window
     printf '{"method":"tpm2"}\n' > "$RESULT"
     mark var-unlock-tpm
   else
+    close_unseal_window
     ask_recovery_key "$device"
     printf '{"method":"recovery"}\n' > "$RESULT"
     mark var-unlock-recovery

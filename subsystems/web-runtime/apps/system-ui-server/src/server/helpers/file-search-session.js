@@ -1,7 +1,12 @@
 import { spawn } from "node:child_process";
-import { access, lstat, stat } from "node:fs/promises";
+import { access, lstat } from "node:fs/promises";
 import { constants } from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { confinedTool } from "./confined-tool.js";
+import { FolderTree, OpenPlaces } from "./open-places.js";
+import { linkedPlaces, searchExclusions } from "../ai/permissions/ProtectedPlaces.js";
+import { childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 const owners = new WeakMap();
 const MAX_RESULTS = 500;
@@ -26,18 +31,20 @@ export function fileSearchSession(appServer, socket) {
   return session;
 }
 
-export function searchArguments({ query, directoryPath, searchContent, recursive = true, filters = {} }) {
+export function searchArguments({ query, directoryPath, searchContent, recursive = true, filters = {}, byPerson = false, realDirectory = directoryPath }, homeDir = os.homedir(), linked = []) {
   if (typeof query !== "string" || !query || query.length > 512 || query.includes("\0") || !path.isAbsolute(directoryPath) || directoryPath.includes("\0")) throw fail("INVALID_SEARCH_INPUT", "Use a nonempty bounded query and an absolute folder");
   const extension = filters.extension;
   if (extension !== undefined && !/^[a-zA-Z0-9]{1,24}$/u.test(extension)) throw fail("INVALID_SEARCH_INPUT", "Extension must contain 1–24 letters or digits");
   const bin = searchContent ? "rg" : "fd";
   const args = searchContent
     ? ["--json", "--no-config", "--hidden", "--glob", "!.git"]
-    : ["--print0", "--absolute-path", "--color", "never", "--hidden", "--exclude", ".git", "--ignore-case", "--show-errors"];
+    : ["--print0", "--color", "never", "--hidden", "--exclude", ".git", "--ignore-case", "--show-errors"];
   if (!recursive) args.push("--max-depth", "1");
   if (extension) args.push(searchContent ? "--glob" : "--extension", searchContent ? `*.${extension}` : extension);
+  // Protected places are not searched. rg reads a glob from the folder it runs in, fd from the folder it searches.
+  for (const place of searchExclusions(realDirectory, homeDir, process.env, { linked, byPerson })) args.push(...(searchContent ? ["--glob", `!${place}`] : ["--exclude", place]));
   args.push("--", query, directoryPath);
-  return { bin, args };
+  return { bin, args, cwd: directoryPath };
 }
 
 export class FileSearchSession {
@@ -54,10 +61,18 @@ export class FileSearchSession {
     if (this.closed) throw fail("STALE_TARGET", "Search connection was closed");
     if (!validId(input.searchId)) throw fail("INVALID_SEARCH_INPUT", "An exact search ID is required");
     if (this.records.has(input.searchId)) throw fail("SEARCH_ID_CONFLICT", "Search IDs cannot be reused");
-    const { bin, args } = searchArguments(input);
-    const directory = await stat(input.directoryPath);
-    if (!directory.isDirectory()) throw fail("SEARCH_DIRECTORY_INVALID", "Search target is not a folder");
-    await access(input.directoryPath, constants.R_OK | constants.X_OK);
+    searchArguments(input); // refuses bad input before anything is opened
+    const places = new OpenPlaces(); // the folder stays open until the search has ended
+    let folder;
+    try {
+      folder = await places.folder(input.directoryPath).catch(error => { throw error.code === "ENOTDIR" ? fail("SEARCH_DIRECTORY_INVALID", "Search target is not a folder") : error; });
+      await access(`${folder.at}/.`, constants.R_OK | constants.X_OK);
+      const { bin, args } = searchArguments({ ...input, realDirectory: folder.real }, os.homedir(), await linkedPlaces(os.homedir()));
+      return await this.admit(input, { bin, args, places, at: folder.at });
+    } catch (error) { await places.close(); throw error; }
+  }
+
+  async admit(input, { bin, args, places, at }) {
     // Check again after asynchronous admission. Two RPC requests can race.
     if (this.closed) throw fail("STALE_TARGET", "Search connection was closed");
     if (this.records.has(input.searchId)) throw fail("SEARCH_ID_CONFLICT", "Search IDs cannot be reused");
@@ -68,16 +83,22 @@ export class FileSearchSession {
       clearTimeout(old.expiry);
       this.records.delete(old.searchId);
     }
-    const record = { searchId: input.searchId, directoryPath: input.directoryPath, phase: "running", results: [], pending: [], batchTimer: null, bytes: 0, truncated: false, errorCode: null, child: null, deadline: null, expiry: null };
+    const record = { searchId: input.searchId, directoryPath: input.directoryPath, phase: "running", results: [], pending: [], batchTimer: null, bytes: 0, truncated: false, errorCode: null, child: null, deadline: null, expiry: null, places, lstat: null };
+    const tree = new FolderTree(`${at}/.`);
+    // The folders are closed only when the look at a result that is still going on has ended: it uses them.
+    let looking = null;
+    record.lstat = relative => (looking = (async () => lstat(await tree.at(relative || "")))());
+    record.close = async () => { await looking?.catch(() => {}); await tree.close(); await places.close(); };
     this.records.set(record.searchId, record);
     record.deadline = setTimeout(() => this.finish(record, "failed", "SEARCH_TIMEOUT"), this.deadlineMs);
     record.deadline.unref?.();
-    void this.run(record, bin, args).catch(error => this.finish(record, "failed", error.code === "ENOENT" ? "NATIVE_SEARCH_UNAVAILABLE" : error.code || "SEARCH_FAILED"));
+    void this.run(record, bin, args, at).catch(error => this.finish(record, "failed", error.code === "ENOENT" ? "NATIVE_SEARCH_UNAVAILABLE" : error.code || "SEARCH_FAILED"));
     return this.status(record.searchId);
   }
 
   emit(topic, data) {
     if (this.closed) return;
+    // events: search-result-chunk, search-completed, search-failed
     try { if (this.socket.emit(topic, data) === false) this.dispose(); } catch { this.dispose(); }
   }
 
@@ -103,12 +124,14 @@ export class FileSearchSession {
       record.expiry = setTimeout(() => { if (this.records.get(record.searchId) === record) this.records.delete(record.searchId); }, this.retainMs);
       record.expiry.unref?.();
     }
+    record.close().catch(() => {});
     const status = this.status(record.searchId);
     this.emit(phase === "failed" ? "search-failed" : "search-completed", { ...status, error: errorCode });
   }
 
   async add(record, row) {
     if (record.phase !== "running") return;
+    if (typeof row.path === "string") row.path = path.resolve(record.directoryPath, row.path);
     if (typeof row.path !== "string" || row.path.includes("\0") || Buffer.byteLength(row.path) > 4096 || !path.isAbsolute(row.path)) throw fail("INVALID_SEARCH_OUTPUT", "Search returned an invalid path");
     const relative = path.relative(record.directoryPath, row.path);
     if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw fail("INVALID_SEARCH_OUTPUT", "Search result escaped its folder");
@@ -116,7 +139,7 @@ export class FileSearchSession {
     if (row.isDir === undefined) {
       // fd's NUL output contains no type information; do not label folders files.
       let metadata;
-      try { metadata = await lstat(row.path); } catch (error) { throw fail(error.code || "SEARCH_RESULT_CHANGED", "A result changed while being read"); }
+      try { metadata = await record.lstat(relative); } catch (error) { throw fail(error.code || "SEARCH_RESULT_CHANGED", "A result changed while being read"); }
       row.isDir = metadata.isDirectory();
       row.isSymlink = metadata.isSymbolicLink();
       row.size = metadata.size;
@@ -154,9 +177,11 @@ export class FileSearchSession {
     await this.add(record, { path: filePath, isDir: false, line, column, content });
   }
 
-  async run(record, bin, args) {
-    const child = this.spawnChild(bin, args, { stdio: ["ignore", "pipe", "pipe"], shell: false,
-      env: { ...process.env, LD_LIBRARY_PATH: "/usr/lib/appmage/file-search/lib" } });
+  async run(record, bin, args, at) {
+    // It runs in the open folder and names everything from there. (The folder's own name may lead elsewhere by now.)
+    const tool = confinedTool(bin, [...args.slice(0, -1), "."], { read: [at] });
+    const child = this.spawnChild(tool.command, tool.args, { stdio: ["ignore", "pipe", "pipe", ...tool.stdio], shell: false, cwd: `/proc/${process.pid}${at.slice("/proc/self".length)}`,
+      env: childEnvironment({ LD_LIBRARY_PATH: "/usr/lib/appmage/file-search/lib" }) });
     record.child = child;
     let stderr = "";
     child.stderr.on("data", bytes => { stderr = (stderr + bytes.toString()).slice(0, 4096); });

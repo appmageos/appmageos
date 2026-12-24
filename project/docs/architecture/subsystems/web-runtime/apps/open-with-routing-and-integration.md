@@ -5,7 +5,7 @@ date: 2026-06-25
 description: Technical preview documentation for Open With Routing and Integration.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-17
+last_updated: 2026-12-24
 maturity: concept
 ---
 
@@ -178,3 +178,20 @@ Recent features and design patterns introduced to enhance the Files app (`org.ap
 
 ### D. Animated Task Runner Badge
 - The active running background task indicator (clock icon) features an elegant pulsating CSS animation (`pulse-accent` keyframe) that cycles background borders and glow shadows dynamically using the system accent color.
+
+## Opening from other programs
+
+Programs outside the shell (`xdg-open`, the desktop portals, native apps) start a system app by its desktop entry in
+`/usr/share/applications`. Most entries run `/usr/bin/os-app-launch <app id>`, which asks the person's session server to open
+the app (`DesktopAppRegistryRpc.launchApp`) with their own rights and without a shell. The Browser takes `http`, `https` and
+`file` addresses, so an HTML file from another program opens there. Every other app takes files and folders on this
+computer. Other addresses and files that don't exist are refused with a message and exit code 2. It never uses
+`openUrl`: that falls back to `xdg-open`, which would start it again. Entries of other link types (mail, phone, chat) open the
+app without the address.
+
+`/usr/share/applications/mimeapps.list` names the system's default apps; a person's own choice comes before it. GTK programs
+look the app up in `mimeinfo.cache`, which `mkosi.postinst` makes once every entry is in place; without the Browser in it
+the build stops.
+
+`scripts/check-desktop-entries.mjs` (build and `just sync`) fails when an entry starts a program that is not in the image or
+is not executable, and when a default app has no entry that claims the type.

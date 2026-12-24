@@ -33,22 +33,16 @@ import dbus
 import appmage_disk_protection as shared
 
 from . import home_quota, recovery_key
+from .system_mode import INSTALLED_MARKER
 
 LOG = logging.getLogger("appmage-dbus-server.disk-protection")
 
 VAR_ROOT = "/var"
-INSTALLED_MARKER = pathlib.Path("/var/lib/appmage/installed.json")
 # Shared with the boot re-seal (appmage-disk-protection boot): one lock for the TPM2 slot and state.json.
 LOCK_DIR = shared.STATE_LOCK_DIR
 MAPPER = pathlib.Path("/dev/mapper/var")
 SYS_CLASS_BLOCK = pathlib.Path("/sys/class/block")
 
-ACTION_SHOW = "org.appmage.disk.recovery-key.show"
-ACTION_ROTATE = "org.appmage.disk.recovery-key.rotate"
-ACTION_RESEAL = "org.appmage.disk.tpm.reseal"
-# The one-time approval the session server arms for each of the three actions above (separate from the
-# administrator window; RootService.authorize_one_time consumes it).
-ONE_TIME_SCOPE = "disk.recovery-key"
 # How long a key change waits for another change (a boot re-seal, Report lost) before answering Busy.
 BUSY_WAIT = 20
 
@@ -231,7 +225,6 @@ class DiskProtection:
     def show(self, sender):
         """The stored recovery key, to an administrator who just authenticated. The reply goes to
         the session server only (which hands the page a revealId), never into a log."""
-        self.service.authorize_one_time(sender, ACTION_SHOW, ONE_TIME_SCOPE)
         uid = self._caller(sender)
         self._rate_limit("show", uid, SHOW_LIMIT)
         self.require_device()
@@ -244,7 +237,6 @@ class DiskProtection:
 
     def rotate(self, sender):
         """Make a new recovery key; the old one stops working. Admin only."""
-        self.service.authorize_one_time(sender, ACTION_ROTATE, ONE_TIME_SCOPE)
         uid = self._caller(sender)
         self._rate_limit("rotate", uid, CHANGE_LIMIT)
         key = self.rotate_key()
@@ -303,7 +295,6 @@ class DiskProtection:
 
     def reseal(self, sender):
         """Turn automatic unlock back on (after Report lost or a failed re-seal). Admin only."""
-        self.service.authorize_one_time(sender, ACTION_RESEAL, ONE_TIME_SCOPE)
         uid = self._caller(sender)
         self._rate_limit("reseal", uid, CHANGE_LIMIT)
         device = self.require_device()

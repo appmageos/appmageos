@@ -3,7 +3,7 @@ title: Online Accounts & Unified Services Architecture
 description: Comprehensive architecture, security isolation, provider adapters, and engine specifications for AppMageOS Online Accounts and Unified Mail/Chat/Calendar/Contacts.
 guide: architecture
 version: 1.0.0
-last_updated: 2026-12-17
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -119,7 +119,8 @@ graph TD
 | `src/server/accounts/providers/GoogleProvider.js` (`subsystems/web-runtime/apps/system-ui-server/src/server/accounts/providers/GoogleProvider.js`) | Provider Adapter | Implements official Google Cloud OAuth2 with PKCE, offline refresh tokens, live UserInfo probing (`/oauth2/v3/userinfo`), Gmail message normalization, and Google Calendar/Contacts/Spaces mapping. |
 | `src/server/accounts/providers/MicrosoftProvider.js` (`subsystems/web-runtime/apps/system-ui-server/src/server/accounts/providers/MicrosoftProvider.js`) | Provider Adapter | Implements Microsoft Graph v2.0 OAuth2 with PKCE, live `/v1.0/me` connectivity probing, token refresh, Outlook email/calendar mapping, and Teams chat normalization. |
 | `src/server/accounts/providers/NextcloudProvider.js` (`subsystems/web-runtime/apps/system-ui-server/src/server/accounts/providers/NextcloudProvider.js`) | Provider Adapter | Implements Nextcloud OCS capabilities probing (`/ocs/v2.php/core/getcapabilities`), WebDAV authentication, and file/calendar sync mapping. |
-| `src/server/accounts/providers/ImapSmtpProvider.js` (`subsystems/web-runtime/apps/system-ui-server/src/server/accounts/providers/ImapSmtpProvider.js`) | Provider Adapter | Implements direct TLS/TCP socket handshakes for standard IMAP4rev1 (993) and SMTP (587/465) servers with live round-trip latency measurement. |
+| `src/server/accounts/providers/ImapSmtpProvider.js` (`subsystems/web-runtime/apps/system-ui-server/src/server/accounts/providers/ImapSmtpProvider.js`) | Provider Adapter | Implements IMAP4rev1 and SMTP servers with live round-trip latency measurement. It connects through `MailConnection.js` only. |
+| `src/server/accounts/MailConnection.js` (`subsystems/web-runtime/apps/system-ui-server/src/server/accounts/MailConnection.js`) | Mail Connection | Opens every mail connection: TLS from the start or STARTTLS, with a verified certificate and name, before anything of the account is sent. |
 | `src/server/accounts/providers/CalDavCardDavProvider.js` (`subsystems/web-runtime/apps/system-ui-server/src/server/accounts/providers/CalDavCardDavProvider.js`) | Provider Adapter | Implements HTTP `OPTIONS` and `PROPFIND` discovery against generic CalDAV/CardDAV servers. |
 | `src/server/accounts/providers/TelegramBridgeProvider.js` (`subsystems/web-runtime/apps/system-ui-server/src/server/accounts/providers/TelegramBridgeProvider.js`) | Provider Adapter | Implements Telegram MTProto phone/code authentication models and bidirectional canonical chat message conversion. |
 | `src/server/accounts/providers/SignalBridgeProvider.js` (`subsystems/web-runtime/apps/system-ui-server/src/server/accounts/providers/SignalBridgeProvider.js`) | Provider Adapter | Implements Signal linked-device pairing models and canonical end-to-end encrypted chat normalization. |
@@ -200,13 +201,21 @@ All account management and provider communication was deliberately built with **
 | Library / Module | Source | Usage & Purpose |
 | :--- | :--- | :--- |
 | `node:https` / `node:http` | Node.js / Bun Built-in | Direct TLS and HTTP transport for Google, Microsoft, Nextcloud, and CalDAV REST APIs. |
-| `node:net` / `node:tls` | Node.js / Bun Built-in | Raw TLS/TCP socket verification and handshakes for IMAP, SMTP, and SIP PBX servers. |
+| `node:net` / `node:tls` | Node.js / Bun Built-in | Connections to IMAP, SMTP and SIP PBX servers. |
 | `node:crypto` | Node.js / Bun Built-in | AES-256-GCM cipher/decipher for credential sealing, SHA-256 / PBKDF2 for key derivation, and PKCE challenge generation. |
 | `node:fs` / `node:path` / `node:os` | Node.js / Bun Built-in | Persistent file I/O and user home discovery. |
 | `zod` | npm dependency | Strict schema validation for all RPC inputs and account configuration models. |
 | `BaseRpc` / `BaseService` | AppMageOS Runtime Kit | Framework lifecycle management, service registry, and RPC dispatching. |
 
 ---
+
+## 6.1 A password leaves the computer only over verified TLS
+
+- **Mail:** a server without TLS, or with a certificate that isn't trusted for its name, gets nothing of the account.
+  The trusted authorities are the computer's own, where a person can add the one of their own mail server.
+- **Calendar and cloud servers** need `https`; `http` is allowed on the local network only (`accountPrivacy.js`).
+- Each refusal says what is wrong in the person's language. There is no switch to go on without TLS, and
+  `scripts/check-security-denylist.mjs` fails on code that adds one.
 
 ## 7. WhatsApp Security & Isolation Rationale (`appmage-whatsapp-bridge`)
 

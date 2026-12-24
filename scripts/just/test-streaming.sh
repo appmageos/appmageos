@@ -24,7 +24,7 @@ limits=()
 if [[ -n ${STREAM_BUILD_CPUS:-} ]]; then
     limits+=(--cpus "$STREAM_BUILD_CPUS" -e CARGO_BUILD_JOBS=1)
 fi
-docker run --rm "${limits[@]}" "${mounts[@]}" \
+docker run --rm --user "$(id -u):$(id -g)" "${limits[@]}" "${mounts[@]}" \
     -e CARGO_HOME=/workspace/.runtime/cargo-container-home \
     -w /workspace/subsystems/web-runtime/appmage-streamd \
     appmage-shell-builder cargo test --locked "${filters[@]}"

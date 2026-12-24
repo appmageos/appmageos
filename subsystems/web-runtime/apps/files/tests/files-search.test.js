@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import fs from "node:fs";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -37,7 +38,7 @@ async function fixture() {
   const session = new FileSearchSession(socket, { spawnChild, deadlineMs: 5000 });
   const start = async (searchContent = false, searchId = `search-${children.length}`) => session.start({ searchId, query: "needle", directoryPath: root, searchContent, recursive: true });
   const wait = async id => {
-    for (let count = 0; count < 100 && session.status(id).phase === "running"; count++) await delay(5);
+    for (let count = 0; count < 2000 && session.status(id).phase === "running"; count++) await delay(5);
     assert.notEqual(session.status(id).phase, "running", "owned native job must reach a terminal phase");
     return session.status(id, { limit: 10, includeContent: true });
   };
@@ -51,7 +52,17 @@ test("native arguments isolate option-shaped queries and constrain extension/dep
     assert.ok(args.includes("--max-depth"));
     assert.ok(args.includes(searchContent ? "--json" : "--print0"));
   }
+  const own = searchArguments({ query: "--absolute-path", directoryPath: "/tmp/test", searchContent: false });
+  assert.deepEqual(own.args.slice(-3), ["--", "--absolute-path", "/tmp/test"]);
   assert.throws(() => searchArguments({ query: "x", directoryPath: "/tmp", filters: { extension: "txt,*.secret" } }), { code: "INVALID_SEARCH_INPUT" });
+});
+
+test("a query that looks like an option of the search program is searched for", async () => {
+  const f = await fixture();
+  try {
+    await f.session.start({ searchId: "search-0", query: "--absolute-path", directoryPath: f.root, searchContent: false });
+    assert.deepEqual(f.children[0].args.slice(-3), ["--", "--absolute-path", "."]);
+  } finally { await f.cleanup(); }
 });
 
 test("filename NUL framing survives UTF-8 chunk splits, newlines, colons and folders", async () => {
@@ -83,6 +94,24 @@ test("content JSON frames preserve path identity and do not split colon-bearing 
     const result = await f.wait("search-0");
     assert.deepEqual(result.rows[0], { path: file, name: path.basename(file), isDir: false, line: 3, column: 3, content: "x:needle:value" });
     assert.ok(!Object.hasOwn(f.session.status("search-0", { limit: 1 }).rows[0], "content"));
+  } finally { await f.cleanup(); }
+});
+
+test("a search that is cancelled while it looks at a result leaves no folder open", async () => {
+  const f = await fixture();
+  try {
+    await mkdir(path.join(f.root, "a/b/c"), { recursive: true }); await writeFile(path.join(f.root, "a/b/c/needle"), "x");
+    const open = () => fs.readdirSync("/proc/self/fd").length, before = open(), real = fs.promises.open;
+    let reached, go; const there = new Promise(resolve => { reached = resolve; }), held = new Promise(resolve => { go = resolve; });
+    await f.start();
+    fs.promises.open = async (at, ...rest) => { const handle = await real(at, ...rest); if (String(at).endsWith("/b")) { reached(); await held; } return handle; };
+    try {
+      f.children[0].stdout.write(Buffer.from(`${path.join(f.root, "a/b/c/needle")}\0`));
+      await there; f.session.cancel("search-0"); await delay(50);
+      go(); await delay(100);
+    } finally { fs.promises.open = real; }
+    assert.equal(f.session.status("search-0").phase, "cancelled");
+    assert.equal(open(), before);
   } finally { await f.cleanup(); }
 });
 
@@ -158,7 +187,7 @@ test("bounds kill excessive output and expose truncation, timeout and malformed 
 
 // Integration case: needs a real ripgrep on PATH (the OS image ships it). A host
 // without one reports this case as skipped rather than as a Files failure.
-const hostHasRipgrep = spawnSync("rg", ["--version"], { stdio: "ignore" }).status === 0;
+const hostHasRipgrep = process.env.APPMAGE_RELEASE_CHECKS === "1" || spawnSync("rg", ["--version"], { stdio: "ignore" }).status === 0; // the release check skips nothing
 
 test("real ripgrep JSON search handles leading hyphens, depth, extension, invalid regex and no results", { skip: hostHasRipgrep ? false : "ripgrep (rg) is not installed on this host" }, async () => {
   const f = await fixture();

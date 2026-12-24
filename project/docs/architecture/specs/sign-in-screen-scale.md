@@ -6,8 +6,8 @@ description: The sign-in screen uses the display scale last kept in Settings for
 guide: architecture
 version: 0.3.0
 created: 2026-12-17
-updated: 2026-12-17
-last_updated: 2026-12-18
+updated: 2026-12-22
+last_updated: 2026-12-22
 tags: []
 links: []
 maturity: preview
@@ -34,17 +34,40 @@ minimum size, the largest step that fits, the limits, who may save, and the fall
 2. The next time the sign-in screen starts (a restart or a sign-out), each known screen uses its remembered
    scale. The last choice wins, whoever made it.
 3. A screen nobody kept a scale for uses its recommended scale (below), 100 % when unsure.
-4. A scale that leaves less than 800 × 664 logical pixels does not fit. The screen then uses the largest offered
+4. A scale that leaves less than 800 × 505 logical pixels does not fit. The screen then uses the largest offered
    step below it that does, and 100 % when none does. *Addition, 2026-12-17:* someone who needs 200 % must
-   not get the smallest text at sign-in. 664 is the measured height of the sign-in page with an error line and the recovery-key link showing
-   (`OsLoginShell.js`, 2026-12-17). Below it, the network and power buttons leave the screen. So a 1920 × 1080
-   screen kept at 175 % (1097 × 617) or 200 % signs in at 150 % (1280 × 720). The file keeps what the person chose.
-   Making the page need less height, so that larger steps fit, is planned after 0.3. Settings itself has no minimum: the desktop
-   still gets the scale the person kept.
+   not get the smallest text at sign-in. 505 is the measured height of the sign-in page (below, "The page's
+   height"). So a 1920 × 1080 screen signs in at every step up to 200 % (960 × 540); a 1366 × 768 screen kept at
+   175 % or 200 % signs in at 150 % (911 × 512), and 1280 × 720 at 125 %. The file keeps what the person chose.
+   Settings itself has no minimum: the desktop still gets the scale the person kept.
 5. Only the scale is taken over. Resolution, rotation and arrangement stay the compositor's own choice.
 6. The lock screen needs nothing: it is a layer-shell window in the person's own compositor, at their scale.
 7. Nothing here can stop the sign-in screen. A missing or broken file, an unreadable screen, or a helper that
    fails or takes longer than four seconds all give the normal size.
+
+## The page's height
+
+The requirement: at 1920 × 1080 and 200 % (960 × 540 logical pixels) the password field, Sign In, the error
+line, the recovery-key link, network and power are all visible or reachable, and the normal layout at 100 % is
+unchanged (TASK-925).
+
+How (all of it an **addition**):
+
+1. **The screen never scrolls.** The page is exactly one screen high. The top bar (theme, language, clock) and
+   the bottom bar (network, power) keep their own rows, and only the middle, with the card, scrolls when the
+   card is taller than the room left. Auto margins centre the card, so its top is never cut off when it
+   scrolls. Before this, a tall card pushed the bottom bar off the screen.
+2. **Below 720 logical pixels the layout gets tighter**: bars 60 px instead of 80, a smaller clock, avatar
+   60 px instead of 92, a smaller name, less padding and space in the card, and the password field and Sign In
+   44 px instead of 48 (still the touch-target size). The user and language lists get shorter so they stay on
+   the screen. From 720 up, the page is exactly as before.
+3. **Measured, not estimated.** `subsystems/web-runtime/apps/desktop-shell/tests/browser/sign-in-height/run.sh`
+   renders the page in WebKit from `OsLoginShell.js` itself, with the longest error line ("Your password was
+   accepted, but the desktop could not start. …") and the recovery-key link showing, in all five languages. It
+   checks 960 × 540, 1097 × 617, 1093 × 614, 800 × 540 and 1920 × 1080, finds the smallest height at 800 px
+   wide where everything is visible without scrolling, and fails when `MIN_LOGICAL_HEIGHT` is below the largest
+   of them. Measured 2026-12-22: English, Hindi and Arabic 469, Spanish 487, Tamil 505; before, 650 to 686.
+   The 100 % positions are identical before and after.
 
 ## Recommended scale for a new screen
 
@@ -109,8 +132,12 @@ it waits up to 1.5 seconds for the graphics driver.
 ## Tests
 
 `tests/root1/test_sign_in_scale.py` covers the file, broken files, unknown screens, the minimum size, who may
-save, and the real end of `start-login-shell` with a stand-in compositor. The session agent has its own input
+save, and the real end of `start-login-shell` with a stand-in compositor. `desktop-shell/tests/sign-in-height.test.js`
+checks the layout rules of "The page's height" without a browser, and `tests/browser/sign-in-height/run.sh`
+measures the page (Docker, Playwright's WebKit image). The session agent has its own input
 test. `system-ui-server/tests/sign-in-scale.test.js` covers what is sent, and
 `settings/tests/settings-save-on-change.test.js` that only Keep sends it.
 
-Live check: keep 150 %, restart, and look at the sign-in screen.
+Live check: keep 150 %, restart, and look at the sign-in screen. For the page's height: keep 200 % on a
+1920 × 1080 screen, restart, type a wrong password, and see the error line, the recovery-key link (an
+administrator on an encrypted computer), network and power.

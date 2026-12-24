@@ -93,7 +93,7 @@ test("page context menu carries the page-scoped items moved out of the main menu
 test("OsBrowserOmnibox treats internal/local pages as a shared neutral state, not insecure", () => {
   const source = readSource("src/client/components/OsBrowserOmnibox.js");
   assert.match(source, /static isInternalUrl\(url\)/);
-  assert.match(source, /if \(OsBrowserOmnibox\.isInternalUrl\(url\)\) \{[\s\S]{0,20}\n\s*this\.urlInput\.value = "";/);
+  assert.match(source, /const shown = OsBrowserOmnibox\.isInternalUrl\(url\) \? "" : url/);
   // updateSecurityBadge must use the SAME check setValue does, so a later
   // tab:tls event for the real underlying http://localhost:7070/... load
   // can't silently overwrite the neutral compass icon with a scary
@@ -298,13 +298,13 @@ test("new trace logging uses the shared Logger (this.log), not raw console.log",
   }
 });
 
-test("popups (window.open()) get a real native WebView via connect_create, sharing opener lineage like Epiphany's related_view", () => {
+test("popups (window.open()) get a real native WebView via the create signal, sharing opener lineage like Epiphany's related_view", () => {
   const source = readShellSource("src/browser.rs");
 
   assert.match(source, /fn create_content_tab\(/);
   assert.match(source, /related_view: Option<&WebView>,\s*\n\) -> WebView \{/);
   assert.match(source, /if let Some\(rv\) = related_view \{\s*\n\s*wv_builder = wv_builder\.related_view\(rv\);/);
-  assert.match(source, /content_wv\.connect_create\(move \|opener_wv, nav_action\| \{/);
+  assert.match(source, /content_wv\.connect_local\("create", false, move \|values\| \{/);
   assert.match(source, /Some\(opener_wv\),/);
   assert.match(source, /"browser:popup-opened"/);
   assert.match(source, /new_wv\.upcast::<gtk4::Widget>\(\)/);
@@ -324,8 +324,9 @@ test("popup-opened events register UI bookkeeping only, never a second native ta
   assert.match(appSource, /this\.bus\.on\("browser:popup-opened", \(\{ tabId, url, disposition \}\) => \{/);
   assert.match(appSource, /skipNativeCreate: true/);
 
-  const newTabBody = appSource.slice(appSource.indexOf("newTab(options = {}) {"), appSource.indexOf("newTab(options = {}) {") + 2800);
-  assert.match(newTabBody, /if \(!options\.skipNativeCreate && !spareId\) \{\s*\n\s*this\.bus\.send\("new_tab"/);
+  const newTabBody = appSource.slice(appSource.indexOf("newTab(options = {}) {"), appSource.indexOf("newTab(options = {}) {") + 3200);
+  // A restored background tab starts discarded and also gets no native view (B-TAB-4).
+  assert.match(newTabBody, /if \(!options\.skipNativeCreate && !spareId && !tab\.discarded\) \{\s*\n\s*this\.bus\.send\("new_tab"/);
 });
 
 test("one shared WebKitSettings object for every tab, matching Epiphany's ephy_embed_prefs_get_settings()", () => {
@@ -333,7 +334,8 @@ test("one shared WebKitSettings object for every tab, matching Epiphany's ephy_e
 
   assert.match(source, /settings: webkit6::Settings,/);
   assert.match(source, /let settings = webkit6::Settings::new\(\);/);
-  assert.match(source, /settings\.set_hardware_acceleration_policy\(webkit6::HardwareAccelerationPolicy::Always\);/);
+  assert.match(source, /view_profile::apply_settings\(&settings, crate::view_profile::Profile::Tab\);/);
+  assert.match(readShellSource("src/view_profile.rs"), /set_hardware_acceleration_policy\(webkit6::HardwareAccelerationPolicy::Always\);/);
   assert.match(source, /\.settings\(&state_clone\.settings\)/);
 
   // The old per-tab mutation block must actually be gone.

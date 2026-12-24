@@ -11,9 +11,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from appmage_dbus_server import remote_state  # noqa: E402
 
-SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-ROOT = pathlib.Path("/run/appmage/remote-sessions")
 HELPER = "/usr/lib/appmage/appmage-remote-pam-session"
 MAX_ATTEMPTS = 5
 DESKTOP_TIMEOUT_SECONDS = 30
@@ -23,7 +23,7 @@ def send(connection, payload):
     connection.sendall((json.dumps(payload, separators=(",", ":")) + "\n").encode())
 
 
-def update_descriptor(path, descriptor, username, uid, gid, wayland_display):
+def update_descriptor(directory, descriptor, username, uid, gid, wayland_display):
     descriptor.update({
         "username": username,
         "uid": uid,
@@ -32,20 +32,10 @@ def update_descriptor(path, descriptor, username, uid, gid, wayland_display):
         "loginState": "authenticated",
         "authenticatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     })
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(descriptor, indent=2) + "\n")
-    os.chown(temporary, uid, gid)
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, path)
-    os.chown(path.parent, uid, gid)
-    os.chmod(path.parent, 0o700)
-    worker_log = path.parent / "worker.log"
-    if worker_log.exists():
-        os.chown(worker_log, uid, gid)
-        os.chmod(worker_log, 0o600)
+    remote_state.hand_over(directory, uid, gid, descriptor)
 
 
-def return_to_greeter(path, descriptor):
+def return_to_greeter(directory, descriptor):
     """Return a logged-out private seat to its unauthenticated owner."""
     agent = __import__("pwd").getpwnam("appmage-agent")
     for key in (
@@ -62,24 +52,14 @@ def return_to_greeter(path, descriptor):
         "loginState": "awaiting-credentials",
         "loggedOutAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     })
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(descriptor, indent=2) + "\n")
-    os.chown(temporary, agent.pw_uid, agent.pw_gid)
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, path)
-    os.chown(path.parent, agent.pw_uid, agent.pw_gid)
-    os.chmod(path.parent, 0o700)
-    worker_log = path.parent / "worker.log"
-    if worker_log.exists():
-        os.chown(worker_log, agent.pw_uid, agent.pw_gid)
-        os.chmod(worker_log, 0o600)
+    remote_state.hand_over(directory, agent.pw_uid, agent.pw_gid, descriptor)
 
 
-def record_startup_error(path, descriptor, message):
+def record_startup_error(directory, descriptor, message):
     descriptor["loginState"] = "startup-failed"
     descriptor["startupError"] = message
     descriptor["failedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    path.write_text(json.dumps(descriptor, indent=2) + "\n")
+    remote_state.write(directory, descriptor)
 
 
 def has_active_graphical_session(username):
@@ -114,6 +94,14 @@ def wait_for_wayland(process, runtime_dir):
     return None, "The private desktop did not become ready in time"
 
 
+def ask(args):
+    """A question to the compositor. One that takes too long on a busy computer is an answer to ask again."""
+    try:
+        return subprocess.run(args, text=True, capture_output=True, timeout=3, check=False)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 124, "", "The private desktop took too long to answer")
+
+
 def configure_headless_output(uid, wayland_display, width, height):
     """Apply and verify the requested physical mode on the live headless output."""
     prefix = [
@@ -124,10 +112,7 @@ def configure_headless_output(uid, wayland_display, width, height):
     deadline = time.monotonic() + 8
     last_error = "The private compositor did not expose a resizable output"
     while time.monotonic() < deadline:
-        queried = subprocess.run(
-            [*prefix, "wlr-randr", "--json"],
-            text=True, capture_output=True, timeout=3, check=False,
-        )
+        queried = ask([*prefix, "wlr-randr", "--json"])
         try:
             document = json.loads(queried.stdout) if queried.returncode == 0 else {}
             outputs = document.get("outputs", []) if isinstance(document, dict) else document
@@ -139,20 +124,14 @@ def configure_headless_output(uid, wayland_display, width, height):
             time.sleep(0.25)
             continue
 
-        result = subprocess.run(
-            [*prefix, "wlr-randr", "--output", output["name"],
-             "--custom-mode", f"{width}x{height}"],
-            text=True, capture_output=True, timeout=3, check=False,
-        )
+        result = ask(
+            [*prefix, "wlr-randr", "--output", output["name"], "--custom-mode", f"{width}x{height}"])
         if result.returncode != 0:
             last_error = result.stderr.strip() or "Could not apply private desktop resolution"
             time.sleep(0.25)
             continue
 
-        verified = subprocess.run(
-            [*prefix, "wlr-randr", "--json"],
-            text=True, capture_output=True, timeout=3, check=False,
-        )
+        verified = ask([*prefix, "wlr-randr", "--json"])
         try:
             document = json.loads(verified.stdout)
             outputs = document.get("outputs", []) if isinstance(document, dict) else document
@@ -174,13 +153,10 @@ def issue_os_session_token(username):
     """The person's own session token, through the same path a local session
     uses: appmage-session-token run as that account, so the gateway
     issues it for the connection's own kernel UID. No root-forged capability."""
-    try:
-        result = subprocess.run(
-            ["runuser", "-u", username, "--", "/usr/lib/appmage/appmage-session-token"],
-            capture_output=True, text=True, timeout=30, check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        return None, f"Could not acquire the private desktop session token: {error}"
+    result = subprocess.run(
+        ["runuser", "-u", username, "--", "/usr/lib/appmage/appmage-session-token"],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
     token = result.stdout.strip()
     if result.returncode == 0 and token:
         return token, None
@@ -189,32 +165,32 @@ def issue_os_session_token(username):
 
 def start_desktop_services(username, uid, gid, wayland_display, session_token):
     runtime_dir = f"/run/user/{uid}"
-    environment = [
-        f"XDG_RUNTIME_DIR={runtime_dir}",
-        f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime_dir}/bus",
-        f"WAYLAND_DISPLAY={wayland_display}",
-        "XDG_CURRENT_DESKTOP=AppMageOS",
-        "XDG_SESSION_TYPE=wayland",
-        f"APPMAGE_OS_SESSION_TOKEN={session_token}",
-    ]
-    prefix = [
-        "setpriv", f"--reuid={uid}", f"--regid={gid}", "--init-groups", "env",
-        *environment,
-    ]
+    # Not as arguments: every account of the computer can read a command line.
+    environment = {
+        **os.environ,
+        "XDG_RUNTIME_DIR": runtime_dir,
+        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime_dir}/bus",
+        "WAYLAND_DISPLAY": wayland_display,
+        "XDG_CURRENT_DESKTOP": "AppMageOS",
+        "XDG_SESSION_TYPE": "wayland",
+        "APPMAGE_OS_SESSION_TOKEN": session_token,
+    }
+    prefix = ["setpriv", f"--reuid={uid}", f"--regid={gid}", "--init-groups"]
     reloaded = subprocess.run(
         [*prefix, "systemctl", "--user", "daemon-reload"],
-        text=True, capture_output=True, timeout=5, check=False,
+        text=True, capture_output=True, timeout=5, check=False, env=environment,
     )
     if reloaded.returncode != 0:
         return reloaded.stderr.strip() or "Could not reload private desktop services"
     subprocess.run(
         [*prefix, "systemctl", "--user", "reset-failed"],
-        text=True, capture_output=True, timeout=5, check=False,
+        text=True, capture_output=True, timeout=5, check=False, env=environment,
     )
+    # The token travels in the environment: a command line can be read by every account.
     imported = subprocess.run(
         [*prefix, "systemctl", "--user", "import-environment", "WAYLAND_DISPLAY",
          "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "APPMAGE_OS_SESSION_TOKEN"],
-        text=True, capture_output=True, timeout=5, check=False,
+        text=True, capture_output=True, timeout=5, check=False, env=environment,
     )
     if imported.returncode != 0:
         return imported.stderr.strip() or "Could not publish the private desktop environment"
@@ -225,13 +201,13 @@ def start_desktop_services(username, uid, gid, wayland_display, session_token):
     restarted = subprocess.run(
         [*prefix, "systemctl", "--user", "restart", "xdg-desktop-portal.service",
          "xdg-desktop-portal-wlr.service"],
-        text=True, capture_output=True, timeout=10, check=False,
+        text=True, capture_output=True, timeout=10, check=False, env=environment,
     )
     if restarted.returncode != 0:
         return restarted.stderr.strip() or "Could not start the private desktop capture portal"
     shell = subprocess.run(
         [*prefix, "systemctl", "--user", "restart", "appmage-desktop-shell.service"],
-        text=True, capture_output=True, timeout=10, check=False,
+        text=True, capture_output=True, timeout=10, check=False, env=environment,
     )
     if shell.returncode != 0:
         return shell.stderr.strip() or "Could not start the private desktop shell"
@@ -265,13 +241,46 @@ def create_private_audio_sink(uid, gid, session_id):
     return (prefix, module_id), None
 
 
+def start_private_desktop(process, username, uid, gid, session_id, width, height, progress):
+    """Everything between the right password and the desktop: (display, audio sink, error). A step that takes too
+    long or can't run is an error like any other: the caller ends the desktop and tells the person."""
+    wayland_display = audio_sink = None
+    try:
+        wayland_display, error = wait_for_wayland(process, pathlib.Path(f"/run/user/{uid}"))
+        if not error:
+            error = configure_headless_output(uid, wayland_display, width, height)
+        if not error:
+            progress("compositor", "Private Wayland compositor ready...")
+            session_token, error = issue_os_session_token(username)
+        if not error:
+            progress("desktop", "Launching desktop shell...")
+            audio_sink, error = create_private_audio_sink(uid, gid, session_id)
+        if not error:
+            error = start_desktop_services(username, uid, gid, wayland_display, session_token)
+    except (OSError, subprocess.SubprocessError) as failure:
+        # Not the exception's own text: it holds the command line.
+        print(f"private desktop startup step failed: {type(failure).__name__}", file=sys.stderr, flush=True)
+        error = "The private desktop took too long to start. Close this session and connect again."
+    return wayland_display, audio_sink, error
+
+
+def end_desktop(process):
+    if process.poll() is not None:
+        return
+    os.killpg(process.pid, 15)
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, 9)
+        process.wait(timeout=5)
+
+
 def main():
-    if len(sys.argv) != 2 or not SESSION_RE.fullmatch(sys.argv[1]):
+    if len(sys.argv) != 2 or not remote_state.valid_id(sys.argv[1]):
         raise SystemExit("usage: appmage-remote-login-session SESSION_ID")
     session_id = sys.argv[1]
-    session_dir = ROOT / session_id
-    descriptor_path = session_dir / "descriptor.json"
-    descriptor = json.loads(descriptor_path.read_text())
+    session_dir = remote_state.session_dir(session_id)
+    descriptor = remote_state.read(session_dir)
     target = descriptor.get("displayTarget") or {}
     # The headless output is a physical-pixel surface. On a scaled client,
     # cssWidth/cssHeight are logical pixels (for example 1536x864 on a 1080p
@@ -283,9 +292,9 @@ def main():
     socket_path.unlink(missing_ok=True)
 
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(str(socket_path))
+    listener.bind(str(socket_path))  # root's own from here on: the folder is sticky
     agent = __import__("pwd").getpwnam("appmage-agent")
-    os.chown(socket_path, 0, agent.pw_gid)
+    os.chown(socket_path, 0, agent.pw_gid, follow_symlinks=False)
     os.chmod(socket_path, 0o660)
     listener.listen(1)
 
@@ -305,7 +314,16 @@ def main():
                 continue
 
             attempts += 1
-            if has_active_graphical_session(username):
+            try:
+                active = has_active_graphical_session(username)
+            except subprocess.TimeoutExpired:  # not known is not "none": two desktops of one person don't work
+                send(connection, {
+                    "type": "auth-result", "ok": False,
+                    "error": "The computer is busy. Try again in a moment.",
+                    "attemptsRemaining": MAX_ATTEMPTS - attempts,
+                })
+                continue
+            if active:
                 send(connection, {
                     "type": "auth-result",
                     "ok": False,
@@ -314,7 +332,7 @@ def main():
                 })
                 continue
             # Consume the latest browser pixel target when login completes.
-            target = json.loads(descriptor_path.read_text()).get("displayTarget") or {}
+            target = remote_state.read(session_dir).get("displayTarget") or {}
             width = str(max(320, min(int(target.get("nativeWidth") or target.get("cssWidth") or target.get("width") or 1280), 7680)) & ~1)
             height = str(max(240, min(int(target.get("nativeHeight") or target.get("cssHeight") or target.get("height") or 720), 4320)) & ~1)
             process = subprocess.Popen(
@@ -333,7 +351,10 @@ def main():
                 send(connection, {"type": "auth-progress", "step": "verified", "ok": True, "message": "Credentials verified, opening encrypted home..."})
                 response = process.stdout.readline().strip()
             if not response.startswith("OK "):
-                process.wait(timeout=10)
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    end_desktop(process)
                 detail = response.split(" ", 2)[-1] if response else "Authentication failed"
                 send(connection, {"type": "auth-result", "ok": False, "error": detail, "attemptsRemaining": MAX_ATTEMPTS - attempts})
                 time.sleep(min(2 ** attempts, 8))
@@ -343,36 +364,19 @@ def main():
             uid = int(uid_text)
             gid = int(gid_text)
             send(connection, {"type": "auth-progress", "step": "verified", "ok": True, "message": "Credentials verified, starting private desktop..."})
-            wayland_display, startup_error = wait_for_wayland(process, pathlib.Path(f"/run/user/{uid}"))
-            if not startup_error:
-                startup_error = configure_headless_output(uid, wayland_display, width, height)
-            if not startup_error:
-                send(connection, {"type": "auth-progress", "step": "compositor", "ok": True, "message": "Private Wayland compositor ready..."})
-                session_token, startup_error = issue_os_session_token(username)
-            if not startup_error:
-                send(connection, {"type": "auth-progress", "step": "desktop", "ok": True, "message": "Launching desktop shell..."})
-                audio_sink, startup_error = create_private_audio_sink(uid, gid, session_id)
-            else:
-                audio_sink = None
-            if not startup_error:
-                startup_error = start_desktop_services(
-                    username, uid, gid, wayland_display, session_token,
-                )
+            wayland_display, audio_sink, startup_error = start_private_desktop(
+                process, username, uid, gid, session_id, width, height,
+                lambda step, message: send(connection, {"type": "auth-progress", "step": step, "ok": True, "message": message}),
+            )
             if startup_error:
                 print(f"private desktop startup failed: {startup_error}", file=sys.stderr, flush=True)
-                if process.poll() is None:
-                    os.killpg(process.pid, 15)
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(process.pid, 9)
-                        process.wait(timeout=5)
-                record_startup_error(descriptor_path, descriptor, startup_error)
+                end_desktop(process)
+                record_startup_error(session_dir, descriptor, startup_error)
                 send(connection, {"type": "auth-result", "ok": False, "error": startup_error})
                 return 1
 
             update_descriptor(
-                descriptor_path, descriptor, username, uid, gid, wayland_display,
+                session_dir, descriptor, username, uid, gid, wayland_display,
             )
             send(connection, {"type": "auth-result", "ok": True, "username": username})
             listener.close()
@@ -394,12 +398,12 @@ def main():
             # replace the authenticated capture/input workers without changing
             # the portal session ID used for reconnect.
             subprocess.run(["systemctl", "stop", f"appmage-remote-input@{session_id}.service"], check=False)
-            return_to_greeter(descriptor_path, descriptor)
+            return_to_greeter(session_dir, descriptor)
             subprocess.run(["systemctl", "restart", f"appmage-remote-media@{session_id}.service"], check=False)
             os.execv(sys.executable, [sys.executable, __file__, session_id])
 
     descriptor["loginState"] = "locked"
-    descriptor_path.write_text(json.dumps(descriptor, indent=2) + "\n")
+    remote_state.write(session_dir, descriptor)
     return 1
 
 

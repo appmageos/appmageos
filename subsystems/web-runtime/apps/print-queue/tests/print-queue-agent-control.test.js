@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import os from "node:os";
+
+const ME = os.userInfo().username; // one's own job needs nobody's approval
 
 let SystemRpc = null;
 let getRpcMethods = null;
@@ -89,8 +92,8 @@ test("cancel one observed CUPS job and verify it is no longer in the not-complet
   rpc._execFile = async (program, args) => {
     calls.push([program, args]);
     if (program === "cancel") { assert.deepEqual(args, ["office-42"]); active = false; return ""; }
-    if (args[1] === "not-completed") return active ? "office-42 alice 1024 Mon 16 Sep 2026\n" : "";
-    return active ? "" : "office-42 alice 1024 Mon 16 Sep 2026\n";
+    if (args[1] === "not-completed") return active ? `office-42 ${ME} 1024 Mon 16 Sep 2026\n` : "";
+    return active ? "" : `office-42 ${ME} 1024 Mon 16 Sep 2026\n`;
   };
   const before = await rpc.getPrintJobSnapshot();
   assert.equal(before.queries.notCompleted.ok, true);
@@ -112,8 +115,8 @@ test("retry one retained CUPS job and verify the exact ID through a successful a
       return "";
     }
     assert.equal(program, "lpstat");
-    if (args[1] === "not-completed") return restarted ? "office-42 alice 1024 Mon 16 Sep 2026\n" : "";
-    return restarted ? "" : "office-42 alice 1024 Mon 16 Sep 2026\n";
+    if (args[1] === "not-completed") return restarted ? `office-42 ${ME} 1024 Mon 16 Sep 2026\n` : "";
+    return restarted ? "" : `office-42 ${ME} 1024 Mon 16 Sep 2026\n`;
   };
   assert.deepEqual(await rpc.retryPrintJob({ id: "office-42" }), { success: true });
   const after = await rpc.getPrintJobSnapshot();
@@ -121,19 +124,27 @@ test("retry one retained CUPS job and verify the exact ID through a successful a
   assert.equal(after.jobs.find(job => job.id === "office-42")?.queueState, "not-completed");
 });
 
-test("pause and resume one observed CUPS destination with positive state read-back", { skip: !SystemRpc }, async () => {
+test("an administrator pauses and resumes one observed CUPS destination with positive state read-back", { skip: !SystemRpc }, async () => {
   const rpc = Object.create(SystemRpc.prototype);
   let paused = false;
-  rpc._execFile = async (program, args) => {
-    if (program === "cupsdisable") { assert.deepEqual(args, ["office"]); paused = true; return ""; }
-    if (program === "cupsenable") { assert.deepEqual(args, ["office"]); paused = false; return ""; }
+  rpc.appServer = { getService: async (name) => name === "OSElevationService" ? { verifyElevationToken: (token) => token === "OPEN" } : {
+    run: async ([verb, payload]) => {
+      assert.equal(verb, "printer-manage");
+      const { action, name } = JSON.parse(payload);
+      assert.equal(name, "office");
+      paused = { pause: true, resume: false }[action];
+    },
+  } };
+  rpc._execFile = async (program) => {
     assert.equal(program, "lpstat");
     return `printer office ${paused ? "disabled" : "is idle. enabled"} since Mon\nsystem default destination: office\n`;
   };
+  const approved = { elevationToken: "OPEN" };
+  await assert.rejects(rpc.setPrinterPaused({ printer: "office", paused: true }), { code: "ADMIN_REQUIRED" });
   assert.match((await rpc.getPrinters())[0].state, /enabled/u);
-  assert.deepEqual(await rpc.setPrinterPaused({ printer: "office", paused: true }), { success: true });
+  assert.deepEqual(await rpc.setPrinterPaused({ printer: "office", paused: true }, approved), { success: true });
   assert.match((await rpc.getPrinters())[0].state, /disabled/u);
-  assert.deepEqual(await rpc.setPrinterPaused({ printer: "office", paused: false }), { success: true });
+  assert.deepEqual(await rpc.setPrinterPaused({ printer: "office", paused: false }, approved), { success: true });
   assert.match((await rpc.getPrinters())[0].state, /enabled/u);
 });
 

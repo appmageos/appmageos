@@ -16,7 +16,6 @@ import { BUILT_IN_PROFILES, normalizeProfile, matchRules } from "../src/server/a
 import { decidePermission } from "../src/server/ai/permissions/PermissionEngine.js";
 
 import { AgentPermissionService } from "../src/server/ai/permissions/AgentPermissionService.js";
-import { PermissionPolicyStore } from "../src/server/ai/permissions/PermissionPolicyStore.js";
 import { PersistentApprovalStore } from "../src/server/ai/permissions/PersistentApprovalStore.js";
 import { PlanApprovals } from "../src/server/ai/permissions/PlanApprovals.js";
 
@@ -156,10 +155,9 @@ test("a call nothing settled is settled by the registry before it runs", async (
 });
 
 test("a coding tool that runs its own commands: one it does not describe as text is the person's to decide", async (t) => {
-  const home = tempHome(t); const policyStore = new PermissionPolicyStore(home);
-  policyStore.read = async () => ({ shell: "auto", fileWrite: "auto", osCfg: "auto" });
-  const service = new AgentPermissionService(null, { policyStore, approvalStore: new PersistentApprovalStore(path.join(home, "rules.json")) });
-  const says = async (toolName, args) => (await service.evaluatePermissionRequest({ threadId: "t", toolName, args, scope: { homeDir: home } })).decision;
+  const home = tempHome(t);
+  const service = new AgentPermissionService(null, { policyOf: async () => ({ shell: "auto", fileWrite: "auto", osCfg: "auto", profile: BUILT_IN_PROFILES[0] }), homeOf: () => home, approvalStore: new PersistentApprovalStore(path.join(home, "rules.json")) });
+  const says = async (toolName, args) => (await service.evaluatePermissionRequest({ threadId: "t", toolName, args })).decision;
   assert.equal(await says("run_shell_command", { command: "ls" }), "auto");
   for (const command of [["bash", "-c", "ls"], { a: 1 }, 5]) assert.equal(await says("run_shell_command", { command }), "approval", JSON.stringify(command));
   assert.equal(await says("run_shell_command", { command: ["rm", "-rf", "/"] }), "deny", "what is never allowed is still found");

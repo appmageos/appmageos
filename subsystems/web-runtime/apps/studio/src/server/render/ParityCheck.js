@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { Logger } from "@appmage/app-sdk/server";
 import { runProcess } from "./MediaProbe.js";
 import { motionSpans } from "./MotionBlur.js";
+import { refuseOtherHosts } from "../../../../user-session-server/src/shared/own-host.js";
 
 const log = Logger.fromComponent("studio:parity");
 const CAPTURE_SCRIPT = fileURLToPath(new URL("./parity-capture.py", import.meta.url));
@@ -58,6 +59,7 @@ export async function serveFolder(dir) {
   const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".mp4": "video/mp4", ".m4a": "audio/mp4",
     ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".webm": "video/webm", ".wav": "audio/wav", ".mp3": "audio/mpeg" };
   const server = http.createServer(async (req, res) => {
+    if (refuseOtherHosts(req, res)) return;
     try {
       const rel = decodeURIComponent(new URL(req.url, "http://x").pathname).replace(/^\/+/, "");
       const file = path.resolve(root, rel || "index.html");

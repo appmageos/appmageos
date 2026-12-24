@@ -64,7 +64,7 @@ test("a verified preview is announced without a restart action", async () => {
   assert.match(sent[0].title, /0\.2\.1 is ready \(preview\)/);
   assert.equal(sent[0].actions.some((a) => a.rpc === "UpdateRpc.applyNow"), false);
   await service._notify("ready", { state: "READY_TO_RESTART", targetVersion: "0.2.1" });
-  assert.equal(sent[1].actions.some((a) => a.rpc === "UpdateRpc.applyNow"), true);
+  assert.deepEqual(sent[1].actions.map((a) => a.rpc), ["UpdateRpc.openSettings", undefined], "restarting is asked in Settings");
 });
 
 // The b6 rehearsal on a test laptop (2026-12-09): "Any updates for my computer?" was shown only app

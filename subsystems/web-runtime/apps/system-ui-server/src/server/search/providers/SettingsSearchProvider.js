@@ -25,7 +25,7 @@ const SETTINGS_PANEL_KEYWORDS = {
   firewall: ["ports", "ufw", "nftables", "rules", "traffic", "block"],
   "my-account": ["profile", "user", "name", "picture", "password", "avatar"],
   "online-accounts": ["google", "microsoft", "whatsapp", "telegram", "nextcloud", "imap", "smtp", "sip", "ai"],
-  "connected-devices": ["magelink", "my phone", "trusted devices", "paired devices", "remove device", "lost phone"],
+  "connected-devices": ["magelink", "my phone", "trusted devices", "connected devices", "pair device", "forget device", "remove device", "lost phone"],
   phone: ["dialer settings", "voip", "sip", "calls", "webrtc"],
   users: ["accounts", "add user", "remove user", "permissions", "sudo"],
   greeter: ["login screen", "autologin", "welcome"],

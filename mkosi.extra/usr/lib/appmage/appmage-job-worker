@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Execute one allowlisted Root1 job under systemd supervision."""
 
+import ctypes
 import signal
 import sys
 import threading
-import time
 
-from appmage_dbus_server.jobs import JobStore, TERMINAL_STATES, valid_job_id
+from appmage_dbus_server.jobs import JobStore, valid_job_id
 
 cancelled = threading.Event()
 
@@ -30,14 +30,35 @@ from appmage_security_server.worker_handlers import HANDLERS as SECURITY_HANDLER
 from appmage_disk_server.worker_handlers import HANDLERS as DISK_HANDLERS
 HANDLERS = {"diagnostic.wait": diagnostic_wait, **STORAGE_HANDLERS, **SECURITY_HANDLERS, **DISK_HANDLERS}
 
+# The rights to become another account and to end its programs. One job needs them: it reads the file that a person hands
+# over with that person's rights (shared_store.copy_as). Every other job gives them up before it does anything, so no program
+# it starts (rclone, restic, ...) has them: with them it could act as any person outside this unit.
+PERSON_RIGHTS = 1 << 5 | 1 << 6 | 1 << 7  # CAP_KILL, CAP_SETGID, CAP_SETUID (linux/capability.h)
+ACTS_AS_PERSON = frozenset({"storage.shared.add-model"})
+
+
+def give_up_person_rights():
+    """For this process and all it starts. NoNewPrivileges= in the unit keeps an exec from bringing them back."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    header = (ctypes.c_uint32 * 2)(0x20080522, 0)  # _LINUX_CAPABILITY_VERSION_3, this process
+    sets = (ctypes.c_uint32 * 6)()  # effective, permitted, inheritable; the first three hold rights 0 to 31
+    if libc.capget(header, sets):
+        raise OSError(ctypes.get_errno(), "capget")
+    for index in range(3):
+        sets[index] &= ~PERSON_RIGHTS
+    if libc.capset(header, sets):  # the ambient set follows by itself
+        raise OSError(ctypes.get_errno(), "capset")
+
 
 def main():
     if len(sys.argv) != 2 or not valid_job_id(sys.argv[1]):
         raise SystemExit("a canonical job UUID is required")
     store = JobStore()
     job_id = sys.argv[1]
-    record = store.get(job_id)
-    if record["state"] in TERMINAL_STATES:
+    signal.signal(signal.SIGINT, handle_signal)
+    signal.signal(signal.SIGTERM, handle_signal)
+    record = store.begin(job_id, "Operation started.")
+    if record is None:
         return 0
     handler = HANDLERS.get(record["kind"])
     if handler is None:
@@ -45,11 +66,9 @@ def main():
                      message="No worker is available for this job type.",
                      reason=f"unsupported job kind: {record['kind']}")
         return 1
-    signal.signal(signal.SIGINT, handle_signal)
-    signal.signal(signal.SIGTERM, handle_signal)
-    store.update(job_id, state="running", phase="starting",
-                 startedAt=int(time.time() * 1000), message="Operation started.")
     try:
+        if record["kind"] not in ACTS_AS_PERSON:
+            give_up_person_rights()
         completed = handler(record, lambda **changes: store.update(job_id, **changes), cancelled.is_set)
         if cancelled.is_set() or not completed:
             store.update(job_id, state="cancelled", phase="cancelled", cancellable=False,
@@ -65,6 +84,11 @@ def main():
                      cancellable=False, message="Operation completed.")
         return 0
     except Exception as error:
+        if cancelled.is_set():
+            # The signal goes to the whole unit: a tool that ended by it is no failure of the job.
+            store.update(job_id, state="cancelled", phase="cancelled", cancellable=False,
+                         message="Operation cancelled.", reason=str(error))
+            return 0
         store.update(job_id, state="failed", phase="failed", cancellable=False,
                      message="Operation failed.", reason=str(error))
         return 1

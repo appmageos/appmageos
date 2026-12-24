@@ -19,7 +19,8 @@ from contextlib import ExitStack, contextmanager
 
 import dbus
 
-from . import account_erase, account_fs, account_journal, account_runtime, account_storage, agent_jobs, owner_identity, system_config
+from . import (account_erase, account_fs, account_groups, account_journal, account_runtime, account_storage, agent_jobs, authorization,
+               homed_record, owner_identity, password_check, system_config)
 from .android_box import android_data_guard
 from appmage_storage_server import app_content
 
@@ -35,6 +36,17 @@ HOMED_UIDS = range(60001, 60514)
 
 def failed(message, name=FAILED):
     return dbus.exceptions.DBusException(message, name=name)
+
+
+# As SystemRpc.js's DISPLAY_NAME: every account sees it, on the sign-in screen too.
+NOT_IN_A_NAME = re.compile(r'[<>"\x00-\x1f\x7f-\x9f]')
+
+
+def display_name(value):
+    name = str(value or "")
+    if len(name) > 256 or NOT_IN_A_NAME.search(name):
+        raise failed('A name can\'t contain <, >, " or line breaks, or be longer than 256 characters.', "org.appmage.Root1.Error.InvalidArgument")
+    return name
 
 
 def error_name(error):
@@ -66,7 +78,6 @@ GROUPNAME = USERNAME
 ALLOWED_SHELLS = {"/bin/bash", "/bin/sh", "/bin/zsh", "/usr/bin/zsh"}
 PROTECTED_USERS = {"appmage", "root"}
 PROTECTED_GROUPS = {"wheel", "users", "root"}
-BASE_MEMBERSHIPS = ["users", "audio", "input", "render", "video", "kvm"]
 
 # Home storage a new account may ask for (disk-encryption-and-home-storage.md §4, §5.5). Every
 # new home is a systemd-homed "subvolume" home: a btrfs subvolume /home/<user>.homedir on /var's
@@ -76,11 +87,12 @@ BASE_MEMBERSHIPS = ["users", "audio", "input", "render", "video", "kvm"]
 HOME_STORAGES = {"directory", "subvolume"}
 DEFAULT_HOME_STORAGE = "subvolume"
 GIB = 1024 ** 3
+HOME_STATE = "/var/lib/systemd/home"
+HOMES = "/home"
 # A home folder limit (§5.7): at least 1 GiB, at most 64 TiB; homed applies it as a btrfs qgroup
 # limit on the subvolume. Off (no diskSize) by default.
 HOME_LIMIT_MIN_BYTES = 1 * GIB
 HOME_LIMIT_MAX_BYTES = 64 * 1024 * GIB
-HOME_LIMIT_ACTION = "org.appmage.users.home-limit"
 
 
 # The installer's second, transient systemd-homed for the target disk
@@ -328,24 +340,19 @@ class UserOperations:
         return self.begin(action, username, raw_payload, sender)()
 
     def begin(self, action, username, raw_payload, sender):
-        """Authorize and check the request now; the returned call does the work."""
+        """Check the request now; the returned call does the work. Who may ask was decided by
+        authorization.user_manage, for this action and this account."""
         action = str(action)
         payload = self.parse_payload(raw_payload)
-        if action == "remove" and payload.get("erase", False) is not False:
-            # Erasing can't be undone: never the Assistant's root job, and an administrator's own
-            # recent approval, not only the agent's word.
-            agent_jobs.refuse_caller(self.service.bus, sender)
-            self.service.authorize_admin(sender, "org.appmage.user.manage")
-        else:
-            self.service.authorize(sender, "org.appmage.user.manage", session_agent=True)
         username = self.validate_username(username)
+        own = authorization.is_own_account(username, self.service.sender_uid(sender))
         operations = {
             "create": self.create,
             "remove": self.remove,
             "profile": self.update_profile,
             "privilege": self.update_privileges,
             "membership": self.update_membership,
-            "password": self.update_password,
+            "password": self.change_own_password if own else self.update_password,
         }
         operation = operations.get(action)
         if operation is None:
@@ -361,7 +368,6 @@ class UserOperations:
         return lambda: json.dumps({"success": True, "username": username, **operation(username, payload)})
 
     def manage_group(self, action, group, sender):
-        self.service.authorize(sender, "org.appmage.user.manage", session_agent=True)
         action = str(action)
         group = self.validate_group(group)
         if action == "create":
@@ -402,7 +408,7 @@ class UserOperations:
                 "Unsupported login shell.",
                 name="org.appmage.Root1.Error.InvalidArgument",
             )
-        real_name = str(payload.get("realName") or "")[:256]
+        real_name = display_name(payload.get("realName"))
         uid = payload.get("uid")
         if uid is not None and (not isinstance(uid, int) or uid < 1 or uid >= 65534):
             raise dbus.exceptions.DBusException(
@@ -412,9 +418,7 @@ class UserOperations:
         password_hash = self.run(
             ["openssl", "passwd", "-6", "-stdin"], input_text=password, timeout=30
         ).stdout.strip()
-        members = [*BASE_MEMBERSHIPS]
-        if bool(payload.get("isAdmin")):
-            members.extend(["wheel", "incus-admin"])
+        members = account_groups.groups_for(bool(payload.get("isAdmin")))
         # A new homed account gets a fresh identity even when its name and
         # numeric UID are reused. Never import the UUID from a caller.
         record = {
@@ -1013,11 +1017,7 @@ class UserOperations:
 
     @staticmethod
     def is_administrator(uid):
-        try:
-            user = pwd.getpwuid(uid)
-            return uid == 0 or grp.getgrnam("wheel").gr_gid in os.getgrouplist(user.pw_name, user.pw_gid)
-        except (KeyError, OSError):
-            return False
+        return authorization.is_administrator(uid)
 
     def removed_accounts(self):
         """Every account whose data is still here: for the list in Settings, Storage."""
@@ -1063,9 +1063,6 @@ class UserOperations:
             )
 
     def update_record(self, username, record):
-        import base64
-        import tempfile
-
         clean = dict(record)
         clean.pop("signature", None)
         clean.pop("binding", None)
@@ -1076,66 +1073,34 @@ class UserOperations:
         if "privileged" in clean:
             clean["lastPasswordChangeUSec"] = now_usec
 
-        priv_key_path = "/var/lib/systemd/home/local.private"
-        pub_key_path = "/var/lib/systemd/home/local.public"
+        priv_key_path = f"{HOME_STATE}/local.private"
+        pub_key_path = f"{HOME_STATE}/local.public"
 
         if os.path.exists(priv_key_path) and os.path.exists(pub_key_path):
-            canon_bytes = json.dumps(
-                clean, separators=(",", ":"), sort_keys=True
-            ).encode()
-            with tempfile.NamedTemporaryFile("wb", delete=False) as tmp:
-                tmp.write(canon_bytes)
-                tmp_path = tmp.name
+            full_record = homed_record.signed(clean, priv_key_path, pub_key_path)
 
+            # The binding can be the only place of the account's UID: a record that can't be read stops the change.
+            identity_file = pathlib.Path(priv_key_path).with_name(f"{username}.identity")
+            if identity_file.exists():
+                existing = json.loads(identity_file.read_text())
+                if "binding" in existing:
+                    full_record["binding"] = existing["binding"]
+            homed_record.write_private(identity_file, json.dumps(full_record, indent=8).encode())
+
+            embedded = {key: value for key, value in full_record.items() if key != "binding"}
             try:
-                sig_bytes = subprocess.check_output(
-                    [
-                        "openssl",
-                        "pkeyutl",
-                        "-sign",
-                        "-inkey",
-                        priv_key_path,
-                        "-rawin",
-                        "-in",
-                        tmp_path,
-                    ],
-                    timeout=10,
-                )
-                sig_b64 = base64.b64encode(sig_bytes).decode().strip()
-                with open(pub_key_path) as pf:
-                    pub_key_pem = pf.read()
+                homed_record.write_embedded(pathlib.Path(HOMES) / f"{username}.homedir/.identity",
+                                            json.dumps(embedded, indent=8).encode())
+            except FileNotFoundError:
+                pass
+            except OSError as error:  # homed copies the newer record from /var/lib/systemd/home at the next sign-in
+                LOG.warning("The record inside %s's home folder was not written: %s", username, error)
 
-                full_record = dict(clean)
-                full_record["signature"] = [{"data": sig_b64, "key": pub_key_pem}]
-
-                identity_file = f"/var/lib/systemd/home/{username}.identity"
-                if os.path.exists(identity_file):
-                    try:
-                        with open(identity_file) as f:
-                            existing = json.load(f)
-                            if "binding" in existing:
-                                full_record["binding"] = existing["binding"]
-                    except Exception:
-                        pass
-
-                with open(identity_file, "w") as f:
-                    json.dump(full_record, f, indent=8)
-
-                homedir_identity = f"/home/{username}.homedir/.identity"
-                if os.path.exists(os.path.dirname(homedir_identity)):
-                    homedir_rec = dict(clean)
-                    homedir_rec["signature"] = full_record["signature"]
-                    with open(homedir_identity, "w") as f:
-                        json.dump(homedir_rec, f, indent=8)
-
-                subprocess.run(
-                    ["systemctl", "restart", "systemd-homed.service"], timeout=5
-                )
-                subprocess.run(["faillock", "--user", username, "--reset"], timeout=5)
-                return
-            finally:
-                if os.path.exists(tmp_path):
-                    os.remove(tmp_path)
+            subprocess.run(
+                ["systemctl", "restart", "systemd-homed.service"], timeout=5
+            )
+            subprocess.run(["faillock", "--user", username, "--reset"], timeout=5)
+            return
 
         self.run(
             ["homectl", "update", username, "--identity=-", "--no-ask-password"],
@@ -1147,7 +1112,7 @@ class UserOperations:
         try:
             record = self.inspect_record(username)
             if "realName" in payload:
-                record["realName"] = str(payload.get("realName") or "")[:256]
+                record["realName"] = display_name(payload.get("realName"))
             if payload.get("shell") is not None:
                 shell = str(payload["shell"])
                 if shell not in ALLOWED_SHELLS:
@@ -1161,7 +1126,7 @@ class UserOperations:
         except Exception:
             args = ["usermod"]
             if "realName" in payload:
-                real_name = str(payload.get("realName") or "")[:256]
+                real_name = display_name(payload.get("realName"))
                 args.extend(["-c", real_name])
             if payload.get("shell") is not None:
                 shell = str(payload["shell"])
@@ -1185,9 +1150,9 @@ class UserOperations:
         record = self.inspect_record(username)
         memberships = set(record.get("memberOf") or [])
         if bool(payload.get("isAdmin")):
-            memberships.update({"wheel", "incus-admin"})
+            memberships.update(account_groups.ADMINISTRATOR_GROUPS)
         else:
-            memberships.difference_update({"wheel", "incus-admin"})
+            memberships.difference_update(account_groups.ADMINISTRATOR_GROUPS)
         record["memberOf"] = sorted(memberships)
         self.update_record(username, record)
         return {}
@@ -1200,12 +1165,35 @@ class UserOperations:
                 "Cannot remove a protected account from wheel.",
                 name="org.appmage.Root1.Error.NotAuthorized",
             )
+        if enabled and group in account_groups.REFUSED_GROUPS:
+            raise dbus.exceptions.DBusException(
+                "This group gives access to the whole computer and is not for people.",
+                name="org.appmage.Root1.Error.NotAuthorized",
+            )
         record = self.inspect_record(username)
         memberships = set(record.get("memberOf") or [])
         (memberships.add if enabled else memberships.discard)(group)
         record["memberOf"] = sorted(memberships)
         self.update_record(username, record)
         return {}
+
+    def change_own_password(self, username, payload):
+        """One's own password: only with the current one, checked by homed or by PAM."""
+        password = str(payload.get("password") or "")
+        current = str(payload.get("currentPassword") or payload.get("oldPassword") or "")
+        if not current:
+            raise dbus.exceptions.DBusException("Your current password is required.",
+                                                name="org.appmage.Root1.Error.InvalidArgument")
+        try:
+            self.inspect_record(username)
+        except Exception:  # noqa: BLE001 - not a homed account: PAM checks the password
+            checked = password_check.verify(username, current)
+            if checked == password_check.UNAVAILABLE:
+                raise failed("The password could not be checked. Nothing was changed.") from None
+            if checked != password_check.CORRECT:
+                raise dbus.exceptions.DBusException("The password is not correct.",
+                                                    name="org.appmage.Root1.Error.BadSecret") from None
+        return self.update_password(username, {"password": password, "currentPassword": current})
 
     def update_password(self, username, payload):
         # A password is set from the plaintext typed on this machine only; a hash from elsewhere is
@@ -1302,7 +1290,6 @@ class UserOperations:
         homed applies diskSize on a subvolume home as a btrfs qgroup limit; the file system must be
         on simple quotas first (quota.ensure_simple), never full qgroups. Only subvolume homes can
         be limited (a 0.2 directory home has no subvolume)."""
-        self.service.authorize_admin(sender, HOME_LIMIT_ACTION)
         username = self.validate_username(username)
         payload = self.parse_payload(raw_payload)
         size = payload.get("bytes")

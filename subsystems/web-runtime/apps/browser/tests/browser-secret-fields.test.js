@@ -82,7 +82,10 @@ test("fields that are secret by their name or label are refused even as type=tex
     [{ name: "cvv" }, "CVV"],
     [{ name: "card" }, "Card number"],
     [{ name: "pin" }, "PIN"],
-    [{ name: "passcode" }, ""]
+    [{ name: "passcode" }, ""],
+    [{ name: "exp" }, "Expiry date"],
+    [{ name: "holder" }, "Name on card"],
+    [{ name: "iban" }, "IBAN"]
   ]) {
     const field = new FakeInput(attrs, { label, value: "" });
     const control = page([field]);
@@ -106,4 +109,10 @@ test("ordinary sign-up fields, and a postal PIN code, are still typed and read b
     assert.equal(typed.ok, true, JSON.stringify(typed));
     assert.equal(field.value, value);
   }
+});
+
+test("which file goes to a page is the person's choice", async () => {
+  const field = new FakeInput({ type: "file", name: "cv" }, { label: "Your CV" });
+  assert.equal((await page([field]).type("t1", { text: "Your CV" }, "/home/x/cv.pdf")).code, "HUMAN_ONLY");
+  assert.equal(field.value, "");
 });

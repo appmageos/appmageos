@@ -3,7 +3,7 @@ title: Shadow Mode (Local Display View)
 description: Viewing and interacting with the active local display session remotely.
 guide: user
 version: 0.1.0
-last_updated: 2026-08-11
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -17,3 +17,14 @@ Viewing and interacting with the active local display session remotely.
 
 Shadow Mode connects to the active physical display session (`display:0`), allowing remote administrators to view and control the active user's desktop in real time via an in-browser WebRTC canvas.
 
+## Seeing and ending it at the computer
+
+While a session is open, the panel of the shared desktop shows a sign: an eye while someone is watching, a cast icon
+while the session is open. Select it to see since when the session has been open, and choose **End session** to end it.
+You need no password. The lock screen says so too.
+
+When the panel is hidden, or a full-screen window covers it, a small **Remote session** button appears at the top of
+every monitor instead. It works the same way.
+
+A session stays open until someone ends it. If nobody watches for ten minutes, the computer ends it by itself. Coming
+back before that continues it.

@@ -26,7 +26,10 @@ The Quick Settings panel provides immediate access to essential hardware control
 - **Session Controls**: Lock, Logout, Restart, and Shutdown action buttons.
 - **AppMage Account & devices**: the tile shows how many of your devices are online
   ("2 devices online"), or "Not signed in". Open it for your account's status
-  (account, control channel, mesh, remote access) and **Your devices**.
+  (account, control channel, mesh, remote access) and **Your devices**. When the
+  control channel is down, its row says why and when it tries again by itself;
+  **Try again** tries now. Without internet it reconnects by itself when the
+  internet is back.
 
 ## Your devices
 

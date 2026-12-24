@@ -51,7 +51,7 @@ test("Office fields enter the shared executor and verify the actual Writer tab/v
   adapter.shellApp = { markActiveTabDirty: value => { app.currentTab.dirty = value; } };
   app.tabAdapters.set("writer-1", adapter);
   const contract = app.applicationContract;
-  assert.equal(contract.describe().commands.length, 7);
+  assert.equal(contract.describe().commands.length, 10);
   assert.equal(contract.describe().states.length, 1);
   assert.equal((await app.findWriterText("line")).verification.passed, true);
   const read = await app.readWriterText({});
@@ -78,7 +78,7 @@ test("Office static capability extraction matches the live shared contract", asy
   const extracted = await extractComponentCapabilities(fileURLToPath(new URL("../src/client/components/OsOfficeApp.js", import.meta.url)),
     fileURLToPath(new URL("../../../../../", import.meta.url)), { packageRoot: fileURLToPath(new URL("../src/client/", import.meta.url)) });
   assert.deepEqual(extracted.gaps, []);
-  assert.equal(extracted.commands.length, 7); assert.equal(extracted.states.length, 1);
+  assert.equal(extracted.commands.length, 10); assert.equal(extracted.states.length, 1);
   assert.deepEqual(extracted.commands.map(row => row.id).sort(), app.applicationContract.describe().commands.map(row => row.id).sort());
   assert.equal(app.officeState().phase, "ready");
 });

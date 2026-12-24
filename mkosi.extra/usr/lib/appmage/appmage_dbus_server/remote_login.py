@@ -47,8 +47,15 @@ class RemoteLoginOperations:
     def get(self, _sender):
         return json.dumps(read_state(), separators=(",", ":"))
 
+    def _update_firewall(self, sender):
+        """The firewall opens the server's port only while remote login is on."""
+        try:
+            self.service.firewall.apply(sender)
+        except Exception as error:  # noqa: BLE001 - the switch itself is done; the next start applies it
+            self.service.log.event("error", "remote_login.firewall.failed",
+                                   f"The firewall was not updated for remote login: {type(error).__name__}")
+
     def set(self, enabled, sender):
-        self.service.authorize(sender, "org.appmage.remote-login.manage", session_agent=True)
         enabled = bool(enabled)
         result = _systemctl("enable" if enabled else "disable", "--now")
         if result.returncode != 0:
@@ -62,6 +69,7 @@ class RemoteLoginOperations:
                 f"Could not turn remote login {'on' if enabled else 'off'}: {message}",
                 name="org.appmage.Root1.Error.Failed",
             )
+        self._update_firewall(sender)
         state = read_state()
         self.service.log.event(
             "info", "remote_login.changed",

@@ -11,7 +11,7 @@ export default class MachinesResourceRpc extends BaseRpc {
     return await this.appServer.getService("MachinesService");
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List supporting resources for an environment or workload",
     schema: z.object({
       environmentId: machineId.optional(),
@@ -29,7 +29,7 @@ export default class MachinesResourceRpc extends BaseRpc {
     return resources;
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get resource by ID",
     schema: z.object({ id: machineId, scope: MachineScope.optional() })
   })
@@ -38,7 +38,7 @@ export default class MachinesResourceRpc extends BaseRpc {
     return await s.resourceManager.getResource(params.id, params.scope || "user", this.context?.uid);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { config: "fetch" }, permission: "system-only",
     description: "Create a new resource (volume, mount, network, proxy)",
     schema: z.object({
       environmentId: machineId,

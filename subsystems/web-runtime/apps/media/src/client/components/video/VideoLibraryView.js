@@ -139,7 +139,7 @@ export class VideoLibraryView {
           </div>
           <div class="media-video-overlay-bottom">
             <div class="media-video-scrub">
-              <input type="range" class="media-video-seek-slider" aria-label="${esc(this.t("Playback position"))}" min="0" max="${this.playback.state.duration || 100}" step="0.1" value="${this.playback.state.position || 0}">
+              <input type="range" class="media-video-seek-slider" aria-label="${esc(this.t("Playback position"))}" min="0" max="${esc(this.playback.state.duration || 100)}" step="0.1" value="${esc(this.playback.state.position || 0)}">
             </div>
             <div class="media-video-controls-row">
               <button type="button" class="media-btn-icon media-btn-v-play" title="${esc(this.t("Play / Pause"))}" data-i18n-title="Play / Pause" aria-label="${esc(this.t("Play / Pause"))}">
@@ -154,7 +154,7 @@ export class VideoLibraryView {
               <button type="button" class="media-btn-icon media-btn-v-mute" title="${esc(this.t("Mute / Unmute"))}" data-i18n-title="Mute / Unmute" aria-label="${esc(this.t("Mute / Unmute"))}">
                 <i class="bi ${muted || volume === 0 ? "bi-volume-mute-fill" : "bi-volume-up-fill"}"></i>
               </button>
-              <input type="range" class="media-video-volume-slider" aria-label="${esc(this.t("Volume"))}" min="0" max="1" step="0.01" value="${muted ? 0 : volume ?? 1}">
+              <input type="range" class="media-video-volume-slider" aria-label="${esc(this.t("Volume"))}" min="0" max="1" step="0.01" value="${esc(muted ? 0 : volume ?? 1)}">
               <span class="media-video-time" aria-live="off">${this._formatTime(this.playback.state.position)}</span>
               <span class="media-video-controls-spacer"></span>
               <button type="button" class="media-btn-icon media-btn-v-pip" title="${esc(this.t("Picture in Picture"))}" data-i18n-title="Picture in Picture" aria-label="${esc(this.t("Picture in Picture"))}">

@@ -1,4 +1,4 @@
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, serverSecret } from "../../../../user-session-server/src/runtime-kit/index.js";
 import crypto from "crypto";
 import { loadOrCreatePersistentSecret } from "../helpers/persistent-secret.js";
 
@@ -16,7 +16,7 @@ export default class OSSessionService extends BaseService {
     // which looked like every app failing to launch until a full relogin
     // minted a fresh token through a brand new shell process. Persisted
     // per-user instead, so it survives backend restarts.
-    this.secret = process.env.APPMAGE_OS_SESSION_SECRET
+    this.secret = serverSecret("APPMAGE_OS_SESSION_SECRET")
       || loadOrCreatePersistentSecret(this.identity.getDaemonUser().uid, "session-secret.key");
   }
 

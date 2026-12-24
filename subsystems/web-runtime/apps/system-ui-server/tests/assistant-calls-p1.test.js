@@ -26,7 +26,8 @@ const log = { info() {}, warn() {}, error() {}, debug() {} };
 const keepAlive = setInterval(() => {}, 1000);
 after(() => clearInterval(keepAlive));
 const tick = () => new Promise((r) => setImmediate(r));
-const until = async (fn, what) => { for (let i = 0; i < 400; i++) { const v = fn(); if (v) return v; await tick(); } throw new Error(`timed out waiting for ${what}`); };
+// By the clock: 400 turns of the event loop pass in 5 ms, less than one file read takes on a busy machine.
+const until = async (fn, what) => { for (const end = Date.now() + 2000; Date.now() < end;) { const v = fn(); if (v) return v; await tick(); } throw new Error(`timed out waiting for ${what}`); };
 
 // A test card number built at run time: a Luhn-valid 16 digits (never a real card).
 function testCard() {

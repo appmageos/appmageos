@@ -2,7 +2,7 @@
 // They are built as projects and installed by CreationRpc.deploy (check, review, the
 // person's approval, a kept previous version); this class places, lists, reads and removes them.
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
-import { listInstalled, readInstalled, removeInstalled, validateFolder, wrapExtensionHtml, SETTINGS_GROUP } from "../desktop/UserExtensions.js";
+import { listInstalled, readInstalled, removeInstalled, validateFolder, extensionFrameUrl, SETTINGS_GROUP } from "../desktop/UserExtensions.js";
 import { BUILT_IN_WIDGETS, builtInWidgetFor } from "../desktop/BuiltInWidgets.js";
 
 const id = z.string().min(2).max(48).regex(/^[a-z0-9][a-z0-9-]{1,47}$/u);
@@ -92,7 +92,7 @@ export default class UserExtensionRpc extends BaseRpc {
     return settings.applets && typeof settings.applets === "object" && !Array.isArray(settings.applets) ? settings.applets : {};
   }
 
-  @rpcMethod({ permission: "system-only", risk: "read", everyday: true,
+  @rpcMethod({ paths: { folder: "read" }, permission: "system-only", risk: "read", everyday: true,
     description: "Check a widget or panel applet folder (no rendering; CreationRpc.check runs the full run check): extension.json (id, name, kind widget|applet, entry, icon, size) and its one self-contained HTML file. Returns errors (must fix) and warnings (e.g. network use, which the sandbox blocks). Writes nothing.",
     intents: ["check my widget", "validate the applet", "is this widget valid"],
     example: { folder: "~/Projects/pomodoro-widget" },
@@ -113,12 +113,12 @@ export default class UserExtensionRpc extends BaseRpc {
   }
 
   @rpcMethod({ permission: "system-only", risk: "read",
-    description: "The desktop's own read of one installed extension: its markup wrapped in the sandbox policy (no network) plus the theme colours given, for the sandboxed iframe that shows it.",
+    description: "The desktop's own read of one installed extension: what it is, its markup, and the address its sandboxed frame loads (no network, the theme colours given).",
     schema: z.object({ id, themeCss: z.string().max(8192).optional() }).strict()
   })
   async read({ id: extensionId, themeCss = "" }) {
     const { extension, html } = await readInstalled(await this.home(), extensionId, await this.packages());
-    return { extension, srcdoc: wrapExtensionHtml(html, themeCss.replace(/<\/?style/giu, "")) };
+    return { extension, html, url: extensionFrameUrl(extensionId, themeCss) };
   }
 
   @rpcMethod({ permission: "system-only", risk: "local-write", everyday: true, check: "UserExtensionRpc.list",

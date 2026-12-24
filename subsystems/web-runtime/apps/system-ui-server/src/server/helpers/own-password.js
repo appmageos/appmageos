@@ -1,23 +1,29 @@
-// The signed-in person's own login password, checked the way the lock screen checks it
-// (AuthRpc.unlock): an unprivileged session asks the root framework service's
-// AuthRpc.authenticate (PAM); a root process runs the PAM helper itself. Used by the lock
-// screen and by "Show recovery code" (AccountSyncService.syncCode).
+// The signed-in person's own login password, checked by the one verifier, PAM (appmage-pam-auth, service
+// "polkit-1"), as the person: never by the gateway, never for another account. Used by the lock screen, the
+// password change, Wallet and "Show recovery code".
 //
-// Protected input: the password goes to the helper on stdin (`--stdin`), never in argv (argv is
-// readable by every process through /proc). Diagnostics are fixed text: the helper's output and a
-// delegated error can name the account or echo input, so neither is ever logged.
-import { Logger } from "../../../../user-session-server/src/runtime-kit/index.js";
-import { passwordHelperArgs } from "../../../../user-session-server/src/runtime-kit/password-helper.js";
+// The password goes to the helper on stdin, never in argv (readable by every process through /proc). The helper's
+// output is never kept or logged: it can name the account or echo input.
+//
+// Wrong answers are counted for the account across every place that asks (privilege-elevation-and-root-execution.md,
+// "A person's own password"). A wait always ends by itself, so nobody is locked out for good.
+import { Logger, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { spawn } from "node:child_process";
 
 const defaultLog = Logger.getLogger("own-password");
+export const PASSWORD_HELPER = "/usr/bin/appmage-pam-auth";
+const HELPER_TIMEOUT_MS = 25_000;
+const FREE_ATTEMPTS = 5;
+const FIRST_WAIT_MS = 15_000;
+const LONGEST_WAIT_MS = 300_000;
+const FORGET_MS = 15 * 60_000;
 
-/** Run the helper with the password on stdin; resolves {code}. Output is drained, never kept. */
-function runHelper(file, args, { input, timeoutMs = 15_000 }) {
+/** Run the helper with the password on stdin; resolves {code}. */
+function runHelper(file, args, { input, timeoutMs = HELPER_TIMEOUT_MS }) {
   return new Promise((resolve) => {
     let done = false;
     const finish = (code) => { if (!done) { done = true; clearTimeout(timer); resolve({ code }); } };
-    const child = spawn(file, args, { stdio: ["pipe", "ignore", "ignore"] });
+    const child = spawn(file, args, { env: childEnvironment(), stdio: ["pipe", "ignore", "ignore"] });
     const timer = setTimeout(() => { child.kill("SIGKILL"); finish(124); }, timeoutMs);
     child.on("error", () => finish(127));
     child.on("close", (code) => finish(code ?? 1));
@@ -26,33 +32,50 @@ function runHelper(file, args, { input, timeoutMs = 15_000 }) {
   });
 }
 
-export async function verifyOwnPassword(appServer, password, { root = Boolean(process.getuid && process.getuid() === 0), run = runHelper, fetchImpl = globalThis.fetch, log = defaultLog } = {}) {
-  if (typeof password !== "string" || !password) return false;
-  try {
-    const identity = await appServer.getService("OSIdentityService");
-    const username = identity.getCurrentUser().username;
-    if (!root) {
-      const response = await fetchImpl("http://localhost:7070/rpc", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ method: "AuthRpc.authenticate", params: { username, password }, id: 1 }),
-      });
-      if (!response.ok) {
-        log.error(`Password check delegation failed with status ${Number(response.status) || 0}`);
-        return false;
-      }
-      const data = await response.json();
-      if (data.error) {
-        log.error("Password check delegation returned an error");
-        return false;
-      }
-      return Boolean(data.result?.success);
-    }
-    const result = await run("python3", passwordHelperArgs(username), { input: `${password}\n` });
-    if (result.code !== 0) log.warn(`Password check did not pass (exit ${Number(result.code) || 0})`);
-    return result.code === 0;
-  } catch {
-    log.error("Password check could not run");
-    return false;
+/** Counts wrong answers per account and checks one password of an account at a time. */
+export class PasswordAttempts {
+  constructor({ now = Date.now } = {}) { this.now = now; this.accounts = new Map(); }
+
+  /** Seconds until this account may be asked again; 0 when now. */
+  waitSeconds(username) {
+    return Math.max(0, Math.ceil(((this.accounts.get(username)?.until || 0) - this.now()) / 1000));
   }
+
+  async check(username, verify) {
+    const account = this.accounts.get(username) || { wrong: 0, last: 0, until: 0, turn: Promise.resolve() };
+    this.accounts.set(username, account);
+    const before = account.turn;
+    let next;
+    account.turn = new Promise((resolve) => { next = resolve; });
+    await before;
+    try {
+      const wait = this.waitSeconds(username);
+      if (wait) throw Object.assign(new Error(`Too many attempts. Try again in ${wait} seconds.`), { code: "TOO_MANY_ATTEMPTS", retryAfterSeconds: wait });
+      const right = await verify();
+      if (right) { account.wrong = 0; return true; }
+      const now = this.now();
+      if (now - account.last > FORGET_MS) account.wrong = 0;
+      account.last = now;
+      account.wrong += 1;
+      if (account.wrong >= FREE_ATTEMPTS) account.until = now + Math.min(LONGEST_WAIT_MS, FIRST_WAIT_MS * 2 ** (account.wrong - FREE_ATTEMPTS));
+      return false;
+    } finally { next(); }
+  }
+}
+
+const sessionAttempts = new PasswordAttempts();
+
+/** Whether PASSWORD is the signed-in person's own. Throws TOO_MANY_ATTEMPTS during a wait and
+ * PASSWORD_CHECK_UNAVAILABLE when PAM gave no answer: neither says the password is wrong. */
+export async function verifyOwnPassword(appServer, password, { run = runHelper, attempts = sessionAttempts, log = defaultLog } = {}) {
+  if (typeof password !== "string" || !password || password.includes("\0")) return false;
+  const identity = await appServer.getService("OSIdentityService");
+  const username = identity.getCurrentUser().username;
+  return attempts.check(username, async () => {
+    const { code } = await run(PASSWORD_HELPER, [username], { input: password });
+    if (code === 0) return true;
+    log.warn(`Password check did not pass (exit ${Number(code) || 0})`);
+    if (code === 1) return false;
+    throw Object.assign(new Error("The password couldn't be checked. Try again."), { code: "PASSWORD_CHECK_UNAVAILABLE" });
+  });
 }

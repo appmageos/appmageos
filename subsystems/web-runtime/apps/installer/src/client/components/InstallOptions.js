@@ -1,6 +1,7 @@
 // Step 1 "How to install" (install flow, 2026-12-16): one card per way to install on this computer,
 // the recommended one preselected; drives that can't be used are listed with their reason
 //. The daemon re-checks everything at plan time; this only decides what to offer.
+import { escapeHtml } from "@appmage/app-sdk";
 import { driveName } from "./format.js";
 import { t } from "./i18n.js";
 import { isCoexistCandidate, isReinstallCandidate, COEXIST_ROUGH_MIN_BYTES, diskReasonText } from "./DiskTargetSelector.js";
@@ -8,9 +9,6 @@ import { isCoexistCandidate, isReinstallCandidate, COEXIST_ROUGH_MIN_BYTES, disk
 export { diskReasonText };
 import { maxAvailableBytes } from "./CoexistencePanel.js";
 
-const escapeHtml = value => String(value ?? "")
-  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-  .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 
 /** The drive's name as a person sees it. */
 // The one drive name ("QEMU HARDDISK · 34.4 GB"), shared with the picker and the confirmation.
@@ -92,7 +90,7 @@ export function renderInstallOptions({ options, unavailable }, selectedId, statu
     const warnings = option.kind === "erase" ? (option.disk.eraseWarnings || []).map(eraseWarningText).filter(Boolean) : [];
     return `<label class="installer-option ${selected ? "selected" : ""} ${option.available ? "" : "disabled"}" data-option-card="${escapeHtml(option.id)}">
       <input type="radio" name="install-option" value="${escapeHtml(option.id)}" ${selected ? "checked" : ""} ${option.available && !busy ? "" : "disabled"}>
-      <i class="bi ${text.icon}" aria-hidden="true"></i>
+      <i class="bi ${escapeHtml(text.icon)}" aria-hidden="true"></i>
       <span class="installer-option-text"><strong>${escapeHtml(text.title)}${option.recommended ? ` <span class="installer-recommended">${t("Recommended")}</span>` : ""}</strong>
         <small>${escapeHtml(text.line)}</small>
         ${warnings.map(warning => `<small class="installer-option-warning"><i class="bi bi-exclamation-triangle-fill"></i> ${escapeHtml(warning)}</small>`).join("")}</span>

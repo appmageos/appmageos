@@ -5,7 +5,8 @@ export { OsWindowManager } from "../../apps/system-ui-server/src/client/componen
 export { OsAppShellBase } from "../../apps/system-ui-server/src/client/components/app-shell/OsAppShellBase.js";
 export { command, state } from "../../apps/system-ui-server/src/client/core/ComponentCapabilities.js";
 export { contractError } from "../../apps/system-ui-server/src/client/core/ApplicationContract.js";
-export { escapeHtml } from "../../apps/system-ui-server/src/client/core/Security.js";
+export { escapeHtml, renderUntrusted, remoteImageHtml, ownPicture, loadSanitizer, loadUntrustedRenderer, safeLink } from "../../apps/system-ui-server/src/client/core/Security.js";
+export { bindingTakesTextKey, fieldOwnsKey, textFieldOf } from "../../apps/system-ui-server/src/client/core/TextFieldKeys.js";
 export { path } from "../../apps/system-ui-server/src/client/helpers/path.js";
 export { Logger } from "../../apps/system-ui-server/src/client/core/Logger.js";
 export { SimpleEventEmitter } from "../../apps/system-ui-server/src/client/core/SimpleEventEmitter.js";

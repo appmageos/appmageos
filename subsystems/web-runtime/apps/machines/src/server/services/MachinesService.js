@@ -205,6 +205,7 @@ export default class MachinesService extends BaseService {
     if (shouldReconcileIncus) {
       try {
         const incusInstances = await this.incusProvider.listInstances();
+        await this.componentManager.keepDisks(incusInstances, Array.from(this.stateStore.components.values(), c => c.intent));
         for (const inst of incusInstances || []) {
           const matchingComp = Array.from(this.stateStore.components.values())
             .find(c => c.intent.runtimeName === inst.name);

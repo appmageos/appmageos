@@ -1,9 +1,13 @@
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
-import { access, readdir, stat, mkdir, writeFile, rename } from "node:fs/promises";
+import { access, readdir, realpath, stat, mkdir, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { FlatpakSource } from "./app-center/FlatpakSource.js";
-import { dataHomeOf } from "../creations/AppPackages.js";
+import { appsRoot, dataHomeOf } from "../creations/AppPackages.js";
+import { fetchRemoteImage } from "../helpers/remote-image.js";
+import { headOf, iconTypeOf } from "../../../../user-session-server/src/shared/inert-files.js";
+
+const ICON_EXTENSIONS = [".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".ico"];
 
 async function fileExistsSafe(targetPath) {
   try {
@@ -20,6 +24,7 @@ export default class IconService extends BaseService {
     this.iconCache = new Map();
     this.pendingIcons = new Map();
     this.missingIcons = new Map();
+    this.fetchImage = config.fetchImage || fetchRemoteImage;
     const cacheHome = process.env.XDG_CACHE_HOME || path.join(process.env.HOME || "/root", ".cache");
     this.webIconCacheDir = path.join(cacheHome, "appmage/icons");
     mkdir(this.webIconCacheDir, { recursive: true }).catch(() => {});
@@ -58,30 +63,60 @@ export default class IconService extends BaseService {
 
   registerHandler() {
     const fileServer = this.appServer.getFileServer();
-    fileServer.registerHandler("/assets/icons", async (req, res, next) => {
+    fileServer.registerHandler("/assets/icons", { access: "session", bytes: "remote" }, async (req, res, next) => {
       const iconName = req.query?.name;
       if (!iconName) return next();
       await this.sendIcon(iconName, res);
     });
 
-    fileServer.registerHandler("/assets/icons/:name", async (req, res) => {
+    fileServer.registerHandler("/assets/icons/:name", { access: "session", bytes: "remote" }, async (req, res) => {
       await this.sendIcon(req.params.name, res);
     });
   }
 
-  async sendIcon(iconName, res) {
-    const iconPath = await this.resolveIcon(iconName);
+  /**
+   * What a page may ask for: an icon's name, a public website's picture, or an icon file in one of
+   * the icon folders, an installed app's package or a registered app's own entry. Not any other path.
+   */
+  async mayRequest(name) {
+    if (typeof name !== "string" || !name.trim() || name.length > 2048 || name.includes("\0")) return false;
+    const icon = name.trim();
+    if (/^https?:\/\//iu.test(icon)) return true;
+    if (!path.isAbsolute(icon)) return !icon.split(/[\\/]/u).includes("..");
+    const file = await realpath(icon).catch(() => null);
+    if (!file) return false;
+    const home = process.env.HOME || os.homedir();
+    // Flatpak's icon folders hold links into the apps' own folders beside them.
+    const flatpaks = this.iconPaths.filter((root) => root.endsWith("/exports/share/icons")).map((root) => path.join(root, "../../../app"));
+    const roots = await Promise.all([...this.iconPaths, ...flatpaks, this.webIconCacheDir, appsRoot(dataHomeOf(home, process.env))].map((root) => realpath(root).catch(() => null)));
+    if (roots.some((root) => root && file.startsWith(root + path.sep))) return true;
+    const registry = await Promise.resolve(this.appServer?.getService?.("DesktopAppRegistryService")).catch(() => null);
+    const apps = await Promise.resolve(registry?.getApps?.()).catch(() => null);
+    return Boolean(apps?.some((app) => app.icon === icon));
+  }
 
-    if (iconPath && (await fileExistsSafe(iconPath))) {
+  /** An existing icon file's picture type, from its bytes; null for anything that is not a picture. */
+  async iconType(file) {
+    return file ? iconTypeOf(await headOf(file)) : null;
+  }
+
+  async sendIcon(iconName, res) {
+    const iconPath = await this.mayRequest(iconName) ? await this.resolveIcon(iconName) : null;
+    const type = await this.iconType(iconPath);
+
+    if (type) {
       // Revalidate every time (sendFile's ETag/Last-Modified make that a
       // cheap 304). A long max-age with stale-while-revalidate let WebKit's
       // disk cache keep serving old icons across logins after an update.
       res.set("Cache-Control", "public, no-cache");
+      res.set("Content-Type", type);
       return res.sendFile(iconPath);
     }
 
     const fallback = await this.resolveIcon("system-run");
-    if (fallback && (await fileExistsSafe(fallback))) {
+    const fallbackType = await this.iconType(fallback);
+    if (fallbackType) {
+      res.set("Content-Type", fallbackType);
       res.set("Cache-Control", "no-store, no-cache, must-revalidate");
       return res.sendFile(fallback);
     }
@@ -108,27 +143,28 @@ export default class IconService extends BaseService {
         const crypto = await import("crypto");
         const hash = crypto.createHash("md5").update(name).digest("hex");
         const parsedUrl = new URL(name);
-        const ext = path.extname(parsedUrl.pathname) || ".png";
+        // The name only helps GTK pick a loader; what is served is decided by the bytes.
+        const named = path.extname(parsedUrl.pathname).toLowerCase();
+        const ext = ICON_EXTENSIONS.includes(named) ? named : ".png";
         const cachePath = path.join(this.webIconCacheDir, `${hash}${ext}`);
 
-        if (await fileExistsSafe(cachePath)) {
+        if (await this.iconType(cachePath)) {
           this.iconCache.set(name, cachePath);
           return cachePath;
         }
 
         this.log.debug(`Downloading remote icon: ${name}`);
-        const response = await fetch(name, { signal: AbortSignal.timeout(5000) });
-        if (response.ok) {
-          const buffer = Buffer.from(await response.arrayBuffer());
-          const temporaryPath = `${cachePath}.${process.pid}.tmp`;
-          await writeFile(temporaryPath, buffer);
-          await rename(temporaryPath, cachePath);
-          this.iconCache.set(name, cachePath);
-          return cachePath;
-        }
+        const { bytes } = await this.fetchImage(name);
+        const temporaryPath = `${cachePath}.${process.pid}.tmp`;
+        await writeFile(temporaryPath, bytes);
+        await rename(temporaryPath, cachePath);
+        this.iconCache.set(name, cachePath);
+        return cachePath;
       } catch (err) {
         this.log.warn(`Failed to resolve/download remote icon ${name}: ${err.message}`);
       }
+      this.missingIcons.set(name, Date.now() + 60_000);
+      return null;
     }
 
     if (path.isAbsolute(name) && (await fileExistsSafe(name))) {

@@ -3,6 +3,7 @@ import { spawn, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { standardUserDirectories } from "./user-dirs.js";
+import { childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 const MP4_CONTAINERS = new Set(["moov", "trak", "mdia", "minf", "stbl"]);
 const MAX_BOXES = 4096;
@@ -38,7 +39,7 @@ export async function compactRecording(file, { execFileImpl = execFile, timeoutM
   const temp = `${file}.compact${file.slice(file.lastIndexOf("."))}`;
   try {
     await new Promise((resolve, reject) => execFileImpl("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-i", file, "-c", "copy", "-movflags", "+faststart", "-f", "mp4", temp],
-      { timeout: timeoutMs }, (error) => error ? reject(error) : resolve()));
+      { env: childEnvironment(), timeout: timeoutMs }, (error) => error ? reject(error) : resolve()));
     await rename(temp, file);
     return { compacted: true, bytes: (await stat(file)).size };
   } catch {
@@ -63,7 +64,7 @@ export function recordingTarget({ home, dirs = standardUserDirectories(home), vi
  * its centre, cropped on the GPU path to the part inside that output; colour is BT.709 limited range with matching
  * stream metadata. The pointer is drawn into the video unless `cursor` says otherwise.
  */
-export function recordArguments({ region = null, outputs = [], cursor = "embedded", audio = [], fps = 60, video = "screen" } = {}) {
+export function recordArguments({ region = null, output: monitor = null, outputs = [], cursor = "embedded", audio = [], fps = 60, video = "screen" } = {}) {
   const args = ["--record-cursor", cursor, "--record-fps", String(fps)];
   for (const track of audio) args.push("--record-audio", track);
   // Sound only (a voice recording): no video stream at all.
@@ -73,7 +74,7 @@ export function recordArguments({ region = null, outputs = [], cursor = "embedde
     return args;
   }
   if (!region) {
-    args.push("--record-video", "screen");
+    args.push("--record-video", monitor ? `screen:${monitor}` : "screen");
     return args;
   }
   const cx = region.x + region.width / 2;
@@ -256,7 +257,7 @@ export class ScreencastRecorder {
     return Boolean(this.current && !this.current.exited);
   }
 
-  async start({ command = RECORDER_COMMAND, args = [], env = process.env, filePath }) {
+  async start({ command = RECORDER_COMMAND, args = [], env = childEnvironment(), filePath }) {
     if (this.starting || this.holdsChild()) {
       const unsettled = this.current?.state === "unconfirmed";
       throw recorderError(unsettled ? "RECORDING_UNSETTLED" : "ALREADY_RECORDING",

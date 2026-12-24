@@ -19,6 +19,7 @@ PINS = {
 
 
 def download(url, target, size):
+    # verified-by: the caller compares the archive with the SHA-256 in PINS before it opens it
     deadline = time.monotonic() + 1200
     for attempt in range(3):
         if attempt:

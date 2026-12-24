@@ -302,15 +302,21 @@ test("StartupPanel lifecycle: render autostart applications", async () => {
   const { default: StartupPanel } = await import(path.join(settingsDir, "StartupPanel.js"));
   const panel = new StartupPanel();
   const shell = createMockShell({
-    "OSConfigurationRpc.getSettings": async () => ({
-      apps: [{ id: "app-1", name: "Discord", exec: "discord", comment: "Chat app" }]
-    })
+    "SystemRpc.listStartupApps": async () => [{ id: "app-1.desktop", name: "Discord", exec: "discord", comment: "Chat app" }]
   });
   const container = new MockElement("div");
 
   await panel.render(shell, container);
   assert.match(container.innerHTML, /Autostart Applications/, "StartupPanel should render autostart header");
   assert.match(container.innerHTML, /Discord/, "StartupPanel should list startup apps");
+  assert.match(container.innerHTML, /data-id="app-1\.desktop"[^>]*>Don't start at login<\/button>/, "each app can be turned off");
+
+  const failing = new StartupPanel();
+  const other = new MockElement("div");
+  const failingShell = createMockShell({ "SystemRpc.listStartupApps": async () => { throw new Error("/home/x: denied"); } });
+  await failing.render(Object.assign(failingShell, { log: { warn() {} } }), other);
+  assert.match(other.innerHTML, /Startup applications could not be read\./, "a failed read is not an empty list");
+  assert.doesNotMatch(other.innerHTML, /No applications configured|denied/);
 });
 
 test("LauncherAppsPanel lifecycle: render app visibility toggles", async () => {

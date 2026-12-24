@@ -123,7 +123,7 @@ fn prepare() {
         .build();
     // Settings only: the style sheet and signal handlers are added by create_window's
     // configure_app_webview when the spare is taken, so they are never doubled.
-    crate::bridge::apply_app_webview_settings(&webview);
+    crate::view_profile::apply(&webview, crate::view_profile::Profile::System);
     let crash_handler = webview.connect_web_process_terminated(|_, reason| {
         println!("[Gtk Shell] spare app view: web process ended ({:?}); preparing another later", reason);
         if let Some(spare) = SPARE.with(|s| s.borrow_mut().take()) {

@@ -1,15 +1,14 @@
 import { BaseClass, Logger } from "../runtime-kit/index.js";
-import { runPasswordHelper } from "../runtime-kit/password-helper.js";
-import { AssetServer, NO_STORE } from "./AssetServer.js";
+import { AssetServer, SharedAssetServer } from "./AssetServer.js";
 import { GatewayError, forbidden, gatewayErrorResponse, notFound } from "./GatewayErrors.js";
 import { proxyUnix } from "./Proxy.js";
 import { WebSocketRelay } from "./WebSocketRelay.js";
-import { UserDataHomes } from "./UserDataHomes.js";
-import { openOwnedFile, ownedFileBody } from "./OwnedFiles.js";
-import { GreeterSecret, loopbackPeerUid, originAllowed, STATE_CHANGING_METHODS } from "./CallerIdentity.js";
+import { AccountFiles, SessionInstalledApps } from "./AccountFiles.js";
+import { makeInert } from "../shared/inert-files.js";
+import { GreeterSecret, SessionSecrets, loopbackPeerUid, originAllowed, STATE_CHANGING_METHODS } from "./CallerIdentity.js";
 import {
-  APP_TOKEN_COOKIE, InstalledApps, appOrigin, appSecurityHeaders, bootPage, bootScript, classifyHost,
-  experienceSecurityHeaders, isReservedAppId, sameOriginOnly, withHeaders,
+  APP_TOKEN_COOKIE, appOrigin, appSecurityHeaders, bootPage, bootScript, classifyHost,
+  experienceSecurityHeaders, fromAnotherSite, isReservedAppId, navigatedFromAnotherSite, sameOriginOnly, asSystemFile, withHeaders,
 } from "./AppOrigins.js";
 import path, { dirname } from "node:path";
 import { execFile } from "node:child_process";
@@ -49,8 +48,12 @@ function sessionTtlMs() {
   return Number.isFinite(configured) && configured >= 1_000 ? configured : DEFAULT_SESSION_TTL_MS;
 }
 
-function sessionCookie(token, ttlMs) {
-  return `appmage_session=${encodeURIComponent(token)}; Path=/; Max-Age=${Math.floor(ttlMs / 1000)}; SameSite=Lax`;
+/**
+ * The session of the system pages: never readable by page script, never sent for another site. It has no end of
+ * its own: the token inside expires, and only the login being over ends the right to renew it (SessionRouter).
+ */
+function sessionCookie(token) {
+  return `appmage_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict`;
 }
 
 /**
@@ -65,17 +68,21 @@ function fromExperiencePage(request, origin) {
 }
 
 export class GatewayServer extends BaseClass {
-  constructor({ coreAssets, loginAssets, registry, sessions, applicationPackages = [], appsRoot, proxy = proxyUnix, relay = new WebSocketRelay(), greeterSecret = new GreeterSecret(), peerUid = loopbackPeerUid, installedApps = new InstalledApps(), userDataHomes = new UserDataHomes() }, appServer = null) {
+  constructor({ coreAssets, loginAssets, registry, sessions, applicationPackages = [], appsRoot, proxy = proxyUnix, relay = new WebSocketRelay(), greeterSecret = new GreeterSecret(), sessionSecrets = null, peerUid = loopbackPeerUid, accountFiles = null, installedApps = null }, appServer = null) {
     super(appServer);
-    this.installedApps = installedApps;
     this.appRoots = new Map(); // "<uid>:<id>" -> { version, root, at } | { version, pending }
     this.port = Number(process.env.APPMAGE_GATEWAY_PORT) || 7070;
     this.greeterSecret = greeterSecret;
+    // Beside the active-session files, which the gateway also keeps in /run.
+    this.sessionSecrets = sessionSecrets || new SessionSecrets(sessions?.capabilityRoot ? { root: path.join(dirname(sessions.capabilityRoot), "session-secrets") } : {});
     this.peerUid = peerUid;
     this.coreAssets = coreAssets instanceof AssetServer ? coreAssets : new AssetServer({ root: coreAssets });
     this.registry = registry;
     this.sessions = sessions;
     this.proxy = proxy;
+    // This process can open no account's file: the account's session does (AccountFiles.js).
+    this.accountFiles = accountFiles || new AccountFiles({ proxy, socketRoot: sessions?.socketRoot });
+    this.installedApps = installedApps || new SessionInstalledApps(this.accountFiles);
     this.relay = relay;
     // Like core client source, immutable built-in client modules must load
     // before the app has authenticated its runtime transport. Never expose a
@@ -119,21 +126,6 @@ export class GatewayServer extends BaseClass {
     // <script src> can only ever resolve against THIS gateway's own origin,
     // never an arbitrary filesystem path).
     //
-    // Second bug found live testing this fix: this gateway process itself
-    // runs as root (unlike ExperienceRuntimeService, which runs inside the
-    // per-uid session/main.js process AS that uid) -- computing this root
-    // from process.env.HOME/XDG_DATA_HOME here (matching
-    // ExperienceRuntimeService's editableProjectsRoot(), the first thing
-    // tried) resolves against ROOT's own home, not the actual desktop
-    // user's, silently pointing at a directory that doesn't exist and
-    // making every request 404 out of AssetServer.resolve() -- which then
-    // fell through to this file's final proxy-to-session-socket fallback
-    // and surfaced as a confusing unrelated 502 UPSTREAM_UNAVAILABLE, not
-    // a 404. The root is therefore keyed off the resolved request identity's
-    // uid (see the multi-user note below), not the process environment.
-    // (The chat media/blobs routes further down still hardcode uid 1000;
-    // tracked as a separate task.)
-    //
     // AssetServer's existing realpath+isInside canonicalization is what
     // actually enforces "only inside this root, no traversal" -- serving
     // an arbitrary CLIENT-SUPPLIED absolute path directly (instead of a
@@ -142,17 +134,8 @@ export class GatewayServer extends BaseClass {
     // would defeat that guarantee, which is why this stays a second fixed
     // AssetServer root instead of a generic passthrough.
     //
-    // Multi-user fix (2026-10-03): the uid-1000-only assumption above broke
-    // every other user (confirmed live: a VM booted from the installer image
-    // runs its live desktop as uid 953, so every /experience-project/ request
-    // 404'd and the session went to ERROR). The root is now resolved per
-    // request from the session identity (same `sessions.resolve()` the
-    // proxy routes use), with a cached AssetServer per uid. There is NO
-    // fallback user: an unresolvable identity is refused (fail closed). The
-    // uid is coerced to a plain integer before it is ever interpolated into
-    // a path.
-    this.experienceProjectsAssetsByUid = new Map();
-    this.userDataHomes = userDataHomes;
+    // Whose projects: the caller's, by the kernel's word (#experienceHost). An unresolvable caller is
+    // refused; there is no fallback account. The files come from that account's session.
 
     // OS Asset Engine local content-addressed cache (2026-09-16, "make
     // Experience practical" pass -- real bug found live): a resolved
@@ -167,66 +150,19 @@ export class GatewayServer extends BaseClass {
     // root-plus-AssetServer pattern as experienceHostAssets/
     // experienceProjectsAssets above -- never a generic passthrough of a
     // client-supplied path, for the same traversal-safety reason those
-    // two document. Root matches AssetEngineService.js's own OBJECTS_ROOT
-    // constant exactly (CACHE_ROOT/objects/sha256) -- keep both in sync by
-    // hand if either changes; there is no single shared source for this
-    // one path today.
-    this.experienceAssetCache = new AssetServer({
-      root: "/var/lib/appmage/assets/objects/sha256",
-    });
+    // two document: only what root has proven (SharedStores), by its hash.
+    this.experienceAssetCache = new SharedAssetServer();
   }
 
-  /**
-   * The AssetServer for the requesting user's own Experience projects tree (see the constructor
-   * comment). Fails CLOSED: an unresolvable identity or a non-integer uid is refused outright --
-   * there is deliberately no default user, since falling back to another account's tree would
-   * serve one user's files to a different (or unauthenticated) requester.
-   */
   /** The caller's uid: its session identity, else the loopback peer (same rule as Experience projects). */
   async callerUid(request, nativeServer) {
     let raw = null;
-    try { raw = (await this.resolveIdentity(request))?.uid; } catch { raw = null; }
+    try { raw = (await this.resolveIdentity(request, undefined, nativeServer))?.uid; } catch { raw = null; }
     if (raw == null) {
       try { raw = await this.peerUid(nativeServer?.requestIP?.(request), this.port); } catch { raw = null; }
     }
     const uid = (typeof raw === "number" || typeof raw === "string") && /^\d{1,10}$/.test(String(raw)) ? Number(raw) : NaN;
     return Number.isSafeInteger(uid) && uid > 0 ? uid : null;
-  }
-
-  /**
-   * A chat media file or blob of the caller (opened, owned by the caller, never through a link;
-   * OwnedFiles.js), or null. Names are single path segments. Nothing is served while the caller's
-   * home is not open (UserDataHomes).
-   */
-  async chatFileFor(request, nativeServer, kind, name) {
-    if (!name || name.includes("/") || name.includes("\0") || name === "." || name === "..") return null;
-    const uid = await this.callerUid(request, nativeServer);
-    if (uid === null) return null;
-    const dataHome = await this.userDataHomes.dataHome(uid).catch(() => null);
-    if (!dataHome) return null;
-    return openOwnedFile(path.join(dataHome, "appmage", "chat", kind), name, uid);
-  }
-
-  async experienceProjectsServerFor(request) {
-    const identity = await this.resolveIdentity(request);
-    // Strict: only a non-negative integer or its plain decimal string. Number() alone would map
-    // null, "", false and [] to 0 (root) and accept "1e3"/"0x10"-style spellings.
-    const raw = identity?.uid;
-    const uid = (typeof raw === "number" || typeof raw === "string") && /^\d{1,10}$/.test(String(raw)) ? Number(raw) : NaN;
-    if (!Number.isSafeInteger(uid)) throw forbidden("Session identity is required for Experience project assets");
-    return this.experienceProjectsServerForUid(uid);
-  }
-
-  /** One asset server per uid and data home; the data home comes from the resolver (it moves into the home at the first 0.3 login). */
-  async experienceProjectsServerForUid(uid) {
-    const dataHome = await this.userDataHomes.dataHome(uid);
-    const root = path.join(dataHome, "appmage", "experience", "projects");
-    let server = this.experienceProjectsAssetsByUid.get(uid);
-    if (!server || server.root !== root) {
-      server = new AssetServer({ root, cacheControl: NO_STORE, ownerUid: uid });
-      this.experienceProjectsAssetsByUid.set(uid, server);
-    }
-    return server;
   }
 
   async handle(request, nativeServer) {
@@ -240,7 +176,7 @@ export class GatewayServer extends BaseClass {
         if (scope.kind === "app" ? request.headers.get("origin") !== scope.origin : !originAllowed(request, this.port)) {
           throw forbidden("Cross-origin connection refused");
         }
-        const identity = scope.kind === "app" ? await this.appIdentity(request, scope) : await this.resolveIdentity(request);
+        const identity = scope.kind === "app" ? await this.appIdentity(request, scope) : await this.resolveIdentity(request, undefined, nativeServer);
         if (!nativeServer?.upgrade(request, { data: { identity } })) {
           return new Response("WebSocket upgrade failed", { status: 400 });
         }
@@ -259,9 +195,9 @@ export class GatewayServer extends BaseClass {
    * first-party caller that lost its token shows up in the journal by path
    * instead of failing silently.
    */
-  async resolveIdentity(request, scope) {
+  async resolveIdentity(request, scope, nativeServer) {
     try {
-      return scope ? await this.sessions.resolve(request, scope) : await this.sessions.resolve(request);
+      return await this.sessions.resolve(request, scope, async () => this.peerUid(nativeServer?.requestIP?.(request), this.port));
     } catch (error) {
       if (error instanceof GatewayError && error.status === 401) this.noteRefusal(request, error);
       throw error;
@@ -285,35 +221,11 @@ export class GatewayServer extends BaseClass {
     });
   }
 
-  async handleAuthenticate(body, request) {
-    const params = body.params || {};
-    const username = params.username;
-    const password = params.password;
-    try {
-      // Password on stdin, never argv (readable by every local user through /proc). The
-      // helper's output is never logged: it can name the account or echo input.
-      const { code: status } = await runPasswordHelper(username, password);
-      if (status !== 0) this.log.warn(`Authentication script failed with code ${Number(status) || 0}`);
-      return Response.json({
-        v: 1,
-        type: "result",
-        id: body.id,
-        result: { success: status === 0 }
-      });
-    } catch (err) {
-      this.log.error("Authentication execution failed in gateway:", err);
-      return Response.json({
-        v: 1,
-        type: "result",
-        id: body.id,
-        result: { success: false }
-      });
-    }
-  }
-
   async fetch(request, nativeServer) {
     try {
       const url = new URL(request.url);
+      const scope = classifyHost(request, this.port);
+      if (scope.kind === "invalid") return gatewayErrorResponse(notFound());
 
       if (url.pathname === "/api/health") {
         return Response.json({ status: "ok", ready: true, appId: "com.appmage.core" });
@@ -326,8 +238,6 @@ export class GatewayServer extends BaseClass {
       }
       // Installed apps and Experiences have origins of their own; nothing of the system origin is
       // reachable from them (audit F1/F2).
-      const scope = classifyHost(request, this.port);
-      if (scope.kind === "invalid") return gatewayErrorResponse(notFound());
       if (scope.kind === "app") return await this.#appHost(request, url, scope);
       if (scope.kind === "experience") return await this.#experienceHost(request, url, nativeServer);
       // A website (or a sandboxed frame, Origin "null") can send a simple
@@ -337,19 +247,26 @@ export class GatewayServer extends BaseClass {
       if (STATE_CHANGING_METHODS.has(request.method) && !originAllowed(request, this.port)) {
         return gatewayErrorResponse(forbidden("Cross-origin request refused"));
       }
+      // A website never opens or frames anything here. The Browser refuses such loads itself
+      // (shell/src/tab_policy.rs); this is the gateway's own answer.
+      if (navigatedFromAnotherSite(request)) {
+        this.log.warn("Refused a page load from another site", { route: url.pathname.split("/").slice(0, 3).join("/") });
+        return gatewayErrorResponse(forbidden("Cross-origin request refused"));
+      }
 
       if (url.pathname === "/api/session/refresh" && request.method === "POST") {
         const ttlMs = sessionTtlMs();
         const { identity, token } = await this.sessions.refreshCapability(request, Date.now() + ttlMs);
         return Response.json({
           success: true,
-          sessionToken: token,
+          // A page has it as its cookie; only a program that sent its token itself gets the new one back.
+          ...((request.headers.get("authorization") || "").startsWith("Bearer ") ? { sessionToken: token } : {}),
           expiresIn: Math.floor(ttlMs / 1000),
           uid: identity.uid,
         }, {
           headers: {
             "cache-control": "no-store",
-            "set-cookie": sessionCookie(token, ttlMs),
+            "set-cookie": sessionCookie(token),
           },
         });
       }
@@ -364,9 +281,6 @@ export class GatewayServer extends BaseClass {
           const body = await request.clone().json();
           if (body?.method === "AuthRpc.issueGreetdSessionToken") {
             return await this.handleIssueGreetdSessionToken(body, request, nativeServer);
-          }
-          if (body?.method === "AuthRpc.authenticate") {
-            return await this.handleAuthenticate(body, request);
           }
         } catch (e) {
           // ignore and let it route to user runtime socket
@@ -404,7 +318,7 @@ export class GatewayServer extends BaseClass {
                      url.pathname !== "/healthz";
       if (isPage) {
         const res = await this.coreAssets.serve("/index.html", request);
-        if (res) return res;
+        if (res) return asSystemFile(res, "/index.html");
       }
 
       // 3. Serve logo.png / public/logo.png from /usr/share/appmage/logo.png
@@ -433,12 +347,9 @@ export class GatewayServer extends BaseClass {
         if (res) return res;
       }
 
-      // 4.2 Serve a user's own EDITABLE Experience project tree (see the
-      // experienceProjectsAssets comment in the constructor above).
-      if (url.pathname.startsWith("/experience-project/")) {
-        const res = await (await this.experienceProjectsServerFor(request)).serve(url.pathname.slice("/experience-project".length), request);
-        if (res) return res;
-      }
+      // 4.2 A user's own EDITABLE Experience project tree is served on the Experience host only
+      // (#experience below): its pages and modules never load on the system origin.
+      if (url.pathname.startsWith("/experience-project/")) return gatewayErrorResponse(notFound());
 
       // 4.3 Serve the OS Asset Engine's local content-addressed cache (see
       // the experienceAssetCache comment in the constructor above) --
@@ -446,34 +357,29 @@ export class GatewayServer extends BaseClass {
       // a resolved asset's localPath instead of an unloadable file:// one.
       if (url.pathname.startsWith("/experience-asset-cache/")) {
         const res = await this.experienceAssetCache.serve(url.pathname.slice("/experience-asset-cache".length), request);
-        if (res) return res;
+        if (res) return new Response(res.body, { status: res.status, headers: makeInert(new Headers(res.headers)) });
       }
 
       // 4.5 Serve chat media files and blobs from the caller's own data home (the resolver's;
       // inside the person's home since 0.3 -- user-home-persistence.md section 1b).
       if (url.pathname.startsWith("/api/chat/media/") || url.pathname.startsWith("/api/blobs/")) {
+        // Found by the caller's uid, which every page the person opens shares: first-party pages only.
+        if (fromAnotherSite(request)) throw forbidden("Cross-origin request refused");
         const media = url.pathname.startsWith("/api/chat/media/");
-        const name = decodeURIComponent(url.pathname.slice(media ? "/api/chat/media/".length : "/api/blobs/".length));
-        const file = await this.chatFileFor(request, nativeServer, media ? "media" : "blobs", name);
-        if (file) {
-          const headers = { "Content-Type": media ? "image/jpeg" : "application/octet-stream", "Cache-Control": "private, max-age=86400",
-            "Content-Length": String(file.info.size) };
-          if (request.method === "HEAD") {
-            await file.handle.close().catch(() => {});
-            return new Response(null, { headers });
-          }
-          return new Response(ownedFileBody(file), { headers });
-        }
+        const uid = await this.callerUid(request, nativeServer);
+        const name = url.pathname.slice(media ? "/api/chat/media/".length : "/api/blobs/".length);
+        const file = uid === null ? null : await this.accountFiles.serve(uid, media ? "chat-media" : "chat-blobs", `/${name}`, request);
+        if (file) return new Response(file.body, { status: file.status, headers: makeInert(new Headers(file.headers)) });
         return gatewayErrorResponse(notFound());
       }
 
 
 
-      // User files belong to the authenticated session, not the root gateway.
+      // User files belong to the authenticated session, not the gateway.
       // The gateway has PrivateTmp and cannot see the session's /tmp files;
       // the session handler also supplies MIME and HTTP Range responses.
       if (url.pathname === "/api/files/stream" || url.pathname === "/api/media/stream") {
-        const identity = await this.resolveIdentity(request);
+        const identity = await this.resolveIdentity(request, undefined, nativeServer);
         if (url.pathname === "/api/media/stream") {
           const streamUrl = new URL(request.url);
           streamUrl.pathname = "/api/files/stream";
@@ -484,14 +390,14 @@ export class GatewayServer extends BaseClass {
 
       // 5. Serve local core client assets (assets, core, components, appearance, layouts, etc.)
       const res = await this.coreAssets.serve(url.pathname, request);
-      if (res) return res;
+      if (res) return asSystemFile(res, url.pathname);
 
       // 6. App route handler
       const appMatch = APP_ROUTE.exec(url.pathname);
       if (appMatch) return await this.#app(request, appMatch[1], appMatch[2] || "/");
 
       // 7. Proxy everything else to user session socket (unhandled assets, dynamic API, /rpc, /readyz)
-      const identity = await this.resolveIdentity(request);
+      const identity = await this.resolveIdentity(request, undefined, nativeServer);
       return await this.proxy(request, identity.socket, identity);
     } catch (error) {
       return gatewayErrorResponse(error);
@@ -504,8 +410,10 @@ export class GatewayServer extends BaseClass {
    *
    * - root (session supervisors, os-cfg as root): any human account; reuses
    *   that account's live session so a desktop already running keeps its token.
-   * - the account itself (os-cfg in a terminal, appmage-start-session when the
-   *   greeter did not pass a token): its own token, same reuse rule.
+   * - the account itself (appmage-session-token, when the greeter did not pass
+   *   a token): its own token, same reuse rule, and only with the account's
+   *   session secret (SessionSecrets). The same uid alone is not proof of being
+   *   the person's session: installed apps run under it too.
    * - the greeter account, after PAM: any human account, and only with the
    *   per-boot greeter secret. This is a new login, so it starts a new session.
    *
@@ -542,13 +450,17 @@ export class GatewayServer extends BaseClass {
       userEntry = null;
     }
 
-    const greeterUid = await this.sessions.greeterIdentity?.().then(identity => Number(identity.uid)).catch(() => null);
+    const greeterUid = (await this.sessions.greeterAccount?.()) ?? null;
     const isRoot = callerUid === 0;
     const isGreeter = greeterUid !== null && callerUid === greeterUid;
     const isSelf = userEntry !== null && callerUid === userEntry.uid;
     if (!isRoot && !isGreeter && !isSelf) {
       this.log.warn("Refused session-token request", { callerUid, username });
       return refuse("Unauthorized greeter token request.", 401, "UNAUTHORIZED");
+    }
+    if (isSelf && !isRoot && !(await this.sessionSecrets.matches(callerUid, params.sessionSecret))) {
+      this.log.info("Session token requested without the account's session secret", { callerUid });
+      return refuse("Read the account's session secret and ask again with it.", 403, "SESSION_SECRET_REQUIRED");
     }
     if (isGreeter && !isSelf && !(await this.greeterSecret.matches(params.greeterSecret))) {
       this.log.warn("Refused greeter session-token request without the greeter secret", { callerUid });
@@ -644,12 +556,23 @@ export class GatewayServer extends BaseClass {
     });
     const frame = await (await this.proxy(call, caller.socket, system)).json().catch(() => null);
     const result = frame?.type === "result" ? frame.result : null;
-    if (result?.ok && typeof result.root === "string" && path.isAbsolute(result.root)) return result.root;
+    if (result?.ok) {
+      const files = this.#appFiles(app.id, caller.uid, result);
+      if (files) return files;
+    }
     const code = result?.code || frame?.error?.code || "APP_FILES_UNAVAILABLE";
     if (code === "APP_DISABLED") throw forbidden(result?.error || "This app is turned off");
     if (code === "NOT_FOUND") throw notFound("App is not installed");
     if (code === "APP_DAMAGED") throw new GatewayError(409, code, "The app's files are damaged; install it again");
     throw new GatewayError(502, code, "The app's files are not available");
+  }
+
+  /** The app's files of one version. The session says which version is current and whether it is a mounted image. */
+  #appFiles(appId, uid, { version, image }) {
+    const slot = Number(version);
+    if (!Number.isSafeInteger(slot) || slot < 1) return null;
+    const area = image === true ? "app-image" : "app-folder";
+    return { serve: (pathname, request) => this.accountFiles.serve(uid, area, `/${appId}/${slot}${pathname}`, request) };
   }
 
   /**
@@ -703,7 +626,7 @@ export class GatewayServer extends BaseClass {
       if (url.pathname === "/__appmage/boot.js") {
         return secure(new Response(bootScript(app), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } }));
       }
-      const files = new AssetServer({ root: await this.appFileRoot(app, caller), index: "src/client/index.html" });
+      const files = await this.appFileRoot(app, caller);
       if (url.pathname === "/" || url.pathname === "/index.html") {
         const page = await files.serve("/src/client/index.html", request);
         return secure(page || new Response(bootPage(app), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } }));
@@ -742,8 +665,7 @@ export class GatewayServer extends BaseClass {
         let uid = null;
         try { uid = await this.peerUid(nativeServer?.requestIP?.(request), this.port); } catch { uid = null; }
         if (!Number.isSafeInteger(uid) || uid <= 0) throw forbidden("The caller could not be identified");
-        const server = await this.experienceProjectsServerForUid(uid);
-        return secure(await server.serve(url.pathname.slice("/experience-project".length), request) || gatewayErrorResponse(notFound()));
+        return secure(await this.accountFiles.serve(uid, "experience-projects", url.pathname.slice("/experience-project".length), request) || gatewayErrorResponse(notFound()));
       }
       return secure(gatewayErrorResponse(notFound()));
     } catch (error) {

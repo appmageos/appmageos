@@ -5,7 +5,7 @@ status: active
 date: 2026-08-20
 guide: architecture
 version: 1.4.0
-last_updated: 2026-12-17
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -127,7 +127,8 @@ OsBrowserApp (Lightweight coordinator)
 
 ### F. Privacy, Security & Content Blocking
 * **Ad & Tracker Blocking**: Built-in `WebKitUserContentFilterStore` compiling EasyList and privacy rulesets directly into WebKit bytecode for zero-overhead blocking.
-* **Per-Site Permissions**: Dedicated permission management bar for Geolocation, Camera, Microphone, Notifications, and Screen Sharing.
+* **Per-Site Permissions**: Dedicated permission management bar for Geolocation, Camera, Microphone, Notifications, and Screen Sharing. Screen sharing asks each time. Going on after a certificate warning needs a real click of the person.
+* **Pages opened from a file** load nothing from the web by themselves (`shell/src/local_pages.rs`). The Browser names the file and the hosts and asks; the answer holds for that file in that window. The rules are B-SEC-5 and B-PERM-1 in the app's own guide (`apps/browser/docs/usage.md`).
 * **HTTPS Upgrade Policy**: Automatic HTTPS-First mode with fallback warnings for insecure HTTP connections.
 * **Password Manager Integration**: Form autofill and password saving backed by the OS Keyring (`org.freedesktop.secrets` / `OsWalletApp`).
 

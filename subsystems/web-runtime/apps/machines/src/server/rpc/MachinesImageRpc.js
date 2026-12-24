@@ -11,7 +11,7 @@ export default class MachinesImageRpc extends BaseRpc {
     return await this.appServer.getService("MachinesService");
   }
 
-  @rpcMethod({ permission: "system-only", description: "List available images", schema: z.object({ category: z.string().optional() }).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List available images", schema: z.object({ category: z.string().optional() }).optional() })
   async list(params = {}) {
     const s = await this.service();
     return await s.imageManager.listImages(params.category || "all");

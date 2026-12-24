@@ -93,7 +93,7 @@ export class ChatConversationHeader {
           <!-- Avatar & Contact Info -->
           <div class="chat-header-avatar" id="btn-header-avatar" style="background-color: ${providerColor};" title="View details" data-i18n-title="View details">
             ${photoUrl ? `
-              <img class="chat-header-avatar-img" src="${escapeHtml(photoUrl)}" alt="${escapeHtml(conv.title || '')}" onerror="this.style.display='none'; this.nextElementSibling.style.display='inline-flex';" />
+              <img class="chat-header-avatar-img" src="${escapeHtml(photoUrl)}" alt="${escapeHtml(conv.title || '')}" data-img-fallback="next" data-img-fallback-display="inline-flex" />
               <span class="chat-header-avatar-fallback" style="display:none;">${avatarContent}</span>
             ` : avatarContent}
           </div>

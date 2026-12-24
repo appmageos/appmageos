@@ -94,3 +94,27 @@ test("whole-pixel regions keep at least 20x20 and the window id", () => {
   assert.deepEqual(r, { x: 10, y: 6, width: 20, height: 20, windowId: 7 });
   assert.equal(overlay.constructor.wholeRegion(null), null);
 });
+
+// Hiding the tool for a capture outlived the capture: after a video the tool opened invisibly.
+test("the tool is visible when it opens after a video, a timed photo or a photo by shortcut", withWindow(async () => {
+  for (const capture of [
+    (overlay) => overlay.triggerCapture({ type: "screen", mediaType: "screencast" }),
+    (overlay) => overlay.triggerCapture({ type: "screen", mediaType: "screenshot", delaySeconds: 1 }),
+    (overlay) => overlay.runQuick("capture_screen")
+  ]) {
+    const { overlay, calls } = setup();
+    let duringCapture = null;
+    const call = overlay.appClient.rpcClient.call;
+    overlay.appClient.rpcClient.call = (method, params) => {
+      if (/captureScreenshot|startScreencast/u.test(method)) duringCapture = overlay.root.style.visibility;
+      return call(method, params);
+    };
+    overlay.renderContent = () => {};
+    overlay.countdown = async () => {};
+    await capture(overlay);
+    assert.ok(calls.length > 0);
+    assert.equal(duringCapture, "hidden", "nothing of the tool is in the capture");
+    overlay.activate();
+    assert.equal(overlay.root.style.visibility, "visible");
+  }
+}));

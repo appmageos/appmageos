@@ -29,6 +29,9 @@ export const SUBAGENT_ACTIVE = ACTIVE;
 const LOOP_PAGE = 40;
 const LOOP_REFRESH_MS = 500;
 
+/** Its sentence leaves something out: approving it needs the rest in view. */
+const needsDetails = (request) => Boolean(request?.cut || request?.filesChanged || request?.descriptionUnchecked);
+
 /** The badge: how many run, and whether one waits on the user. */
 export function subAgentCounts(agents = [], approvals = []) {
   const visible = agents.filter((a) => a.status !== "closed");
@@ -81,6 +84,7 @@ export class AgentSubAgentsPanel {
     this.container = null; // the side panel
     this.agents = [];
     this.approvals = [];
+    this._details = new Map(); // approval id -> everything it does, once shown
     this.open = false;
     this.openAgentId = null;
     this._loadSeq = 0;
@@ -193,6 +197,7 @@ export class AgentSubAgentsPanel {
         if (!request?.rootThreadId) return;
         const before = this.approvals.length;
         this.approvals = this.approvals.filter((a) => a.id !== request.id);
+        this._details.delete(request.id);
         if (before !== this.approvals.length) this.render();
       },
     };
@@ -400,10 +405,21 @@ export class AgentSubAgentsPanel {
     const who = this._requester(request);
     words.textContent = `${who ? `${who}: ` : ""}${request.description || request.toolName}`;
     text.append(icon("bi-shield-lock-fill"), words);
+    // Not everything is in the sentence: Approve first shows the rest, then answers.
+    const details = this._details.get(request.id);
+    if (details !== undefined) {
+      li.classList.add("is-open");
+      const all = document.createElement("pre");
+      all.className = "aga-approval-code aga-subagent-approval-all";
+      all.tabIndex = 0;
+      all.setAttribute("dir", "auto");
+      all.textContent = details;
+      text.append(all);
+    }
     const approve = document.createElement("button");
     approve.type = "button";
     approve.dataset.answer = "approve";
-    approve.textContent = this.t(approveText(request));
+    approve.textContent = this.t(needsDetails(request) && details === undefined ? "Show everything" : approveText(request));
     const deny = document.createElement("button");
     deny.type = "button";
     deny.dataset.answer = "deny";
@@ -555,14 +571,21 @@ export class AgentSubAgentsPanel {
   async answer(approvalId, approved) {
     // A sub-agent's command as administrator takes the system password dialog.
     const request = this.approvals.find((a) => a.id === approvalId);
+    const whole = needsDetails(request);
+    if (approved && whole && !this._details.has(approvalId)) {
+      const { details = "" } = (await this.host.rpc("AiAgentRpc.approvalDetails", { approvalId })) || {};
+      this._details.set(approvalId, String(details));
+      this.render();
+      return false;
+    }
     let context;
     if (approved && request?.elevation) {
       const need = typeof request.elevation === "object" ? request.elevation : { appId: "org.appmage.Agent", scopes: [request.elevation] };
-      const elevationToken = await this.host.requestElevationForApp({ id: need.appId, name: this.t("Assistant") }, need.scopes, { reason: request.description });
+      const elevationToken = await this.host.requestElevationForApp({ id: need.appId, name: this.t("Assistant") }, need.scopes, { reason: request.description, approvalId });
       if (!elevationToken) return false;
       context = { elevationToken };
     }
-    await this.host.rpc("AiAgentRpc.answerApproval", { approvalId, approved }, context);
+    await this.host.rpc("AiAgentRpc.answerApproval", { approvalId, approved, ...(approved && whole ? { shownWhole: true } : {}) }, context);
     this.approvals = this.approvals.filter((a) => a.id !== approvalId);
     this.render();
     return true;

@@ -1,22 +1,19 @@
-import dbus from "../helpers/dbus.js";
+import { closeBus, openBus, sessionBus } from "../helpers/system-bus.js";
 
 const SERVICE = "com.github.Baresip";
 const OBJECT_PATH = "/baresip";
 const INTERFACE = "com.github.Baresip";
 
 export default class BaresipControl {
-  constructor({ busFactory = () => {
-    const uid = process.getuid?.() ?? 1000;
-    const runtimeDir = process.env.XDG_RUNTIME_DIR || `/run/user/${uid}`;
-    return dbus.sessionBus({ busAddress: process.env.DBUS_SESSION_BUS_ADDRESS || `unix:path=${runtimeDir}/bus` });
-  } } = {}) {
+  constructor({ busFactory = () => sessionBus() } = {}) {
     this.busFactory = busFactory;
     this.bus = null;
     this.iface = null;
     this.eventHandler = null;
   }
 
-  async connect(eventHandler) {
+  /** `onLost` runs when the bus goes away after this worked; the caller connects again. */
+  async connect(eventHandler, onLost = null) {
     if (this.iface) return;
     // Live-confirmed 2026-08-29: after a cold boot, VoipService's first connect
     // attempt can race baresip's own D-Bus name registration and fail with "The
@@ -30,16 +27,25 @@ export default class BaresipControl {
     // keep poisoning every subsequent attempt on that same bus object. Always
     // start each attempt from a genuinely fresh bus connection.
     if (this.bus) {
-      try { this.bus.disconnect(); } catch {}
+      closeBus(this.bus);
       this.bus = null;
     }
-    this.bus = this.busFactory();
+    let lost;
+    const gone = new Promise((_resolve, reject) => { lost = reject; });
+    gone.catch(() => {}); // it may go away long after this
+    const bus = this.bus = await openBus(this.busFactory, (error) => {
+      lost(new Error(`the session bus connection ended: ${error?.message || "closed"}`));
+      if (this.bus !== bus) return;
+      const worked = Boolean(this.iface);
+      this.iface = this.eventHandler = this.bus = null;
+      if (worked) onLost?.();
+    });
     try {
-      const object = await this.bus.getProxyObject(SERVICE, OBJECT_PATH);
+      const object = await Promise.race([bus.getProxyObject(SERVICE, OBJECT_PATH), gone]);
       this.iface = object.getInterface(INTERFACE);
     } catch (error) {
-      try { this.bus.disconnect(); } catch {}
-      this.bus = null;
+      closeBus(bus);
+      if (this.bus === bus) this.bus = null;
       throw error;
     }
     this.eventHandler = (eventClass, type, rawPayload) => {
@@ -59,7 +65,8 @@ export default class BaresipControl {
     if (this.iface && this.eventHandler) this.iface.off("event", this.eventHandler);
     this.iface = null;
     this.eventHandler = null;
-    if (this.bus) this.bus.disconnect();
+    const bus = this.bus;
     this.bus = null;
+    closeBus(bus);
   }
 }

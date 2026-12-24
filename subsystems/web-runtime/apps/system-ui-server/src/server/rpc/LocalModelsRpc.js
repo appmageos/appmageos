@@ -22,7 +22,7 @@ export default class LocalModelsRpc extends BaseRpc {
     this.appServer.io?.emit("local-ai:model-download-status", { id, ...payload });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List every catalog model with this machine's live eligibility and install state, plus a hardware summary -- backs the Settings -> AI Models panel.",
     schema: z.object({}).optional(),
   })

@@ -18,6 +18,14 @@ runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "/run/user/1000")
 env_wl = {**os.environ, "WAYLAND_DISPLAY": os.environ.get("WAYLAND_DISPLAY", "wayland-1"), "XDG_RUNTIME_DIR": runtime_dir}
 
 
+def _own(path):
+    # Every account can put a socket here. Only the one this account's compositor made may get the clipboard.
+    try:
+        return os.lstat(path).st_uid == os.getuid()
+    except OSError:
+        return False
+
+
 def detect_x11_display():
     # Wayfire (wlroots) starts Xwayland lazily and never exports DISPLAY into
     # this session or the systemd/D-Bus activation environment, so a hardcoded
@@ -29,7 +37,7 @@ def detect_x11_display():
         return explicit
     for path in sorted(glob.glob("/tmp/.X11-unix/X*")):
         suffix = os.path.basename(path)[1:]
-        if suffix.isdigit():
+        if suffix.isdigit() and _own(path):
             return f":{suffix}"
     return None
 

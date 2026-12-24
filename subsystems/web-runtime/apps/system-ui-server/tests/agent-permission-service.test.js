@@ -6,24 +6,20 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import { AgentPermissionService } from "../src/server/ai/permissions/AgentPermissionService.js";
-import { PermissionPolicyStore } from "../src/server/ai/permissions/PermissionPolicyStore.js";
+import { BUILT_IN_PROFILES } from "../src/server/ai/permissions/PermissionProfiles.js";
 import { PersistentApprovalStore } from "../src/server/ai/permissions/PersistentApprovalStore.js";
 
 describe("AgentPermissionService Evaluation and Approval Lifecycle", () => {
   let tempBase;
   let permissionService;
-  let policyStore;
   let approvalStore;
 
   beforeEach(async () => {
     tempBase = await fs.promises.mkdtemp(path.join(os.tmpdir(), "appmage-perm-test-"));
-    const settingsDir = path.join(tempBase, "settings");
     const approvalsPath = path.join(tempBase, "approvals.json");
-    await fs.promises.mkdir(settingsDir, { recursive: true });
 
-    policyStore = new PermissionPolicyStore(settingsDir);
     approvalStore = new PersistentApprovalStore(approvalsPath);
-    permissionService = new AgentPermissionService(null, { policyStore, approvalStore });
+    permissionService = new AgentPermissionService(null, { policyOf: async () => ({ profile: BUILT_IN_PROFILES[0] }), homeOf: () => tempBase, approvalStore });
   });
 
   afterEach(async () => {
@@ -63,7 +59,7 @@ describe("AgentPermissionService Evaluation and Approval Lifecycle", () => {
     for (const method of blockedRpcs) {
       const res = await permissionService.evaluatePermissionRequest({
         threadId: "t1",
-        toolName: "os_cfg_call_rpc",
+        toolName: "os_rpc_call",
         action: "os.rpc",
         args: { method }
       });
@@ -72,12 +68,11 @@ describe("AgentPermissionService Evaluation and Approval Lifecycle", () => {
     }
   });
 
-  it("voiceMode asks like any other turn (the request goes to the screen, not refused)", async () => {
+  it("a command nothing allows is asked about", async () => {
     const res = await permissionService.evaluatePermissionRequest({
       threadId: "t1",
       toolName: "run_shell_command",
       args: { command: "touch /tmp/notes.txt" }, // Not a command the Default profile allows
-      scope: { voiceMode: true, homeDir: "/home/user" }
     });
 
     expect(res.decision).toBe("approval");

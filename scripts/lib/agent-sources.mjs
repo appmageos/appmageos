@@ -4,12 +4,13 @@ import { chmod, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:f
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { appCommandRiskProblems, catalogueFields, permissionProblems, runsCodeProblems } from "./agent-catalogue.mjs";
+import { jsonSchemaInputs, schemaConstants, zodInputs } from "./input-shapes.mjs";
+import { appCommandRiskProblems, catalogueFields, inputDeclarationProblems, permissionProblems, runsCodeProblems } from "./agent-catalogue.mjs";
 import { extractComponentCapabilities } from "./extract-component-capabilities.mjs";
 import { readApplicationPackages } from "./app-package-manifests.mjs";
 import { generateApplicationDocs } from "./app-package-docs.mjs";
 import { extractMenuCommandIds } from "./extract-menu-commands.mjs";
-import { classifyRisk } from "../../subsystems/web-runtime/apps/system-ui-server/src/core/agent-risk.js";
+import { classifyRisk, writesIn } from "../../subsystems/web-runtime/apps/system-ui-server/src/core/agent-risk.js";
 import { currentGenerated, noteGenerated } from "./generated-files.mjs";
 
 const execAsync = promisify(exec);
@@ -134,6 +135,8 @@ function assignRisk(kind, items, nameOf, details) {
   for (const item of items) {
     const { risk, reason } = classifyRisk(details(item));
     if (!risk) { missing.push(`${kind} ${nameOf(item)}: ${reason}`); continue; }
+    const writes = risk === "read" ? writesIn(details(item).code) : null;
+    if (writes) { missing.push(`${kind} ${nameOf(item)}: marked as a read, but its code writes (${writes})`); continue; }
     item.risk = risk;
   }
   if (missing.length) {
@@ -141,6 +144,8 @@ function assignRisk(kind, items, nameOf, details) {
   }
 }
 
+/** A line comment: dropped before a schema is put on one line, where it would hide the rest of it. */
+const COMMENT = /(^|\s)\/\/[^\n]*/gu;
 function compactSource(value) {
   return value.replace(/\s+/gu, " ").trim();
 }
@@ -180,7 +185,7 @@ export function namedSchema(expression, source) {
   const name = String(expression || "").trim();
   if (!/^[A-Za-z_$][\w$]*$/u.test(name)) return expression;
   const at = new RegExp(`\\b(?:const|let|var)\\s+${name.replace(/\$/gu, "\\$")}\\s*=\\s*`, "u").exec(source);
-  return at ? compactSource(expressionAt(source, at.index + at[0].length).replace(/(^|\s)\/\/[^\n]*/gu, "$1")) : expression;
+  return at ? compactSource(expressionAt(source, at.index + at[0].length).replace(COMMENT, "$1")) : expression;
 }
 
 async function extractRpcContracts() {
@@ -230,7 +235,7 @@ async function extractRpcContracts() {
         method: method[1],
         description,
         ...(permission ? { permission } : {}),
-        schemaExpression: schemaAt >= 0 ? namedSchema(compactSource(expressionAt(metadata, schemaAt + 7)), source) : null,
+        schemaExpression: schemaAt >= 0 ? namedSchema(compactSource(expressionAt(metadata, schemaAt + 7).replace(COMMENT, "$1")), source) : null,
         declaredRisk,
         ...(sensitive ? { sensitive: true } : {}),
         ...(runsCode ? { runsCode: true } : {}),
@@ -254,6 +259,8 @@ async function extractRpcContracts() {
   }
   assignRisk("rpc", methods, (method) => method.id, (method) => ({ name: method.method, explicit: method.declaredRisk, code: method.code, schemaExpression: method.schemaExpression || "" }));
   for (const method of methods) { delete method.declaredRisk; delete method.code; }
+  const undeclared = inputDeclarationProblems(methods.map((method) => ({ ...method, inputs: zodInputs(method.schemaExpression, schemaConstants(path.join(root, method.source))) })));
+  if (undeclared.length) throw new Error(`Undeclared inputs (app-spec §11.3.1):\n  ${undeclared.join("\n  ")}`);
   const untagged = [...permissionProblems(methods), ...runsCodeProblems(methods)];
   if (untagged.length) throw new Error(`RPC permission tags:\n  ${untagged.join("\n  ")}`);
   const ids=new Set();
@@ -481,6 +488,9 @@ export async function extractAgentSources({ check: checkOnly = false, staged: fr
   const rpcMethods = await extractRpcContracts();
   const ui = await extractUiContracts();
   const apps = await extractApps(rpcMethods, cli.commands);
+  const undeclared = inputDeclarationProblems([...apps.flatMap((app) => app.commands.map((command) => ({ ...command, id: `${app.id} ${command.id}` }))), ...(ui.shellFeatures?.commands || [])]
+    .map((command) => ({ ...command, inputs: jsonSchemaInputs(command.inputSchema) })));
+  if (undeclared.length) throw new Error(`Undeclared inputs (app-spec §11.3.1):\n  ${undeclared.join("\n  ")}`);
   const unrated = appCommandRiskProblems([...apps.flatMap((app) => app.commands), ...(ui.shellFeatures?.commands || [])]);
   if (unrated.length) throw new Error(`App command risk (app-spec §11.3):\n  ${unrated.join("\n  ")}`);
   ui.static = apps.filter(app => app.commands.length || app.controls.length).map(app => ({

@@ -3,7 +3,7 @@ title: Storage Jobs Scheduling and Resource Governance
 description: Shared durable execution, scheduling, cancellation, dependency and resource controls for storage work.
 guide: architecture
 version: 0.2.0
-last_updated: 2026-08-23
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -63,6 +63,9 @@ services and never appear as perpetual Tasks.
   orphan mounts or lose due intent.
 - Resource: concurrent storms respect configured process, CPU, memory, I/O,
   bandwidth and provider-call ceilings.
+- Rights: the job worker gives up the right to become another account before it does
+  anything, so no tool it starts has it. Only the job that takes over a model file from a
+  person keeps it (`ACTS_AS_PERSON` in `appmage-job-worker`);
 - Observability: every job has correlated structured logs and safe UI status;
   secret/redaction tests inspect journal, argv, environment and job records.
 - Interaction: blocked questions survive logout/reboot, accept only allowlisted

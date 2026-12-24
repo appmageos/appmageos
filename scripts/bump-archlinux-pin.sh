@@ -3,11 +3,10 @@ set -euo pipefail
 
 # Single, maintainable way to move this repo's Arch Linux Archive
 # snapshot pin forward -- see TASK-157. Keeps the OS image's own package
-# set (mkosi.pacman/etc/pacman.d/mirrorlist) and the shell builder
+# set (Mirror= in mkosi.conf) and the shell builder
 # container (subsystems/web-runtime/shell/Dockerfile.build) pinned to the
-# SAME date, since two independently-hand-edited dates is exactly the
-# kind of drift this pin exists to prevent. check-build-provenance.sh
-# asserts both files, and that they match.
+# SAME date, together with mkosi's tools tree. check-build-provenance.sh
+# asserts that the image is never older than the other two.
 
 readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly DATE="${1:-}"
@@ -27,22 +26,20 @@ if ! curl -sfI "$snapshot_url" >/dev/null; then
 fi
 echo "    Confirmed: $snapshot_url exists."
 
-mirrorlist="$ROOT_DIR/mkosi.pacman/etc/pacman.d/mirrorlist"
 dockerfile="$ROOT_DIR/subsystems/web-runtime/shell/Dockerfile.build"
 
-sed -i -E "s#archive\.archlinux\.org/repos/[0-9]{4}/[0-9]{2}/[0-9]{2}#archive.archlinux.org/repos/$DATE#" "$mirrorlist"
 sed -i -E "s#archive\.archlinux\.org/repos/[0-9]{4}/[0-9]{2}/[0-9]{2}#archive.archlinux.org/repos/$DATE#" "$dockerfile"
 # The mkosi tools tree (ToolsTreeMirror=) carries the keyring that verifies the
 # image's packages, so it moves with the image pin.
-sed -i -E "s#^(ToolsTreeMirror=https://archive\.archlinux\.org/repos/)[0-9]{4}/[0-9]{2}/[0-9]{2}#\1$DATE#" "$ROOT_DIR/mkosi.conf"
+sed -i -E "s#^((Mirror|ToolsTreeMirror)=https://archive\.archlinux\.org/repos/)[0-9]{4}/[0-9]{2}/[0-9]{2}#\1$DATE#" "$ROOT_DIR/mkosi.conf"
 # Declared subsystem extensions install from the same snapshot.
 for sub in "$ROOT_DIR"/subsystems/*/mkosi.conf; do
   [[ -f "$(dirname "$sub")/payload.json" ]] || continue
   sed -i -E "s#^((Mirror|ToolsTreeMirror)=https://archive\.archlinux\.org/repos/)[0-9]{4}/[0-9]{2}/[0-9]{2}#\1$DATE#" "$sub"
 done
 
-echo "==> Updated both pins to $DATE:"
-grep -F "archive.archlinux.org/repos/$DATE" "$mirrorlist" "$dockerfile" "$ROOT_DIR/mkosi.conf"
+echo "==> Updated the pins to $DATE:"
+grep -F "archive.archlinux.org/repos/$DATE" "$dockerfile" "$ROOT_DIR/mkosi.conf"
 
 today="$(date +%Y-%m-%d)"
 changelog="$ROOT_DIR/CHANGELOG.md"

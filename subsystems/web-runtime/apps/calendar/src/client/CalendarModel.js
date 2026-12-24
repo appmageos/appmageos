@@ -12,9 +12,8 @@ const ms = value => { const time = new Date(value).getTime(); return Number.isFi
  * agent contract all call these methods through the shared command executor. Every mutation is confirmed by reading the event
  * back through the owning CalendarRpc by stable event id, never from the optimistic occurrence cache.
  *
- * Writes to remote (provider) calendars are queued for upload and may notify attendees. They require an explicit
- * `acknowledgeRemoteWrite`, notifications default to "none", and results carry the local sync state: remote delivery is never
- * claimed as verified.
+ * Writes to remote (provider) calendars are queued for upload,, and the account mails the attendees as `notifyAttendees` says
+ * (none unless given). They require an explicit `acknowledgeRemoteWrite`, and results carry the local sync state: remote delivery is never claimed as verified.
  */
 export class CalendarModel {
   constructor({ store, isLive }) {
@@ -70,7 +69,7 @@ export class CalendarModel {
   occurrences({ limit = 50, offset = 0 } = {}) {
     const all = this.state.occurrences;
     const rows = all.slice(offset, offset + limit).map(item => ({
-      id: text(item.occurrenceId || item.id, 160), eventId: text(item.id, 128), title: text(item.title, 128), allDay: item.allDay === true,
+      id: text(item.occurrenceId || item.id, 160), eventId: text(item.id, 128), title: text(item.title, 128), own: item.own === true, allDay: item.allDay === true,
       start: text(item.allDay ? item.startDate : item.startAtUtc, 40), end: text(item.allDay ? item.endDate : item.endAtUtc, 40),
       calendarId: text(item.calendarId, 128), recurring: Boolean(item.isRecurringMaster || item.isOccurrence), attendeeCount: (item.attendees || []).length
     }));
@@ -78,7 +77,7 @@ export class CalendarModel {
   }
   summary(event) {
     return {
-      id: text(event.id, 128), calendarId: text(event.calendarId, 128), title: text(event.title, 256), description: text(event.description, 1024), location: text(event.location, 256),
+      id: text(event.id, 128), calendarId: text(event.calendarId, 128), title: text(event.title, 256), own: event.own === true, description: text(event.description, 1024), location: text(event.location, 256),
       allDay: event.allDay === true, start: text(event.allDay ? event.startDate : event.startAtUtc, 40), end: text(event.allDay ? event.endDate : event.endAtUtc, 40),
       recurrence: event.recurrence?.rrule?.[0] ? text(event.recurrence.rrule[0], 128) : null, hasConference: Boolean(event.conference?.joinUrl),
       attendees: (event.attendees || []).slice(0, 50).map(attendee => ({ responseStatus: text(attendee.responseStatus || "needs_action", 24), hasName: Boolean(attendee.displayName) })),
@@ -154,7 +153,7 @@ export class CalendarModel {
     return { applied: patch };
   }
   // ---- event writes -----------------------------------------------------------------------------------------------------------
-  /** Remote writes need an explicit acknowledgement; notifications never go out unless asked for. */
+  /** Remote writes need an explicit acknowledgement; the account mails the attendees only when asked to (notifyAttendees). */
   writeTarget(calendarId, { acknowledgeRemoteWrite, attendees, notifyAttendees }) {
     const calendar = this.calendar(calendarId);
     if (calendar.capabilities?.create === false) throw contractError("CONTROL_NOT_ACTIONABLE", "That calendar is read-only");

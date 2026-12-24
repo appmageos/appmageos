@@ -160,7 +160,7 @@ export default class WallpaperService extends BaseService {
     } catch (error) {
       this.log.warn("Could not follow style changes for the wallpaper", { error: error?.message });
     }
-    // 1. Setup login screen timer
+    // 1. The login screen's picture rotates in the login screen's own session (its account owns it)
     await this.setupTimerForTarget("login");
 
     // 2. Setup timers for the current session user only
@@ -358,6 +358,11 @@ export default class WallpaperService extends BaseService {
     }
   }
 
+  /** Where the login screen's picture is saved (helpers/login-screen.js). */
+  async loginScreen() {
+    return (await this.appServer.getService("OSConfigurationService")).loginScreen;
+  }
+
   async setupTimerForTarget(target, user, skipInitialRotation = false) {
     const timerKey = target === "desktop" && user ? `desktop:${user.username}` : "login";
     if (this.timers[timerKey]) {
@@ -366,6 +371,8 @@ export default class WallpaperService extends BaseService {
       delete this.timers[timerKey];
     }
 
+    // A person's session may not change the login screen on its own; its own session rotates it.
+    if (target === "login" && !(await this.loginScreen()).own) return;
     const state = await this.loadTargetState(target, user);
     // A timer armed after destroy() (a slow read at startup) would outlive the service.
     if (this._destroyed) return;
@@ -435,11 +442,11 @@ export default class WallpaperService extends BaseService {
         if (file) val = file;
       }
       if (val.startsWith("/") && !val.startsWith("/assets/")) {
-        const cachePath = target === "desktop" && user 
-          ? path.join(user.home, ".config", "desktop-config", "current-desktop-wallpaper.jpg")
-          : "/var/lib/appmage/wallpaper/current-login-wallpaper.jpg";
-        
-        try {
+        if (target === "login") {
+          await (await this.loginScreen()).savePicture(val);
+          state.resolved = "/assets/current-login-wallpaper.jpg";
+        } else try {
+          const cachePath = path.join(user.home, ".config", "desktop-config", "current-desktop-wallpaper.jpg");
           await mkdir(path.dirname(cachePath), { recursive: true });
           await copyFile(val, cachePath);
           if (process.getuid?.() === 0 && cachePath.includes("/home/")) {
@@ -453,11 +460,9 @@ export default class WallpaperService extends BaseService {
               }
             }
           }
-          state.resolved = target === "desktop"
-            ? `/assets/current-desktop-wallpaper.jpg`
-            : `/assets/current-login-wallpaper.jpg`;
+          state.resolved = `/assets/current-desktop-wallpaper.jpg`;
         } catch (e) {
-          this.log.error(`Failed to copy local wallpaper ${val} to ${cachePath}:`, e);
+          this.log.error(`Failed to copy the local wallpaper ${val}:`, e);
           state.resolved = val;
         }
       } else {
@@ -506,7 +511,7 @@ export default class WallpaperService extends BaseService {
       let url = null;
 
       if (source !== "folder" && this.online?.offline) {
-        this._skippedOffline.set(timerKey, { target, user });
+        if (target === "desktop" || (await this.loginScreen()).own) this._skippedOffline.set(timerKey, { target, user });
         this.log.info(`Dynamic wallpaper rotation for ${timerKey} waits for the network`);
         return state.resolved || FALLBACK_WALLPAPER;
       }
@@ -527,17 +532,18 @@ export default class WallpaperService extends BaseService {
 
         if (url) {
           let resolvedValue = url;
-          if (url.startsWith("http")) {
-            const cachePath = target === "desktop" && user 
-              ? path.join(user.home, ".config", "desktop-config", "current-desktop-wallpaper.jpg")
-              : "/var/lib/appmage/wallpaper/current-login-wallpaper.jpg";
-            
+          if (target === "login") {
+            // Always a copy: the login screen reads no person's folder and shows no remote address.
+            const store = await this.loginScreen();
+            if (!url.startsWith("http")) await store.savePicture(url);
+            else if (!await store.savePictureFrom((file) => this.downloadAndCacheWallpaper(url, file))) return state.resolved || FALLBACK_WALLPAPER;
+            resolvedValue = `/assets/current-login-wallpaper.jpg`;
+          } else if (url.startsWith("http")) {
+            const cachePath = path.join(user.home, ".config", "desktop-config", "current-desktop-wallpaper.jpg");
             const cached = await this.downloadAndCacheWallpaper(url, cachePath);
             // Never point the screen at a remote URL: a failed download keeps the last picture.
             if (!cached) return state.resolved || FALLBACK_WALLPAPER;
-            resolvedValue = target === "desktop"
-              ? `/assets/current-desktop-wallpaper.jpg`
-              : `/assets/current-login-wallpaper.jpg`;
+            resolvedValue = `/assets/current-desktop-wallpaper.jpg`;
           }
 
           state.resolved = resolvedValue;

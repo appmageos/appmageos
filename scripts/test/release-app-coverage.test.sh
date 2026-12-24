@@ -20,7 +20,7 @@ node() {
     [[ "$*" == "scripts/check-agent-app-coverage.mjs --prebuild" ]] && return 1
     [[ "$*" == "scripts/check-agent-app-coverage.mjs --prebuild --report-only" ]] || return 3
 }
-for version in 0.3.0 0.2.3 0.3.0-alpha.1 0.3.1 0.4.0; do
+for version in 0.3.0 0.3.1 0.2.3 0.3.0-alpha.1 0.3.1-rc.1 0.3.2 0.3.10 0.4.0; do
     echo "$version" > mkosi.version
     for invalid in no yes; do
         : > calls
@@ -28,7 +28,7 @@ for version in 0.3.0 0.2.3 0.3.0-alpha.1 0.3.1 0.4.0; do
         eval "$gate" || status=$?
         [[ $(wc -l < calls) == 1 ]]
         case "$version/$invalid" in
-            0.2.3/no|0.3.0/no) expected=0 ;;
+            0.2.3/no|0.3.0/no|0.3.1/no) expected=0 ;;
             */yes) expected=2 ;;
             *) expected=1 ;;
         esac

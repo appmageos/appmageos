@@ -211,9 +211,8 @@ export class OsOpenWithApp extends OsAppShellBase {
   constructor(config = {}) {
     // A dialog window: close is its only window button, no app menu, no resize edges (OsAppShellBase `dialog`).
     super({ appId: "org.appmage.OpenWith", title: "Open With", dialog: true, menuEnabled: false, ...config });
-    const query = typeof location !== "undefined" ? new URLSearchParams(location.search) : new URLSearchParams();
-    const filePath = query.get("file") || config.filePath || "";
-    const setDefaultParam = query.get("setDefault") === "true" || query.get("tab") === "default" || Boolean(config.alwaysUse);
+    const filePath = this.launchIntent.file || config.filePath || "";
+    const setDefaultParam = this.launchIntent.tab === "default" || Boolean(config.alwaysUse);
 
     this.model = new OpenWithModel({
       filePath,
@@ -552,7 +551,7 @@ export class OsOpenWithApp extends OsAppShellBase {
     // Icon names only ever reach an encoded URL or a fixed class: never raw into markup.
     const iconName = /^[A-Za-z0-9._-]{1,96}$/u.test(rawIcon) ? rawIcon : "application-x-executable";
     const glyph = /^(bi-)?[a-z0-9-]{1,64}$/u.test(rawIcon) && rawIcon.startsWith("bi-") ? rawIcon : "bi-app";
-    const icon = `<span class="oow-app-icon"><img src="/assets/icons?name=${encodeURIComponent(iconName)}" alt="" loading="lazy" decoding="async"><span class="os-img-fallback"><i class="${glyph}" aria-hidden="true"></i></span></span>`;
+    const icon = `<span class="oow-app-icon"><img src="/assets/icons?name=${encodeURIComponent(iconName)}" alt="" loading="lazy" decoding="async"><span class="os-img-fallback"><i class="${this.escapeHtml(glyph)}" aria-hidden="true"></i></span></span>`;
     const badge = !compact ? `<span class="oow-app-badge">${this.escapeHtml(isDefault ? this.t("Default") : " ")}</span>` : "";
     const label = `${icon}<span class="oow-app-name">${this.escapeHtml(app.name)}</span>${badge}`;
 
@@ -571,6 +570,7 @@ export class OsOpenWithApp extends OsAppShellBase {
     item.title = app.name || app.id;
     item.dataset.appId = app.id;
     item.tabIndex = isSelected ? 0 : -1;
+    // not-a-text-field: an app row
     item.addEventListener?.("keydown", event => this.handleListKey(event, item));
     item.addEventListener?.("dblclick", () => this.applicationContract?.execute("open-with.submit", {}).catch(error => this.log.warn("Open With double-click open failed", { code: error.code })));
     return item;

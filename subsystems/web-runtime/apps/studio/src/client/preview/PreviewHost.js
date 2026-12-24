@@ -10,6 +10,7 @@
 //   actions (the buttons' path; in Studio its app commands).
 // The host keeps what is its own: its actions, keys, reload and what else follows a new revision (onApplied).
 // Framework-free; fetch, EventSource, timers, document and storage are injectable for tests.
+import { pageStorage } from "./PageStorage.js";
 import { PlanFollower, updateNote } from "./PlanFollower.js";
 import { TabPause } from "./TabPause.js";
 import { PreviewPrefs } from "./PreviewPrefs.js";
@@ -33,7 +34,7 @@ export class PreviewHost {
    * @param {(text: string|null, error: object|null) => void} [o.onError]  the host's own record of the error
    */
   constructor({ engine, chrome, base, prefsKey, reload, onApplied = () => {}, onError = () => {}, log = null,
-    doc = globalThis.document, storage = globalThis.localStorage ?? null, fetch, EventSource, timers, location = globalThis.location }) {
+    doc = globalThis.document, storage = pageStorage(), fetch, EventSource, timers, location = globalThis.location }) {
     Object.assign(this, { engine, chrome, reload, onApplied, onError, log });
     const at = new URL(base, location?.href);
     this.planUrl = new URL("plan.json", at).href;
@@ -63,7 +64,7 @@ export class PreviewHost {
    * The picture this viewer chose last time (or null), read before the engine loads: engine.load({quality}) then
    * preloads that quality from the start, instead of 540p first and 1080p only once restore() switches.
    */
-  static rememberedQuality(prefsKey, storage = globalThis.localStorage ?? null) {
+  static rememberedQuality(prefsKey, storage = pageStorage()) {
     const q = new PreviewPrefs({ key: prefsKey, storage }).load().quality;
     return q === "1080p" || q === "540p" ? q : null;
   }

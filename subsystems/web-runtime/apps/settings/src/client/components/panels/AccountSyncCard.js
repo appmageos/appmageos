@@ -8,7 +8,7 @@
 // Long actions show their progress the same way as the AppMage Account card (runWithProgress):
 // the pressed control shows a spinner and the step, the card's other controls are disabled, and
 // the end says it worked or why it did not.
-import { runWithProgress, progressLabelHtml } from "@appmage/app-sdk/component";
+import { runWithProgress, progressLabelHtml, escapeHtml } from "@appmage/app-sdk/component";
 /** Text fields whose typing survives a repaint (live bug 3). */
 const TYPED_FIELDS = ["sync-code-input", "sync-code-password"];
 // A collapsible row like Settings › AI Agent: the sync switch and an on/off
@@ -60,7 +60,7 @@ export default class AccountSyncCard {
 
   get log() { return this.panel.log; }
   t(key, replacements) { return this.panel.t(key, replacements); }
-  esc(value) { const n = document.createElement("span"); n.textContent = String(value ?? ""); return n.innerHTML; }
+  esc(value) { return escapeHtml(value); }
   rpc(method, params) { return this.panel.shell.rpc(`AccountSyncRpc.${method}`, params); }
 
   async mount(host) {

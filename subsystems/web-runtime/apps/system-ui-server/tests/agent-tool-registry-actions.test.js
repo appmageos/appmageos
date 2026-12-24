@@ -164,3 +164,15 @@ test("Actions doctor combines catalog and registered-handler findings", async ()
     execution: { ok: true, registered: 1, findings: [] }
   });
 });
+
+test("the log names a tool call by its kind and sizes, never by what the person said or got back", async () => {
+  const registry = registryWith({}, {});
+  const said = registry.auditArgs("os_rpc_call", { method: "MailRpc.send", params: { to: "canary@example.org", body: "canary", copies: 2, parts: ["canary"], deep: { a: { b: "canary" } } }, operation: "canary with spaces" });
+  assert.equal(said.method, "MailRpc.send");
+  assert.equal(said.params.copies, 2);
+  assert.doesNotMatch(JSON.stringify(said), /canary/u);
+  assert.equal(registry.auditArgs("run_shell_command", { command: "echo canary" }).command, "text(11)");
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../src/server/ai/tools/AgentToolLoop.js", import.meta.url), "utf8");
+  for (const [call] of source.matchAll(/this\.log\.\w+\([^;]*?\);/gu)) assert.doesNotMatch(call, /summarizeResult\(|formattedInput|formattedOutput|\.content \|\| ""\)\.slice/u, call.slice(0, 200));
+});

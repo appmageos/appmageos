@@ -51,6 +51,7 @@ fi
 
 [[ -n "$release_image" && -f "$release_image" ]] || { echo "Release image was not produced." >&2; exit 1; }
 release_image="$(readlink -f "$release_image")"
+scripts/check-image-packages.py releasable "$release_image"
 
 version="$(basename "$release_image" .raw)"
 version="${version#appmageos-release_}"

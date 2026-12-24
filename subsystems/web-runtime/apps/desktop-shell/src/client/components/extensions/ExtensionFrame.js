@@ -31,7 +31,7 @@ export function themeCss(root = document.documentElement) {
  * component's own RPC call. Throws when the extension is missing or invalid (the caller shows it).
  */
 export async function createExtensionFrame(rpc, id, { title = "", className = "" } = {}) {
-  const { extension, srcdoc } = await rpc("UserExtensionRpc.read", { id, themeCss: themeCss() });
+  const { extension, url } = await rpc("UserExtensionRpc.read", { id, themeCss: themeCss() });
   const frame = document.createElement("iframe");
   frame.className = `os-extension-frame ${className}`.trim();
   // allow-scripts only: never allow-same-origin (it would give the page the desktop's origin).
@@ -41,6 +41,6 @@ export async function createExtensionFrame(rpc, id, { title = "", className = ""
   frame.dataset.extensionId = id;
   frame.style.cssText = "display:block;inline-size:100%;block-size:100%;border:0;background:transparent;color-scheme:normal";
   const loaded = new Promise((resolve) => frame.addEventListener("load", () => { frame.dataset.loaded = "true"; resolve(); }, { once: true }));
-  frame.srcdoc = srcdoc;
+  frame.src = url;
   return { frame, extension, loaded };
 }

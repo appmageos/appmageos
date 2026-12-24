@@ -115,7 +115,8 @@
             "make the text smaller",
             "text size",
             "font size",
-            "larger text"
+            "larger text",
+            "the text is too small"
           ]
         },
         "contentFontSize": {
@@ -178,13 +179,17 @@
             "make everything on the screen bigger",
             "make the screen text and icons smaller",
             "set scaling to 150%",
-            "zoom the whole desktop",
+            "everything is too small",
+            "everything is tiny",
+            "the icons are too small",
+            "make the screen bigger",
             "what is my display scale"
           ]
         }
       },
       "internal": {
         "monitors": "resolution, refresh rate, position, rotation and turning a screen on or off: the Display page in Settings (settings.panel.open display), which asks the person to keep the change",
+        "mainMonitor": "which monitor has the panel, dock and icons: Main display on the Display page in Settings (settings.panel.open display)",
         "resolution": "older single-screen field, not used",
         "orientation": "older single-screen field, not used",
         "scale": "older single-screen field: the setting display.scale sets each screen's own scale",
@@ -602,7 +607,9 @@
             "magnify the screen",
             "turn off the magnifier",
             "stop zooming the screen",
-            "i can't see the screen well"
+            "i can't see the screen well",
+            "zoom in",
+            "it is too small for me to read"
           ]
         },
         "magnifierZoom": {

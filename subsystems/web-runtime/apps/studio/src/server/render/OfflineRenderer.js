@@ -696,14 +696,13 @@ export class OfflineRenderer {
     const underSystemd = this.isolate ?? Boolean(process.env.INVOCATION_ID);
     if (!underSystemd) return { program: this.python, args: [script, jobFile], unit: null };
     const unit = `appmage-studio-${what.split(" ")[0]}-${process.pid}-${Date.now().toString(36)}-${(unitSeq += 1).toString(36)}`; // unique even when two start in one ms
-    const env = display.env({});
     return {
       program: "systemd-run",
       unit,
       args: [
         "--user", "--pipe", "--wait", "--collect", "--quiet", `--unit=${unit}`,
         `--property=Description=AppMageOS Studio ${what}`, ...BACKGROUND_PRIORITY,
-        ...["XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "GDK_BACKEND", "WEBKIT_SKIA_MSAA_SAMPLE_COUNT"].map(name => `--setenv=${name}=${env[name]}`),
+        ...["XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "GDK_BACKEND", "WEBKIT_SKIA_MSAA_SAMPLE_COUNT"].map(name => `--setenv=${name}`),
         "--", this.python, script, jobFile,
       ],
     };

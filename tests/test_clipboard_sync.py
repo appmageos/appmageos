@@ -21,6 +21,20 @@ def load_module():
 class ClipboardSyncTests(unittest.TestCase):
     def setUp(self):
         self.sync = load_module()
+        # As with Xwayland running, whatever machine the test runs on.
+        x11 = mock.patch.object(self.sync, "x11_env", return_value={})
+        x11.start()
+        self.addCleanup(x11.stop)
+
+    def test_only_the_accounts_own_display_is_used(self):
+        owners = {"/tmp/.X11-unix/X0": 31337, "/tmp/.X11-unix/X1": self.sync.os.getuid()}
+        with mock.patch.dict(self.sync.os.environ, clear=False) as env, \
+                mock.patch.object(self.sync.glob, "glob", return_value=list(owners)), \
+                mock.patch.object(self.sync.os, "lstat", side_effect=lambda path: mock.Mock(st_uid=owners[path])):
+            env.pop("DISPLAY", None)
+            self.assertEqual(self.sync.detect_x11_display(), ":1")
+            owners["/tmp/.X11-unix/X1"] = 31337
+            self.assertIsNone(self.sync.detect_x11_display())
 
     def test_missing_helper_disables_only_that_direction(self):
         with mock.patch.object(self.sync.shutil, "which", side_effect=lambda name: None if name == "clipnotify" else f"/usr/bin/{name}"):
@@ -63,7 +77,8 @@ class ClipboardSyncTests(unittest.TestCase):
     def test_detect_display_falls_back_to_bound_x_socket(self):
         environ = {k: v for k, v in self.sync.os.environ.items() if k != "DISPLAY"}
         with mock.patch.dict(self.sync.os.environ, environ, clear=True):
-            with mock.patch.object(self.sync.glob, "glob", return_value=["/tmp/.X11-unix/X1"]):
+            with mock.patch.object(self.sync.glob, "glob", return_value=["/tmp/.X11-unix/X1"]), \
+                    mock.patch.object(self.sync.os, "lstat", return_value=mock.Mock(st_uid=self.sync.os.getuid())):
                 self.assertEqual(self.sync.detect_x11_display(), ":1")
 
     def test_detect_display_none_when_xwayland_absent(self):

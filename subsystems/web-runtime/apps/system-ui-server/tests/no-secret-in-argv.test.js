@@ -7,7 +7,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
-import { passwordHelperArgs, runPasswordHelper, PASSWORD_HELPER } from "../../user-session-server/src/runtime-kit/password-helper.js";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
 const SECRET_NAME = /\b(password|passphrase|recoveryKey|recoveryPassphrase|secret|profile|newPassword|currentPassword)\b/i;
@@ -87,33 +86,7 @@ test("the scan catches the old forms", () => {
     'spawn("tool", ["--key", recoveryKey])',
   ];
   for (const source of old) assert.notDeepEqual(secretArgvProblems("old.js", source), [], source);
-  assert.deepEqual(secretArgvProblems("ok.js", 'spawn("python3", passwordHelperArgs(username), {}); execFile("x", ["--password-stdin"])'), []);
-});
-
-test("the password checker gets the password on stdin only", async () => {
-  const seen = {};
-  const spawnImpl = (file, args, options) => {
-    const child = new EventEmitter();
-    seen.file = file; seen.args = args; seen.options = options; seen.input = "";
-    child.stdin = Object.assign(new EventEmitter(), { end: (data) => { seen.input += data; setImmediate(() => child.emit("close", 0)); } });
-    child.kill = () => {};
-    return child;
-  };
-  assert.deepEqual(await runPasswordHelper("alice", "s3cret pass", { spawnImpl }), { code: 0 });
-  assert.deepEqual(seen.args, [PASSWORD_HELPER, "alice", "--stdin"]);
-  assert.equal(seen.input, "s3cret pass\n");
-  assert.deepEqual(seen.options.stdio, ["pipe", "ignore", "ignore"], "its output is never read or logged");
-  assert.deepEqual(passwordHelperArgs("bob"), [PASSWORD_HELPER, "bob", "--stdin"]);
-});
-
-test("AuthRpc and the gateway check passwords through the stdin helper", () => {
-  const auth = fs.readFileSync(path.join(REPO, "subsystems/web-runtime/apps/system-ui-server/src/server/rpc/AuthRpc.js"), "utf8");
-  const gateway = fs.readFileSync(path.join(REPO, "subsystems/web-runtime/apps/user-session-server/src/gateway/GatewayServer.js"), "utf8");
-  for (const source of [auth, gateway]) {
-    assert.match(source, /runPasswordHelper\(username, password\)/);
-    assert.doesNotMatch(source, /appmage-authenticate\.py", username, password/);
-  }
-  assert.doesNotMatch(gateway, /stdout: \$\{stdout/, "the helper's output is not logged");
+  assert.deepEqual(secretArgvProblems("ok.js", 'spawn("/usr/bin/appmage-pam-auth", [username], {}); execFile("x", ["--password-stdin"])'), []);
 });
 
 test("the installer sends the profile to installerctl on stdin", async () => {

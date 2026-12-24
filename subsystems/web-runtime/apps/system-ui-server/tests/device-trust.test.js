@@ -8,6 +8,9 @@ import os from "node:os";
 import path from "node:path";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { DeviceTrust } from "../src/server/devices/trust/DeviceTrust.js";
+import DeviceTrustService from "../src/server/services/DeviceTrustService.js";
+import { recordLinkedLogin } from "../src/server/helpers/linked-login.js";
+import { questionNotShown } from "../src/server/desktop/PersonQuestion.js";
 import { CONTEXTS, DEVICE_APPROVAL_CONTEXT, deviceProofMessage, jwkThumbprint } from "../src/server/devices/trust/device-proofs.js";
 
 const b64u = (v) => Buffer.from(v).toString("base64url");
@@ -68,10 +71,10 @@ function ticketFor(env, dev, extra = {}) {
 }
 
 /** What MageLink does: get a challenge, sign it with the device key, present the ticket. */
-async function connect(env, dev, { ticket = ticketFor(env, dev), capability = "assistant", signer = dev } = {}) {
+async function connect(env, dev, { ticket = ticketFor(env, dev), capability = "assistant", signer = dev, onWaiting } = {}) {
   const { challengeId, challenge } = env.trust.challenge();
   const t = JSON.parse(ticket.payload);
-  return env.trust.admit({ ticket, challengeId, signature: signer.sign(deviceProofMessage(t.ticketId, t.machineId, challenge)), capability });
+  return env.trust.admit({ ticket, challengeId, signature: signer.sign(deviceProofMessage(t.ticketId, t.machineId, challenge)), capability, onWaiting });
 }
 
 test("first connection asks the person here; after Allow the same device key connects without asking", async () => {
@@ -157,14 +160,88 @@ test("Don't allow refuses and does not ask again for a minute; the my-logins pol
   await assert.rejects(connect(env, dev), (e) => e.code === "DEVICE_NOT_ALLOWED");
   await assert.rejects(connect(env, dev), (e) => e.code === "DEVICE_NOT_ALLOWED");
   assert.equal(env.state.asked.length, 1, "no prompt spam");
-  const other = await setup({ answer: "deny", policy: "my-logins", logins: [{ email: "MERLYNE@example.com", subscriptionId: "s1" }] });
+  const other = await setup({ answer: "deny", policy: "my-logins", logins: [{ email: "MERLYNE@example.com", subscriptionId: "s1", userId: "u2" }] });
   const who = await connect(other, dev);
   assert.equal(who.deviceId, DEVICE_ID);
   assert.equal(other.state.asked.length, 0);
   assert.equal((await other.trust.list()).devices[0].decidedBy, "policy");
-  const wrongAccount = await setup({ answer: "deny", policy: "my-logins", logins: [{ email: "merlyne@example.com", subscriptionId: "s9" }] });
+  const wrongAccount = await setup({ answer: "deny", policy: "my-logins", logins: [{ email: "merlyne@example.com", subscriptionId: "s9", userId: "u2" }] });
   await assert.rejects(connect(wrongAccount, dev), (e) => e.code === "DEVICE_NOT_ALLOWED");
+  for (const userId of ["u7", null, undefined]) {
+    const otherUser = await setup({ answer: "deny", policy: "my-logins", logins: [{ email: "merlyne@example.com", subscriptionId: "s1", userId }] });
+    await assert.rejects(connect(otherUser, dev), (e) => e.code === "DEVICE_NOT_ALLOWED");
+    assert.equal(otherUser.state.asked.length, 1, `portal user ${userId}: the person is asked`);
+  }
   await assert.rejects(other.trust.setPolicy("always"), (e) => e.code === "DEVICE_POLICY_INVALID");
+});
+
+test("a question that could not be shown refuses nothing: its own code, and the next try asks at once", async () => {
+  let shown = false;
+  const env = await setup({ answer: () => { if (!shown) throw Object.assign(new Error("locked"), { code: "QUESTION_NOT_SHOWN" }); return "allow"; } });
+  const dev = deviceKey();
+  await assert.rejects(connect(env, dev), (e) => e.code === "DEVICE_QUESTION_NOT_SHOWN");
+  shown = true;
+  assert.equal((await connect(env, dev)).deviceId, DEVICE_ID);
+  assert.equal(env.state.asked.length, 2);
+});
+
+test("on a locked screen the device hears that it is locked, and the next try asks at once", async () => {
+  let locked = true;
+  const env = await setup({ answer: () => { if (locked) throw questionNotShown("SESSION_LOCKED"); return "allow"; } });
+  const dev = deviceKey();
+  await assert.rejects(connect(env, dev), (e) => e.code === "DEVICE_SCREEN_LOCKED" && e.message === "This computer is locked. Unlock it, then try again.");
+  assert.equal((await env.trust.list()).devices.length, 0, "nothing is allowed");
+  env.trust.say = async (text) => `es:${text}`;
+  await assert.rejects(connect(env, dev), (e) => e.message.startsWith("es:"));
+  locked = false;
+  assert.equal((await connect(env, dev)).deviceId, DEVICE_ID);
+  assert.equal(env.state.asked.length, 3);
+});
+
+test("the service knows the portal user a login was recorded for, and speaks the computer's language", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "device-trust-service-"));
+  const services = {
+    AppMageAccountService: { logins: async () => [{ attributes: { email: "merlyne@example.com", subscriptionId: "s1" } }] },
+    OSConfigurationService: { getSettings: async () => ({ language: "es" }) },
+  };
+  const service = new DeviceTrustService({ getService: async (name) => services[name] }, { file: path.join(dir, "trusted-devices.json"), linkedLoginsDir: dir });
+  await service.initialize();
+  try {
+    assert.equal((await service.trust.myLogins())[0].userId, null);
+    await recordLinkedLogin("u2", { dir });
+    assert.deepEqual(await service.trust.myLogins(), [{ email: "merlyne@example.com", subscriptionId: "s1", userId: "u2" }]);
+    assert.match(await service.trust.say("This computer is locked. Unlock it, then try again."), /bloqueado/u);
+  } finally {
+    await service.destroy();
+  }
+});
+
+test("a trust list that can't be read lets nobody in by policy: the person is asked", async () => {
+  const env = await setup({ answer: "deny", policy: "my-logins", logins: [{ email: "merlyne@example.com", subscriptionId: "s1", userId: "u2" }] });
+  await fs.writeFile(path.join(env.dir, "trusted-devices.json"), '{"policy":"my-logins","devices":{');
+  await assert.rejects(connect(env, deviceKey()), (e) => e.code === "DEVICE_NOT_ALLOWED");
+  assert.equal(env.state.asked.length, 1);
+});
+
+test("the device hears that a person is asked, with the time left, and only then", async () => {
+  let answer;
+  const env = await setup({ answer: () => new Promise((resolve) => { answer = resolve; }) });
+  const dev = deviceKey();
+  const waits = [];
+  const onWaiting = (w) => waits.push(w.timeoutMs);
+  const first = connect(env, dev, { onWaiting });
+  while (!answer) await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(waits, [60_000]);
+  env.clock.t += 20_000;
+  const second = connect(env, dev, { onWaiting });
+  while (waits.length < 2) await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(waits, [60_000, 40_000], "a second channel joins the open question");
+  answer("deny");
+  await assert.rejects(first, (e) => e.code === "DEVICE_NOT_ALLOWED");
+  await assert.rejects(second, (e) => e.code === "DEVICE_NOT_ALLOWED");
+  await assert.rejects(connect(env, dev, { onWaiting }), (e) => e.code === "DEVICE_NOT_ALLOWED");
+  assert.equal(waits.length, 2, "the quiet minute after a refusal asks nobody");
+  assert.equal(env.state.asked.length, 1);
 });
 
 test("device-revoked: a signed notice closes live sessions at once and the device is refused for good; forged notices do nothing", async () => {

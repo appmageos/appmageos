@@ -43,7 +43,7 @@ export class NewChatModal {
             <label data-i18n="Channel / Route">Channel / Route</label>
             <select id="select-channel" class="form-control">
               ${sources.length > 0 ? sources.map(s => `
-                <option value="${s.id}" ${s.id === defaultSourceId ? 'selected' : ''}>${s.displayName || s.providerType}</option>
+                <option value="${escapeHtml(s.id)}" ${s.id === defaultSourceId ? 'selected' : ''}>${escapeHtml(s.displayName || s.providerType)}</option>
               `).join('') : `
                 <option value="source_local_default" data-i18n="Local Messages">Local Messages</option>
               `}

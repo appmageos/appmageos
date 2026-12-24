@@ -4,8 +4,8 @@ status: draft
 date: 2026-06-19
 description: Technical preview documentation for Rust Shell Global Dialog Bridge.
 guide: architecture
-version: 0.1.0
-last_updated: 2026-12-14
+version: 0.1.1
+last_updated: 2026-12-23
 maturity: planned
 ---
 
@@ -23,7 +23,7 @@ in-page modals, but security-sensitive prompts must use the Rust dialog bridge.
 
 ## Runtime Shape
 
-Every WebKit surface created by `os-shell` receives:
+Every window of the system's own pages, and an installed app's window, receives:
 
 ```js
 window.AppMageDialog.alert(message, options)
@@ -48,9 +48,36 @@ The bridge is currently wired into:
 
 ## Security Boundary
 
-The dialog window is native-shell-owned. Ordinary app content can request a
-prompt only if its WebView was created by the trusted shell process and received
-the injected bridge. The user-facing prompt surface is not an app-provided
+An OS dialog names its requester from what the shell knows about the window. Request
+fields are data: they are escaped or applied as properties, never written into markup
+or script.
+
+| Window | Channel to the OS dialog | Shown as | May ask for a password |
+| --- | --- | --- | --- |
+| The system's own pages | yes | the request's own text | yes |
+| An installed app | yes | the app's name and where it came from, from its install record | no |
+| A web app, an Experience | no; `alert()`, `confirm()` and `prompt()` only | the app's name and its site | no |
+
+- `Requester` (`shell/src/bridge.rs`) is given where the window is made. `Requester::vet`
+  replaces the name, purpose and scopes of an app's request and refuses a password,
+  a sensitive or a transactional one; the app gets a cancelled answer.
+- **Only the system speaks under the system's name.** The title of an app's dialog is always the
+  app's name; a title the app asks for becomes the first line of the text. The window for
+  `<input type=file>` has the app's name as its title. The system's file picker, permission
+  questions and notifications name the app from its install record. A package whose name reads as the
+  system's ("AppMage…", "System") or holds control characters is refused, and a program that
+  notifies over the session bus under such a name, or without one, is shown as "App"
+  (`permissions/SystemName.js`). `scripts/check-shell-bridge.mjs` fails when one of these is missing.
+- A page answers and closes only the dialogs it opened. An app's request is answered as
+  cancelled while somebody else's dialog is open, so it never takes that one's place.
+- A theme value is used only when it is one colour, gradient or filter
+  (`page_text::style_value`), else the default.
+- The dialog document has `default-src 'none'` and runs only the shell's own script and
+  style. Its view refuses every permission and has no media.
+- Every value the shell writes into a page or a script goes through `page_text.rs`;
+  `scripts/check-shell-bridge.mjs` fails on one that does not.
+
+The dialog window is native-shell-owned. The user-facing prompt surface is not an app-provided
 `window.prompt()` or arbitrary DOM, so privileged prompts can use a consistent
 visual language and avoid app-level spoofing.
 
@@ -100,8 +127,9 @@ requested scopes; it is not a root browser session.
 - Never call `window.alert()`/`confirm()`/`prompt()` from first-party code (see
   *Script dialogs* below); `tests/no-script-dialogs-in-client.test.js` fails on
   one.
-- Ensure new shell windows call both `inject_dialog_api()` and
-  `setup_dialog_bridge()` before loading content.
+- A new shell window of ours calls both `inject_dialog_api()` and
+  `setup_dialog_bridge()` before loading content. A window of anybody else's page calls
+  `route_script_dialogs()` with the name the shell has for it.
 
 ## Script dialogs (`alert`/`confirm`/`prompt`/`beforeunload`)
 
@@ -137,8 +165,8 @@ unhandled. Three layers keep it from ever appearing for our pages:
 3. **The shell answers WebKit's `script-dialog`.** `setup_dialog_bridge()`
    calls `route_script_dialogs()` (`shell/src/bridge.rs`) for every WebView it
    bridges: desktop root, component windows and layer surfaces, overlays,
-   native app windows, login and lock, and installed third-party `.appmage`
-   apps (they get the dialog bridge too). The Browser chrome in
+   native app windows, login and lock, and installed `.appmage` apps. A web app's
+   window gets `route_script_dialogs()` alone. The Browser chrome in
    `browser_process.rs` uses the same `setup_dialog_bridge()` call once
    when creating its WebView. The handler returns `true`, keeps a ref to the
    `WebKitScriptDialog` (the Browser's pattern for content tabs) and shows

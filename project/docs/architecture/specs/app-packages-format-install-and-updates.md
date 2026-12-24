@@ -9,7 +9,7 @@ created: 2026-12-06T16:06:22.857Z
 updated: 2026-12-07T00:00:00.000Z
 tags: [packages, apps, security]
 links: []
-last_updated: 2026-12-19
+last_updated: 2026-12-23
 maturity: planned
 ---
 # App packages (.appmage): format, install and updates
@@ -127,14 +127,21 @@ declared permissions to the permission gate (`permissions/PermissionGate.js`):
 
 `create install <file>` (`CreationRpc.installApp
 {file}`) installs a package as **side-loaded**. A creation deploy installs as
-**local**. Store installs follow when publishing lands. In
-order:
+**local**. Store installs follow when publishing lands.
+
+Every install path calls the one install policy (`installPolicy` in
+`creations/AppPackages.js`), whatever brought the package and whatever its
+kind. No code installs a package by calling the lower-level functions
+directly. In order:
 
 1. The format, the image size and hash, the EROFS superblock and the
    signature are checked (`BAD_PACKAGE` / `BAD_SIGNATURE`).
-2. An unsigned package is refused (`UNSIGNED`) unless the developer setting
-   allows it (`create allow-unsigned`, developer settings
-   `allowUnsignedPackages`).
+2. An unsigned package is refused (`UNSIGNED`). Only the person can install
+   one, each time by their own choice after a warning: App Center › My
+   creations › Install an unsigned app (`CreationRpc.installUnsigned`, taken
+   from a page only, never from the Assistant, an app or a program). An app
+   folder chosen there is packaged first and then passes every other check
+   here. There is no setting that allows unsigned packages in general.
 3. The known-bad list is checked (`KNOWN_BAD`). Its entries are
    `{id?, keyId?, imageSha256?, reason}`, all named fields must match, and
    they come from `/usr/share/appmage/apps/known-bad.json` (image) plus
@@ -147,15 +154,24 @@ order:
    Otherwise the result is `KEY_CHANGED`. An unsigned package can't replace a
    signed one, and a package can't take an id installed from another source
    class (`ID_TAKEN`). A folder install can't replace a pinned install.
-6. **Source.** A side-loaded package needs its source allowed once:
-   `publisher:<keyId>` or `unsigned`. Otherwise the result is
+6. **Source.** A signed side-loaded package needs its source allowed once:
+   `publisher:<keyId>`. Otherwise the result is
    `SOURCE_NOT_ALLOWED`, with the source and publisher name to ask the person
    about; then `create allow-source`. The list is in
    `$XDG_DATA_HOME/appmage/apps/sources.json`.
-7. An update that declares permissions the installed version didn't is
+7. **Older versions.** A version older than the installed one is refused
+   (`OLDER_VERSION`), also in an update. Going back is the person's rollback.
+   The person's own local builds may go back. Parts compare by number, and a
+   test version (`1.0.0-beta`) comes before its release (`1.0.0`).
+   **Size.** An image is at most 2 GiB, and desktop content unpacks to at most
+   1 GiB, checked against the signed list before and while it is unpacked
+   (`PACKAGE_TOO_LARGE`, `NO_SPACE`).
+   **Transport.** The store is reached over https only; plain http is accepted
+   for this computer itself (loopback).
+8. An update that declares permissions the installed version didn't is
    refused with `PERMISSIONS_ADDED` and the list, until the person accepts
    (`acceptPermissions`).
-8. Apps and web apps go to `apps/<id>/versions/<slot>/` (`app.json`,
+9. Apps and web apps go to `apps/<id>/versions/<slot>/` (`app.json`,
    `package.json` = the envelope, `image.erofs`). The new slot is written in
    full, then `state.json` points at it (atomic). The last 3 slots are kept for
    rollback. The data folder `app-data/<id>/` is never replaced.
@@ -167,7 +183,7 @@ order:
    across rollback and key rotation. A missing generation record requires a
    fresh install or update before rollback is available. Private records
    alone cannot authorize cross-account reuse.
-9. Themes, widgets, applets and experiences are unpacked without mounting
+10. Themes, widgets, applets and experiences are unpacked without mounting
    (`fsck.erofs --extract`). Every file is checked against the signed list,
    then the kind's own install runs (CreationService). Their pin and source
    are kept in the creation state.
@@ -223,6 +239,19 @@ Root1 never takes a path:
   for root) and the kernel checks every read against its Merkle tree. btrfs
   (`/var`, `/home`) supports this natively. A file system without verity
   refuses the install (`VERITY_UNSUPPORTED`); there is no fallback.
+- **Signed description:** Root1 reads the package's description (`package.json`)
+  from the folder the image is in and verifies it itself, with the verifier it
+  uses for updates (`signed_artifacts.verify_package`): the signature is by the key
+  the description names, the description is for this app, and its
+  `image.verityDigest` is the requested one (`BAD_SIGNATURE`, `DIGEST_MISMATCH`).
+  A description with neither publisher nor signature is an app made on this
+  computer, or installed with the developer setting for unsigned packages: it
+  mounts for the person who has it and never becomes device content. Which
+  publisher an app may come from is decided at install (§3), in the session.
+- **Device content is always signed:** `publish` verifies the description of the
+  staged image, whose SHA-256, size and fs-verity digest must be the published
+  ones. For a theme, widget or applet the staged file must be a file of its signed
+  package, of that kind and ID.
 - **Measure:** Root1 runs `FS_IOC_MEASURE_VERITY` on the descriptor it opened.
   It must be sha256 and equal `verityDigest` (`DIGEST_MISMATCH`). A file
   without verity is refused (`NO_VERITY`).

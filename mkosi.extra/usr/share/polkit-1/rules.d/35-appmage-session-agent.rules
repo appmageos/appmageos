@@ -1,6 +1,7 @@
 polkit.addRule(function(action, subject) {
     if ((action.id === "org.appmage.subsystem.install" ||
          action.id === "org.appmage.subsystem.enable" ||
+         action.id === "org.appmage.subsystem.control" ||
          action.id === "org.appmage.subsystem.reset" ||
          action.id === "org.appmage.system-monitor.control" ||
          action.id === "org.appmage.user.manage" ||
@@ -14,14 +15,16 @@ polkit.addRule(function(action, subject) {
          action.id === "org.appmage.apps.mount" ||
          // Root1 also requires an active desktop on this computer's own screen.
          action.id === "org.appmage.display.sign-in-scale" ||
+         action.id === "org.appmage.login-screen.manage" ||
          action.id === "org.appmage.storage.manage" ||
          action.id === "org.appmage.firewall.manage" ||
          action.id === "org.appmage.remote-login.manage" ||
+         action.id === "org.appmage.printers.manage" ||
          action.id === "org.appmage.mesh.manage" ||
          action.id === "org.appmage.security.manage" ||
          action.id === "org.appmage.disk.manage" ||
          action.id === "org.appmage.agent.run-privileged" ||
-         // Root1 authorize_admin additionally requires the caller's mirrored
+         // Root1's authorization table additionally requires the caller's mirrored
          // administrator window for these.
          action.id === "org.appmage.disk.recovery-key.show" ||
          action.id === "org.appmage.disk.recovery-key.rotate" ||
@@ -30,6 +33,7 @@ polkit.addRule(function(action, subject) {
          action.id === "org.appmage.machines.network" ||
          action.id === "org.appmage.system.portal.policy" ||
          action.id === "org.appmage.system.update.policy" ||
+         action.id === "org.appmage.system.update.apply" ||
          action.id === "org.appmage.account.manage-machine") &&
         action.lookup("appmage.session-agent") === "true") {
         return polkit.Result.YES;

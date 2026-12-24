@@ -6,20 +6,22 @@ from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parents[2]; sys.path.insert(0, str(ROOT / "mkosi.extra/usr/lib/appmage"))
 import dbus
 from appmage_dbus_server import agent_commands
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from root1_call import Root, administrator, denied, refused_callers  # noqa: E402
 
 JOB = "0123456789abcdef"
 
 
 class FakeService:
-    def __init__(self, deny=False, uid=1000):
-        self.deny, self.uid, self.calls = deny, uid, []
+    def spend_root_job(self, uid, digest):
+        self.spent.append((uid, digest))
+        return self.approved
+    def __init__(self, uid=1000):
+        self.uid = uid
+        self.approved = True
+        self.spent = []
         self.log = mock.Mock()
-    def authorize(self, sender, action, session_agent=False):
-        self.calls.append((sender, action, session_agent))
-        if self.deny:
-            raise dbus.exceptions.DBusException("Administrator authentication is required.", name="org.appmage.Root1.Error.NotAuthorized")
     def sender_uid(self, _sender): return self.uid
-    def require_session_agent(self, sender): self.calls.append((sender, "session-agent", True))
 
 
 def pts_stat(uid=1000, char=True):
@@ -27,8 +29,9 @@ def pts_stat(uid=1000, char=True):
 
 
 class Harness:
-    def __init__(self, service=None, code=0, hang=False, tty_uid=1000, char=True):
+    def __init__(self, service=None, root=None, code=0, hang=False, tty_uid=1000, char=True):
         self.service = service or FakeService()
+        self.root = root or administrator()
         self.commands, self.pending = [], []
         self.state = pathlib.Path(tempfile.mkdtemp())
         self.code, self.hang = code, hang
@@ -46,7 +49,7 @@ class Harness:
         return SimpleNamespace(returncode=0)
     def start(self, **request):
         payload = {"id": JOB, "cwd": "/tmp", "timeout": 120, "tty": "/dev/pts/3", **request}
-        return json.loads(self.ops.start(json.dumps(payload), ":1.42"))
+        return json.loads(self.root.call("RunAgentTerminal", self.ops.start, json.dumps(payload), sender=":1.42"))
     def finish(self):
         for job in self.pending: job()
         return json.loads((self.state / "status" / "1000" / f"{JOB}.json").read_text())
@@ -55,7 +58,7 @@ class Harness:
 def error_of(fn):
     try:
         fn()
-    except dbus.exceptions.DBusException as exc:
+    except denied(dbus) as exc:
         return exc
     raise AssertionError("no error")
 
@@ -78,7 +81,7 @@ class TerminalJobTests(unittest.TestCase):
         h = Harness(code=3)
         reply = h.start(argv=["pacman", "-S", "--noconfirm", "htop; rm -rf /"])
         self.assertEqual({"ok": True, "id": JOB, "unit": f"appmage-agent-root-{JOB}"}, reply)
-        self.assertEqual([(":1.42", "org.appmage.agent.run-privileged", True)], h.service.calls)
+        self.assertEqual([("org.appmage.agent.run-privileged", True)], h.root.asked)
         self.assertEqual([], h.commands, "starting returns at once; the wait is off the bus loop")
         status = h.finish()
         command = h.commands[0]
@@ -128,10 +131,21 @@ class TerminalJobTests(unittest.TestCase):
             self.assertEqual(f"org.appmage.Root1.Error.{name}", exc.get_dbus_name(), (kwargs, tty))
             self.assertEqual([], h.pending)
 
-    def test_polkit_denial_runs_nothing(self):
-        h = Harness(FakeService(deny=True))
+    def test_a_job_runs_only_when_its_own_digest_was_approved(self):
+        h = Harness()
+        h.start(argv=["id"])
+        self.assertEqual([(1000, agent_commands.job_digest(argv=["id"]))], h.service.spent)
+        h = Harness()
+        h.service.approved = False
         self.assertEqual("org.appmage.Root1.Error.NotAuthorized", error_of(lambda: h.start(argv=["id"])).get_dbus_name())
         self.assertEqual([], h.pending)
+
+    def test_polkit_denial_runs_nothing(self):
+        for why, root in refused_callers().items():
+            with self.subTest(why):
+                h = Harness(root=root)
+                self.assertEqual("org.appmage.Root1.Error.NotAuthorized", error_of(lambda: h.start(argv=["id"])).get_dbus_name())
+                self.assertEqual([], h.pending)
 
     def test_hard_exclusions_are_enforced_here(self):
         for argv, why in [
@@ -169,9 +183,10 @@ class TerminalJobTests(unittest.TestCase):
     def test_ctrl_c_reaches_only_the_callers_own_running_job(self):
         h = Harness()
         h.start(argv=["pacman", "-Syu"])
-        h.service.deny = True  # the elevation window may have closed during a long job
-        h.ops.signal(JOB, "INT", ":1.42")
-        self.assertEqual((":1.42", "session-agent", True), h.service.calls[-1])
+        # The window may have closed during a long job; only the session agent may ask.
+        Root().call("SignalAgentTerminal", h.ops.signal, JOB, "INT", sender=":1.42")
+        self.assertEqual("org.appmage.Root1.Error.NotAuthorized",
+                         error_of(lambda: Root(agent=False).call("SignalAgentTerminal", self.fail, JOB, "INT")).get_dbus_name())
         self.assertEqual([agent_commands.SYSTEMCTL, "kill", "--signal=SIGINT", "--kill-whom=all", f"appmage-agent-root-{JOB}.service"], h.commands[-1])
         self.assertIn("signal", str(error_of(lambda: h.ops.signal(JOB, "HUP", ":1.42"))))
         other = agent_commands.AgentCommandOperations(FakeService(uid=1001), runner=h.runner, state_dir=h.state)

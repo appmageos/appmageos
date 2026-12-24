@@ -10,7 +10,7 @@
 //   command    -- each simple command of a shell line, argv joined by spaces
 //   fileRead   -- absolute path a read/list/search tool touches (~ expanded)
 //   fileWrite  -- absolute path a write/edit/delete tool touches
-//   rpc        -- "Service.method" of os_rpc_call / os_cfg_call_rpc
+//   rpc        -- "Service.method" of os_rpc_call
 //   url        -- full URL of a web/browser tool
 //   app        -- "appId:commandId" of os_semantic_ui
 //
@@ -443,7 +443,7 @@ export function targetsOf(toolName, args = {}) {
       return { kind: "fileRead", paths: [args.path].filter((p) => p != null) };
     case "write_file": case "edit_file": case "delete_file": case "grant_file_scope":
       return { kind: "fileWrite", paths: [args.path].filter((p) => p != null) };
-    case "os_rpc_call": case "os_cfg_call_rpc":
+    case "os_rpc_call":
       return { kind: "rpc", value: String(args.method ?? "") };
     case "request_sandbox_access": {
       // Design §20.2: decided like the access it grants.
@@ -547,7 +547,7 @@ function allowanceCommands() {
 
 /** The os-cfg commands a call runs ([null] for one no allowance may cover), or null when it runs none. */
 function allowanceTargets(toolName, args) {
-  if (toolName === "os_rpc_call" || toolName === "os_cfg_call_rpc") {
+  if (toolName === "os_rpc_call") {
     const { methods } = allowanceCommands();
     const command = methods.get(args?.method);
     // A command that takes files is covered as the os tool's own call, whose paths come from its spec.
@@ -603,7 +603,7 @@ export function timedGroupCovers(rule, toolName, args = {}, { homeDir = "/", fil
 
 const cwdsOf = (args, homeDir) => [homeDir, ...(typeof args?.cwd === "string" && args.cwd ? [absolute(args.cwd, homeDir)] : [])];
 const osCfgFilesOf = (commands, args, homeDir) => commands.filter((part) => namedOsCfg(part.argv[0])).map((part) => osCfgFiles(part.argv, { home: homeDir, cwds: cwdsOf(args, homeDir) }));
-const RPC_TOOLS = ["os_rpc_call", "os_cfg_call_rpc", "actions"];
+const RPC_TOOLS = ["os_rpc_call", "actions"];
 const declaredFiles = (toolName, args) => (RPC_TOOLS.includes(toolName) && args?.paths && typeof args.paths === "object" && !Array.isArray(args.paths)
   ? { read: [args.paths.read].flat().filter(Boolean).map(String), write: [args.paths.write].flat().filter(Boolean).map(String) } : { read: [], write: [] });
 /** Every text in an RPC call's parameters that reads like a path (/x, ~/x, ./x, file:///x). */

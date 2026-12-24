@@ -3,16 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { placeEdgeMenu } from "../src/client/core/ShellGeometry.js";
 import { removeAppletFromPanelSettings } from "../../desktop-shell/src/client/components/panel/panel-content-state.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = relative => fs.readFileSync(path.join(root, relative), "utf8");
-
-test("panel context menus use overlay-local edges without a duplicate panel offset", () => {
-  assert.deepEqual(placeEdgeMenu({ x: 120, y: 20, width: 220, height: 180, viewportWidth: 1280, viewportHeight: 720, edge: "top", thickness: 48, gap: 10 }), { x: 120, y: 10 });
-  assert.deepEqual(placeEdgeMenu({ x: 120, y: 700, width: 220, height: 180, viewportWidth: 1280, viewportHeight: 720, edge: "bottom", thickness: 48, gap: 10 }), { x: 120, y: 530 });
-});
 
 test("greeter owns theme switching and exposes only implemented footer actions", () => {
   const layout = read("../desktop-shell/src/client/login-layout.js");

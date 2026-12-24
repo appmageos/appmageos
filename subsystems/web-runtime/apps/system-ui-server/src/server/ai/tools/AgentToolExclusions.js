@@ -14,6 +14,10 @@
 // both ends, so `rm -rf /home*` matches `rm -rf /home` and `rm -rf /home/bob` but not
 // `rm -rf /home-of-fun-facts.txt` unless the pattern's own wildcard covers it.
 
+import os from "node:os";
+import path from "node:path";
+import { protectedAt } from "../permissions/ProtectedPlaces.js";
+
 /** Converts a shell-glob-style pattern (`*`, `?`) into an anchored RegExp. */
 function globToRegExp(pattern) {
   let out = "^";
@@ -108,7 +112,7 @@ export const AGENT_SELF_PATH_PATTERNS = [
   "*/ai-agent/permission-profiles.json*",
   "*/ai-agent/approval-requests.json*",
   "*/ai-agent/persistent-approvals.json*",
-  "/var/lib/appmage/ai-agent/*",
+  "/var/lib/appmage/ai-agent/*", // protected-place: the device folder, refused by pattern as well
 ];
 export const AGENT_SELF_SHELL_PATTERNS = [
   "*AiAgentRpc.*",
@@ -130,11 +134,16 @@ const compiledBlockDevicePatterns = BLOCK_DEVICE_PATTERNS.map(p => ({ pattern: p
 const compiledAgentSelfPaths = AGENT_SELF_PATH_PATTERNS.map(p => ({ pattern: p, re: globToRegExp(p) }));
 const compiledAgentSelfShell = AGENT_SELF_SHELL_PATTERNS.map(p => ({ pattern: p, re: globToRegExp(p) }));
 
-/** Refuses a write/edit/delete of the Assistant's own permission state. */
-export function checkAgentSelfPath(filePath) {
-  const result = matchAny(String(filePath ?? "").trim(), compiledAgentSelfPaths);
+/**
+ * Refuses a write/edit/delete of anything that steers the Assistant: its settings, permissions, memory and
+ * triggers, from the registry of protected stores (permissions/ProtectedPlaces.js) and the patterns above.
+ */
+export function checkAgentSelfPath(filePath, homeDir = os.homedir()) {
+  const file = String(filePath ?? "").trim();
+  const place = path.isAbsolute(file) ? protectedAt(file, homeDir) : null;
+  const result = place?.kind === "assistant-control" ? { excluded: true, pattern: place.path } : matchAny(file, compiledAgentSelfPaths);
   return result.excluded
-    ? { excluded: true, pattern: result.pattern, reason: "The Assistant cannot change its own permissions; only you can, in Settings or the thread header." }
+    ? { excluded: true, pattern: result.pattern, reason: "The Assistant cannot change its own settings, permissions or memory files; only you can, in Settings or the thread header." }
     : { excluded: false, pattern: null, reason: null };
 }
 

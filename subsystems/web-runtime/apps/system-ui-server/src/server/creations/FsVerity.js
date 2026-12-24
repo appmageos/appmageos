@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { open } from "node:fs/promises";
 import { promisify } from "node:util";
+import { childEnvironment } from "../../../../user-session-server/src/runtime-kit/ChildEnvironment.js";
 
 const execFileAsync = promisify(execFile);
 export const VERITY_BLOCK = 4096;
@@ -151,7 +152,7 @@ finally:
 async function runHelper(op, file) {
   let stdout = "";
   try {
-    ({ stdout } = await execFileAsync(PYTHON, ["-I", "-S", "-c", HELPER, op, file], { timeout: 120000 }));
+    ({ stdout } = await execFileAsync(PYTHON, ["-I", "-S", "-c", HELPER, op, file], { env: childEnvironment(), timeout: 120000 }));
   } catch (error) {
     stdout = String(error.stdout || "");
     const [stage, code, ...rest] = stdout.trim().split(" ");

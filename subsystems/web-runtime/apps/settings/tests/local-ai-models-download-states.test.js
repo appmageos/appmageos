@@ -31,6 +31,25 @@ test("a plain downloading row is unchanged", () => {
   assert.match(html, /⟦Downloading⟧/);
 });
 
+test("a model that could not be deleted says why, translated", async () => {
+  for (const [code, words] of [["MODEL_OF_ANOTHER_ACCOUNT", /^⟦Another account on this computer downloaded this model/], ["OTHER", /^⟦The model could not be deleted/]]) {
+    const p = panel();
+    const shown = [];
+    const button = { dataset: { id: base.id, confirm: "1" }, addEventListener(_type, run) { this.click = run; } };
+    const container = { isConnected: false, querySelector: () => null, querySelectorAll: (selector) => (selector === ".lam-delete-btn" ? [button] : []) };
+    const shell = Object.assign(p.shell, {
+      log: { warn() {} },
+      rpc: async (method) => { if (method === "LocalModelsRpc.deleteModel") throw Object.assign(new Error("server words"), { code }); return { hardware: {}, models: [] }; },
+      alertDialog: async (text, options) => shown.push([text, options.title]),
+    });
+    await p.bindEvents(shell, container);
+    await button.click();
+    assert.equal(shown.length, 1);
+    assert.match(shown[0][0], words);
+    assert.equal(shown[0][1], "⟦Could not delete⟧");
+  }
+});
+
 test("downloading and waiting rows offer a translated Cancel", () => {
   for (const phase of ["downloading", "waiting-for-network"]) {
     const html = panel()._renderRow({ ...base, state: "downloading", phase });

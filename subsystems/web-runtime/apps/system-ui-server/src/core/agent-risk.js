@@ -11,8 +11,9 @@
 // The class comes from, in order: an explicit `risk` in the operation's metadata
 // (@rpcMethod({ risk: "..." }) or the CLI command's `risk`), the operation's own code
 // asking for elevation (privileged), and finally the verb its name starts with.
-// Generation fails for an operation none of these classifies, so every new operation
-// is classified on purpose.
+// A read runs without asking, so its author always writes `risk: "read"`: a name can make an
+// operation stricter, never looser. Generation fails for an operation none of these
+// classifies, and for one that only looks like a read.
 //
 // Separately, `sensitive: true` marks operations that handle credentials or the agent's own
 // access (reading keyring secrets, saving an API key, changing what the agent may use):
@@ -82,7 +83,7 @@ function verbClass(words) {
  * @param {string} op.name - method name (RPC) or command path (CLI)
  * @param {string} [op.explicit] - declared risk
  * @param {string} [op.code] - the operation's own source (RPC method body)
- * @returns {{ risk: string|null, reason: string }}
+ * @returns {{ risk: string|null, reason: string, looksRead?: true }} looksRead: only the name says read
  */
 export function classifyRisk({ name, explicit = null, code = "" }) {
   if (explicit) {
@@ -92,7 +93,16 @@ export function classifyRisk({ name, explicit = null, code = "" }) {
   if (PRIVILEGED_CODE.test(code)) return { risk: "privileged", reason: "asks for elevation" };
   const words = String(name || "").replace(/([a-z0-9])([A-Z])/gu, "$1 $2").toLowerCase().split(/[^a-z0-9]+/u).filter(Boolean);
   const cls = verbClass(words);
+  if (cls === "read") return { risk: null, looksRead: true, reason: "looks like a read by its name; write risk: \"read\" when it only observes, else what it does" };
   return cls ? { risk: cls, reason: `verb "${words.find((w) => VERB_CLASS.has(w))}"` } : { risk: null, reason: "no known verb" };
+}
+
+// Writing a file or a database, as the source has it. Starting a program or a web request is no sign: many reads do.
+const WRITES = /\b(?:writeFile|appendFile|writeJson\w*|copyFile|unlink|rmdir|rename|truncate)(?:Sync)?\s*\(|\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|DELETE\s+FROM|UPDATE\s+\w+\s+SET)\b/u;
+
+/** What in `code` (a method's body and the service methods it calls) writes, or null. */
+export function writesIn(code) {
+  return WRITES.exec(String(code || "").replace(/\/\*[\s\S]*?\*\/|(?<!:)\/\/[^\n]*/gu, ""))?.[0].replace(/\s*\($/u, "") || null;
 }
 
 /**

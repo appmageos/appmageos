@@ -1,5 +1,5 @@
-import { OsAppShellBase, command, state, path } from "@appmage/app-sdk";
-import { DrawModel } from "../DrawModel.js";
+import { OsAppShellBase, command, state, path, textFieldOf } from "@appmage/app-sdk";
+import { DrawModel, isOwnDrawing } from "../DrawModel.js";
 import { hitElement, elementBounds } from "../DrawingGeometry.js";
 
 const empty = { type: "object", additionalProperties: false };
@@ -243,7 +243,7 @@ export class OsDrawApp extends OsAppShellBase {
   }, async (zoomInput) => this.model.setZoom(zoomInput));
 
   addDrawingElement = command({
-    id: "draw.element.add", risk: "local-write",
+    id: "draw.element.add", destinations: { "element.text": "none" }, risk: "local-write",
     description: "Add a geometric or raster vector element to the drawing document.",
     inputSchema: addElementSchema,
     verify: (_input, result) => {
@@ -301,7 +301,7 @@ export class OsDrawApp extends OsAppShellBase {
   }, async () => this.model.clearCanvas());
 
   exportDrawingPng = command({
-    id: "draw.export.png", risk: "local-write",
+    id: "draw.export.png", risk: "local-write", paths: { filePath: "write" },
     description: "Export the rendered drawing canvas to disk via verified file manager contract.",
     inputSchema: exportFileSchema,
     verify: (_input, result) => {
@@ -320,7 +320,7 @@ export class OsDrawApp extends OsAppShellBase {
         });
 
   exportDrawingJson = command({
-    id: "draw.export.json", risk: "local-write",
+    id: "draw.export.json", risk: "local-write", paths: { filePath: "write" },
     description: "Export the drawing document elements as JSON file.",
     inputSchema: exportFileSchema,
     verify: (_input, result) => {
@@ -339,7 +339,7 @@ export class OsDrawApp extends OsAppShellBase {
         });
 
   saveDrawingDocument = command({
-    id: "document.save", risk: "local-write",
+    id: "document.save", risk: "local-write", paths: { filePath: "write" },
     description: "Save active, path-bound Draw document. Write is verified by reading file back.",
     inputSchema: documentSaveSchema,
     verify: (_input, result) => {
@@ -367,7 +367,7 @@ export class OsDrawApp extends OsAppShellBase {
   }, async () => this.model.newDocument());
 
   openDrawingDocument = command({
-    id: "draw.document.open", risk: "local-write",
+    id: "draw.document.open", risk: "local-write", paths: { path: "read" },
     description: "Open an existing supported drawing file (.excalidraw, .json) in a tab, or activate its tab if already open.",
     inputSchema: documentPathSchema,
     verify: (input, result) => {
@@ -524,19 +524,15 @@ export class OsDrawApp extends OsAppShellBase {
     const row1 = this.el("div", "odr-toolbar-row");
     this._toolBtns = {};
     const mkTool = (id, icon, title) => {
-      const b = this.toolBtn(icon, title, () => this.setTool(id));
+      const b = this.toolBtn(icon, title, { commandId: "draw.tool.set", input: { tool: id } });
       this._toolBtns[id] = b;
-      this.bindCommand(b, { commandId: "draw.tool.set", input: { tool: id } });
       return b;
     };
-    const btnUndo = this.toolBtn("arrow-counterclockwise", "Undo (Ctrl+Z)", () => this._undo());
-    this.bindCommand(btnUndo, { commandId: "draw.undo" });
-    const btnRedo = this.toolBtn("arrow-clockwise", "Redo (Ctrl+Y)", () => this._redo());
-    this.bindCommand(btnRedo, { commandId: "draw.redo" });
+    // One action per button: a command it runs, or a click handler that asks the person something first.
+    const btnUndo = this.toolBtn("arrow-counterclockwise", "Undo (Ctrl+Z)", { commandId: "draw.undo" });
+    const btnRedo = this.toolBtn("arrow-clockwise", "Redo (Ctrl+Y)", { commandId: "draw.redo" });
     const btnClear = this.toolBtn("trash-fill", "Clear Canvas", () => this.clearCanvas());
-    this.bindCommand(btnClear, { commandId: "draw.canvas.clear" });
     const btnExportPng = this.toolBtn("download", "Export PNG", () => this.exportPng());
-    this.bindCommand(btnExportPng, { commandId: "draw.export.png" });
 
     row1.append(
       mkTool("select",   "cursor",           "Select / Move (V)"),
@@ -629,12 +625,9 @@ export class OsDrawApp extends OsAppShellBase {
 
     // Zoom controls
     const zoomGroup = this.el("div", "odr-style-control");
-    const btnZoomIn = this.toolBtn("zoom-in", "Zoom In (+)", () => this._adjustZoom(0.1));
-    this.bindCommand(btnZoomIn, { commandId: "draw.zoom.set", input: { mode: "in" } });
-    const btnZoomOut = this.toolBtn("zoom-out", "Zoom Out (-)", () => this._adjustZoom(-0.1));
-    this.bindCommand(btnZoomOut, { commandId: "draw.zoom.set", input: { mode: "out" } });
-    const btnZoomReset = this.toolBtn("arrows-fullscreen", "Reset Pan/Zoom", () => { this.model.setZoom({ mode: "reset" }); });
-    this.bindCommand(btnZoomReset, { commandId: "draw.zoom.set", input: { mode: "reset" } });
+    const btnZoomIn = this.toolBtn("zoom-in", "Zoom In (+)", { commandId: "draw.zoom.set", input: { mode: "in" } });
+    const btnZoomOut = this.toolBtn("zoom-out", "Zoom Out (-)", { commandId: "draw.zoom.set", input: { mode: "out" } });
+    const btnZoomReset = this.toolBtn("arrows-fullscreen", "Reset Pan/Zoom", { commandId: "draw.zoom.set", input: { mode: "reset" } });
     zoomGroup.append(btnZoomIn, btnZoomOut, btnZoomReset);
 
     this._statusInfo = this.el("div", "odr-status-info", this.t("Ready"));
@@ -672,6 +665,7 @@ export class OsDrawApp extends OsAppShellBase {
     super.destroy();
   }
 
+  /** `action`: a click handler, or { commandId, input } to run that command. Never both. */
   toolBtn(icon, title, action) {
     const btn = this.button("odr-tool-btn", `<i class="bi bi-${icon}"></i>`, action);
     btn.title = this.t(title);
@@ -851,7 +845,7 @@ export class OsDrawApp extends OsAppShellBase {
     });
 
     // Space key for pan mode
-    document.addEventListener("keydown", (e) => { if (e.key === " " && !e.target.matches("input,textarea")) { e.preventDefault(); this._spaceDown = true; if (this.canvas) this.canvas.style.cursor = "grab"; } });
+    document.addEventListener("keydown", (e) => { if (e.key === " " && !textFieldOf(e) && !e.target.matches("input,textarea")) { e.preventDefault(); this._spaceDown = true; if (this.canvas) this.canvas.style.cursor = "grab"; } });
     document.addEventListener("keyup", (e) => { if (e.key === " ") { this._spaceDown = false; this.setTool(this.model.activeTool); } });
 
     // Undo / Redo keyboard
@@ -1146,6 +1140,16 @@ export class OsDrawApp extends OsAppShellBase {
     tab.content = currentSerialized;
     this.markActiveTabDirty(currentSerialized !== tab.originalContent);
     this._updateMenu();
+  }
+
+  /** Every read of a drawing, also of a remembered tab: a file Draw can't show whole is not opened,
+   * because saving would replace it with what is shown. */
+  async readDocumentFile(filePath, encoding) {
+    const text = await super.readDocumentFile(filePath, encoding);
+    if (typeof text === "string" && !isOwnDrawing(text)) {
+      throw new Error(this.t("“{name}” is not a drawing Draw can read. The file was not changed.", { name: path.basename(filePath) }));
+    }
+    return text;
   }
 
   _mountEditor(tab) {

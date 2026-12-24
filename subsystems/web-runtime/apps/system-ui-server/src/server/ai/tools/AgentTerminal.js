@@ -44,7 +44,7 @@ export const SHELL_ENVIRONMENT = Object.freeze({ INPUTRC: "/dev/null" });
 const TYPED_AS_IS = /^(?!\^)[\x20\x22-\x7e]*$/u;
 const encoded = (text) => `eval "$(printf %s ${Buffer.from(text).toString("base64")} | base64 -d)"`;
 const ROOT_WAITER = "/usr/lib/appmage/appmage-agent-root-wait";
-const SECRET_PROMPT = /(password|passphrase|passcode|pin|token)[^\n]{0,60}:\s*$|\[sudo\][^\n]*$/iu;
+const SECRET_PROMPT = /(password|passphrase|passcode|pin|token|secret|(?:api|access|secret) key)[^\n]{0,60}:\s*$|\[sudo\][^\n]*$/iu;
 // eslint-disable-next-line no-control-regex
 const OSC = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/gu;
 // eslint-disable-next-line no-control-regex
@@ -416,6 +416,7 @@ export class AgentTerminal {
     if (Date.now() - (this.pty.lastUserInputAt(job.sessionId) || 0) < USER_TYPING_PAUSE_MS) {
       return { ...this._report(job), refused: true, reason: "The user is typing in this terminal right now; wait and try again." };
     }
+    if (!job.waitingForSecret) return { ...this._report(job), refused: true, reason: "This command is not asking for a password, so none is typed: it would be shown or taken as a command. Read the output again; for a command that reads a secret from its environment use secret_env." };
     job.attended += 1;
     const stop = this._stopOnAbort(job, signal);
     try {

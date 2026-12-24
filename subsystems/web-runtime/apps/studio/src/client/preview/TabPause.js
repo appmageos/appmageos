@@ -1,10 +1,11 @@
 // Pause on leaving the tab: when the preview's tab is hidden while it plays, playback pauses (no
 // decoding, no audio, no fetches for a page nobody watches); coming back resumes it, only if it was playing when it
 // paused. An option in the "more" menu, on by default, remembered in this browser. Framework-free; doc/storage injectable.
+import { pageStorage } from "./PageStorage.js";
 export const TAB_PAUSE_KEY = "studio-preview-tab-pause";
 
 export class TabPause {
-  constructor({ engine, doc = globalThis.document, storage = globalThis.localStorage ?? null, onChange = () => {} }) {
+  constructor({ engine, doc = globalThis.document, storage = pageStorage(), onChange = () => {} }) {
     Object.assign(this, { engine, doc, storage, onChange, resume: false });
     this.handler = () => this.sync();
     doc?.addEventListener?.("visibilitychange", this.handler);

@@ -1,12 +1,13 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 /** Private AudioEngine worker transport. No shell, bounded frames and deadlines. */
 export class MediaDecoder {
   constructor({ onState, onError, log, spawnWorker = spawn }) {
     this.pending = new Map(); this.sequence = 0; this.buffer = ""; this.closed = false;
     this.child = spawnWorker("python3", [fileURLToPath(new URL("./media-decoder.py", import.meta.url))], {
-      stdio: ["pipe", "pipe", "pipe"], env: process.env
+      stdio: ["pipe", "pipe", "pipe"], env: childEnvironment()
     });
     const fail = error => {
       if (this.closed) return;

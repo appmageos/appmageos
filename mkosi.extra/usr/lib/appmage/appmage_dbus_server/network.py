@@ -14,14 +14,19 @@ INTERFACE_NAME = re.compile(r"^[A-Za-z0-9_.:-]{1,32}$")
 NETWORK_DIR = pathlib.Path("/etc/systemd/network")
 
 
+def _plain(parse, value):
+    """An address as networkd takes it. An IPv6 zone ("%...") may hold any text, line breaks too, so none is taken."""
+    text = str(value)
+    if "%" in text:
+        raise ValueError("an address with a zone is not supported")
+    return str(parse(text))
+
+
 class NetworkOperations:
     def __init__(self, service):
         self.service = service
 
     def configure(self, interface, raw_config, sender):
-        self.service.authorize(
-            sender, "org.appmage.network.configure", session_agent=True
-        )
         interface = str(interface)
         if (
             not INTERFACE_NAME.fullmatch(interface)
@@ -50,7 +55,7 @@ class NetworkOperations:
             lines.append("DHCP=yes")
         else:
             try:
-                address = str(ipaddress.ip_interface(str(config.get("address") or "")))
+                address = _plain(ipaddress.ip_interface, config.get("address") or "")
             except ValueError:
                 raise dbus.exceptions.DBusException(
                     "A valid static address with CIDR prefix is required.",
@@ -59,7 +64,7 @@ class NetworkOperations:
             lines.append(f"Address={address}")
             if config.get("gateway"):
                 try:
-                    gateway = str(ipaddress.ip_address(str(config["gateway"])))
+                    gateway = _plain(ipaddress.ip_address, config["gateway"])
                 except ValueError:
                     raise dbus.exceptions.DBusException(
                         "Invalid network gateway.",
@@ -69,7 +74,7 @@ class NetworkOperations:
             if config.get("dns"):
                 try:
                     servers = [
-                        str(ipaddress.ip_address(item))
+                        _plain(ipaddress.ip_address, item)
                         for item in str(config["dns"]).replace(",", " ").split()
                     ]
                 except ValueError:

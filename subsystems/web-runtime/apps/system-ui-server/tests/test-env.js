@@ -14,10 +14,10 @@ process.env.XDG_RUNTIME_DIR = path.join(testRoot, "runtime");
 
 import { register } from "node:module";
 
-// Register custom ESM resolver hook for browser root absolute imports
-try {
-  register("./esm-loader-hook.js", import.meta.url);
-} catch {}
+// Browser root absolute imports, and RPC sources with decorators. Bun needs no loader for them; in Node a loader
+// that cannot start must fail the run, or tests that need it stop before they check anything.
+if (!globalThis.Bun) register("./esm-loader-hook.js", import.meta.url);
+else try { register("./esm-loader-hook.js", import.meta.url); } catch {}
 
 process.once("exit", () => {
   fs.rmSync(testRoot, { recursive: true, force: true });

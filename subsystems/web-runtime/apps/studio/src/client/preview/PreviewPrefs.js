@@ -1,10 +1,11 @@
 // The viewer's choices survive a refresh ("switch to 1080p, it switches to 540p on refresh"):
 // picture quality, sound mode and speed, remembered per link in this browser and put back once the preview loaded.
 // A choice the current plan cannot honour (no 1080p media yet, no exact mix) is skipped, not forced. Storage injectable.
+import { pageStorage } from "./PageStorage.js";
 export const PREFS = Object.freeze(["quality", "audio", "rate"]);
 
 export class PreviewPrefs {
-  constructor({ key = "", storage = globalThis.localStorage ?? null } = {}) {
+  constructor({ key = "", storage = pageStorage() } = {}) {
     Object.assign(this, { storageKey: `studio-preview-prefs:${key}`, storage });
   }
 

@@ -17,7 +17,7 @@ const WORK = "/k/work.db";
 
 function fakeKeyring({ workLocked = true, unlockAnswer = true } = {}) {
   const dbs = {
-    [DB]: { items: [{ id: "1", label: "GitHub token", secret: TOKEN, attributes: { type: "token" } }, { id: "2", label: "pin", secret: "1234", attributes: {} }] },
+    [DB]: { items: [{ id: "1", label: "GitHub token", secret: TOKEN, attributes: {} }, { id: "2", label: "pin", secret: "1234", attributes: {} }] },
     [WORK]: { items: [{ id: "3", label: "VPN", secret: "vpn-password-99", attributes: {} }] },
   };
   const k = {
@@ -119,7 +119,7 @@ function loopWith(responses, policy, keyring = fakeKeyring()) {
   return { loop, seen, typed };
 }
 
-test("first use asks the user even in Auto; once approved, the conversation uses it without asking; results are redacted", async () => {
+test("first use asks the user even in Auto; once approved, the task uses it without asking, the next task asks again; results are redacted", async () => {
   const { loop, seen, typed } = loopWith([
     toolCall("secret_type", { job_id: "job-1", name: "GitHub token" }),
     toolCall("secret_type", { job_id: "job-1", name: "GitHub token" }, "c2"),
@@ -135,6 +135,9 @@ test("first use asks the user even in Auto; once approved, the conversation uses
   const done = await loop.resumeApproval(first.approval.id, true, null, {});
   assert.equal(done.type, "message", "the second use did not ask");
   assert.equal(typed.length, 2);
+  const next = await loop.startTurn({ threadId: "t1", config: { systemPrompt: "" }, history: [], homeDir: "/h" }, "and now something else");
+  assert.equal(next.type, "message", "the script has no more calls");
+  assert.equal(loop.planApprovals.covers("t1", "secret_type", { name: "GitHub token" }, { gate: true }), null, "the task is done");
   const toolMessages = seen.flat().filter((m) => m.role === "tool").map((m) => m.content).join("\n");
   assert.doesNotMatch(toolMessages, /s3cret/u, "the model never sees the value");
   assert.match(toolMessages, /••••/u);
@@ -168,7 +171,7 @@ test("secret_env makes an allowed command ask for the secret; the output is reda
   await loop.resumeApproval(first.approval.id, true, null, {});
   const tool = seen.flat().filter((m) => m.role === "tool").map((m) => m.content).join("\n");
   assert.doesNotMatch(tool, /s3cret/u);
-  assert.ok(loop.planApprovals.covers("t1", "secret_type", { name: "GitHub token" }, { gate: true }), "the conversation may use it from now on");
+  assert.equal(loop.planApprovals.covers("t1", "secret_type", { name: "GitHub token" }, { gate: true }), null, "the task is done: the next one asks again");
   assert.equal(loop.toolRegistry.checkExclusion("run_shell_command", { command: "ls", secret_env: { "gh-token": "x" } }).excluded, true);
 });
 
@@ -208,4 +211,56 @@ test("a plan that creates a password and uses it asks nothing for the use (Auto)
   assert.equal(out.type, "message", "no card at all");
   const ran = out.message.toolActivity.find((e) => e.toolName === "run_shell_command");
   assert.equal(ran.outcome, "executed");
+});
+
+test("only a password the person saved or the Assistant made can be used; every other kind of item is refused", async () => {
+  const keyring = fakeKeyring();
+  const items = keyring.unlockedDatabases.get(DB).items;
+  const kinds = { "online_account": { type: "online_account", accountId: "a" }, "ai-provider-key": { type: "ai-provider-key", provider: "x" }, "app": { "appmage:app": "org.example.A", "appmage:key": "k" },
+    "publisher-key": { type: "publisher-key" }, "other program": { "xdg:schema": "org.example.Secret" }, "a kind added later": { type: "new-kind" } };
+  for (const [label, attributes] of Object.entries(kinds)) items.push({ id: label, label, secret: "value-of-another", attributes });
+  items.push({ id: "w", label: "Router", secret: "router-pass", attributes: { username: "admin", url: "http://192.0.2.1" } }, { id: "m", label: "Made", secret: "made-pass", attributes: { type: "password", createdBy: "org.appmage.Agent" } });
+  const secrets = new AgentSecrets({ keyring: async () => keyring, log });
+  for (const label of Object.keys(kinds)) await assert.rejects(secrets.value("t1", label), { code: "SECRET_NOT_FOR_ASSISTANT" }, label);
+  assert.equal(await secrets.value("t1", "Router"), "router-pass");
+  assert.equal(await secrets.value("t1", "Made"), "made-pass");
+});
+
+test("a used secret is masked in every common way to write it", async () => {
+  const secrets = new AgentSecrets({ keyring: async () => fakeKeyring(), log });
+  const bytes = Buffer.from(TOKEN);
+  for (const form of [TOKEN, JSON.stringify(TOKEN), encodeURIComponent(TOKEN), bytes.toString("base64"), bytes.toString("base64url"), bytes.toString("hex"), [...TOKEN].reverse().join("")]) {
+    const said = await secrets.redact("t1", `x ${form} y`);
+    assert.ok(said.includes(MASK) && !said.includes(form), form);
+  }
+});
+
+test("a secret is typed only into a waiting password prompt", async () => {
+  const pty = terminalPty();
+  const terminal = new AgentTerminal({ pty });
+  const job = { id: "j", threadId: "t1", sessionId: "s1", output: "$ cat", started: true, done: false, waitingForSecret: false, waiters: new Set(), attended: 0, startedAt: Date.now(), updatedAt: 1 };
+  terminal._ownJob = () => job;
+  const before = pty.written.length;
+  assert.equal((await terminal.typeSecret("t1", "j", TOKEN)).refused, true);
+  assert.equal(pty.written.length, before, "nothing was typed");
+});
+
+test("a yes to a secret lasts for the task: not longer when a plan says so, and not into the next request after a stopped turn", async () => {
+  const { loop } = loopWith([reply("ok")], { mode: "assisted", profile: DEFAULT });
+  const secret = { tool: "secret_type", args: { name: "GitHub token" } };
+  const page = { tool: "web_fetch", args: { url: "https://example.org/" } };
+  const withSecret = { tool: "run_shell_command", args: { command: "gh release list", cwd: "/h", secret_env: { GH_TOKEN: "GitHub token" } } };
+  const covered = (item) => Boolean(loop.planApprovals.covers("t1", item.tool, item.args, { gate: true }));
+  loop.planApprovals.grant("t1", [secret, page, withSecret], { byUser: true, lifetime: { type: "conversation" } });
+  assert.deepEqual([secret, page, withSecret].map(covered), [true, true, true]);
+  loop._taskMayHaveEnded("t1");
+  assert.deepEqual([secret, page, withSecret].map(covered), [false, true, false]);
+  loop.planApprovals.grant("t1", [secret], { byUser: true });
+  let duringTurn;
+  loop.inference.chat = async () => { duringTurn = covered(secret); return reply("ok"); };
+  await loop.startTurn({ threadId: "t1", config: { systemPrompt: "" }, history: [], homeDir: "/h", wakeKind: "job" }, "[Background job finished]");
+  assert.equal(duringTurn, true, "the task goes on after its own job");
+  loop.planApprovals.grant("t1", [secret], { byUser: true });
+  await loop.startTurn({ threadId: "t1", config: { systemPrompt: "" }, history: [], homeDir: "/h" }, "something else");
+  assert.equal(duringTurn, false, "a new request is a new task");
 });

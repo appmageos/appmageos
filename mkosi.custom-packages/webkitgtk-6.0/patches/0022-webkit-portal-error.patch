@@ -1,0 +1,26 @@
+A camera request that the portal refuses with an error ends as a refusal for the page. The error was thrown away and the
+loop waited for a Response that never comes, so the page stood still for good and used a whole processor. Applies after
+0019. Not repaired upstream on 2026-12-23.
+--- a/Source/WebCore/platform/mediastream/gstreamer/DesktopPortal.cpp
++++ b/Source/WebCore/platform/mediastream/gstreamer/DesktopPortal.cpp
+@@ -163,9 +163,17 @@
+             self.notifyResponse(parameters);
+         }), this, nullptr);
+ 
+-    g_dbus_proxy_call(m_proxy.get(), "AccessCamera", g_variant_new("(a{sv})", &options), G_DBUS_CALL_FLAGS_NONE, -1, nullptr, reinterpret_cast<GAsyncReadyCallback>(+[](GDBusProxy* proxy, GAsyncResult* result, gpointer) {
+-        GRefPtr finalResult = adoptGRef(g_dbus_proxy_call_finish(proxy, result, nullptr));
+-    }), nullptr);
++    g_dbus_proxy_call(m_proxy.get(), "AccessCamera", g_variant_new("(a{sv})", &options), G_DBUS_CALL_FLAGS_NONE, -1, nullptr, reinterpret_cast<GAsyncReadyCallback>(+[](GDBusProxy* proxy, GAsyncResult* result, gpointer userData) {
++        RefPtr self = adoptRef(static_cast<DesktopPortalCamera*>(userData));
++        GUniqueOutPtr<GError> error;
++        GRefPtr finalResult = adoptGRef(g_dbus_proxy_call_finish(proxy, result, &error.outPtr()));
++        if (finalResult)
++            return;
++        // No Response follows a failed call. Without this the loop below never ends.
++        gst_printerrln("Unable to access the camera: %s", error->message);
++        if (self->m_currentResponseCallback)
++            self->notifyResponse(nullptr);
++    }), &Ref { *this }.leakRef());
+ 
+     while (m_currentResponseCallback)
+         g_main_context_iteration(nullptr, false);

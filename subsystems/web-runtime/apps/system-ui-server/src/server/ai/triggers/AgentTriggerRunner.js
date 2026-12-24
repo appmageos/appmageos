@@ -218,7 +218,7 @@ export class AgentTriggerRunner {
       await this.store.update(triggerId, { lastFiredAt: new Date().toISOString(), fireCount: (trigger.fireCount || 0) + 1 });
       const targetThreadId = trigger.targetThreadId || `trigger-${trigger.id}-${Date.now()}`;
       const instruction = `[TRIGGER FIRED] ${reasonText}\n\nYour instruction for this wake-up: "${trigger.instruction}"`;
-      const queued = this.runAsOwner(() => this.agentService.converse(targetThreadId, instruction, { wakeKind: kind, coalesceKey }));
+      const queued = this.runAsOwner(() => this.agentService.converse(targetThreadId, instruction, { wakeKind: kind, wakeInstruction: String(trigger.instruction ?? ""), setUpWords: String(trigger.setUpWords ?? ""), coalesceKey }));
       Promise.resolve(queued).catch((err) => this.log.warn(`Trigger ${triggerId} turn failed: ${err.message}`));
       const notifications = await this.runAsOwner(() => this.appServer.getService("OSNotificationService")).catch(() => null);
       // A timer or reminder going off is an alert the person hears and sees until they

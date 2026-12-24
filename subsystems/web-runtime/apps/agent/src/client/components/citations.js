@@ -1,9 +1,9 @@
 // Sources under an answer: the web pages the Assistant actually read this turn
 // (web_fetch calls that ran), not every search hit. Each opens in the browser.
 
+import { escapeHtml } from "@appmage/app-sdk";
 const MAX_SOURCES = 8;
 
-const escapeHtml = (text) => String(text ?? "").replace(/[&<>"']/gu, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[c]);
 
 export function sourcesFromActivity(activity) {
   const seen = new Set();

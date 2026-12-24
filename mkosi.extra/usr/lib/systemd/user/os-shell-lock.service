@@ -1,13 +1,20 @@
 [Unit]
-Description=AppMageOS Screen Lock Overlay
+Description=AppMageOS Screen Lock
 After=graphical-session.target
 PartOf=graphical-session.target
 StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+# Ready once the compositor holds the lock, so a suspend that starts this unit waits until nothing is visible.
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=15s
 ExecStart=/usr/bin/shell --lock-mode
-# Unlocking ends it with 0. Any other end (a crash) must not leave the desktop open: lock again.
-Restart=on-failure
+# Only the right password ends it with 0 (UNLOCKED in shell/src/lock.rs). After any other end the compositor keeps
+# every monitor covered, and nobody could unlock without a new lock screen: start it again, always.
+Restart=always
 RestartSec=100ms
-
+RestartPreventExitStatus=0
+# The last program to give up when memory runs out.
+OOMScoreAdjust=100
+ManagedOOMPreference=omit

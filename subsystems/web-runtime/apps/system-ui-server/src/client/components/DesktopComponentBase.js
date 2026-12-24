@@ -1,6 +1,9 @@
+import { escapeHtml } from "../core/Security.js";
 import { ComponentBase } from "../core/ComponentBase.js";
+import { choiceAnswer } from "../core/AppDialogs.js";
 import { runWithProgress } from "../core/ProgressAction.js";
 import { ConnectivityStore, isOffline } from "../core/Connectivity.js";
+import { displayParameter } from "../core/LaunchParameters.js";
 
 // One authorization attempt per application surface. All Settings panels and
 // App Center actions already converge here, so repeated clicks join the same
@@ -22,6 +25,16 @@ export class DesktopComponentBase extends ComponentBase {
 
   get socket() {
     return this.appClient?.socket || this.appClient?.rpcClient?.socket || (typeof window !== "undefined" ? (window.appClient?.socket || window.appClient?.rpcClient?.socket) : null) || null;
+  }
+
+  /** What this window was opened to do or open ({file}, {tab}, {to}, ...), from the server; {} for a plain start. */
+  get launchIntent() {
+    return (this.appClient?.launchIntent ?? globalThis.appClient?.launchIntent) || {};
+  }
+
+  /** Something this window was opened to show: from its launch intent, else a display parameter of its address. */
+  launchParameter(name) {
+    return this.launchIntent[name] ?? displayParameter(name);
   }
 
   el(tag, className = "", text = "") {
@@ -53,15 +66,7 @@ export class DesktopComponentBase extends ComponentBase {
     return key;
   }
 
-  escapeHtml(value) {
-    return String(value ?? "").replace(/[&<>"']/g, char => ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;"
-    })[char]);
-  }
+  escapeHtml(value) { return escapeHtml(value); }
 
   button(className, label, onClick, agentDescriptor = null) {
     if (className && typeof className === "object") return super.button(className);
@@ -91,36 +96,23 @@ export class DesktopComponentBase extends ComponentBase {
   }
 
   /**
-   * Renews the OS session token through the gateway (POST /api/session/refresh
-   * with the current, possibly expired, token). The gateway renews it only
-   * while that login is still the active one, so a page can never mint a token
-   * for a session it does not already hold (audit U2). The new token
-   * goes everywhere the old one was read from.
+   * Renews the OS session through the gateway (POST /api/session/refresh with the
+   * session cookie, possibly expired). The gateway renews it only while that login
+   * is still the active one, so a page can never mint a token for a session it does
+   * not already hold (audit U2). The page never sees the token.
    */
   async _refreshSessionToken() {
-    const current = (typeof window !== "undefined" && window.AIOS_OS_TOKEN) ||
-      (typeof localStorage !== "undefined" && localStorage.getItem("appmage.osSessionToken")) || null;
-    if (!current) throw new Error("No session to refresh");
     const response = await fetch("/api/session/refresh", {
       method: "POST",
       credentials: "same-origin",
-      headers: { authorization: `Bearer ${current}` },
     });
     if (!response.ok) throw new Error(`Session refresh failed with HTTP ${response.status}`);
-    const result = await response.json();
-    if (!result?.sessionToken) throw new Error("Session refresh failed: no token returned");
-    window.AIOS_OS_TOKEN = result.sessionToken;
-    if (typeof localStorage !== "undefined") localStorage.setItem("appmage.osSessionToken", result.sessionToken);
-    this.appClient.setSharedData?.("osSessionToken", result.sessionToken);
     this.log.info("Session refreshed");
-    return result.sessionToken;
   }
 
   async rpc(method, params = {}, { retry = true, elevationToken = null } = {}) {
-    const token = (typeof window !== "undefined" && window.AIOS_OS_TOKEN) || (typeof localStorage !== "undefined" && localStorage.getItem("appmage.osSessionToken")) || null;
     const scopedElevationToken = elevationToken || this.elevationToken || null;
     const context = {
-      ...(token ? { osSessionToken: token } : {}),
       ...(scopedElevationToken ? { elevationToken: scopedElevationToken } : {}),
     };
 
@@ -130,27 +122,27 @@ export class DesktopComponentBase extends ComponentBase {
       // Detect session invalidation: RoleCheck middleware error with public role
       const isAuthError = err?.name === "RoleCheck" || err?.type === "middleware" && err?.name === "RoleCheck";
       if (isAuthError && retry) {
-        if (token) {
-          this.log.warn("Session rejected, refreshing…");
-          try {
-            await this._refreshSessionToken();
-            // Retry once with the new token — retry=false prevents infinite loops
-            return await this.rpc(method, params, { retry: false, elevationToken: scopedElevationToken });
-          } catch (refreshErr) {
-            this.log.error("Session refresh failed:", refreshErr);
-          }
+        this.log.warn("Session rejected, refreshing…");
+        try {
+          await this._refreshSessionToken();
+          // Retry once with the renewed session — retry=false prevents infinite loops
+          return await this.rpc(method, params, { retry: false, elevationToken: scopedElevationToken });
+        } catch (refreshErr) {
+          this.log.error("Session refresh failed:", refreshErr);
         }
       }
       throw err;
     }
   }
 
-  /** options.reason replaces the default purpose line, e.g. the exact command. */
+  /** options.reason replaces the default purpose line, e.g. the exact command; options.approvalId
+   * is the Assistant's request the password answers. */
   async requestElevationForApp(app, scopes = ["app.launch.elevated"], options = {}) {
     const appId = app?.id || "unknown";
-    const scopeKey = [...new Set(scopes.map(String))].sort().join("\0");
+    // The password answers one request of the Assistant: another one never shares its prompt.
+    const requestKey = JSON.stringify([[...new Set(scopes.map(String))].sort(), options.approvalId || null]);
     const active = elevationFlights.get(appId);
-    if (active?.scopeKey === scopeKey) return active.promise;
+    if (active?.requestKey === requestKey) return active.promise;
     // A different privilege request must not inherit the first request's
     // narrower token. Serialize it after the current prompt instead.
     if (active) {
@@ -158,7 +150,7 @@ export class DesktopComponentBase extends ComponentBase {
       return this.requestElevationForApp(app, scopes, options);
     }
     const flight = this._requestElevationForApp(app, scopes, options);
-    elevationFlights.set(appId, { scopeKey, promise:flight });
+    elevationFlights.set(appId, { requestKey, promise:flight });
     try { return await flight; }
     finally { if (elevationFlights.get(appId)?.promise === flight) elevationFlights.delete(appId); }
   }
@@ -168,17 +160,21 @@ export class DesktopComponentBase extends ComponentBase {
     const reason = typeof options.reason === "string" && options.reason.trim()
       ? options.reason.trim().slice(0, 600)
       : `Run ${app?.name || appId} with administrator privileges`;
+    const request = { appId, scopes, reason, ...(options.approvalId ? { approvalId: options.approvalId } : {}) };
     window.__appmageAcquireModalBlocker?.("Preparing administrator authorization…");
     try {
-      let response = await this.rpc("OSElevationRpc.requestElevation", { appId, scopes, reason });
+      let response = await this.rpc("OSElevationRpc.requestElevation", request);
 
       if (response?.requiresPassword) {
         const who = response.user?.username || this.t("this account");
         // While trying AppMageOS the server sends the live account's password to state here.
+        const ask = response.livePassword
+          ? this.t("Enter the administrator password for {user}. While you try AppMageOS, the password is {password}.", { user: who, password: response.livePassword })
+          : this.t("Enter the administrator password for {user}.", { user: who });
         const elevationToken = await this.promptDialog(
-            response.livePassword
-              ? this.t("Enter the administrator password for {user}. While you try AppMageOS, the password is {password}.", { user: who, password: response.livePassword })
-              : this.t("Enter the administrator password for {user}.", { user: who }),
+            response.series
+              ? `${ask} ${this.t("For the next 5 minutes this also covers every other administrator command the Assistant runs, without asking for the password again.")}`
+              : ask,
             {
               title: this.t("Administrator Privileges"),
               placeholder: this.t("Password"),
@@ -189,7 +185,7 @@ export class DesktopComponentBase extends ComponentBase {
               scopes,
               // Whose password this is (the dialog's metadata; dev `just instance auth-prompt` checks it).
               user: response.user?.username || "",
-              validate: password => this.rpc("OSElevationRpc.requestElevation", { appId, scopes, reason, password })
+              validate: password => this.rpc("OSElevationRpc.requestElevation", { ...request, password }).then(answer => this._elevationAnswer(answer))
             }
           );
         if (!elevationToken) return null;
@@ -212,6 +208,20 @@ export class DesktopComponentBase extends ComponentBase {
     }
   }
 
+  /** The server's answer to a typed password, with the words the dialog shows under it. */
+  _elevationAnswer(answer) {
+    if (answer?.granted) return answer;
+    const wait = Math.max(0, Math.ceil(Number(answer?.retryAfterSeconds) || 0));
+    const words = {
+      "wrong-password": () => this.t("Incorrect password. Try again."),
+      busy: () => this.t("A password is already being checked. Wait a moment, then try again."),
+      "too-many-attempts": () => (wait
+        ? this.t("Too many attempts. Try again in {time}.", { time: `${Math.floor(wait / 60)}:${String(wait % 60).padStart(2, "0")}` })
+        : this.t("Too many attempts. Wait a few minutes, then try again."))
+    }[answer?.code];
+    return words ? { ...answer, reason: words() } : answer;
+  }
+
   /** One caller contract for all non-resource dialogs. Passwords are
    * automatically kept on the native, non-automatable trusted surface. */
   async showDialog(type, message, options = {}) {
@@ -222,7 +232,8 @@ export class DesktopComponentBase extends ComponentBase {
     // (without them a confirmation would say Yes, never what it does).
     const { confirmLabel, cancelLabel, ...rest } = options;
     const labels = rest.labels || (confirmLabel || cancelLabel ? { primary: confirmLabel || undefined, secondary: cancelLabel || this.t("Cancel") } : undefined);
-    return dialog.request({ type, title:options.title || fallbackTitle, message:this.t(message), ...rest, ...(labels ? { labels } : {}) });
+    const answer = await dialog.request({ type, title:options.title || fallbackTitle, message:this.t(message), ...rest, ...(labels ? { labels } : {}) });
+    return choiceAnswer(answer, rest.actions);
   }
 
   /** A download that may fill the memory a live session runs in. CALL(spaceConfirmed)

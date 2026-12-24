@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
+import { LOOPBACK_NAMES, hostAndPort } from "../shared/own-host.js";
 import { readdir } from "node:fs/promises";
 import { readOwnedText } from "./OwnedFiles.js";
 import path from "node:path";
-import { UserDataHomes } from "./UserDataHomes.js";
 
 // Per-app origins for installed (external) apps and the Experience origin (app-spec §11.2
 // security 1, audit F1/F2).
@@ -64,26 +64,47 @@ export function isReservedAppId(appId) {
 }
 
 /**
- * Which origin a request was sent to: the system origin (localhost and anything else, as
- * before), one app's host, or the Experience host. App and Experience hosts must use the
- * gateway's own port, so the Origin we compare against is exact.
+ * Which origin a request was sent to: the system origin, one app's host, the Experience host, or
+ * none of them ("invalid", answered with 404). Every host must use the gateway's own port, so the
+ * Origin we compare against is exact.
  */
 export function classifyHost(request, port) {
-  const host = (request.headers.get("host") || new URL(request.url).host || "").toLowerCase();
-  const match = /^([a-z0-9.-]+)(?::(\d+))?$/.exec(host);
-  if (!match) return { kind: "system" };
-  const [, name, hostPort] = match;
-  const samePort = Number(hostPort || 80) === Number(port);
+  const host = hostAndPort(request.headers.get("host") || new URL(request.url).host);
+  if (!host || host.port !== Number(port)) return { kind: "invalid" };
+  const { name } = host;
   if (name.endsWith(APP_HOST_SUFFIX)) {
     const label = name.slice(0, -APP_HOST_SUFFIX.length);
-    if (!samePort || !LABEL.test(label)) return { kind: "invalid" };
-    return { kind: "app", label, origin: `http://${name}:${port}` };
+    return LABEL.test(label) ? { kind: "app", label, origin: `http://${name}:${port}` } : { kind: "invalid" };
   }
-  if (name === EXPERIENCE_HOST) {
-    if (!samePort) return { kind: "invalid" };
-    return { kind: "experience", origin: `http://${name}:${port}` };
-  }
-  return { kind: "system" };
+  if (name === EXPERIENCE_HOST) return { kind: "experience", origin: `http://${name}:${port}` };
+  return { kind: LOOPBACK_NAMES.includes(name) ? "system" : "invalid" };
+}
+
+const PAGE_DESTINATIONS = new Set(["document", "iframe", "frame", "embed", "object"]);
+
+/** WebKit's own record (Fetch Metadata) that a page of another origin or site made this request. */
+export function fromAnotherSite(request) {
+  const site = request.headers.get("sec-fetch-site");
+  return site !== null && site !== "same-origin" && site !== "none";
+}
+
+/** Another site opening, framing or posting to a page, whatever the route. */
+export function navigatedFromAnotherSite(request) {
+  return fromAnotherSite(request)
+    && (request.headers.get("sec-fetch-mode") === "navigate" || PAGE_DESTINATIONS.has(request.headers.get("sec-fetch-dest")));
+}
+
+/** On every system page: only the system origin may frame it. */
+const SYSTEM_PAGE_HEADERS = Object.freeze({
+  "content-security-policy": "frame-ancestors 'self'",
+  "x-frame-options": "SAMEORIGIN",
+});
+
+/** A client file of the system origin: a page, by whatever path it was asked for, gets the page headers. */
+export function asSystemFile(response, pathname) {
+  // By path too: a 304 has no type, and its headers update the page the browser kept.
+  const page = (response.headers.get("content-type") || "").startsWith("text/html") || /\.html?$/iu.test(pathname);
+  return page ? withHeaders(response, SYSTEM_PAGE_HEADERS) : response;
 }
 
 /** Exactly this host's own Origin; a missing Origin (a native client) is judged by its token. */
@@ -158,23 +179,20 @@ export function experienceSecurityHeaders() {
 export function withHeaders(response, headers) {
   const merged = new Headers(response.headers);
   for (const [name, value] of Object.entries(headers)) merged.set(name, value);
-  // App hosts never answer other origins: drop the AssetServer's public CORS headers.
+  // No host here answers other origins.
   merged.delete("access-control-allow-origin");
-  merged.delete("access-control-allow-methods");
-  merged.delete("access-control-allow-headers");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers: merged });
 }
 
-const defaultDataHomes = new UserDataHomes();
 
 /**
  * Installed external apps, read from the user's data home (AppPackages.js layout:
- * appmage/apps/<id>/state.json + versions/<n>/). The gateway runs as root, so the uid comes only
- * from a verified identity and is checked to be a plain integer; reads are cached briefly per uid.
+ * appmage/apps/<id>/state.json + versions/<n>/). Read by the account's own session
+ * (session/OwnFiles.js); the gateway asks for the list (AccountFiles.js). Reads are cached briefly per uid.
  */
 export class InstalledApps {
-  // dataHomeFor: the account's data home from the one resolver (user-home-persistence.md section 1b).
-  constructor({ dataHomeFor = uid => defaultDataHomes.dataHome(uid), ttlMs = 2_000, clock = () => Date.now() } = {}) {
+  // dataHomeFor: the account's data home (XDG_DATA_HOME, from the one resolver; user-home-persistence.md section 1b).
+  constructor({ dataHomeFor = null, ttlMs = 2_000, clock = () => Date.now() } = {}) {
     this.dataHomeFor = dataHomeFor;
     this.ttlMs = ttlMs;
     this.clock = clock;
@@ -185,6 +203,13 @@ export class InstalledApps {
     if (!/^[1-9][0-9]{0,9}$/.test(String(uid))) return [];
     const cached = this.cache.get(String(uid));
     if (cached && this.clock() - cached.at < this.ttlMs) return cached.apps;
+    const apps = await this.read(uid);
+    this.cache.set(String(uid), { at: this.clock(), apps });
+    return apps;
+  }
+
+  /** The apps in the account's data home, read by the account's own session (session/OwnFiles.js). */
+  async read(uid) {
     let dataHome;
     try { dataHome = await this.dataHomeFor(String(uid)); } catch { return []; }
     const root = path.join(dataHome, "appmage", "apps");
@@ -194,7 +219,7 @@ export class InstalledApps {
     for (const name of names) {
       if (name.startsWith(".")) continue;
       try {
-        // Read as root from the account's own tree: never through a link, never a FIFO (OwnedFiles.js).
+        // The account's own tree: never through a link, never a FIFO (OwnedFiles.js).
         const state = JSON.parse(await readOwnedText(root, path.join(name, "state.json"), uid));
         if (state.id !== name || isReservedAppId(name) || !EXTERNAL_TRUST.includes(state.trust)) continue;
         if (!Number.isInteger(Number(state.current))) continue;
@@ -210,7 +235,6 @@ export class InstalledApps {
         // A broken install is not served; AppPackages reports it.
       }
     }
-    this.cache.set(String(uid), { at: this.clock(), apps });
     return apps;
   }
 

@@ -22,6 +22,7 @@ const requiredRpcs = [
   "FirewallRpc",
   "PlatformRpc",
   "MachinePolicyRpc",
+  "RemoteSignRpc",
   "SecurityRpc",
   "StorageRpc",
   "TaskRunnerRpc",

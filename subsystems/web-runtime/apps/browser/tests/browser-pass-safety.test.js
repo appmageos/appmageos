@@ -202,3 +202,16 @@ test("isolated login scanner handles inserted forms and history without mutation
   mutate();
   assert.equal(win.__appmageFillCredentials("person", "synthetic", origin, restored), false);
 });
+
+test("the New Tab page is recognised by its exact address, not by its name inside another one", async () => {
+  const { isNewTabUrl } = await import("../src/client/BrowserTabLifecycle.js");
+  for (const own of ["", undefined, "about:newtab", "about:blank", "http://localhost:7070/desktop?overlay=OsBrowserNewTab",
+    "http://localhost:7070/desktop?overlay=OsBrowserNewTab&browserProfileId=x&incognito=true"]) assert.equal(isNewTabUrl(own), true, String(own));
+  for (const other of ["https://example.test/?overlay=OsBrowserNewTab", "https://example.test/OsBrowserNewTab", "http://localhost:7070/settings?overlay=OsBrowserNewTab",
+    "http://localhost:7070/desktop?overlay=x&overlay=OsBrowserNewTab", "http://127.0.0.1:7070/desktop?overlay=OsBrowserNewTab", "not an address"]) {
+    assert.equal(isNewTabUrl(other), false, other);
+  }
+  for (const rel of ["src/client/components/OsBrowserApp.js", "src/client/components/OsBrowserOmnibox.js"]) {
+    assert.doesNotMatch(fs.readFileSync(path.join(appRoot, rel), "utf8"), /includes\("OsBrowserNewTab"\)/, `${rel} asks isNewTabUrl`);
+  }
+});

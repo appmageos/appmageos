@@ -120,7 +120,8 @@ export class OsSettingsApp extends OsAppShellBase {
         id: "settings.open-documentation",
         labelKey: "Documentation & Help",
         icon: "book",
-        action: () => this.settingsShell?.rpc?.("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Browser", url: "https://os.appmage.online/docs" })
+        // The guides installed with Settings, readable offline; the online docs are one button there.
+        action: () => this.openSettingsPanel({ panelId: "help" })
       },
       { type: "separator" },
       {

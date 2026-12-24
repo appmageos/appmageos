@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  allowSuspend, blockingInhibitors, buttonTakeover, idleConfig, keepAwake, lidAction, lowBattery, powerButtonAction,
+  allowSuspend, blockingInhibitors, buttonTakeover, idleConfig, sleepLockConfig, keepAwake, lidAction, lowBattery, powerButtonAction,
   powerIni, powerSettings, profilesOf, remoteSessionCount, suspendDefault, takeoverWhat,
 } from "../src/server/desktop/PowerPolicy.js";
 import PowerService from "../src/server/services/PowerService.js";
@@ -42,11 +42,24 @@ test("idle config: dim before screen-off, lock after it, idle suspend through th
   assert.match(battery, /^timeout 305 'systemctl --user start os-shell-lock.service'$/mu);
   assert.match(battery, /^timeout 900 'curl .*action=idle_suspend'$/mu, "idle suspend asks the session, never a bare systemctl suspend");
   assert.match(battery, /^idlehint 300$/mu);
-  assert.match(battery, /^before-sleep 'systemctl --user start os-shell-lock.service'$/mu);
+  assert.doesNotMatch(battery, /before-sleep/u, "the lock before sleep has a holder of its own");
   assert.doesNotMatch(idleConfig(settings, { onBattery: false }), /idle_suspend/u, "plugged in: suspend off");
-  assert.doesNotMatch(idleConfig(settings, { onBattery: true, suspendAllowed: false }), /idle_suspend|before-sleep/u, "never when suspend is not allowed");
+  assert.doesNotMatch(idleConfig(settings, { onBattery: true, suspendAllowed: false }), /idle_suspend/u, "never when suspend is not allowed");
   assert.doesNotMatch(idleConfig(settings, { hasBacklight: false }), /brightnessctl/u);
-  assert.equal(idleConfig({ screenOffMinutes: 0, suspendOnBatteryMinutes: 0, suspendOnAcMinutes: 0 }), null, "nothing to do: no idle daemon");
+  assert.equal(idleConfig({ screenOffMinutes: 0, suspendOnBatteryMinutes: 0, suspendOnAcMinutes: 0, lockAfterScreenOff: false }), null, "nothing to do: no idle daemon");
+});
+
+test("every sleep locks first, whatever the timers and Allow suspend say; only the person's own setting turns it off", () => {
+  const sleepLocks = (config) => /^before-sleep 'systemctl --user start os-shell-lock.service'$/mu.test(config || "");
+  for (const screenOffMinutes of [0, 5]) for (const minutes of [0, 15]) for (const onBattery of [true, false])
+    for (const suspendAllowed of [true, false]) for (const lid of ["suspend", "lock", "nothing"]) {
+      const settings = { screenOffMinutes, suspendOnBatteryMinutes: minutes, suspendOnAcMinutes: minutes, lidOnBattery: lid, lidOnAc: lid };
+      const where = JSON.stringify({ ...settings, onBattery, suspendAllowed });
+      assert.equal(sleepLocks(sleepLockConfig(settings)), true, where);
+      assert.equal(sleepLocks(sleepLockConfig({ ...settings, lockAfterScreenOff: "no" })), true, `a malformed setting is not a choice: ${where}`);
+      assert.equal(sleepLocks(sleepLockConfig({ ...settings, lockAfterScreenOff: false })), false, where);
+    }
+  assert.equal(sleepLockConfig({ dimWhenIdle: false, screenOffMinutes: 0 }), sleepLockConfig({ screenOffMinutes: 9, suspendOnAcMinutes: 5, lidOnAc: "nothing" }), "the same text whatever else is set");
 });
 
 test("wayfire.ini gets the idle plugin, the screen-off timer and the power-button binding", () => {
@@ -138,7 +151,7 @@ function harness({ machine = HARDWARE, remoteUnits = [], stored = {}, inhibitors
   };
   const power = new PowerService(appServer, { deps: {
     systemBus, detectMachine: async () => machine, desktopUser, pollMs: 0, idleConfPath: path.join(dir, "idle.conf"),
-    runUser: async (command) => { commands.push(command); return { success: true, stdout: command.startsWith("command -v") ? "/usr/bin/swayidle\n" : "" }; },
+    runUser: async (command) => { commands.push(command.join(" ")); return { success: true, stdout: command.at(-1).startsWith("command -v") ? "/usr/bin/swayidle\n" : "" }; },
   } });
   services.PowerService = power;
   const desktop = new DesktopSessionService(appServer);
@@ -197,10 +210,79 @@ test("the idle daemon runs with the written config, and stops when nothing is se
   await h.power.initialize();
   await h.power.ready;
   assert.ok(h.commands.some((c) => /--unit=appmage-idle .* swayidle -w -C /u.test(c)));
+  // It starts before the compositor answers: systemd must keep trying, or the screen never locks by itself.
+  const idle = h.commands.find((c) => c.includes("--unit=appmage-idle "));
+  assert.match(idle, /--property=Restart=on-failure /u);
+  assert.match(idle, /--property=RestartSec=2s /u);
+  assert.match(idle, /--property=StartLimitIntervalSec=0 /u);
   assert.match(fs.readFileSync(path.join(h.dir, "idle.conf"), "utf8"), /^timeout 305 /mu);
   h.setSettings({ powerButton: "poweroff", screenOffMinutes: 0, suspendOnBatteryMinutes: 0, suspendOnAcMinutes: 0 });
   await h.power.reconcile("settings");
   assert.ok(h.commands.at(-1).startsWith("systemctl --user stop appmage-idle.service"));
+  assert.ok(!fs.existsSync(path.join(h.dir, "idle.conf")), "a remote viewer reads from the file whether to lock");
+  assert.match(fs.readFileSync(path.join(h.dir, "sleep-lock.conf"), "utf8"), /^before-sleep /mu, "never turning the screen off still locks before sleep");
+  assert.match(h.commands.find((c) => c.includes("--unit=appmage-sleep-lock ")), /--property=Restart=always .*--property=StartLimitIntervalSec=0 /u);
+  assert.equal(h.commands.some((c) => c.includes("stop appmage-sleep-lock")), false);
+  h.setSettings({ powerButton: "poweroff", screenOffMinutes: 0, suspendOnBatteryMinutes: 0, suspendOnAcMinutes: 0, lockAfterScreenOff: false });
+  await h.power.reconcile("settings");
+  assert.ok(h.commands.at(-1).startsWith("systemctl --user stop appmage-sleep-lock.service"));
+});
+
+/** The person's units as the commands leave them, one at a time: after which would a sleep not lock? */
+function unitsOf(h) {
+  const running = new Map(), missed = [];
+  let watching = false;
+  const run = h.power.runUser;
+  h.power.runUser = async (command) => {
+    const result = await run(command);
+    const step = command.join(" ");
+    const unit = step.match(/(?:--unit=| )(appmage-[\w-]+)/u)?.[1];
+    if (step.includes("is-active")) return { success: running.has(unit), stdout: running.has(unit) ? "active\n" : "inactive\n" };
+    if (step.includes("systemctl --user stop")) running.delete(unit);
+    else if (step.includes("systemd-run")) running.set(unit, step.includes("swayidle") ? fs.readFileSync(command[command.indexOf("-C") + 1], "utf8") : "");
+    if (watching && ![...running.values()].some((config) => /^before-sleep /mu.test(config))) missed.push(step);
+    return result;
+  };
+  return { missed, watch: () => { watching = true; } };
+}
+
+test("a sleep locks also in the moment the power source, the timers or this server change", async () => {
+  const h = harness({ stored: { suspendOnBatteryMinutes: 15, suspendOnAcMinutes: 0 } });
+  let source;
+  h.power.systemBus.onChange = async (service, _path, _iface, fn) => { if (service === "org.freedesktop.UPower") source = fn; return () => {}; };
+  const units = unitsOf(h);
+  await h.power.initialize();
+  await h.power.ready;
+  units.watch();
+  const before = h.commands.length;
+  source({ OnBattery: true, LidIsClosed: true }); // unplugged, and the lid closed at once
+  await h.power.reconcile("wait");
+  assert.ok(h.commands.length > before, "the timers for battery power were applied");
+  h.setSettings({ suspendOnBatteryMinutes: 30, screenOffMinutes: 1 });
+  await h.power.reconcile("settings");
+  // A new start of the session server finds the holder running and leaves it.
+  Object.assign(h.power, { sleepLock: undefined, idle: { available: null, config: undefined } });
+  await h.power.reconcile("start");
+  assert.deepEqual(units.missed, []);
+});
+
+test("a lock before sleep that could not be started is tried again", async () => {
+  const h = harness();
+  const run = h.power.runUser;
+  let broken = true;
+  h.power.runUser = async (command) => (broken && command.join(" ").includes("swayidle -w") ? { success: false, stderr: "not now" } : run(command));
+  await h.power.initialize();
+  await h.power.ready;
+  broken = false;
+  await h.power._tick();
+  assert.ok(h.commands.some((c) => c.includes("--unit=appmage-sleep-lock ")));
+});
+
+test("logind waits long enough for the lock screen to start", () => {
+  const read = (file) => fs.readFileSync(new URL(`../../../../../mkosi.extra/usr/lib/systemd/${file}`, import.meta.url), "utf8");
+  const wait = Number(read("logind.conf.d/50-appmage-lock-before-sleep.conf").match(/^InhibitDelayMaxSec=(\d+)s$/mu)?.[1]);
+  const start = Number(read("user/os-shell-lock.service").match(/^TimeoutStartSec=(\d+)s$/mu)?.[1]);
+  assert.ok(start > 0 && wait >= start, `${wait} s for a start of up to ${start} s`);
 });
 
 test("on a virtual machine Suspend is hidden and refused, and never reaches logind", async () => {
@@ -216,7 +298,7 @@ test("on a virtual machine Suspend is hidden and refused, and never reaches logi
   assert.deepEqual(h.performed, []);
   assert.equal((await h.power.idleSuspend()).suspended, false);
   await h.power.ready;
-  assert.doesNotMatch(fs.readFileSync(path.join(h.dir, "idle.conf"), "utf8"), /idle_suspend|before-sleep/u, "idle suspend never happens");
+  assert.doesNotMatch(fs.readFileSync(path.join(h.dir, "idle.conf"), "utf8"), /idle_suspend/u, "idle suspend never happens");
 });
 
 test("Suspend while a remote session is connected warns on screen; Suspend anyway goes ahead", async () => {

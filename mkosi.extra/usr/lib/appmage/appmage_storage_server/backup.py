@@ -7,7 +7,7 @@ import appmage_user_dirs
 from appmage_dbus_server import owner_identity
 from contextlib import ExitStack, contextmanager
 
-from .schemas import DRIVE_ID,attach_repository,backup_policy_request,backup_sources,recovery_passphrase
+from .schemas import DRIVE_ID,attach_repository,backup_policy_request,backup_sources,own_data_only,recovery_passphrase
 from .secrets import SecretStore
 from .sync import active_home
 from .account_identity import registered_account
@@ -104,8 +104,11 @@ class BackupStore:
         finally:
             if fd>=0:os.close(fd)
             pathlib.Path(temp).unlink(missing_ok=True)
-    def create(self,data,owner_uid,backup_id=None):
-        current=int(time.time()*1000);identifier=backup_id or str(uuid.uuid4())
+    def create(self,data,owner_uid):return self.create_with_id(data,owner_uid,str(uuid.uuid4()))
+    def create_with_id(self,data,owner_uid,identifier):
+        """For BackupOperations.create, which seals the repository password under the new identifier first."""
+        if (self._dir()/f"{identifier}.json").exists():raise ValueError("this backup identifier is in use")
+        current=int(time.time()*1000)
         record={**data,"schemaVersion":1,"backupId":identifier,"ownerUid":int(owner_uid),"revision":1,"generation":1,
             "repositoryState":"needs-initialization","state":"idle","reason":"repository-not-initialized","lastJobId":None,
             "lastRunAt":None,"nextRunAt":None,"snapshots":[],"createdAt":current,"updatedAt":current,
@@ -205,7 +208,9 @@ def backup_secret_store(root=ROOT):return SecretStore(root=root,kind="backup",di
 # (appmage-job@.service), so the passphrase is sealed beside the plan, where the job can delete it.
 def recovery_key_store(root=ROOT):return SecretStore(root=root,kind="backup-recovery",directory="backup-policies")
 
-from appmage_dbus_server.auth import Subject, Resource, Context, authorize, enforce_authorization, validate_path_containment
+from .accounts import use_account
+from .store import shown
+from appmage_dbus_server.auth import AuthResult, Decision, Subject, Resource, Context, authorize, enforce_authorization, validate_path_containment
 
 # Per-account stores come from the one resolver (appmage_user_dirs.py); Waydroid data stays in /var.
 USER_DATA_ROOT=pathlib.Path(appmage_user_dirs.VAR_USERS)
@@ -258,6 +263,12 @@ class BackupOperations:
             assigned_uids=[s["assignedUid"] for s in record.get("sources", []) if s.get("assignedUid") is not None]
         )
 
+    def _others_need_administrator(self, record, decision, sender):
+        """The plan's owner may do this alone only while everything in the plan is the owner's own. With anything of the
+        computer or of other people in the plan, root asks for an administrator, whatever the desktop asked."""
+        if decision.decision == Decision.ALLOW and not own_data_only(record.get("sources"), record["ownerUid"]):
+            enforce_authorization(self.service, sender, AuthResult(Decision.REQUIRE_ELEVATION))
+
     @staticmethod
     def public(record):
         result=dict(record);path=pathlib.Path("/run/appmage/backup-browse")/str(record["ownerUid"])/record["backupId"]
@@ -277,7 +288,7 @@ class BackupOperations:
                 item, changed = stored, True
             decision = authorize(subject, "read", self._resource(item))
             if decision.is_allowed():
-                public = self.public(item)
+                public = self.public(shown(self.service.storage_accounts.store, item))
                 if changed:
                     public.update(state="suspended", reason="account-identity-changed", enabled=False)
                 result.append(public)
@@ -289,7 +300,7 @@ class BackupOperations:
         decision = authorize(subject, "read", self._resource(record))
         if not decision.is_allowed():
             raise dbus.exceptions.DBusException("Backup policy not found.", name="org.appmage.Root1.Error.InvalidArgument")
-        return json.dumps(self.public(record))
+        return json.dumps(self.public(shown(self.service.storage_accounts.store, record)))
 
     def create(self,payload_json,sender):
         subject = Subject(self.service.sender_uid(sender), sender)
@@ -304,7 +315,7 @@ class BackupOperations:
             if attach_id is not None or attach_password is not None:
                 attach_id, attach_password = attach_repository(attach_id, attach_password)
             data=backup_policy_request(raw)
-            account=self.service.storage_accounts.store.get(data["accountId"])
+            account=use_account(self.service.storage_accounts.store, data["accountId"], subject)
             for source in data["sources"]:
                 if source["classId"]=="box-home" and source["assignedUid"]!=subject.uid:
                     raise ValueError("Box owner mismatch")
@@ -324,11 +335,12 @@ class BackupOperations:
         )
         decision = authorize(subject, "create", res)
         enforce_authorization(self.service, sender, decision)
+        self._others_need_administrator({"sources": data["sources"], "ownerUid": subject.uid}, decision, sender)
 
         identifier=str(uuid.uuid4());owner=subject.uid
         try:
             self.credentials.put(identifier,{"repositoryPassword":attach_password or secrets.token_urlsafe(48)})
-            record=self.store.create({**data, "ownerUid": owner, "ownerId": f"user:{owner}",
+            record=self.store.create_with_id({**data, "ownerUid": owner, "ownerId": f"user:{owner}",
                                       **({"repositoryId": attach_id} if attach_id else {})},owner,identifier)
             job=self._start(record,"storage.backup.initialize","Initialize backup repository","Repository initialization queued.")
         except Exception:
@@ -392,6 +404,7 @@ class BackupOperations:
         subject = Subject(self.service.sender_uid(sender), sender)
         decision = authorize(subject, "delete", self._resource(record))
         enforce_authorization(self.service, sender, decision)
+        self._others_need_administrator(record, decision, sender)
         if not self._stop_active_jobs(identifier,sender,wait=True):
             raise dbus.exceptions.DBusException("Backup is still stopping — try removing again in a moment.",name="org.appmage.Root1.Error.OperationFailed")
         # Scans refer to the restore job, not directly to its policy. Keep
@@ -426,6 +439,7 @@ class BackupOperations:
         subject = Subject(self.service.sender_uid(sender), sender)
         decision = authorize(subject, "run", self._resource(record))
         enforce_authorization(self.service, sender, decision)
+        self._others_need_administrator(record, decision, sender)
         if record.get("repositoryState")!="ready":raise dbus.exceptions.DBusException("Backup repository is not ready.",name="org.appmage.Root1.Error.OperationFailed")
         return json.dumps(self.service.jobs.public(self._start(record,"storage.backup.maintain","Apply backup retention","Retention maintenance queued.")))
 
@@ -437,6 +451,7 @@ class BackupOperations:
         subject = Subject(self.service.sender_uid(sender), sender)
         decision = authorize(subject, "update", self._resource(record))
         enforce_authorization(self.service, sender, decision)
+        self._others_need_administrator(record, decision, sender)
         if record.get("repositoryState")!="ready":raise dbus.exceptions.DBusException("Backup repository is not ready.",name="org.appmage.Root1.Error.OperationFailed")
         try:
             passphrase=recovery_passphrase(json.loads(str(payload_json)).get("recoveryPassphrase"))
@@ -458,6 +473,7 @@ class BackupOperations:
         subject = Subject(self.service.sender_uid(sender), sender)
         decision = authorize(subject, "run", self._resource(record))
         enforce_authorization(self.service, sender, decision)
+        self._others_need_administrator(record, decision, sender)
         snapshot=str(snapshot_id)
         if len(snapshot)!=64 or any(ch not in "0123456789abcdef" for ch in snapshot):raise dbus.exceptions.DBusException("Invalid snapshot identifier.",name="org.appmage.Root1.Error.InvalidArgument")
         if not any(item.get("snapshotId")==snapshot for item in record.get("snapshots",[])):raise dbus.exceptions.DBusException("Snapshot is not in the verified policy index.",name="org.appmage.Root1.Error.InvalidArgument")
@@ -481,6 +497,7 @@ class BackupOperations:
         subject = Subject(self.service.sender_uid(sender), sender)
         decision = authorize(subject, "run", self._resource(record))
         enforce_authorization(self.service, sender, decision)
+        self._others_need_administrator(record, decision, sender)
         active=[item for item in self.service.jobs.store.list() if item.get("kind")=="storage.backup.restore-release" and item.get("metadata",{}).get("restoreId")==identifier and item["state"] not in {"cancelled","succeeded","failed"}]
         if active:return json.dumps(self.service.jobs.public(active[0]))
         folder="Restored "+time.strftime("%Y-%m-%d")

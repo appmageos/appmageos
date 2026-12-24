@@ -59,6 +59,7 @@ class HomeSyncStore:
             record=self.get(identifier);record.update(changes);record["generation"]+=1;record["updatedAt"]=int(time.time()*1000);self._write(record);return record
     def delete(self,identifier):self.get(identifier);(self._dir()/f"{identifier}.json").unlink()
 
+from .accounts import use_account
 from appmage_dbus_server.auth import Subject, Resource, Context, authorize, enforce_authorization
 
 class HomeSyncOperations:
@@ -103,7 +104,7 @@ class HomeSyncOperations:
             raw.pop("ownerId", None)
             data=home_sync_request(raw)
             pwd.getpwuid(data["assignedUid"])
-            account=self.service.storage_accounts.store.get(data["accountId"])
+            account=use_account(self.service.storage_accounts.store, data["accountId"], subject)
         except (ValueError,OSError,KeyError,json.JSONDecodeError,TypeError):
             raise dbus.exceptions.DBusException("Invalid Home Sync configuration.",name="org.appmage.Root1.Error.InvalidArgument")
         if account.get("health") not in {"usable","degraded","validating"}:

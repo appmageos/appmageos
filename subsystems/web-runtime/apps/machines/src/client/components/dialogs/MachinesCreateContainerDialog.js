@@ -1,8 +1,5 @@
-import { DesktopComponentBase } from "@appmage/app-sdk";
+import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk";
 
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
 /**
  * MachinesCreateContainerDialog — Application Container Wizard (Podman OCI)
@@ -117,7 +114,7 @@ export class MachinesCreateContainerDialog extends DesktopComponentBase {
 
             <div class="machines-form-group">
               <label class="machines-form-label">${escapeHtml(this.t("Custom OCI Image Reference"))}</label>
-              <input type="text" class="machines-form-input" id="cnt-image" value="${this.selectedPreset}" placeholder="e.g. docker.io/library/postgres:16-alpine or nginx:alpine" />
+              <input type="text" class="machines-form-input" id="cnt-image" value="${escapeHtml(this.selectedPreset)}" placeholder="e.g. docker.io/library/postgres:16-alpine or nginx:alpine" />
             </div>
           </div>
 

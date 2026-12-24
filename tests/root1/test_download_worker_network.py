@@ -56,6 +56,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         src = self.server
         src.requests += 1
+        if self.path.startswith("/to/"):
+            self.send_response(302)
+            self.send_header("Location", self.path[len("/to/"):])
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"away")
+            return
         if src.mode in ("404", "503"):
             payload = b"<html>error</html>"
             self.send_response(int(src.mode))
@@ -79,7 +86,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         payload = src.body[start:]
         self.send_response(206 if start else 200)
         self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(len(payload)))
+        if src.mode == "no-length":
+            self.send_header("Connection", "close")
+            self.close_connection = True
+        else:
+            self.send_header("Content-Length", str(len(payload)))
         self.send_header("ETag", '"v1"')
         if start:
             self.send_header("Content-Range", f"bytes {start}-{len(src.body) - 1}/{len(src.body)}")
@@ -164,6 +175,107 @@ class NetworkOutcomeTests(Case):
         self.assertFalse(part.exists() and b"<html" in part.read_bytes())
 
 
+class SizeLimitTests(Case):
+    def limited(self, limit):
+        return worker._fetch_resumable(self.src.url, str(self.dest), lambda **_kw: None, None, limit)
+
+    def test_a_file_over_its_limit_is_stopped_and_nothing_is_kept(self):
+        for announced in (True, False):
+            self.src.mode = "ok" if announced else "no-length"
+            with self.assertRaises(worker.TransferError) as caught:
+                self.limited(len(self.src.body) - 1)
+            self.assertEqual(caught.exception.code, worker.TOO_LARGE)
+            self.assertEqual(list(self.dir.iterdir()), [])
+
+    def test_a_file_of_exactly_its_size_arrives_also_when_resumed(self):
+        Path(str(self.dest) + ".part").write_bytes(self.src.body[:1000])
+        Path(str(self.dest) + ".part.validator").write_text('"v1"')
+        self.assertTrue(self.limited(len(self.src.body)))
+        self.assertEqual(self.dest.read_bytes(), self.src.body)
+
+    def test_the_shared_cache_keeps_a_reserve(self):
+        usage = lambda free: patch.object(worker.shutil, "disk_usage", lambda _p: worker.shutil._ntuple_diskusage(10 ** 9, 10 ** 9 - free, free))
+        with usage(10 ** 7):
+            self.assertFalse(worker._space_left(str(self.dest)))
+        with usage(10 ** 8):
+            self.assertTrue(worker._space_left(str(self.dest)))
+
+    def test_the_accounts_folder_keeps_its_mode(self):
+        folder = self.dir / "u1000"
+        (folder / "a").mkdir(parents=True)
+        folder.chmod(0o750)
+        (folder / "a/x").write_bytes(b"x")
+        with patch.object(worker, "CACHE_ROOT", str(self.dir)):
+            worker._relax_cache_permissions(str(folder / "a/x"), str(folder))
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o750)
+        self.assertEqual((folder / "a").stat().st_mode & 0o777, 0o755)
+
+
+class InternetOnlyTests(Case):
+    """A download an account asked for reaches the internet and the computer's own portal, nothing nearer."""
+
+    def setUp(self):
+        super().setUp()
+        self.port = self.src.server_address[1]
+        self.portal = "https://portal.example"
+        self.enterContext(patch("appmage_dbus_server.system_config.resolve_portal_url", lambda: self.portal))
+
+    def get(self, url):
+        return worker._fetch_resumable(url, str(self.dest), lambda **_kw: None, None, None, internet_only=True)
+
+    def refused(self, url, code):
+        with self.assertRaises(worker.TransferError) as caught:
+            self.get(url)
+        self.assertEqual(caught.exception.code, code)
+        self.assertFalse(self.dest.exists())
+
+    def test_addresses_of_this_computer_and_its_network_are_not_the_internet(self):
+        for address in ("127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.1.1", "100.64.0.1", "0.0.0.0", "224.0.0.1",
+                        "::1", "fe80::1%eth0", "fd00::1", "::ffff:192.168.1.1", "64:ff9b::c0a8:101", "2002:c0a8:101::1", "fec0::1", "feff::1", "::c0a8:101", "::"):
+            self.assertFalse(worker._on_the_internet(address), address)
+        for address in ("1.1.1.1", "2606:4700:4700::1111", "64:ff9b::101:101"):
+            self.assertTrue(worker._on_the_internet(address), address)
+
+    def test_nothing_connects_to_this_computer(self):
+        for host in ("127.0.0.1", "127.1", "0x7f000001", str(0x7f000001), "[::1]"):
+            self.refused(f"http://{host}:{self.port}/x", worker.REJECTED)
+        self.refused(f"http://localhost:{self.port}/x", worker.NETWORK_UNAVAILABLE)
+        for url in (f"http://a@127.0.0.1:{self.port}/x", f"http://example.com\\@127.0.0.1:{self.port}/x", "http:///x"):
+            self.refused(url, worker.REJECTED)
+        self.assertEqual(self.src.requests, 0)
+
+    def test_a_redirect_is_checked_like_the_first_address(self):
+        self.portal = self.src.url  # the portal may be local; where it sends us may not
+        self.refused(f"http://127.0.0.1:{self.port}/to/http://localhost:{self.port}/x", worker.NETWORK_UNAVAILABLE)
+        self.refused(f"http://127.0.0.1:{self.port}/to/http://192.168.77.1/x", worker.REJECTED)
+
+    def test_redirects_resume_and_the_portal_work(self):
+        self.portal = self.src.url
+        again = f"http://127.0.0.1:{self.port}"
+        Path(str(self.dest) + ".part").write_bytes(self.src.body[:1000])
+        Path(str(self.dest) + ".part.validator").write_text('"v1"')
+        self.assertTrue(self.get(f"{again}/to/{again}/to/{again}/x"))
+        self.assertEqual(self.dest.read_bytes(), self.src.body)
+        self.dest.unlink()
+        self.refused(f"{again}/" + f"to/{again}/" * 12 + "x", worker.REJECTED)
+
+    def test_curl_connects_to_the_address_that_was_checked(self):
+        found = [(2, 1, 6, "", ("127.0.0.1", 0)), (2, 1, 6, "", ("192.168.77.1", 0))]
+        with patch.object(worker.socket, "getaddrinfo", lambda *_a, **_k: found), \
+                patch.object(worker, "_on_the_internet", lambda address: address == "127.0.0.1"):
+            self.assertEqual(worker._pinned("http://models.example/x"), ["--resolve", "models.example:80:127.0.0.1"])
+            self.assertTrue(self.get(f"http://models.example:{self.port}/x"))
+            for name in ("0xabc.example.com", "0x7f.example", "1.2.3.example"):  # names that begin like a number
+                self.assertEqual(worker._pinned(f"http://{name}/x"), ["--resolve", f"{name}:80:127.0.0.1"])
+
+    def test_only_an_accounts_download_is_limited(self):
+        seen = []
+        with patch.object(worker, "_try_sources", lambda *_a, **k: seen.append(k["internet_only"])):
+            for folder in (str(self.dir), None):
+                worker.handle_http({"destinationPath": str(self.dest), "sources": [], "accountFolder": folder}, None)
+        self.assertEqual(seen, [True, False])
+
+
 class FakeStore:
     def __init__(self):
         self.updates = []
@@ -201,6 +313,22 @@ class JobStateTests(unittest.TestCase):
     def test_disk_full_has_its_own_code(self):
         _status, last = self.run_with(OSError(28, "No space left on device"))
         self.assertEqual(last["reason"], "disk-full")
+
+
+class CommandLine(unittest.TestCase):
+    def test_an_address_is_a_web_address_and_never_an_option(self):
+        seen = []
+
+        def popen(cmd, **kwargs):
+            seen.append(cmd)
+            raise RuntimeError("enough")
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(worker.subprocess, "Popen", popen):
+            with self.assertRaisesRegex(RuntimeError, "enough"):
+                worker._fetch_resumable("--version", folder + "/x", lambda **kwargs: None)
+        self.assertEqual(seen[0][-2:], ["--", "--version"])
+        for option in ("--proto", "--proto-redir"):
+            self.assertEqual(seen[0][seen[0].index(option) + 1], "=http,https")
 
 
 if __name__ == "__main__":

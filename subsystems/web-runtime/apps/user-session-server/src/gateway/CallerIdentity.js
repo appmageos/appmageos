@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { timingSafeEqual } from "node:crypto";
+import { join } from "node:path";
 
 /**
  * Who is calling the gateway, decided by the kernel rather than by anything
@@ -48,8 +49,8 @@ function isLoopback(address) {
 }
 
 /**
- * The shared greeter secret, read from a root:greeter 0640 file that
- * user-session-runtime-key.service generates each boot. Missing or empty file
+ * The shared greeter secret, which user-session-runtime-key.service generates each boot. The gateway
+ * gets it as a systemd credential. Missing or empty file
  * means greeter minting is refused (fail closed); there is no development
  * fallback.
  */
@@ -67,9 +68,36 @@ export class GreeterSecret {
       return false;
     }
     if (expected.length < 32) return false;
-    const a = Buffer.from(expected);
-    const b = Buffer.from(candidate.trim());
-    return a.length === b.length && timingSafeEqual(a, b);
+    return same(expected, candidate);
+  }
+}
+
+const same = (expected, candidate) => {
+  const a = Buffer.from(expected);
+  const b = Buffer.from(String(candidate).trim());
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
+/**
+ * One secret per account and boot, which shows that a caller is the person's session and not only
+ * a program with the same uid. It is a file that only the account and the gateway can read, so every
+ * program of the session can read it, while an installed app's sandbox has no such file in it.
+ * Root makes it before the account's user manager starts (scripts/ensure-session-secret.sh).
+ */
+export class SessionSecrets {
+  constructor({ root = "/run/appmage/session-secrets" } = {}) {
+    this.root = root;
+  }
+
+  file(uid) {
+    if (!Number.isSafeInteger(uid) || uid < 0) throw new TypeError("A session secret requires a uid");
+    return join(this.root, String(uid));
+  }
+
+  async matches(uid, candidate) {
+    if (typeof candidate !== "string" || !candidate) return false;
+    const expected = await readFile(this.file(uid), "utf8").then(text => text.trim()).catch(() => "");
+    return expected.length >= 32 && same(expected, candidate);
   }
 }
 

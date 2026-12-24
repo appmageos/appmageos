@@ -1,7 +1,7 @@
 # WebKitGTK 6.0
 
-This is the Arch webkitgtk-6.0 override: 2.54.5-1.1
-is the candidate (not built yet), 2.54.3-1.9 is admitted. The recipe pins the Arch
+This is the Arch webkitgtk-6.0 override: 2.54.5-1.4
+is admitted, 2.54.5-1.1 was before it. The recipe pins the Arch
 PKGBUILD digest and enables GStreamer WebRTC with Rice. Since 2.54.5 Arch enables
 WebRTC too, with its own librice; ours takes its place, because it carries our Rice
 patches and the pinned package snapshot has no librice.
@@ -56,6 +56,21 @@ See the [WebKit WebRTC spec](../../project/docs/architecture/specs/webkit-webrtc
   buffers 10 s after it is hidden, and at once when it is kept for going back.
   It is in the recipe so that one build can be measured with and without it.
   Drop it if the measurement shows no gain; otherwise remove the switch.
+- 0019-webkit-portal-timeout.patch waits up to 1 s, not 10 ms, for each answer of
+  the desktop portal. On a loaded test machine an answer took 12 to 14 ms, and every
+  page was told that there is no camera; sharing the screen uses the same waits.
+  They hold up only the page's own process. Drop when upstream waits longer or
+  makes these calls without blocking.
+- 0020-webkit-mediastream-player.patch is upstream 149aa30da8b4, unchanged. Without it
+  a muted video with a live picture (your own picture in a call, a shared screen, a
+  canvas) can stay black. Drop with the first release that contains 327013@main.
+- 0021-webkit-portal-instance.patch gives every web process and its D-Bus proxy the
+  portal identity of that web process. Upstream keeps the first one for all, so camera
+  and screen sharing stop working once the first page's process has ended. Drop when
+  upstream's createFlatpakInfo() no longer keeps its data and the proxy names its process.
+- 0022-webkit-portal-error.patch (after 0019) turns an error of the camera request into a
+  refusal for the page, which otherwise stands still for good. Drop when upstream's
+  accessCamera() handles the failed call.
 
 The 1.6 trial keeps the 1.5 Release and ThinLTO flags, adds the
 [libsoup3 override](../libsoup3/README.md), and requires the Browser's

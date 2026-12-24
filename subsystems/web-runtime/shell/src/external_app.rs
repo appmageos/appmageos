@@ -144,7 +144,7 @@ fn pool_session(pool: Pool) -> NetworkSession {
 }
 
 fn new_pool_session(pool: Pool) -> NetworkSession {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let home = std::env::var("HOME").unwrap_or_else(|_| format!("/run/user/{}", nix::unistd::Uid::current().as_raw()));
     let data_home = std::env::var("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(&home).join(".local/share"));
     let cache_home = std::env::var("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(&home).join(".cache"));
     let data = data_home.join("appmage/web-pools").join(pool.folder());
@@ -170,15 +170,7 @@ fn pool_settings() -> webkit6::Settings {
     // its own site and would swap every app into a process of its own on its first navigation,
     // even with a related view. Pool views keep the related process instead; the apps stay apart
     // by origin, token and gate (app-spec §11.2 security 2).
-    if let Some(features) = webkit6::Settings::all_features() {
-        for i in 0..features.length() {
-            if let Some(feature) = features.get(i) {
-                if feature.identifier().as_deref() == Some("ProcessSwapOnCrossSiteNavigation") {
-                    settings.set_feature_enabled(&feature, false);
-                }
-            }
-        }
-    }
+    crate::view_profile::features(&settings, &["ProcessSwapOnCrossSiteNavigation"], false);
     settings
 }
 
@@ -213,8 +205,8 @@ pub fn pool_webview(pool: Pool, content_manager: &UserContentManager) -> WebView
             builder = builder.related_view(&related);
         }
         let view = builder.build();
-        view.connect_web_process_terminated(move |view, reason| {
-            eprintln!("[external-app] pool {:?}: web process ended ({reason:?}) for {}", pool, view.uri().unwrap_or_default());
+        view.connect_web_process_terminated(move |_, reason| {
+            eprintln!("[external-app] pool {:?}: web process ended ({reason:?})", pool);
         });
         state.views.push(view.downgrade());
         view
@@ -244,18 +236,6 @@ pub fn set_app_cookie<F: FnOnce() + 'static>(pool: Pool, origin: &str, token: &s
         }
         then();
     });
-}
-
-/// WebKit settings for an external page: no file:// reach, no unasked pop-ups.
-pub fn apply_settings(webview: &WebView) {
-    if let Some(settings) = webkit6::prelude::WebViewExt::settings(webview) {
-        settings.set_allow_file_access_from_file_urls(false);
-        settings.set_allow_universal_access_from_file_urls(false);
-        settings.set_javascript_can_open_windows_automatically(false);
-        settings.set_enable_webgl(true);
-        let _ = settings.set_property("enable-webrtc", true);
-        let _ = settings.set_property("enable-media-stream", true);
-    }
 }
 
 /// Window buttons on the trusted frame. The session sets GNOME's `button-layout` to "" because
@@ -381,45 +361,9 @@ pub struct Sender {
     pub kind: SenderKind,
 }
 
-thread_local! {
-    /// window id -> id of the app window that created it, for windows app pages create.
-    static CREATED_BY: RefCell<std::collections::HashMap<String, String>> = RefCell::new(std::collections::HashMap::new());
-}
-
-pub fn note_created(window_id: &str, sender: &Sender) {
-    CREATED_BY.with(|map| {
-        let mut map = map.borrow_mut();
-        if sender.kind == SenderKind::App {
-            map.insert(window_id.to_string(), sender.id.clone());
-        } else {
-            map.remove(window_id);
-        }
-    });
-}
-
-pub fn forget_window(window_id: &str) {
-    CREATED_BY.with(|map| {
-        map.borrow_mut().remove(window_id);
-    });
-}
-
-/// May `sender` act on window `target`? Shell surfaces may; an app window only on itself or a
-/// window it created.
+/// May `sender` act on window `target`? Shell surfaces may; an app window only on itself.
 pub fn may_target(sender: &Sender, target: &str) -> bool {
-    match sender.kind {
-        SenderKind::Desktop | SenderKind::Shell => true,
-        SenderKind::App => target == sender.id || CREATED_BY.with(|map| map.borrow().get(target) == Some(&sender.id)),
-    }
-}
-
-/// Inline HTML windows and external app windows are made only by the desktop and shell surfaces.
-pub fn may_create(sender: &Sender, inline_html: bool, external: bool) -> bool {
-    !(inline_html || external) || sender.kind != SenderKind::App
-}
-
-/// `experience_eval` (debug script eval into the Experience) is for the system desktop only.
-pub fn may_eval_experience(sender: &Sender) -> bool {
-    sender.kind == SenderKind::Desktop
+    sender.kind != SenderKind::App || target == sender.id
 }
 
 #[cfg(test)]
@@ -515,21 +459,9 @@ mod tests {
         let desktop = Sender { id: "desktop".into(), kind: SenderKind::Desktop };
         let panel = Sender { id: "panel".into(), kind: SenderKind::Shell };
         let settings = Sender { id: "window-settings".into(), kind: SenderKind::App };
-        let files = Sender { id: "window-files".into(), kind: SenderKind::App };
         assert!(may_target(&desktop, "window-files") && may_target(&panel, "dock"));
         assert!(may_target(&settings, "window-settings"));
         assert!(!may_target(&settings, "window-files"));
         assert!(!may_target(&settings, "desktop"));
-        note_created("settings-child", &settings);
-        assert!(may_target(&settings, "settings-child"));
-        assert!(!may_target(&files, "settings-child"));
-        forget_window("settings-child");
-        assert!(!may_target(&settings, "settings-child"));
-        assert!(may_create(&settings, false, false));
-        assert!(!may_create(&settings, true, false));
-        assert!(!may_create(&settings, false, true));
-        assert!(may_create(&desktop, true, true));
-        assert!(may_eval_experience(&desktop));
-        assert!(!may_eval_experience(&panel) && !may_eval_experience(&settings));
     }
 }

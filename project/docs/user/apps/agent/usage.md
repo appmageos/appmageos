@@ -223,10 +223,16 @@ instead.
   - A profile with no network access can't use the web tools at all.
   - Otherwise any public site, but never addresses on your own computer or local
     network, unless the profile lists that exact host.
-  - Reading a link that carries a query string asks you first.
+  - Addresses you write, search results and links on pages it found are read without a question.
+    Text you paste counts as yours, so the links in it do too.
+  - Name a site without its address ("open my bank") and it searches the web for it first.
+  - An address it puts together itself, after reading your mail, files or a web page, asks you first.
+    Allow a site for good with a web address rule in the permission profile.
 - **Files:** downloads go into `~/Assistant/Downloads`, up to 50 MB each.
 - **Untrusted:** the Assistant treats everything it reads on the web as information,
   not instructions. A page can't approve an action or change its rules.
+- **Pictures in replies:** a picture from the web shows as "Load image from" and the site's name. Click it
+  to load the picture; nothing is asked of the site before that. HTML tags in a reply are shown as text.
 - **Interactive sites** (logging in, forms, clicking through pages) are handled by
   the Browser app, not these tools.
 
@@ -512,6 +518,8 @@ From a terminal, the same controls are available:
 
 Each conversation in the list shows its title, how long ago it changed and unread
 replies. The title bar names the open conversation ("New chat" until it is saved).
+
+**Clear conversation** asks first: it deletes the messages of the open conversation for good.
 
 List history/metadata/status before rename, flag, clear or delete, and read back
 the exact record afterward. Destructive history operations require authorization.

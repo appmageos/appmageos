@@ -92,9 +92,9 @@ export class CalendarMonthView {
         return `
           <div class="calendar-event-chip ${evt.allDay ? 'all-day' : ''} ${isSelectedEvt ? 'selected' : ''}" 
                data-event-id="${esc(evt.occurrenceId || evt.id)}"
-               style="${evt.allDay ? `background-color: ${color}; color: var(--os-on-color);` : `border-left-color: ${color};`}"
+               style="${esc(evt.allDay ? `background-color: ${color}; color: var(--os-on-color);` : `border-left-color: ${color};`)}"
                draggable="true">
-            ${!evt.allDay ? `<span class="chip-color-dot" style="background-color: ${color};"></span>` : ''}
+            ${!evt.allDay ? `<span class="chip-color-dot" style="background-color: ${esc(color)};"></span>` : ''}
             ${timeStr ? `<span class="chip-time">${esc(timeStr)}</span>` : ''}
             <span class="chip-title">${esc(evt.title || "(Untitled)")}</span>
             ${evt.conference?.joinUrl ? `<i class="bi bi-camera-video-fill" style="font-size:calc(var(--os-text-base) * 0.643); margin-inline-start:auto; opacity:0.85;"></i>` : ''}
@@ -232,7 +232,7 @@ export class CalendarMonthView {
           const timeStr = !evt.allDay && evt.startAtUtc ? new Date(evt.startAtUtc).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "All Day";
           return `
             <div class="popover-event-item" data-event-id="${esc(evt.occurrenceId || evt.id)}">
-              <span class="chip-color-dot" style="background-color: ${color};"></span>
+              <span class="chip-color-dot" style="background-color: ${esc(color)};"></span>
               <span class="chip-time">${esc(timeStr)}</span>
               <span class="chip-title">${esc(evt.title || "(Untitled)")}</span>
             </div>

@@ -28,7 +28,7 @@ export function isAssistantVoiceLaunch(appId, options = {}) {
  * Sends the open/toggle/close request to the system overlay page. Fails with VOICE_SURFACE_UNAVAILABLE
  * when no desktop overlay is registered (no desktop session): there is no window fallback any more.
  */
-export async function openAssistantVoice(appServer, { action = "open", view = "panel", source = "shortcut", activationId = null, modelId = null, requestId = null, anchor = null, notice = null } = {}) {
+export async function openAssistantVoice(appServer, { action = "open", view = "panel", source = "shortcut", activationId = null, modelId = null, requestId = null, anchor = null, surface = null, notice = null } = {}) {
   if (!VOICE_OVERLAY_ACTIONS.includes(action)) throw Object.assign(new Error(`Unknown voice overlay action "${action}"`), { code: "INVALID_INPUT" });
   if (!VOICE_OVERLAY_VIEWS.includes(view)) throw Object.assign(new Error(`Unknown voice overlay view "${view}"`), { code: "INVALID_INPUT" });
   const windows = await appServer?.getService?.("DesktopWindowService");
@@ -38,10 +38,14 @@ export async function openAssistantVoice(appServer, { action = "open", view = "p
   }
   // requestId: the panel orb sends each press both over its local bus and through here; the overlay acts on an id
   // once. anchor: where the orb is at that press (the pill never opens at a remembered place).
+  // A press on the avatar is on the overlay itself, which is where the pill opens.
+  const opens = (action === "open" || action === "toggle") && source !== "avatar";
+  const place = opens ? await windows?.overlayPlace?.({ surface }) || null : null;
   const request = { action, view, source, activationId: activationId || null, modelId: modelId || null, requestedAt: Date.now(),
-    ...(requestId ? { requestId } : {}), ...(anchor ? { anchor } : {}),
+    ...(requestId ? { requestId } : {}), ...(anchor ? { anchor } : {}), ...(place ? { place } : {}),
     // The Assistant can't answer (AssistantReadiness): the pill shows why and what to do; no call starts.
     ...(notice?.message ? { notice: notice.message, noticeAction: notice.action || null, readiness: notice.readiness || null } : {}) };
+  // events: assistant:voice-overlay
   target.emit(VOICE_OVERLAY_EVENT, request);
   return { success: true, surface: "overlay", action, view, source, activationId: request.activationId };
 }
@@ -58,6 +62,7 @@ export async function holdAssistantEscape(appServer, on) {
       socketPath: async () => (await appServer?.getService?.("AppMageCompositorService"))?.ensureSocketPath?.() || null,
       emit: async (event, payload) => {
         const windows = await appServer?.getService?.("DesktopWindowService");
+        // events: assistant:voice-overlay
         windows?.transientTarget?.("system_overlay")?.emit(event, payload);
       },
       log: appServer?.log || null,
@@ -70,6 +75,7 @@ export async function holdAssistantEscape(appServer, on) {
  * the session: the server path never depends on a page's storage (2026-12-10: WebKit localStorage stopped persisting). */
 export const VOICE_PILL_EVENT = "assistant:voice-pill";
 export function relayVoicePill(appServer, { kind, value }) {
+  // events: assistant:voice-pill
   appServer?.io?.emit?.(VOICE_PILL_EVENT, { kind, value, at: Date.now() });
   return { relayed: true };
 }

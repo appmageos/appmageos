@@ -21,6 +21,9 @@ permissions:
 
 jobs:
   static-checks:
+    # Private repo has no paid Actions minutes: jobs run only on the public repo
+    # (free for public repositories) or when started by hand.
+    if: github.repository == 'appmageos/appmageos' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -37,6 +40,9 @@ jobs:
       # once that's resolved.
 
   tests:
+    # Private repo has no paid Actions minutes: jobs run only on the public repo
+    # (free for public repositories) or when started by hand.
+    if: github.repository == 'appmageos/appmageos' || github.event_name == 'workflow_dispatch'
     # just test-all: documentation, the agent catalogue, private names and every app's own suite,
     # the same entry point a contributor runs locally. Node.js and Bun at the versions bootstrap pins.
     runs-on: ubuntu-24.04
@@ -48,7 +54,7 @@ jobs:
           node-version: 24.24.0
       - name: Install the pinned Bun and just, and ffmpeg for Studio's suite
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg python3-dbus python3-gi
           mkdir -p "$HOME/.local/bin"
           ./scripts/fetch-bun.sh "$HOME/.local/bin/bun"
           ./scripts/fetch-just.sh "$HOME/.local/bin/just"
@@ -57,6 +63,9 @@ jobs:
         run: just test-all
 
   mesh-fuzz:
+    # Private repo has no paid Actions minutes: jobs run only on the public repo
+    # (free for public repositories) or when started by hand.
+    if: github.repository == 'appmageos/appmageos' || github.event_name == 'workflow_dispatch'
     # appmage-meshd's map decoder/verifier and agent frames, in the pinned fuzz
     # image (subsystems/mesh/meshd/fuzz/Dockerfile): the stable mutation smoke, then every
     # cargo-fuzz target under libFuzzer for 2 minutes. A finding fails the job and its input is

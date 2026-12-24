@@ -88,7 +88,10 @@ test("a change is applied: compositor IPC, the ini, GTK's cursor size and the ca
   await helper.onSettingsChanged({ magnifier: true, magnifierZoom: 3, colorFilter: "grayscale", cursorSize: "large", liveCaptions: true, liveCaptionsSource: "microphone" }, { user: { username: "me" } });
   assert.deepEqual(calls.find((c) => c[0] === "ipc"), ["ipc", "appmage-a11y/set", { zoom: 3, filter: "grayscale", ...MAGNIFIER_DEFAULTS }]);
   assert.match(await readFile(ini, "utf8"), /cursor_size = 32/u);
-  assert.match(calls.find((c) => c[0] === "cmd")[1], /cursor-size 32.*XCURSOR_SIZE=32/u);
+  assert.deepEqual(calls.filter((c) => c[0] === "cmd").slice(0, 2).map((c) => c[1]), [
+    ["gsettings", "set", "org.gnome.desktop.interface", "cursor-size", "32"],
+    ["systemctl", "--user", "set-environment", "XCURSOR_SIZE=32"],
+  ]);
   assert.deepEqual(calls.find((c) => c[0] === "captions"), ["captions", { enabled: true, source: "microphone" }]);
 });
 
@@ -102,11 +105,12 @@ test("the screen reader is a setting the Assistant can switch, off until the per
 });
 
 test("turning the screen reader on starts Orca once as a user unit; off stops it", async () => {
-  const on = screenReaderCommand(true);
+  const [shell, flag, on] = screenReaderCommand(true);
+  assert.deepEqual([shell, flag], ["sh", "-c"], "a fixed script, no value in it");
   assert.match(on, /command -v orca >\/dev\/null \|\| exit 3/u, "a missing Orca is reported, not ignored");
   assert.match(on, /screen-reader-enabled true/u);
   assert.match(on, new RegExp(`is-active -q ${SCREEN_READER_UNIT}\\.service \\|\\| systemd-run --user .*--unit=${SCREEN_READER_UNIT} .*/usr/bin/orca --replace`, "u"));
-  const off = screenReaderCommand(false);
+  const off = screenReaderCommand(false)[2];
   assert.match(off, /screen-reader-enabled false/u);
   assert.match(off, new RegExp(`systemctl --user stop ${SCREEN_READER_UNIT}\\.service`, "u"));
   assert.doesNotMatch(off, /systemd-run/u);
@@ -123,7 +127,7 @@ test("turning the screen reader on starts Orca once as a user unit; off stops it
   assert.equal(cmds.length, 1, "another accessibility change does not restart Orca");
   await helper.applyScreenReader({ screenReader: false }, user);
   assert.equal(cmds.length, 2);
-  assert.match(cmds[1], /stop appmage-screen-reader/u);
+  assert.match(cmds[1].join(" "), /stop appmage-screen-reader/u);
 
   result = { success: false, code: 3, stderr: "" };
   assert.equal(await helper.applyScreenReader({ screenReader: true }, user), false, "a failed start is reported");

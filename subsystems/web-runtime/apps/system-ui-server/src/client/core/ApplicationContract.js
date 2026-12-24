@@ -126,8 +126,9 @@ export class ApplicationContract {
     validateContractInput(args, definition.inputSchema);
     if (signal?.aborted) throw contractError("CANCELLED", "Command cancelled before dispatch");
     if (definition.enabled?.() === false) throw contractError("CONTROL_NOT_ACTIONABLE", `Unavailable: ${id}`);
-    if (this.busy) throw contractError("COMMAND_BUSY", "Previous command has not settled");
-    this.busy = true;
+    const exclusive = definition.overlaps !== true;
+    if (exclusive && this.busy) throw contractError("COMMAND_BUSY", "Previous command has not settled");
+    if (exclusive) this.busy = true;
     const abort = new AbortController();
     let timer;
     let cancel;
@@ -146,7 +147,7 @@ export class ApplicationContract {
         const verification = evidence === null ? { supported: false } : { supported: true, passed: evidence === true || evidence?.passed === true, evidence };
         if (verification.supported && !verification.passed) throw contractError("VERIFICATION_FAILED", `Verification failed: ${id}`);
         return { result, verification };
-      } finally { this.busy = false; }
+      } finally { if (exclusive) this.busy = false; }
     });
     try { return await Promise.race([work, cancelled]); }
     finally { clearTimeout(timer); signal?.removeEventListener("abort", cancel); }

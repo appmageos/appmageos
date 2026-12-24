@@ -77,6 +77,84 @@ class PlatformStateTests(unittest.TestCase):
             self.assertGreater(after["generation"], before["generation"])
             self.assertTrue(after["static"]["capabilities"]["desktop.drm"]["usable"])
 
+    def _platform(self, root, events, state="state.json"):
+        service = types.SimpleNamespace(
+            bus=types.SimpleNamespace(add_signal_receiver=lambda *a, **k: None),
+            log=types.SimpleNamespace(event=lambda *a, **k: None),
+            PlatformStateChanged=lambda payload: events.append(json.loads(payload)))
+        return PlatformOperations(service, root / "missing", root / state)
+
+    def test_back_online_is_sent_even_when_a_silent_refresh_saw_it_first(self):
+        # The storage scheduler refreshes with emit=False from its own thread. Between the probe's
+        # new state and its on_change refresh, that took the change and no session ever heard it.
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(PlatformOperations, "_network", return_value=(["eth0"], True, True)):
+            events = []
+            platform = self._platform(pathlib.Path(directory), events)
+            monitor = platform.connectivity
+            monitor.apply({"state": "unavailable", "reason": "internet-unreachable"})
+            events.clear()
+            on_change = monitor._on_change
+            monitor._on_change = lambda: (platform.refresh(emit=False), on_change())
+            monitor.apply({"state": "available", "reason": "internet-reachable"})
+            self.assertEqual(["available"], [event["connectivity"]["state"] for event in events])
+
+    def test_a_change_first_seen_by_a_reader_reaches_every_session(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(PlatformOperations, "_network", return_value=(["eth0"], True, True)):
+            events = []
+            platform = self._platform(pathlib.Path(directory), events)
+            platform.connectivity.state = {**platform.connectivity.state, "state": "available", "reason": "internet-reachable"}
+            answer = json.loads(platform.get())
+            self.assertEqual("available", answer["connectivity"]["state"])
+            self.assertEqual([answer["generation"]], [event["generation"] for event in events])
+
+    def test_a_change_whose_write_failed_is_sent_by_the_next_refresh(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(PlatformOperations, "_network", return_value=(["eth0"], True, True)):
+            events = []
+            platform = self._platform(pathlib.Path(directory), events)
+            with mock.patch("appmage_dbus_server.platform.os.replace", side_effect=OSError("no space")):
+                with self.assertRaises(OSError):
+                    platform.connectivity.apply({"state": "available", "reason": "internet-reachable"})
+            self.assertEqual([], events)
+            platform.refresh()
+            self.assertEqual(["available"], [event["connectivity"]["state"] for event in events])
+
+    def test_the_payload_says_when_the_internet_was_last_probed(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(PlatformOperations, "_network", return_value=(["eth0"], True, True)):
+            platform = self._platform(pathlib.Path(directory), [])
+            self.assertEqual(0, platform.refresh()["connectivityCheckedAt"])
+            platform.connectivity.apply({"state": "unavailable", "reason": "no-route"})
+            self.assertGreater(platform.refresh()["connectivityCheckedAt"], 0)
+
+    def test_another_network_is_a_change_even_when_the_internet_state_is_not(self):
+        # A new Wi-Fi with internet before and after: a channel waiting minutes to retry must hear it.
+        home, office = (("wlan0", "0101A8C0", "192.168.1.7"),), (("wlan0", "0100000A", "10.0.0.9"),)
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(PlatformOperations, "_network", return_value=(["wlan0"], True, True)), \
+             mock.patch.object(PlatformOperations, "_network_identity", return_value=home, create=True) as identity:
+            events = []
+            platform = self._platform(pathlib.Path(directory), events)
+            first = platform.refresh()["networkChangedAt"]
+            self.assertGreater(first, 0)
+            self.assertEqual(first, platform.refresh()["networkChangedAt"])
+            identity.return_value = office
+            platform.refresh()
+            self.assertGreater(events[-1]["networkChangedAt"], first)
+            second = events[-1]["networkChangedAt"]
+            identity.return_value = ()
+            self.assertEqual(second, platform.refresh()["networkChangedAt"], "leaving is not arriving")
+            identity.return_value = office
+            self.assertGreater(platform.refresh()["networkChangedAt"], second)
+            self.assertNotIn("10.0.0.9", (pathlib.Path(directory) / "state.json").read_text())
+
+    def test_the_watcher_listens_before_it_reads(self):
+        source = (ROOT / "mkosi.extra/usr/lib/appmage/appmage-rootctl").read_text()
+        watch = source[source.index('elif command == "platform-watch" and'):source.index('elif command == "disk-inventory" and')]
+        self.assertLess(watch.index("connect_to_signal"), watch.index("PlatformGetState"))
+
     def test_missing_static_snapshot_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             service = types.SimpleNamespace(

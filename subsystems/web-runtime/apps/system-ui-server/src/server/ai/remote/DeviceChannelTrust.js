@@ -2,7 +2,7 @@
 //
 // MachineChannel asks one "gate" for this, with four calls:
 //   gate.challenge()                                   -> {challengeId, challenge}
-//   gate.admit({hello, challengeId, proof, capability, machineId, localUser})
+//   gate.admit({hello, challengeId, proof, capability, machineId, localUser, onWaiting?})
 //                                                      -> {deviceId, presenceKey (JWK, or null: cannot approve), ticketVerified}
 //   gate.attach(deviceId, {kind, close(reason)})       -> detach()   (revocation closes live channels)
 //   gate.verifyApproval(envelope, {deviceId, requestId, requestDigest}) -> {decision, approvalId}
@@ -21,9 +21,9 @@
 // The machine key (the device pins it; it signs the channel transcript) is FileMachineKey for now:
 // one P-256 key per user in the session owner's state directory (0600).
 import path from "node:path";
-import os from "node:os";
 import { createHash, createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
 import { readJsonSafe, writeJsonAtomic, withFileLock } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { protectedStore } from "../../helpers/user-data-paths.js";
 import { channelError, generateSigningKey, publicKeyOf, signWith } from "./DeviceChannelCrypto.js";
 import { deviceProofMessage, openApproval, publicJwk, verifyWithJwk } from "../../devices/trust/device-proofs.js";
 
@@ -32,8 +32,7 @@ const DEV_CHALLENGE_TTL_MS = 60_000;
 const APPROVAL_MAX_AGE_S = 300;
 
 function stateDir() {
-  const base = path.isAbsolute(process.env.XDG_STATE_HOME || "") ? process.env.XDG_STATE_HOME : path.join(os.homedir(), ".local", "state");
-  return path.join(base, "appmage", "device-channel");
+  return protectedStore("app-state", ["device-channel"]);
 }
 
 /** What a device signs for an approval request: binds the answer to what it showed. */
@@ -69,7 +68,7 @@ export class TrustServiceGate {
 
   async challenge() { return (await this.getService()).challenge(); }
 
-  async admit({ hello, challengeId, proof, capability, localUser }) {
+  async admit({ hello, challengeId, proof, capability, localUser, onWaiting }) {
     const svc = await this.getService();
     if (ticketBody(hello.ticket)?.stub) throw channelError("TICKET_INVALID", "This machine does not accept development tickets.");
     const body = ticketBody(hello.ticket);
@@ -79,13 +78,15 @@ export class TrustServiceGate {
     // The presence key in its hello is the page's own and is never trusted.
     const presence = body?.presencePublicKey ?? null;
     if (presence !== null && !sameKey(presence, hello.presenceKey)) throw channelError("TICKET_INVALID", "The ticket names another presence key.");
-    const who = await svc.admit({ ticket: hello.ticket, challengeId, signature: proof, capability });
+    const who = await svc.admit({ ticket: hello.ticket, challengeId, signature: proof, capability, onWaiting });
     if (who.localUser !== localUser) throw channelError("TICKET_WRONG_USER", "The ticket is for another user on this machine.");
     if (who.deviceId !== hello.deviceId) throw channelError("TICKET_INVALID", "The ticket is for another device.");
     return { deviceId: who.deviceId, name: who.name, presenceKey: presence === null ? null : publicJwk(presence), ticketVerified: true };
   }
 
   async attach(deviceId, handle) { return (await this.getService()).attach(deviceId, handle); }
+
+  async allows(deviceId, use) { return (await this.getService()).allows(deviceId, use); }
 
   async verifyApproval(envelope, expected) { return (await this.getService()).verifyApproval(envelope, expected); }
 }
@@ -164,7 +165,7 @@ export class DevTicketGate {
 // ---- the machine key ------------------------------------------------------------------------------
 
 export class FileMachineKey {
-  constructor({ file = path.join(stateDir(), "machine-key.json") } = {}) {
+  constructor({ file = protectedStore("app-state", ["device-channel", "machine-key.json"]) } = {}) {
     this.file = file;
     this.loaded = null;
   }

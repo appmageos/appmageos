@@ -32,7 +32,8 @@ Under the mesh, the **Private network** row shows this computer's link to your A
 Links to the old **AppMage Account (Supernet)** page, and the **Private network** row on
 [AppMage Account](appmage-account.md), open this page.
 
-- **Link to your account**: Connected, or why the portal can't be reached.
+- **Link to your account**: Connected, or why the portal can't be reached and when this computer tries again.
+  **Try again** tries now; without internet it reconnects by itself when the internet is back.
 - **Remote access**: Enabled when the account may open remote sessions on this computer and the link is up.
 - **Details**: this computer's machine ID, the account's subscription and the portal address. **Refresh** checks again.
 

@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { readdir, stat } from "node:fs/promises";
-import { BaseClass } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseClass, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { analyzePixels, chooseMatch, describeTraits, queryWords, SAMPLE_HEIGHT, SAMPLE_WIDTH, tagsFromWords } from "./wallpaper-traits.js";
 import { cachedUserDirectories } from "./user-dirs.js";
 import { BUNDLED_THEMES_DIR, themeFolders } from "./theme-files.js";
@@ -40,7 +40,7 @@ export function decodeThumbnail(source, { ffmpeg = "ffmpeg", timeoutMs = MEASURE
   return new Promise((resolve, reject) => {
     const input = Buffer.isBuffer(source) ? "pipe:0" : String(source);
     const child = spawn(ffmpeg, ["-nostdin", "-v", "error", "-i", input, "-vf", `scale=${SAMPLE_WIDTH}:${SAMPLE_HEIGHT}:flags=area`,
-      "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"], { stdio: [Buffer.isBuffer(source) ? "pipe" : "ignore", "pipe", "pipe"] });
+      "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"], { env: childEnvironment(), stdio: [Buffer.isBuffer(source) ? "pipe" : "ignore", "pipe", "pipe"] });
     const chunks = []; let err = "";
     const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
     child.stdout.on("data", (c) => chunks.push(c));

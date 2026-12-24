@@ -1,4 +1,4 @@
-import { DesktopComponentBase } from "@appmage/app-sdk";
+import { DesktopComponentBase, escapeHtml, textFieldOf } from "@appmage/app-sdk";
 import { flashSettingRow, ROW_FLASH_STYLES } from "./panels/helpers/settingRowHighlight.js";
 import { applyAvailability, availabilityIds, unavailablePanelHtml, AVAILABILITY_STYLES } from "./panels/helpers/settingAvailability.js";
 import { SettingsChangeSaver } from "./SettingsChangeSaver.js";
@@ -49,7 +49,7 @@ const SETTINGS_NAV_SECTIONS = [
   {
     id: "system",
     label: "System",
-    panels: ["updates", "power", "recent-changes", "subsystems", "hardware", "system-identity", "environment", "about"]
+    panels: ["updates", "power", "recent-changes", "subsystems", "hardware", "system-identity", "environment", "help", "about"]
   }
 ];
 
@@ -64,7 +64,7 @@ export class OsSettingsShell extends DesktopComponentBase {
   constructor(appClient, config = {}) {
     super(appClient, config);
     const urlParams = typeof window !== "undefined" && window.location ? new URLSearchParams(window.location.search) : new URLSearchParams();
-    const rawTab = urlParams.get("tab") || (typeof localStorage !== "undefined" ? localStorage.getItem("settings.activeTab") : null) || "appearance";
+    const rawTab = this.launchParameter("tab") || (typeof localStorage !== "undefined" ? localStorage.getItem("settings.activeTab") : null) || "appearance";
     const categoryParam = urlParams.get("category");
     
     // Backward compatibility redirects for retired panels
@@ -331,7 +331,7 @@ export class OsSettingsShell extends DesktopComponentBase {
     this._globalKeydownHandler = (e) => {
       const active = document.activeElement;
       const isInput = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT" || active.isContentEditable);
-      if (isInput || e.defaultPrevented) return;
+      if (isInput || textFieldOf(e) || e.defaultPrevented) return;
       if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && this.config?.onTypeToSearch?.(e.key)) e.preventDefault();
     };
 
@@ -403,7 +403,7 @@ export class OsSettingsShell extends DesktopComponentBase {
 
     return sections.map(section => `
       <section class="settings-nav-section os-sidebar-section" data-section="${this.escapeHtml(section.id)}">
-        <h2 class="os-sidebar-heading" data-i18n="${section.label}">${this.escapeHtml(this.t(section.label))}</h2>
+        <h2 class="os-sidebar-heading" data-i18n="${escapeHtml(section.label)}">${this.escapeHtml(this.t(section.label))}</h2>
         ${section.panels.map(panel => this.renderSidebarButton(panel)).join("")}
       </section>
     `).join("");
@@ -412,7 +412,7 @@ export class OsSettingsShell extends DesktopComponentBase {
   renderSidebarButton(panel) {
     // A panel that does not apply here stays in the list, greyed, and says why when opened.
     const off = panel.availability?.available === false;
-    return `<button data-tab="${this.escapeHtml(panel.id)}" class="sidebar-btn os-sidebar-item ${this.activeTab === panel.id ? "active" : ""}${off ? " is-unavailable" : ""}"${off ? ` data-unavailable="${this.escapeHtml(panel.availability.reason || "")}"` : ""}${Array.isArray(panel.keywords) && panel.keywords.length ? ` data-keywords="${this.escapeHtml(panel.keywords.join(" | "))}"` : ""} title="${this.escapeHtml(off ? this.t(panel.availability.words || panel.label) : this.t(panel.label))}"><i class="${this.escapeHtml(panel.icon)}"></i><span data-i18n="${panel.label}">${this.escapeHtml(this.t(panel.label))}</span></button>`;
+    return `<button data-tab="${this.escapeHtml(panel.id)}" class="sidebar-btn os-sidebar-item ${this.activeTab === panel.id ? "active" : ""}${off ? " is-unavailable" : ""}"${off ? ` data-unavailable="${this.escapeHtml(panel.availability.reason || "")}"` : ""}${Array.isArray(panel.keywords) && panel.keywords.length ? ` data-keywords="${this.escapeHtml(panel.keywords.join(" | "))}"` : ""} title="${this.escapeHtml(off ? this.t(panel.availability.words || panel.label) : this.t(panel.label))}"><i class="${this.escapeHtml(panel.icon)}"></i><span data-i18n="${escapeHtml(panel.label)}">${this.escapeHtml(this.t(panel.label))}</span></button>`;
   }
 
   bindSettingsRealtimeEvents(root) {
@@ -824,15 +824,7 @@ export class OsSettingsShell extends DesktopComponentBase {
     }
   }
 
-  escapeHtml(value) {
-    if (value === null || value === undefined) return "";
-    return String(value)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#039;");
-  }
+  escapeHtml(value) { return escapeHtml(value); }
 
   escapeSelector(value) {
     if (typeof window !== "undefined" && window.CSS && typeof window.CSS.escape === "function") {

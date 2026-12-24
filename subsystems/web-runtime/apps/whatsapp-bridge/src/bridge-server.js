@@ -4,7 +4,7 @@ import path from "path";
 import os from "os";
 import crypto from "crypto";
 import { EventEmitter } from "events";
-import { Logger } from "../../user-session-server/src/runtime-kit/index.js";
+import { Logger, idPath, writeAtomic } from "../../user-session-server/src/runtime-kit/index.js";
 import { BridgeProviderStore } from "./BridgeProviderStore.js";
 
 const log = Logger.getLogger("whatsapp-bridge", "BridgeServer");
@@ -27,10 +27,9 @@ const WA_STUB_REVOKE = 1;
 const WA_PROTOCOL_REVOKE = 0;
 const WA_PROTOCOL_MESSAGE_EDIT = 14;
 const WA_IDENTITY = (process.env.APPMAGE_WA_IDENTITY || "web").toLowerCase();
-const WA_DIAG_FILE = process.env.APPMAGE_WA_DIAG_FILE
-  || (process.env.XDG_RUNTIME_DIR ? `${process.env.XDG_RUNTIME_DIR}/appmage/whatsapp/wa-diag.log` : "/tmp/wa-diag.log");
-const WA_DEEP_FILE = process.env.APPMAGE_WA_DEEP_FILE
-  || (process.env.XDG_RUNTIME_DIR ? `${process.env.XDG_RUNTIME_DIR}/appmage/whatsapp/wa-deep.jsonl` : "/tmp/wa-deep.jsonl");
+const RUNTIME_DIR = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}`;
+const WA_DIAG_FILE = process.env.APPMAGE_WA_DIAG_FILE || `${RUNTIME_DIR}/appmage/whatsapp/wa-diag.log`;
+const WA_DEEP_FILE = process.env.APPMAGE_WA_DEEP_FILE || `${RUNTIME_DIR}/appmage/whatsapp/wa-deep.jsonl`;
 let diagStream = null;
 const getDiagStream = () => {
   if (!diagStream && WA_DIAG) {
@@ -160,11 +159,29 @@ const tsRange = (list, get) => {
   return { min, max };
 };
 
+// The ending of a received file, by its type. The sender chooses the type too: one that is not here gets "bin".
+const MEDIA_ENDINGS = Object.freeze({
+  "image/jpeg": "jpg", "image/jpg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "image/heic": "heic", "image/heif": "heif", "image/avif": "avif", "image/bmp": "bmp", "image/tiff": "tiff",
+  "video/mp4": "mp4", "video/3gpp": "3gp", "video/quicktime": "mov", "video/webm": "webm", "video/x-matroska": "mkv",
+  "audio/ogg": "ogg", "audio/opus": "opus", "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/aac": "aac", "audio/amr": "amr", "audio/wav": "wav", "audio/x-wav": "wav", "audio/flac": "flac",
+  "application/pdf": "pdf", "application/zip": "zip", "application/rtf": "rtf", "application/json": "json", "application/epub+zip": "epub",
+  "application/msword": "doc", "application/vnd.ms-excel": "xls", "application/vnd.ms-powerpoint": "ppt",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+  "application/vnd.oasis.opendocument.text": "odt", "application/vnd.oasis.opendocument.spreadsheet": "ods", "application/vnd.oasis.opendocument.presentation": "odp",
+  "text/plain": "txt", "text/csv": "csv", "text/vcard": "vcf", "text/x-vcard": "vcf", "text/calendar": "ics",
+});
+const mediaEnding = (type) => {
+  const name = String(type || "").split(";")[0].trim().toLowerCase();
+  return Object.hasOwn(MEDIA_ENDINGS, name) ? MEDIA_ENDINGS[name] : "bin";
+};
+
 export class WhatsAppBridgeEngine extends EventEmitter {
   constructor({ accountId, stateDir }) {
     super();
     this.accountId = accountId;
-    this.stateDir = stateDir || path.join(os.homedir(), ".local", "share", "appmage", "whatsapp", accountId);
+    this.stateDir = stateDir || idPath(path.join(os.homedir(), ".local", "share", "appmage", "whatsapp"), accountId);
     this.mediaDir = path.join(os.homedir(), ".local", "share", "appmage", "chat", "media");
     this.status = "disconnected"; // "disconnected" | "connecting" | "qr_ready" | "connected" | "logged_out"
     this.qrCode = null;
@@ -803,6 +820,23 @@ export class WhatsAppBridgeEngine extends EventEmitter {
     return { success: true, status: "server_acknowledged" };
   }
 
+  /**
+   * Keeps DATA as a file in the media folder and returns its path. The name is made of the hash of KEY (what the
+   * file belongs to), so nothing a sender chose is part of it. The file is written new and takes the place of what
+   * has the name: a link there is replaced, never followed.
+   */
+  async _keepMedia(prefix, key, ending, data) {
+    const name = `${prefix}_${crypto.createHash("sha256").update(typeof key === "string" ? key : JSON.stringify(key)).digest("hex")}.${ending}`;
+    const filePath = path.join(this.mediaDir, name);
+    await writeAtomic(filePath, data, { mode: 0o600, preserveMode: false, rebuildable: true });
+    return filePath;
+  }
+
+  /** What tells one message from every other: the account, its chat, its sender and the sender's id for it. */
+  _mediaKey(key = {}) {
+    return [this.accountId, key.remoteJid || "", key.fromMe ? "me" : key.participant || "", key.id || ""];
+  }
+
   async downloadMessageMedia({ providerMessageId, conversationId, key }) {
     if (this.status !== "connected" || !this.sock) throw new Error("WhatsApp bridge not connected");
     const raw = this.providerStore?.getRawMessage(key || providerMessageId) || this._rawMessagesCache.get(providerMessageId);
@@ -846,11 +880,8 @@ export class WhatsAppBridgeEngine extends EventEmitter {
     const normalized = this.normalizeMessageContent(raw.message) || raw.message || {};
     const media = normalized.imageMessage || normalized.videoMessage || normalized.audioMessage || normalized.documentMessage || normalized.stickerMessage || {};
     const mimeType = media.mimetype || "application/octet-stream";
-    const ext = mimeType.split("/")[1]?.split(";")[0] || "bin";
-    const localName = `${raw.key?.id || providerMessageId}.${ext}`;
-    const filePath = path.join(this.mediaDir, localName);
-    await fs.promises.writeFile(filePath, buffer, { mode: 0o600 });
-    return { filePath, mimeType, fileName: media.fileName || localName, size: buffer.length };
+    const filePath = await this._keepMedia("media", this._mediaKey(raw.key || { id: providerMessageId }), mediaEnding(mimeType), buffer);
+    return { filePath, mimeType, fileName: media.fileName || path.basename(filePath), size: buffer.length };
   }
 
   async requestOlderHistory({ conversationId, providerMessageId, oldestTimestampSecs, limit = 50 }) {
@@ -1566,10 +1597,7 @@ export class WhatsAppBridgeEngine extends EventEmitter {
         // full media is fetched on demand (downloadMessageMedia).
         if (!eagerMedia && embeddedThumbnail) {
           try {
-            const thumbnail = Buffer.from(embeddedThumbnail);
-            const localName = `${msg.key.id || Date.now()}_thumb.jpg`;
-            thumbnailPath = path.join(this.mediaDir, localName);
-            await fs.promises.writeFile(thumbnailPath, thumbnail, { mode: 0o600 });
+            thumbnailPath = await this._keepMedia("thumb", this._mediaKey(msg.key), "jpg", Buffer.from(embeddedThumbnail));
           } catch {}
         } else if (eagerMedia && mediaType && this._downloadMediaMessage && this.sock) {
           try {
@@ -1593,10 +1621,7 @@ export class WhatsAppBridgeEngine extends EventEmitter {
               }
             }
             if (buffer && Buffer.isBuffer(buffer)) {
-              const ext = (mimetype?.split("/")?.[1]?.split(";")?.[0]) || (mediaType === "image" ? "jpg" : (mediaType === "video" ? "mp4" : "bin"));
-              const localName = `${msg.key.id || Date.now()}.${ext}`;
-              mediaPath = path.join(this.mediaDir, localName);
-              await fs.promises.writeFile(mediaPath, buffer, { mode: 0o600 });
+              mediaPath = await this._keepMedia("media", this._mediaKey(msg.key), mediaEnding(mimetype), buffer);
             }
           } catch {}
         }
@@ -2129,9 +2154,7 @@ export class WhatsAppBridgeEngine extends EventEmitter {
     if (buffer.length === 0 || buffer.length > 10 * 1024 * 1024) throw new Error("Invalid profile photo size");
     const contentType = response.headers.get("content-type") || "image/jpeg";
     const extension = contentType.includes("png") ? "png" : (contentType.includes("webp") ? "webp" : "jpg");
-    const localName = `profile_${crypto.createHash("sha256").update(jid).digest("hex")}.${extension}`;
-    await fs.promises.writeFile(path.join(this.mediaDir, localName), buffer, { mode: 0o600 });
-    return `/api/chat/media/${localName}`;
+    return `/api/chat/media/${path.basename(await this._keepMedia("profile", jid, extension, buffer))}`;
   }
 
   // Baileys throws a Boom error for profilePictureUrl() failures; a genuine
@@ -2728,8 +2751,7 @@ if (import.meta.main || (process.argv[1] && process.argv[1].endsWith("bridge-ser
   }
 
   if (!socketPath) {
-    const runtimeDir = process.env.XDG_RUNTIME_DIR || "/tmp";
-    socketPath = path.join(runtimeDir, "appmage", "whatsapp", `${accountId}.sock`);
+    socketPath = idPath(path.join(RUNTIME_DIR, "appmage", "whatsapp"), accountId, ".sock");
   }
 
   const server = new WhatsAppBridgeServer({ accountId, socketPath });

@@ -36,7 +36,7 @@ describe("gateway WebSocket to raw Unix relay", () => {
     });
     let upgradeData;
     const nativeServer = { upgrade(_request, options) { upgradeData = options.data; return true; } };
-    const request = new Request("http://gateway/runtime", { headers: { upgrade: "websocket" } });
+    const request = new Request("http://localhost:7070/runtime", { headers: { upgrade: "websocket" } });
     expect(await gateway.handle(request, nativeServer)).toBeUndefined();
     expect(upgradeData.identity).toBe(identity);
 

@@ -9,11 +9,8 @@
 // the password dialog stays open and says "Wrong password for <name>." until it works, and the
 // row being joined shows "Connecting…" from NetworkService's state, whoever started it.
 import { t } from "./i18n.js";
-import { joinWifi, wifiLinkState, wifiProblemWords } from "@appmage/app-sdk/component";
+import { joinWifi, wifiLinkState, wifiProblemWords, escapeHtml } from "@appmage/app-sdk/component";
 
-const escapeHtml = value => String(value ?? "")
-  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-  .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 
 const signalIcon = signal => signal >= 70 ? "bi-wifi" : signal >= 35 ? "bi-wifi-2" : "bi-wifi-1";
 
@@ -284,7 +281,7 @@ function wifiList(view) {
 export function renderNetworkStep(view) {
   const [title, body] = headline(view);
   const connected = view.phase === "connected";
-  return `<section class="installer-section installer-flow installer-network-step" data-network-phase="${view.phase}">
+  return `<section class="installer-section installer-flow installer-network-step" data-network-phase="${escapeHtml(view.phase)}">
     <div class="installer-heading installer-heading--center"><p class="installer-eyebrow">${t("NETWORK")}</p><h2>${title}</h2><p>${body}</p></div>
     <div class="installer-card installer-network-card">
     ${connected ? `<div class="installer-security"><i class="bi bi-check-circle-fill"></i><span>${t("Signing in, Android and Windows apps and the App Center can be used.")}</span></div>` : ""}

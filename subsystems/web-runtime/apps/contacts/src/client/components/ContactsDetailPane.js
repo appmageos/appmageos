@@ -1,4 +1,5 @@
 import { esc, safeImageSrc, telHref, openLink } from "../escape.js";
+import { deleteContacts, deleteQuestion } from "../contactDeletion.js";
 /**
  * ContactsDetailPane
  * Full contact profile inspection and action pane for AppMageOS Contacts.
@@ -8,7 +9,10 @@ import { esc, safeImageSrc, telHref, openLink } from "../escape.js";
 
 export class ContactsDetailPane {
   get log() { return this._log || (this._log = new window.Logger(this.constructor.name)); }
-  t(key) { return this.store.appClient?.t?.(key) ?? this.store.appClient?.translationManager?.translate?.(key) ?? key; }
+  t(key, params) {
+    return this.store.appClient?.t?.(key, params) ?? this.store.appClient?.translationManager?.translate?.(key, params)
+      ?? key.replace(/\{(\w+)\}/gu, (whole, name) => params?.[name] ?? whole);
+  }
 
   constructor(store) {
     this.store = store;
@@ -56,7 +60,7 @@ export class ContactsDetailPane {
         <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:16px; flex-wrap:wrap;">
           <div style="display:flex; align-items:center; gap:20px; min-width:0;">
             ${avatarSrc ? `
-              <img src="${esc(avatarSrc)}" style="width:76px; height:76px; border-radius:50%; object-fit:cover; box-shadow:0 6px 20px color-mix(in srgb, var(--os-shadow-color) 30%, transparent); border:2px solid var(--os-border-color, rgba(255,255,255,0.1));" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+              <img src="${esc(avatarSrc)}" style="width:76px; height:76px; border-radius:50%; object-fit:cover; box-shadow:0 6px 20px color-mix(in srgb, var(--os-shadow-color) 30%, transparent); border:2px solid var(--os-border-color, rgba(255,255,255,0.1));" data-img-fallback="next">
               <div style="display:none; width:76px; height:76px; border-radius:50%; background:linear-gradient(135deg, var(--os-accent) 0%, color-mix(in srgb, var(--os-accent) 72%, var(--os-scrim-color)) 100%); color:var(--os-on-color); align-items:center; justify-content:center; font-weight:700; font-size:calc(var(--os-text-base) * 1.714); box-shadow:0 6px 20px color-mix(in srgb, var(--os-accent) 35%, transparent);">${esc(initials)}</div>
             ` : `
               <div style="width:76px; height:76px; border-radius:50%; background:linear-gradient(135deg, var(--os-accent) 0%, color-mix(in srgb, var(--os-accent) 72%, var(--os-scrim-color)) 100%); color:var(--os-on-color); display:flex; align-items:center; justify-content:center; font-weight:700; font-size:calc(var(--os-text-base) * 1.714); box-shadow:0 6px 20px color-mix(in srgb, var(--os-accent) 35%, transparent);">${esc(initials)}</div>
@@ -228,12 +232,10 @@ export class ContactsDetailPane {
     // Delete button
     this.container.querySelector("#btn-detail-delete")?.addEventListener("click", () => {
       this.store.openConfirmModal({
-        title: "Delete Contact",
-        message: `Are you sure you want to delete "${esc(contact.displayName || 'this contact')}"?`,
-        confirmText: "Delete Contact",
+        ...deleteQuestion([contact], (key, params) => this.t(key, params)),
         confirmColor: "#ef4444",
         onConfirm: async () => {
-          await this.store.execute("contacts.contact.delete", { contactIds: [contact.id] });
+          await deleteContacts(this.store, [contact.id]);
         }
       });
     });
@@ -311,7 +313,7 @@ export class ContactsDetailPane {
     feedbacks.set(button, feedback);
     const current = () => !this._disposed && button.isConnected && feedbacks.get(button) === feedback;
     const reset = () => {
-      button.innerHTML = feedback.html; button.title = feedback.title;
+      button.innerHTML = feedback.html; /* html-ok: the button's own markup, put back */ button.title = feedback.title;
       if (feedback.label === null) button.removeAttribute("aria-label"); else button.setAttribute("aria-label", feedback.label);
     };
     reset(); button.disabled = true; button.dataset.copyState = "pending";

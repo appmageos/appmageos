@@ -76,10 +76,13 @@ test("regression: a wake turn relaying a helper's finished build keeps its reply
 });
 
 test("a wake turn's own failed change is still checked", async () => {
-  const launch = { message: { role: "assistant", content: null, tool_calls: [{ id: "l1", function: { name: "write_file", arguments: JSON.stringify({ path: "/nonexistent-dir/x/y.txt", content: "x" }) } }] } };
+  // Inside the person's own folder, so the write is allowed and fails by itself: "taken" is a file.
+  const homeDir = tmp("wake-");
+  fs.writeFileSync(path.join(homeDir, "taken"), "");
+  const launch = { message: { role: "assistant", content: null, tool_calls: [{ id: "l1", function: { name: "write_file", arguments: JSON.stringify({ path: path.join(homeDir, "taken", "y.txt"), content: "x" }) } }] } };
   const { loop, seen } = loopWith([launch, relay, relay]);
   loop.policyByThread.set("parent", { fileWrite: "allow", shell: "approval", profile: { id: "p", name: "P", sourceId: "p", rules: [] } });
-  await loop.startTurn({ threadId: "parent", config: { provider: "openai", model: "x", systemPrompt: "" }, history: [], homeDir: tmp("wake-"), userSource: "subagent" }, built);
+  await loop.startTurn({ threadId: "parent", config: { provider: "openai", model: "x", systemPrompt: "" }, history: [], homeDir, userSource: "subagent" }, built);
   assert.ok(seen.some((call) => call.some((m) => m.role === "user" && /^\[Check\]/.test(String(m.content || "")))), "the failed write in this turn is checked");
 });
 

@@ -1,50 +1,53 @@
-// The first-connection question for a MageLink device: one shell-drawn dialog on the
-// trusted system overlay ("AppMageOS system dialog", which no app can draw or answer; humanOnly, so
-// the Assistant and automation can't answer it either), same mechanism as the app permission
-// question (permissions/PermissionPrompt.js). Don't allow is the default; any other ending (Escape,
-// timeout, the host going away) is "deny".
-import { randomUUID } from "node:crypto";
-import { serverText } from "../../desktop/serverText.js";
+// The questions about a MageLink device (desktop/PersonQuestion.js: who can answer them, and what counts as an
+// answer; rules: specs/device-permissions.md):
+//   pair          a device that is new here, once, for everything: a switch for each use, and "Remember"
+//   use           one use of a paired device that is set to Ask
+//   unrecognised  a remote desktop whose viewer brings no device this computer can recognise, for this time only
+import { askPersonWithSwitches } from "../../desktop/PersonQuestion.js";
 
-const DEADLINE_MS = 60_000;
 const PLATFORM_NAMES = { android: "Android", ios: "iPhone or iPad", windows: "Windows", macos: "Mac", linux: "Linux", web: "web browser", appmageos: "AppMageOS" };
+const USE_NAMES = { desktop: "Screen and control", assistant: "Assistant" };
+const USE_QUESTIONS = {
+  desktop: ["Let {device} open a remote desktop of this computer?", "It can then see this screen and use the keyboard and mouse. You can change what it may do in Settings, Paired devices."],
+  assistant: ["Let {device} use the Assistant of this computer?", "It can then chat with the Assistant here as you. You can change what it may do in Settings, Paired devices."],
+};
+const MACHINE_QUESTION = ["Let {device} use the virtual machine {machine}?", "It can then see its screen, start and stop it. You can change what it may do in Settings, Paired devices."];
+const REMEMBER = "remember";
 
-/** @returns {(req: {deviceName, ownerEmail, platform, keyStrength, capability}) => Promise<"allow"|"deny">} */
+const questions = {
+  pair: ({ deviceName, ownerEmail, platform, keyStrength, uses = [] }) => (t) => ({
+    title: t("Pair this device?"),
+    message: [
+      t("{device} of {person} wants to use this computer.", { device: deviceName, person: ownerEmail || t("someone in your account") }),
+      t("This {platform} device signed in to MageLink with that AppMage Account. Choose what it may do here. Screen and control includes your virtual machines and the device's camera as a webcam. If this computer remembers it, you aren't asked again.", { platform: t(PLATFORM_NAMES[platform] || "MageLink") }),
+      ["software", "web"].includes(String(keyStrength)) ? t("Its key is kept in software, not in secure hardware.") : "",
+      t("You can change this or forget the device in Settings, Paired devices."),
+    ].filter(Boolean).join(" "),
+    switches: [...uses.map((use) => ({ id: use, label: t(USE_NAMES[use]), on: true })), { id: REMEMBER, label: t("Remember for this device"), on: true }],
+  }),
+  use: ({ deviceName, use, machine = null, remember }) => (t) => ({
+    title: t((machine ? MACHINE_QUESTION : USE_QUESTIONS[use])[0], { device: deviceName, machine }),
+    message: t((machine ? MACHINE_QUESTION : USE_QUESTIONS[use])[1]),
+    switches: [{ id: REMEMBER, label: t("Remember for this device"), on: remember === true }],
+  }),
+  unrecognised: ({ machine = null }) => (t) => (machine ? {
+    title: t("Allow a device to use the virtual machine {machine}?", { machine }),
+    message: t("Someone signed in to your AppMage Account wants to see its screen, start it or stop it. This computer can't recognise the device, so it can't be paired. Allowed, it counts for this time only."),
+  } : {
+    title: t("Allow this remote desktop?"),
+    message: [
+      t("Someone signed in to your AppMage Account wants to see this screen and use the keyboard and mouse. This computer can't recognise the device, so it can't be paired."),
+      t("Allowed, it stays open until that device disconnects."),
+    ].join(" "),
+  }),
+};
+
+/** @returns {(req: {kind: "pair"|"use"|"unrecognised", ...}, options?: {signal?: AbortSignal}) => Promise<{answer: "allow"|"deny", uses?: object, remember?: boolean}>} */
 export function createDeviceConsentPrompter(appServer) {
-  return async ({ deviceName, ownerEmail, platform, keyStrength }) => {
-    const windows = await appServer?.getService?.("DesktopWindowService");
-    if (!windows?.openTransientSurface || !windows.awaitTransientResult) return "deny";
-    const t = await serverText(appServer);
-    const requestId = randomUUID();
-    const result = windows.awaitTransientResult(requestId);
-    const weak = ["software", "web"].includes(String(keyStrength));
-    try {
-      await windows.openTransientSurface({
-        requestId, component: "dialog", lane: "modal", placement: "center",
-        source: { coordinateSpace: "screen" }, anchor: {}, deadlineMs: DEADLINE_MS,
-        behavior: { keyboard: "exclusive", dismissOnEscape: true, dismissOnOutsideClick: false, dismissOnFocusLoss: false, toggle: false },
-        props: {
-          type: "choice", icon: "warning", humanOnly: true,
-          title: t("Allow {device} of {person} to connect?", { device: deviceName, person: ownerEmail || t("someone in your account") }),
-          message: [
-            t("This {platform} device signed in to MageLink with that AppMage Account. If you allow it, it can open the sessions your account lets that person open on this computer, without asking here again.", { platform: t(PLATFORM_NAMES[platform] || "MageLink") }),
-            weak ? t("Its key is kept in software, not in secure hardware.") : "",
-            t("You can remove it any time in Settings, Connected devices."),
-          ].filter(Boolean).join(" "),
-          actions: [
-            { id: "deny", label: t("Don't allow"), primary: true },
-            { id: "allow", label: t("Allow") },
-          ],
-        },
-      });
-    } catch (error) {
-      windows.forgetTransientResult?.(requestId);
-      throw error;
-    }
-    let timer;
-    const ended = await Promise.race([result, new Promise((resolve) => { timer = setTimeout(() => resolve({ reason: "timeout" }), DEADLINE_MS + 5000); })]);
-    clearTimeout(timer);
-    windows.forgetTransientResult?.(requestId);
-    return ended?.reason === "action" && ended.action === "allow" ? "allow" : "deny";
+  return async ({ kind = "pair", ...about }, { signal } = {}) => {
+    const { answer, switches } = await askPersonWithSwitches(appServer, questions[kind](about), { signal });
+    if (answer !== "allow") return { answer };
+    const { [REMEMBER]: remember, ...uses } = switches;
+    return { answer, ...(remember === undefined ? {} : { remember }), ...(kind === "pair" ? { uses } : {}) };
   };
 }

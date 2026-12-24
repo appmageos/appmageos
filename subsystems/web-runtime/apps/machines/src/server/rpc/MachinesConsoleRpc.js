@@ -121,7 +121,7 @@ export default class MachinesConsoleRpc extends BaseRpc {
     return await s.consoleManager.captureScreenshot(params.sessionId);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Read the native VM viewer's own state (autoscale, confirmed fullscreen, grab, queued key combinations)",
     schema: z.object({
       sessionId: z.string().min(1)
@@ -216,7 +216,7 @@ export default class MachinesConsoleRpc extends BaseRpc {
     return await s.consoleManager.addCandidate(params.candidate, params.sdpMLineIndex ?? 0);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get server ICE candidates from console bridge",
     schema: z.object({}).optional()
   })
@@ -236,7 +236,7 @@ export default class MachinesConsoleRpc extends BaseRpc {
     return await s.consoleManager.closeConsoleSession(params.sessionId);
   }
 
-  @rpcMethod({ permission: "system-only", description: "List all active console sessions", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List all active console sessions", schema: z.object({}).optional() })
   async listSessions() {
     const s = await this.service();
     return s.consoleManager.listActiveSessions();

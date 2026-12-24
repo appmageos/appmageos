@@ -3,7 +3,7 @@ title: WebKit Shell Memory Optimization and Dialog Consolidation Architecture
 description: Deep audit of AppMageOS dialog architecture, dynamic WebKit memory pressure control via JS, window consolidation, and dialog design system.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-17
+last_updated: 2026-12-23
 maturity: planned
 document_stage: draft
 ---
@@ -148,7 +148,9 @@ interface PurgeMemoryAction {
 
 #### 3.2.2 Client Helper API (`window.AppMageMemory`)
 
-Exposed in the desktop shell environment for testing and diagnostics:
+Exposed on the desktop page and the shell's own surfaces for testing and diagnostics. An app's window
+does not have it, and the shell refuses these two actions from one, because they change every window of
+the shell's process:
 ```javascript
 window.AppMageMemory = {
   enableOptimization(limitMb = 300) {

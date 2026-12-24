@@ -375,6 +375,13 @@ export class BoxManager {
     return updated;
   }
 
+  // A grant written by an older version is stored once more, in the form that holds after a restart.
+  async renewGrants(box, { shares, grant }) {
+    const same = (box.box.folders || []).every(({ id, fingerprint }) => shares.find(item => item.id === id)?.fingerprint === fingerprint) &&
+      (!grant || grant.fingerprint === box.box.project.fingerprint);
+    return same ? box : this.saveBox(box, { folders: folderIntent(shares), ...(grant ? { project: { ...box.box.project, fingerprint: grant.fingerprint } } : {}) });
+  }
+
   async createIntent(profile, name, workloadId, projectId, variant, operationId = randomUUID(), id = randomUUID(), recovery, folders, planned, network) {
     if (name === "default") throw new Error("The name default is reserved. Omit the name to create the default Box.");
     if (["ubuntu", "arch", "android", "wine", "windows"].includes(name) && (profile !== name || (projectId && profile !== "wine"))) {
@@ -433,6 +440,7 @@ export class BoxManager {
       if (target.display) target.socket = await this.displaySocket();
       target.shares = await folderGrants(this.machines.appServer, target.folders, box.box.folders);
       if (target.project) target.grant = await projectGrant(this.machines.appServer, target.project, box.box.project.fingerprint);
+      box = await this.renewGrants(box, target);
       this.publish(box, "starting");
       // The camera portal knows the Box only by its own app ID (BoxAppIdentity.js).
       if (target.profile !== "android") {

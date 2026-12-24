@@ -5,10 +5,14 @@ import { CLOSE_REASON, DEFAULT_ACTION, DbusNotificationSignals, dbusRecordId, no
 import { notifyHomeData } from "../desktop/HomeDataNotice.js";
 import { notifyCacheCleared } from "../desktop/CacheClearedNotice.js";
 import { serverText } from "../desktop/serverText.js";
+import { readsAsSystem } from "../permissions/SystemName.js";
 import { NetworkSignInNotice } from "../desktop/NetworkSignInNotice.js";
 import { LowSpaceNotice } from "../desktop/LowSpaceNotice.js";
+import { humanOnlyError } from "../helpers/agent-actor.js";
 /** Where a first-party notification opens its app (launch options DesktopAppRegistryService knows). */
 const TARGET_KEYS = ["tab", "filePath", "url", "threadId", "contactId", "conversationId", "messageId", "eventId"];
+/** Who made a notification. Only the system's own can carry something that runs or opens (`runs` below). */
+export const SENDER = Object.freeze({ SYSTEM: "system", APP: "app", BUS: "bus" });
 /** How many of the newest notifications a summary without a model carries. */
 const LATEST_WITHOUT_SUMMARY = 5;
 
@@ -371,7 +375,7 @@ export default class OSNotificationService extends BaseService {
       appId: notify.desktopEntry, urgency: notify.urgency, category: notify.category,
       resident: notify.resident, transient: notify.transient,
       actions: notify.actions, dbus: { id: notify.dbusId, desktopEntry: notify.desktopEntry },
-    }, lifetime).catch(error => {
+    }, lifetime, SENDER.BUS).catch(error => {
       if (this.dbusLifetimes.get(id) === lifetime) this._retireDbus(id);
       throw error;
     });
@@ -392,7 +396,19 @@ export default class OSNotificationService extends BaseService {
   /** Text in the person's language for notifications from app backends that run here (Machines). */
   text() { return serverText(this.appServer); }
 
-  async addNotification(notif, lifetime = null) {
+  /** An installed app's notification: a title and a text under the app's own name, nothing that runs. */
+  addAppNotification(app, { title, text }) {
+    return this.addNotification({
+      title: String(title || "").slice(0, 120), text: String(text ?? "").slice(0, 1000),
+      appId: String(app.id), appName: String(app.name || app.id).slice(0, 64), icon: app.icon || "app",
+    }, null, SENDER.APP);
+  }
+
+  async addNotification(notif, lifetime = null, from = SENDER.SYSTEM) {
+    const runs = from === SENDER.SYSTEM;
+    // Only the system's own notifications carry the system's name.
+    const named = notif.appName && (runs || !readsAsSystem(notif.appName));
+    const appName = named ? notif.appName : runs ? "System" : (await this.text())("App");
     const id = notif.id || this._nextId++;
     // Generic active-window suppression: if the notification names an app and
     // that app's window is currently focused, keep the record in the center
@@ -417,8 +433,11 @@ export default class OSNotificationService extends BaseService {
       title: notif.title || "Notification",
       text: notif.text || notif.body || "",
       time: "Now",
-      appName: notif.appName || "System",
-      icon: notif.icon || "",
+      appName,
+      // Pages use a "bi-" name as a class: one icon name, nothing after it.
+      icon: String(notif.icon || "").startsWith("bi-") && !/^bi-[a-z0-9-]{1,60}$/u.test(notif.icon) ? "" : notif.icon || "",
+      // Who made it. A stored action runs only when the system did (_callRpc).
+      from,
       // DesktopAppRegistry id to focus/launch when the notification is clicked
       // (e.g. "org.appmage.AppCenter") — optional, falls back to just dismissing.
       appId: notif.appId || null,
@@ -431,7 +450,7 @@ export default class OSNotificationService extends BaseService {
       // A D-Bus sender's own id ({ id, desktopEntry }): its clicks and closes go back over D-Bus.
       dbus: notif.dbus && Number.isInteger(notif.dbus.id) ? { id: notif.dbus.id, desktopEntry: notif.dbus.desktopEntry || null } : null,
       // Where clicking it opens the app (first-party): launch options such as messageId, threadId, tab.
-      target: OSNotificationService._target(notif.target),
+      target: runs ? OSNotificationService._target(notif.target) : null,
       // Never sent to a model for a summary (codes, private messages the app marks so).
       sensitive: Boolean(notif.sensitive),
       // false -> notification center keeps it, but no transient toast pops.
@@ -440,17 +459,18 @@ export default class OSNotificationService extends BaseService {
       // How the focus mode treated it (the centre and the toast host read this).
       focus: { mode: focus.mode, reason: focus.reason, priority: focus.priority, held: !focus.toast },
       // Structured payload carried back to the client (e.g. conversationId).
-      data: notif.data && typeof notif.data === "object" ? notif.data : {},
+      data: runs && notif.data && typeof notif.data === "object" ? notif.data : {},
       // Inline-reply target: { rpc, params } -> submitReply() calls
       // rpc({ ...params, text }). Allowlisted in submitReply.
-      replyTarget: (notif.replyTarget && typeof notif.replyTarget === "object" && notif.replyTarget.rpc)
+      replyTarget: (runs && notif.replyTarget && typeof notif.replyTarget === "object" && notif.replyTarget.rpc)
         ? { rpc: String(notif.replyTarget.rpc), params: notif.replyTarget.params && typeof notif.replyTarget.params === "object" ? notif.replyTarget.params : {} }
         : null,
-      actions: Array.isArray(notif.actions) ? notif.actions.map(action => ({
+      // A bus sender's buttons only report back to it; an app has none.
+      actions: Array.isArray(notif.actions) && from !== SENDER.APP ? notif.actions.map(action => ({
         id: String(action.id || ""),
         label: String(action.label || action.id || "Action"),
-        rpc: action.rpc || null,
-        params: action.params && typeof action.params === "object" ? action.params : {}
+        rpc: runs ? action.rpc || null : null,
+        params: runs && action.params && typeof action.params === "object" ? action.params : {}
       })).filter(action => action.id) : []
     };
     
@@ -567,6 +587,7 @@ export default class OSNotificationService extends BaseService {
     ChatRpc: ["markConversationRead", "quickReply"],
     // A reply to a mail from its notification.
     MailRpc: ["quickReply"],
+    // An older notification may still hold applyNow or startUpdate: they open Settings too (_callRpc).
     UpdateRpc: ["applyNow", "startUpdate", "openSettings"],
     // An Assistant approval answered from its notification.
     AiAgentRpc: ["answerApproval"],
@@ -582,7 +603,9 @@ export default class OSNotificationService extends BaseService {
     AppDownloadRpc: ["cancel", "retry"]
   };
 
-  async _callRpc(rpcTarget, params) {
+  /** Runs what a notification stores, with its creator's rights: only the system's own may run anything. */
+  async _callRpc(rpcTarget, params, from) {
+    if (from !== SENDER.SYSTEM) throw Object.assign(new Error("Only a system notification can run an action"), { code: "PERMISSION_DENIED" });
     if (!rpcTarget || !/^[A-Za-z][A-Za-z0-9]*Rpc\.[A-Za-z][A-Za-z0-9]*$/.test(rpcTarget)) {
       throw new Error("Invalid RPC target");
     }
@@ -634,23 +657,21 @@ export default class OSNotificationService extends BaseService {
       return (await this.appServer.getService("AccountSyncService")).openSettings();
     }
     if (rpcName === "UpdateRpc") {
-      const updates = await this.appServer.getService("OSUpdateService");
-      if (methodName === "applyNow") return updates.applyNow();
-      if (methodName === "startUpdate") return updates.startUpdate();
-      if (methodName === "openSettings") {
-        return updates.openSettings();
-      }
+      // Downloading and installing need an administrator's approval, which Settings asks for.
+      return (await this.appServer.getService("OSUpdateService")).openSettings();
     }
     throw new Error(`Unhandled RPC: ${rpcTarget}`);
   }
 
-  async invokeAction(id, actionId) {
+  async invokeAction(id, actionId, { byPerson = false } = {}) {
     const notification = this._notificationTarget(id);
     if (typeof actionId !== "string" || !actionId || actionId.length > 128 || /[\u0000-\u001f]/u.test(actionId)) throw Object.assign(new Error("Notification action ID is invalid"), { code: "INVALID_COMMAND_INPUT" });
     const actions = (notification.actions || []).filter(item => item.id === actionId);
     if (actions.length > 1) throw Object.assign(new Error("Notification action identity is ambiguous"), { code: "AMBIGUOUS_TARGET" });
     if (!actions.length) throw Object.assign(new Error("Notification action not found"), { code: "TARGET_NOT_FOUND" });
     const action = actions[0];
+    // An answer to the Assistant is the person's own to give.
+    if (!byPerson && String(action.rpc || "").startsWith("AiAgentRpc.")) throw humanOnlyError("NotificationRpc.invokeAction");
     // A D-Bus sender runs its own action: ActionInvoked to it, then closed unless resident.
     if (notification.dbus) {
       return this._runNotificationOperation(notification, async () => {
@@ -659,7 +680,7 @@ export default class OSNotificationService extends BaseService {
         return { success: true, actionId };
       }, !notification.resident);
     }
-    return this._runNotificationOperation(notification, () => this._callRpc(action.rpc, action.params),
+    return this._runNotificationOperation(notification, () => this._callRpc(action.rpc, action.params, notification.from),
       !(notification.persistent || notification.resident) || ["answer", "reject", "dismiss", "markread"].includes(actionId));
   }
 
@@ -668,7 +689,7 @@ export default class OSNotificationService extends BaseService {
     const notification = this._notificationTarget(id);
     if (!notification.replyTarget) throw Object.assign(new Error("Notification does not support inline reply"), { code: "CONTROL_NOT_ACTIONABLE" });
     if (typeof text !== "string" || !text.trim() || text.length > 4000) throw Object.assign(new Error("Bounded nonempty reply text required"), { code: "INVALID_COMMAND_INPUT" });
-    return this._runNotificationOperation(notification, () => this._callRpc(notification.replyTarget.rpc, { ...notification.replyTarget.params, text: text.trim() }), true);
+    return this._runNotificationOperation(notification, () => this._callRpc(notification.replyTarget.rpc, { ...notification.replyTarget.params, text: text.trim() }, notification.from), true);
   }
 
   _notificationTarget(id) {

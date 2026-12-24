@@ -21,7 +21,7 @@ test("A late editor script cannot recreate an editor after its composer is destr
   const editor = { innerHTML: "", removeAttribute() {} };
   const container = { style: {}, querySelector: () => editor, remove() {} };
   globalThis.document = { createElement: () => container, head: { appendChild(value) { script = value; } } };
-  globalThis.window = {};
+  globalThis.window = { DOMPurify: { addHook() {}, removeHook() {}, sanitize: (html) => html } };
   try {
     const composer = new MailComposerModal({ subscribe: () => () => {} }, null);
     composer.isRendered = true;

@@ -29,8 +29,8 @@ class DriveTests(unittest.TestCase):
 
     def test_account_must_be_usable_before_systemd_transition(self):
         with tempfile.TemporaryDirectory() as directory:
-            service=types.SimpleNamespace(authorize=lambda *a,**k:None,sender_uid=lambda s:1000,
-                storage_accounts=types.SimpleNamespace(store=types.SimpleNamespace(get=lambda _id:{"health":"offline"})),
+            service=types.SimpleNamespace(require=lambda *a,**k:None,sender_uid=lambda s:1000,
+                storage_accounts=types.SimpleNamespace(store=types.SimpleNamespace(get=lambda _id:{"health":"offline","ownerUid":1000})),
                 log=types.SimpleNamespace(event=lambda *a,**k:None))
             operations=DriveOperations(service,DriveStore(directory))
             with mock.patch("appmage_storage_server.drives.pwd.getpwuid"), mock.patch("appmage_storage_server.drives.subprocess.run") as run:

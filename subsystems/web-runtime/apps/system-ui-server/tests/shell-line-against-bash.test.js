@@ -95,3 +95,11 @@ test("long lines are read in reasonable time", { timeout: 60_000 }, () => {
   for (const line of [`os-cfg studio list ${"a ".repeat(40_000)}`, `git log ${"a ".repeat(40_000)}&`, `git log ${"'a' ".repeat(20_000)}$`, `${"git log; ".repeat(9_000)}(`, `git log ${"(".repeat(60_000)}`, `git log ${"a".repeat(80_000)}&`, `git log ${" ".repeat(80_000)}&`, "${".repeat(30_000), "\"$(".repeat(20_000)]) { parseCommandLine(line); covered(line); }
   assert.ok(process.cpuUsage().user - before < 15_000_000, "under 15 s of processor time, also on a slow machine; reading them word by word again took minutes");
 });
+
+test("a shell keyword does not hide the command after it from a rule", () => {
+  for (const line of ["if true; then git push; fi", "for i in a; do git push; done", "while git push; do :; done", "if git push; then :; fi", "if a; then b; elif c; then d; else git push; fi", "! git push", "{ git push; }", "if ! git push; then :; fi"]) {
+    assert.ok(parseCommandLine(line).commands.some((command) => command.text === "git push"), line);
+  }
+  assert.equal(parseCommandLine("then X=1 git push").commands[0].setsVariables, true);
+  assert.equal(parseCommandLine("if").commands[0].text, "if");
+});

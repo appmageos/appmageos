@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 export default class PhoneSettingsPanel {
   get log() {
     if (this.shell?.log) return this.shell.log;
@@ -13,7 +14,7 @@ export default class PhoneSettingsPanel {
   static immediate = true;
 
   async save() { return null; }
-  esc(value) { return String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+  esc(value) { return escapeHtml(value); }
 
   async render(shell, container) {
     this.shell = shell;

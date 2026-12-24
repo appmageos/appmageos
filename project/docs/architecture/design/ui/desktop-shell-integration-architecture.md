@@ -5,7 +5,7 @@ date: 2026-08-11
 description: Technical preview documentation for Desktop Shell Integration Architecture.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-17
+last_updated: 2026-12-24
 maturity: concept
 ---
 
@@ -74,10 +74,10 @@ duplicate events can open and immediately close toggle-style surfaces.
 The lock shortcut never authenticates or unlocks a session; while locked it
 only restores focus to the password prompt.
 
-On successful authentication, the native lock surface must first change its
-layer-shell keyboard mode from `Exclusive` to `None`, clear its exclusive zone,
-and hide the surface before quitting through GTK. An abrupt process exit can
-leave compositor focus stale until a later workspace focus transaction.
+On successful authentication the lock screen gives the compositor's session lock
+back before it quits. A process that ends without doing so leaves the session
+locked, on purpose
+([Lock Screen App](../subsystems/web-runtime/apps/lock-screen-app.md)).
 
 ### Daemon-only session endpoints
 
@@ -95,6 +95,25 @@ reach the D-Bus daemon's control server. That server listens only on a Unix sock
 own runtime directory (`$XDG_RUNTIME_DIR/appmage-tray-control.sock`, mode 0600, inside the 0700
 `/run/user/<uid>`), refuses a peer whose uid differs from its own, and never on a TCP port. A
 second user's session therefore gets its own control socket and cannot drive another user's tray.
+
+### Who may use an entry of a session
+
+Every method, event and route of a session has a declared audience. There are three callers, told
+apart in one place (`user-session-server/src/shared/audience.js`):
+
+| Caller | Known by |
+| --- | --- |
+| The person's own surfaces and programs | a live session token, or the account's private socket |
+| The login screen | the kernel: the greeter account itself opened the connection to the gateway |
+| An installed app | the trust in its app token |
+
+What a request says about itself (its address, `Referer`, a parameter) never makes it anyone's.
+The login screen may call the methods declared `loginScreen: true`, receive the events and use the
+routes declared for it, and nothing else. An installed app calls what its permissions allow
+([app specification](../subsystems/web-runtime/app-spec.md)); it receives an event only as an answer
+on its own connection, or under a permission it holds. An entry without a declaration is the
+person's alone, and the build fails on it (`scripts/check-shell-bridge.mjs`). A program that opens
+the private socket itself says so in its opening frame (`local: true`); the gateway never does.
 
 ### System tray (StatusNotifierItem)
 
@@ -284,10 +303,8 @@ than my menu is open".
   keyboard model exists to arbitrate. Adding it is a follow-up, and it needs
   that model first. The workspaces applet keeps its own arrow keys for
   switching workspaces.
-- *Known limit.* The panel origin assumes the panel spans its whole edge,
-  which is the default layout. With panels on two adjacent edges, the
-  along-edge offset may be off by the other panel's thickness. That only
-  widens or narrows the triangle slightly.
+- *Panel origin.* From `PanelGeometry.panelLayout`, so it is also right with
+  panels on two adjacent edges.
 
 Tests: `desktop-shell/tests/panel-menu-bar.test.js` covers arming, dwell, the
 diagonal and horizontal paths, disarm, the edges and the panel wiring. The
@@ -298,7 +315,7 @@ sanitising and the geometry record.
 ### D. Coordinate spaces: the one conversion rule (2026-12-17)
 
 Three units meet in the shell. **Logical pixels** are what the compositor speaks, output-local: window geometry,
-the work area, layer-shell sizes and margins, input regions, compositor mirrors and `coordinateSpace: "screen"`
+the work area, layer-shell sizes and margins, input regions, compositor mirrors and `coordinateSpace: "output"`
 anchors. A **page's CSS pixels** are what `getBoundingClientRect`, `clientX/Y` and `innerWidth` give. **Buffer
 pixels** are logical pixels times the output scale, and only the compositor and captures use them.
 
@@ -307,8 +324,8 @@ are 1814 CSS px across a 1536-logical output, while the Browser in its own proce
 
 1. A page measures its own **CSS pixels per logical pixel** (`k`) across a length whose logical size the compositor
    knows. The system overlay uses its width over the active output's work-area width
-   (`OsSystemOverlay.computeViewportScale`). A panel or dock uses its length along the edge it spans
-   (`edgeSurfaceCssPerLogical`). Never derive `k` from `devicePixelRatio` or the output scale.
+   (`OsSystemOverlay.computeViewportScale`). A panel uses its length over the one `panelLayout` gives it
+   (`panelCssPerLogical`). Never derive `k` from `devicePixelRatio` or the output scale.
 2. Every conversion goes through `desktop-shell/src/client/CoordinateSpace.js`: `cssRectToLogical`,
    `logicalRectToCss`, `edgeSurfaceOrigin`, `validCssPerLogical`. No other shell file multiplies or divides by a
    scale. Rounding depends on the use:
@@ -323,9 +340,91 @@ are 1814 CSS px across a 1536-logical output, while the Browser in its own proce
 5. The compositor renders mirrors at the scale of the output that **shows** them (`mirror-scale.hpp`), not the
    window's output. A preview on a 2.0 monitor of a window on a 1.0 laptop has one buffer pixel per screen pixel.
 
-On two outputs, the overlay takes its geometry from the **active output's** current workspace, as the overview and
-the dock's previews do. Overlays are not yet pinned to an output, so the overlay is right only while it
-sits on the active output.
+On two outputs, the overlay takes its geometry from the output it is on. While nothing is open it rests on the
+active output (`OsSystemOverlay.followActiveOutput`); each request then names its own, as below.
+
+### Overlays open where they were called from
+
+Requirement: an overlay opened from a panel, dock or desktop always opens on the monitor that was clicked. One
+opened with the keyboard opens on the active monitor. The mechanism is the design chosen for it (TASK-915).
+
+- **The request names its place.** A click sends the id of the shell window it was made in (`shellSurfaceId()`,
+  `desktop-shell/src/client/ShellSurface.js`). A window's popup uses the window's monitor. Anything else, such as
+  a shortcut, uses the active output, asked from the compositor at that moment (`TransientPlace.js`, server).
+  A click makes its monitor active in the compositor without any event to the pages, so the last known active
+  output can be old.
+- **First the place, then the drawing.** `OverlayPlacement.js` asks the native shell to put the overlay on that
+  window's monitor (`configure_window` with `outputOf` and `reportOutput`) and waits for the answer. The shell
+  answers at once when the overlay is there, else when the moved surface has entered the monitor
+  (`ARRIVED`, `shell/src/desktop.rs`). Only then is the menu drawn, so it never jumps. Without an answer in 600 ms
+  it opens where the overlay is.
+- **One path** serves the launcher, quick settings, calendar, context menus, dock previews, the overview and the
+  Assistant's pill. Hovering the dock does not move a menu that is open on another monitor.
+
+`just test-multi-monitor` clicks a panel with a real pointer and reads the overlay's monitor from the compositor.
+
+### Popups open next to their applet
+
+Requirement: the launcher, quick settings, calendar, every other applet popup, context menus and dock previews open
+next to the panel and applet that was clicked, on that monitor and inside its visible area. This holds for a panel
+at any edge, a panel that hides, several panels, any arrangement and scale of monitors, and right-to-left text. The
+mechanism is the design chosen for it (TASK-915).
+
+`desktop-shell/src/client/PanelGeometry.js` is the only place that knows where panels and their popups go:
+
+1. **Where the panels are.** `panelLayout` lays the panels out as the compositor does: one that reserves space takes
+   a strip of what the ones before it left, and one that hides lies in what is left at the end.
+2. **What the panel sends.** Its page sends `coordinateSpace: "output"` and an anchor from `panelAnchor`: along the
+   panel the applet's box, across it the whole panel. The applet's height and animation then do not matter.
+3. **Where the popup goes.** `popupPlacement` puts it 4 px from the panel (10 px for a context menu), centred on the
+   applet, or beginning at the pointer for a context menu. It keeps 8 px from the monitor's sides and limits the
+   size to the room there. The distance is set from the panel's side, so a popup that grows moves away from the panel.
+   `OsSystemOverlay.placePopup` runs it again when the popup, the page or the panels change size.
+
+Everything is relative to one monitor, so its position in the arrangement never enters. Positions are physical
+(`left`, `right`) in every language. Only the order of the areas on a horizontal panel follows the text direction.
+
+- **Without a click** (keyboard, the Assistant) there is no applet box. The popup opens at the area of the panel that
+  holds its applet (`regionAnchor`), or at that edge of a monitor without a panel.
+- **Styles** may centre the launcher on the screen (`data-launcher-align`) or make it full screen.
+- **The Assistant's pill** keeps its own rule (`AssistantIsland.js`): attached to the orb at the top and bottom,
+  at the top centre with a side panel.
+- **A menu on the desktop** opens at the pointer. The desktop's page covers its monitor and the overlay's begins after
+  the panels, so both use "output" anchors.
+- **A click on a hidden panel** while a menu is open goes to that panel (`panelAt`), on any edge.
+
+No applet or style sets a popup's position. `popups-beside-their-applet.test.js` checks popup, applet, panel and
+monitor rectangles for all of this, and `just test-multi-monitor` compares `panelLayout` with the compositor.
+
+### Surfaces on several monitors
+
+Requirement: no monitor is ever black. Each shows the wallpaper at its own size and scale on the desktop, the
+sign-in screen and the lock screen, and the lock screen covers every monitor, also one plugged in while locked.
+The rest of this section is the design chosen for it (TASK-916).
+
+- **Main monitor** (`shell/src/outputs.rs`): the desktop page, panels and dock are pinned to it. It is
+  `mainMonitor` in `display.json` while connected, else the built-in screen, else the one nearest the start of the
+  layout. The greeter has no person's settings, so it always uses the default. An unpinned layer surface goes to
+  the active output and moves at every plug, so every surface is pinned.
+- **Backdrops**: each other monitor gets a layer window with one picture and **no web page**. The page that draws
+  the wallpaper draws it again at each monitor's size (`OutputBackdrops.js`) and sends a JPEG over the `backdrops`
+  script message. The shell tells the page the monitors with the `appmage-outputs` event.
+- **Plugging and unplugging** are handled in the same main-loop turn as GDK's monitor list change. Overlays move only when their monitor is gone.
+- **Arrangement**: the desktop page calls `OSConfigurationRpc.displaysChanged`. The server applies the arrangement
+  remembered for that set of monitors (`desktop-config/display-layouts.json`), and never leaves all monitors off.
+  A set is known by its ports and the monitors on them; the file keeps the last 50 sets, and only values that a
+  monitor setting can have are applied.
+- **Sleeping monitors** all read as off, so while a set that was lit is dark, nothing is applied or saved, and the
+  arrangement is the same when they wake. A set that hasn't been lit yet is not asleep: one of its monitors is
+  switched on. The same happens at the next display event after a save that switched every monitor off.
+- **Windows**: the compositor moves the windows of an unplugged monitor. When a monitor gets smaller,
+  `WindowRescue.js` brings back windows that are too large or past its edge, on the workspace it shows.
+- **Mirroring** is `mode = mirror <name>` in `wayfire.ini`. `wlr-randr` cannot express it and undoes it, so
+  the file is written after every `wlr-randr` call.
+- **Lock screen**: it has a window of its own on every monitor, and the page with the password field moves to the one
+  in use ([Lock Screen App](../subsystems/web-runtime/apps/lock-screen-app.md)).
+- **Memory**: about 10 MB more in the shell and page for a 1366x768 monitor (`just test-multi-monitor`, software
+  rendering, so without GPU buffers). It grows with the number of pixels.
 
 Tests: `desktop-shell/tests/coordinate-space-scales.test.js` checks each surface at scales 1.0, 1.25, 1.5, 1.75 and
 2.0 with several `k`, plus two outputs at 1.0 and 1.5. `wayfire-remote/tests/mirror-scale-test.cpp` checks the
@@ -363,9 +462,10 @@ JavaScript globals. They coordinate using a hybrid communication approach:
 **Rule: never use `localStorage` for messages.** Every `setItem` is a synced save to the disk, and on a slow USB stick the next page that needs its storage waits for that save. Until 2026-12-17 each menu that opened or closed did this. `localStorage` is for page copies of settings that a first paint needs (theme, panel, dock, pins). Save those with `savePageCopy(key, value)`, which writes only when the value changed.
 
 ### B. The Unified Origin Mandate
-For page messages and token sharing to work, **all shell and application windows must share the exact same origin (host and port)**.
+For page messages and the session to work, **all shell and application windows must share the exact same origin (host and port)**.
 * If the main window runs on `http://localhost:7070` and an application window (like Terminal or Settings) runs on `http://127.0.0.1:7070` (or vice-versa), WebKitGTK partitions their LocalStorage database.
-* Because the database is partitioned, newly spawned app windows cannot read the `appmage.osSessionToken` stored by the desktop shell. Consequently, their WebSocket/RPC authentication fails, preventing the app from initializing and resulting in a blank screen.
+* The session is a cookie of one host, so a window on the other name has none: its RPC and WebSocket are refused and it stays blank.
+* **Page script never holds the session token.** The shell sets it as a cookie that no script can read and no other site's request carries (`session_cookie.rs`: `HttpOnly`, `SameSite=Strict`), WebKit's network process sends it, and the gateway renews it at `/api/session/refresh`. After a 401 a page asks the shell once to put it back (`session` channel): a network process that restarted has lost it. `check-shell-bridge.mjs` fails on page code that handles the token or cookies.
 * No `BroadcastChannel` messages or `storage` events will pass between partitioned windows, and local client-side IPC context menu clicks will be swallowed.
 * **Rule:** All shell, overlay, and application-mode WebViews must load and execute under `http://localhost:7070` as their base URL.
 

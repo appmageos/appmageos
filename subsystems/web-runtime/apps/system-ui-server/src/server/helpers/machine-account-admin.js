@@ -13,7 +13,7 @@
 //      member of the administrators group). A recent one is reused, like auth_admin_keep.
 //   2. Root1 decides: MachineAccountAuthorize through the session agent, which needs that
 //      administrator window, then polkit org.appmage.account.manage-machine plus the mirrored
-//      window (authorize_admin). Enrolling and clearing the machine agent check the same action.
+//      window (Root1's authorization table). Enrolling and clearing the machine agent check the same action.
 //
 // The check here never records an elevation need, so the Assistant never asks for this password:
 // its commands answer that an administrator must approve it in Settings (a human gate).

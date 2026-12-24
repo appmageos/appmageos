@@ -96,7 +96,7 @@ test("request_sandbox_access grants exactly one thing and refuses broad or crede
   assert.equal((await registry._grantSandboxAccess({ kind: "write", target: "~/Documents" }, scope)).ok, true);
   assert.equal((await registry._grantSandboxAccess({ kind: "host", target: "https://Example.org/path" }, scope)).granted.target, "example.org");
   for (const bad of [{ kind: "write", target: "~" }, { kind: "write", target: "/" }, { kind: "write", target: "/etc" },
-    { kind: "write", target: "~/.ssh" }, { kind: "host", target: "*.example.org" }, { kind: "all", target: "~/x" }]) {
+    { kind: "write", target: "~/.ssh" }, { kind: "host", target: "*.example.org" }, { kind: "host", target: "192.0.2.7" }, { kind: "all", target: "~/x" }]) {
     assert.equal((await registry._grantSandboxAccess(bad, scope)).ok, false, JSON.stringify(bad));
   }
   assert.deepEqual(registry.sandboxGrantsFor("t"), { writable: [path.join(home, "Documents")], read: [], hosts: ["example.org"] });

@@ -9,6 +9,7 @@
 // telemetry, and copying marks it a secret (ClipboardRpc.write secret:true -> wl-copy --sensitive,
 // which clipboard history never stores and clears after 30 s).
 
+import { escapeHtml } from "../core/Security.js";
 import { qrSvg } from "./qr-code.js";
 
 const STYLE = `
@@ -54,7 +55,6 @@ const STYLE = `
   @media (prefers-reduced-motion:reduce){.backdrop,.dialog{animation:none}button{transition:none}}
 `;
 
-const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 /** The key in groups of eight, as it is typed (the dashed modhex form). */
 export function keyGroups(key) {
@@ -145,7 +145,7 @@ export function openRecoveryKeyReveal(options) {
     const onKey = (event) => {
       if (event.key === "Escape" && !confirm) { event.preventDefault(); finish("closed"); return; }
       if (event.key === "Escape" && allowCancel) { event.preventDefault(); finish("cancelled"); return; }
-      if (event.key !== "Tab") return;
+      if (event.key !== "Tab" && event.code !== "Tab") return; // with Shift the key is "Unidentified"
       const items = focusables();
       if (!items.length) return;
       const index = items.indexOf(root.activeElement);
@@ -288,7 +288,7 @@ export function openRecoveryKeyEntry(options) {
     };
     const onKey = (event) => {
       if (event.key === "Escape") { event.preventDefault(); finish(null); return; }
-      if (event.key !== "Tab") return;
+      if (event.key !== "Tab" && event.code !== "Tab") return; // with Shift the key is "Unidentified"
       const items = [...root.querySelectorAll("input,button")];
       const index = items.indexOf(root.activeElement);
       event.preventDefault();

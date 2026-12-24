@@ -25,7 +25,7 @@ export function mediaImageHtml(value, { className = "", alt = "", fallback = fal
   const src = safeMediaImageUrl(value);
   if (!src) return "";
   const cls = className ? ` class="${escapeMediaText(className)}"` : "";
-  const onError = fallback ? ' onerror="this.remove();"' : "";
+  const onError = fallback ? ' data-img-fallback="remove"' : "";
   return `<img src="${escapeMediaText(src)}"${cls} alt="${escapeMediaText(alt)}" loading="lazy" referrerpolicy="no-referrer"${onError}>`;
 }
 

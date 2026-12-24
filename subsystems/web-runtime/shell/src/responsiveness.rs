@@ -402,6 +402,7 @@ fn report(watch: &Watch, state: &str, extra: Option<serde_json::Value>) {
     }
     let text = detail.to_string();
     println!("[Gtk Shell] responsiveness {text}");
+    let text = crate::page_text::js(&detail);
     let script = format!(
         "window.dispatchEvent(new CustomEvent('appmage-window-responsiveness', {{ detail: {text} }}));"
     );
@@ -590,14 +591,7 @@ fn apply(w: &Rc<Watch>, act: Act) {
         Act::Diagnose => diagnose(w),
         Act::Release => {
             if let Some(view) = w.view.upgrade() {
-                view.set_visible(false);
-                let weak = view.downgrade();
-                glib::timeout_add_local_once(Duration::from_millis(150), move || {
-                    if let Some(view) = weak.upgrade() {
-                        view.set_visible(true);
-                        view.queue_draw();
-                    }
-                });
+                remap(&view);
             }
         }
         Act::ShowPrompt => show_prompt(w),
@@ -605,6 +599,32 @@ fn apply(w: &Rc<Watch>, act: Act) {
         Act::Reload => do_reload(w),
         Act::Report(state) => report(w, state, None),
     }
+}
+
+/// Takes the page off the screen for a moment and puts it back, with the keyboard.
+/// GTK gives the focus of a widget that hides to another one, or to none, and never returns it.
+/// The page would go on drawing its caret while no key reached it: a lock screen nobody could
+/// unlock without a mouse. So nothing has the focus meanwhile (keys go nowhere, not to another
+/// page of the window), and the page takes it back unless the person has moved it.
+fn remap(view: &WebView) {
+    let root = view.root();
+    let had_keyboard = root
+        .as_ref()
+        .and_then(|root| root.focus())
+        .is_some_and(|focus| &focus == view.upcast_ref::<gtk4::Widget>() || focus.is_ancestor(view));
+    if let (true, Some(root)) = (had_keyboard, &root) {
+        root.set_focus(None::<&gtk4::Widget>);
+    }
+    view.set_visible(false);
+    let weak = view.downgrade();
+    glib::timeout_add_local_once(Duration::from_millis(150), move || {
+        let Some(view) = weak.upgrade() else { return };
+        view.set_visible(true);
+        if had_keyboard && view.root().is_some_and(|root| root.focus().is_none()) {
+            view.grab_focus();
+        }
+        view.queue_draw();
+    });
 }
 
 /// Two samples a second apart, off the main thread; logged, journaled and reported.

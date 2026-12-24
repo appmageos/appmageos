@@ -10,6 +10,7 @@
 // the language's own locale, and the strip says so. Installed, it becomes LC_TIME, LC_NUMERIC,
 // LC_MONETARY, LC_MEASUREMENT and LC_PAPER (appmage-installerd, `locale.formats` in the session);
 // web pages format with its BCP 47 tag (formatsTag).
+import { escapeHtml } from "../core/Security.js";
 import { TimezonePickerController, installTimezonePickerStyles, normalizeQuery, canonicalZone, COUNTRY_ALIASES, PRIMARY_ZONE, fieldButtonHtml, updateFieldButton } from "./OsTimezonePicker.js";
 
 export const FORMAT_CATEGORIES = Object.freeze(["LC_TIME", "LC_NUMERIC", "LC_MONETARY", "LC_MEASUREMENT", "LC_PAPER"]);
@@ -26,9 +27,6 @@ function translate(key, replacements = null, own = null) {
   return String(key).replace(/\{\{?(\w+)\}?\}/g, (match, name) => (name in replacements ? String(replacements[name]) : match));
 }
 
-const escapeHtml = value => String(value ?? "")
-  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-  .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 
 /** { language, country, modifier } of "en_IN.UTF-8", or null when it is not a country locale. */
 export function parseFormatsLocale(locale) {

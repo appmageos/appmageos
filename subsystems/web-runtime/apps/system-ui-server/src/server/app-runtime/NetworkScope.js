@@ -1,23 +1,22 @@
 // App-spec §11.2 security 3: an installed app's backend reaches only the network
 // its granted permission names.
 //
-// - "network" (unscoped, declared and granted): the backend gets the network directly.
-// - "network:<host>" grants: the backend has no network at all (PrivateNetwork=yes, AF_UNIX only).
-//   Its fetch goes over the app socket to the host, which fetches on its behalf here: https only,
+// - A backend never has a network of its own (AppSandbox.js: PrivateNetwork=yes, AF_UNIX only).
+// - "network:<host>", declared in app.json and allowed by the person: its fetch goes over the app
+//   socket to the host, which fetches on its behalf here: https only,
 //   port 443, the exact granted host (the same rule as the page's CSP connect-src), no IP
 //   literals or credentials in the URL, each redirect hop checked again, and an address that
 //   resolves to loopback, a private or link-local range refused (so a granted name cannot point
 //   the app at the OS gateway or the LAN). The connection goes to the address that was checked,
-//   never a second lookup (pinnedHttpsFetch), so DNS rebinding can't get past the check.
-// - Neither: no network.
+//   never a second lookup (pinnedFetch), so DNS rebinding can't get past the check.
+// - Anything else, a bare "network" included: nothing is fetched.
 //
 // Why not IPAddressAllow=/nftables: both need privileges (BPF, cgroup matching by root) that a
 // user manager's transient unit does not have; PrivateNetwork works in user units.
 // availability-single-source: resolves a granted host to refuse private addresses (SSRF and rebinding guard), not an online check
 import { lookup as dnsLookup } from "node:dns/promises";
 import net from "node:net";
-import https from "node:https";
-import { Readable } from "node:stream";
+import { isInternalAddress, pinnedFetch } from "../helpers/vetted-fetch.js";
 
 export const NET_MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const NET_MAX_REQUEST_BYTES = 1024 * 1024;
@@ -43,18 +42,23 @@ export function normalizeHost(host) {
 }
 
 /**
- * The backend's network: { mode: "none" | "domains" | "all", domains: [host] }.
+ * What the host may fetch for a backend: { mode: "none" | "domains", domains: [host] }. Only a
+ * host that is both declared and granted counts; a bare "network" names no host.
  * @param {{ manifest?: { permissions?: string[] }, grants?: string[] }} app
  */
 export function networkPolicy(app) {
   const declared = (Array.isArray(app?.manifest?.permissions) ? app.manifest.permissions : []).map(parts).filter(([name]) => name === "network");
   const granted = (Array.isArray(app?.grants) ? app.grants : []).map(parts).filter(([name]) => name === "network");
   if (!declared.length || !granted.length) return { mode: "none", domains: [] };
-  const declaredAll = declared.some(([, scope]) => scope === null);
-  if (declaredAll && granted.some(([, scope]) => scope === null)) return { mode: "all", domains: [] };
-  const declaredHosts = new Set(declared.map(([, scope]) => normalizeHost(scope)).filter(Boolean));
-  const domains = [...new Set(granted.map(([, scope]) => normalizeHost(scope)).filter((host) => host && (declaredAll || declaredHosts.has(host))))].sort();
+  const named = new Set(declaredHosts(app));
+  const domains = [...new Set(granted.map(([, scope]) => normalizeHost(scope)).filter((host) => host && named.has(host)))].sort();
   return domains.length ? { mode: "domains", domains } : { mode: "none", domains: [] };
+}
+
+/** The sites the app's manifest names, whether or not the person allowed them. */
+export function declaredHosts(app) {
+  const names = (Array.isArray(app?.manifest?.permissions) ? app.manifest.permissions : []).map(parts).filter(([name]) => name === "network");
+  return [...new Set(names.map(([, scope]) => normalizeHost(scope)).filter(Boolean))].sort();
 }
 
 /**
@@ -75,22 +79,6 @@ export function checkUrl(value, domains) {
   return url;
 }
 
-/** True for addresses an app must never reach through a granted name: loopback, private, link-local, CGNAT, multicast, unspecified. */
-export function isInternalAddress(address) {
-  const ip = String(address || "").replace(/^\[|\]$/gu, "").toLowerCase();
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/u.exec(ip);
-  if (mapped) return isInternalAddress(mapped[1]);
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split(".").map(Number);
-    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168) || (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19)) || a >= 224;
-  }
-  if (net.isIPv6(ip)) {
-    return ip === "::" || ip === "::1" || /^f[cd]/u.test(ip) || /^fe[89ab]/u.test(ip) || /^ff/u.test(ip) || /^64:ff9b:1:/u.test(ip) || /^2001:db8:/u.test(ip);
-  }
-  return true;
-}
-
 function cleanHeaders(headers) {
   const out = {};
   const entries = Array.isArray(headers) ? headers : Object.entries(headers && typeof headers === "object" ? headers : {});
@@ -107,40 +95,7 @@ function cleanHeaders(headers) {
  * args: { url, method, headers, body (string), bodyBase64, responseType: "text" | "base64" }.
  * Returns { ok, status, statusText, url, headers, body | bodyBase64, redirected }.
  */
-/**
- * An https request that connects to `pin.address` (the address the broker already checked)
- * instead of resolving the name again, while TLS still verifies the certificate against the
- * host name (SNI and identity check). Returns a fetch Response.
- */
-export function pinnedHttpsFetch(url, init = {}, pin, { requestImpl = https.request } = {}) {
-  const u = new URL(url);
-  return new Promise((resolve, reject) => {
-    const req = requestImpl({
-      protocol: "https:", host: u.hostname, servername: u.hostname, port: Number(u.port) || 443, path: `${u.pathname}${u.search}`,
-      method: init.method || "GET", headers: { ...(init.headers || {}), host: u.host }, signal: init.signal,
-      lookup: (_hostname, options, callback) => {
-        const cb = typeof options === "function" ? options : callback;
-        if (options && typeof options === "object" && options.all) return cb(null, [{ address: pin.address, family: pin.family }]);
-        return cb(null, pin.address, pin.family);
-      },
-    }, (res) => {
-      const headers = new Headers();
-      for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) headers.append(res.rawHeaders[i], res.rawHeaders[i + 1]);
-      const noBody = [101, 204, 205, 304].includes(res.statusCode) || init.method === "HEAD";
-      if (noBody) res.resume();
-      try {
-        resolve(new Response(noBody ? null : Readable.toWeb(res), { status: res.statusCode, statusText: res.statusMessage || "", headers }));
-      } catch (error) {
-        res.destroy();
-        reject(error);
-      }
-    });
-    req.on("error", reject);
-    req.end(init.body || undefined);
-  });
-}
-
-const defaultFetch = (url, init, pin) => (pin ? pinnedHttpsFetch(url, init, pin) : globalThis.fetch(url, init));
+const defaultFetch = (url, init, pin) => (pin ? pinnedFetch(url, init, pin) : globalThis.fetch(url, init));
 
 export async function brokerFetch(app, args = {}, { fetchImpl = defaultFetch, lookup = dnsLookup, timeoutMs = NET_TIMEOUT_MS, log = null } = {}) {
   const policy = networkPolicy(app);
@@ -160,17 +115,14 @@ export async function brokerFetch(app, args = {}, { fetchImpl = defaultFetch, lo
     let currentMethod = method;
     let currentBody = body;
     for (let hop = 0; hop <= NET_MAX_REDIRECTS; hop += 1) {
-      const url = policy.mode === "all" ? new URL(current) : checkUrl(current, policy.domains);
-      let pin;
-      if (policy.mode === "domains") {
-        const addresses = await lookup(url.hostname, { all: true, verbatim: true }).catch((error) => { throw problem("NETWORK_UNREACHABLE", `${url.hostname}: ${error.code || "could not be resolved"}`); });
-        if (!addresses.length || addresses.some((a) => isInternalAddress(a.address))) {
-          throw problem("NETWORK_NOT_ALLOWED", `${url.hostname} points at a local or private address; an app may reach only public sites.`);
-        }
-        // Connect to the address just checked, never a second lookup: a DNS answer that changes
-        // in between (rebinding) can't send the request to a local or private address.
-        pin = { address: addresses[0].address, family: addresses[0].family || (net.isIPv6(addresses[0].address) ? 6 : 4) };
+      const url = checkUrl(current, policy.domains);
+      const addresses = await lookup(url.hostname, { all: true, verbatim: true }).catch((error) => { throw problem("NETWORK_UNREACHABLE", `${url.hostname}: ${error.code || "could not be resolved"}`); });
+      if (!addresses.length || addresses.some((a) => isInternalAddress(a.address))) {
+        throw problem("NETWORK_NOT_ALLOWED", `${url.hostname} points at a local or private address; an app may reach only public sites.`);
       }
+      // Connect to the address just checked, never a second lookup: a DNS answer that changes
+      // in between (rebinding) can't send the request to a local or private address.
+      const pin = { address: addresses[0].address, family: addresses[0].family || (net.isIPv6(addresses[0].address) ? 6 : 4) };
       const response = await fetchImpl(url.href, { method: currentMethod, headers, body: currentBody, redirect: "manual", signal: controller.signal }, pin);
       if ([301, 302, 303, 307, 308].includes(response.status) && response.headers.get("location")) {
         if (hop === NET_MAX_REDIRECTS) throw problem("TOO_MANY_REDIRECTS", `More than ${NET_MAX_REDIRECTS} redirects from ${String(args.url).slice(0, 200)}.`);
@@ -196,7 +148,8 @@ export async function brokerFetch(app, args = {}, { fetchImpl = defaultFetch, lo
   }
 }
 
-async function readLimited(response, limit) {
+/** A response body of at most `limit` bytes, or RESULT_TOO_LARGE. */
+export async function readLimited(response, limit) {
   if (!response.body?.getReader) {
     const buffer = Buffer.from(await response.arrayBuffer());
     if (buffer.length > limit) throw problem("RESULT_TOO_LARGE", `The answer is over ${limit} bytes.`);

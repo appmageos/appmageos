@@ -69,6 +69,17 @@ test("requests by need find the accessibility setting first", () => {
   assert.deepEqual(misses, []);
 });
 
+// Zooming is the magnifier's; a size that is wrong all the time is a size setting's. The other one stays among the
+// answers, so the Assistant can offer it.
+test("zoom finds the magnifier, a wrong size finds the size setting, and each sees the other", () => {
+  const first = (q) => catalogue.find(q, { limit: 3, guides: 0 }).entries.map((e) => e.id);
+  for (const q of ["zoom in please", "I can't read this, zoom in", "zoom in on this part of the screen"]) assert.equal(first(q)[0], "setting:accessibility.magnifier", q);
+  for (const q of ["everything is tiny on this monitor", "make the screen bigger please", "all the icons are too small for me"]) assert.equal(first(q)[0], "setting:display.scale", q);
+  assert.equal(first("this text is much too small")[0], "setting:appearance.uiFontSize");
+  assert.ok(first("everything is too small to read").includes("setting:accessibility.magnifier"));
+  assert.ok(first("everything is too small for me to read, zoom in on the screen").includes("setting:display.scale"));
+});
+
 test("the follow setting says the text cursor is followed too", () => {
   const entry = catalogue.byId.get("setting:accessibility.magnifierFollow");
   assert.match(entry.description, /text cursor/u);

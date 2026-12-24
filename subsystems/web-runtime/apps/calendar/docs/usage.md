@@ -3,7 +3,7 @@ title: Using Calendar
 description: Navigation, events, privacy and verified agent operations.
 guide: user
 version: 0.2.0
-last_updated: 2026-12-14
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -69,6 +69,11 @@ instance asks which part of the series the change applies to:
   instance moves every instance by the same amount. The series still starts
   on its own first day, so earlier instances are not dropped.
 
+The Assistant and `os-cfg calendar` name one day by that day's id. Given only
+the series itself, without `--scope series`, they change nothing and say how to
+name one day, that day and the later ones, or all. The question before a delete
+says which of these it is.
+
 Editing never creates a duplicate event. Saving a repeating event without
 touching its Repeat choice keeps its full repeat rule (days, count, end date,
 interval) and its skipped instances. Only choosing a different Repeat value
@@ -83,6 +88,33 @@ app says so and changes nothing. "All events" works for synced series.
 Moving an event by drag keeps its time of day and its length in your own
 time zone. A multi-day all-day event keeps its length. Dragging never
 notifies guests. Moving an event on a synced calendar asks first.
+
+### Answering an invitation
+
+An answer changes your own answer only. The other guests, their answers and
+their notes stay as they are, also when one of them answers at the same time.
+Changing the event keeps the answers of the guests who stay on it.
+
+### Guests and email
+
+A calendar kept on this computer tells nobody about its events. A calendar of
+an online account can email the guests when an event is created, changed or
+deleted:
+
+- **In the editor**, an event with guests has **Email guests**: all guests,
+  only guests without Google Calendar, or nobody. All guests is selected at
+  first. The account gets exactly this choice. The menu isn't shown for a
+  calendar that emails nobody; a line says so instead.
+- **Changing the guests** sends only who was added and who was taken off. Guests
+  that somebody else added in the account meanwhile stay.
+- **Deleting** an event with guests asks whether to email them.
+- **Dragging** an event and **importing** an `.ics` file email nobody.
+- **Without an email** a guest who uses Google Calendar can still see the event
+  and its changes there. The editor says this.
+- **For the Assistant**, a write that reaches guests in any of these ways counts
+  as sending, and asks like a message. A local calendar's events don't.
+  The `calendar.event.*` commands email nobody unless `notifyAttendees` says so;
+  `CalendarRpc` and `os-cfg calendar` email all guests unless told otherwise.
 
 ### Delete
 

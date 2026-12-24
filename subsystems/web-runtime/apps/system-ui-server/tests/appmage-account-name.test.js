@@ -69,8 +69,8 @@ test("Settings, Quick Settings and App Center show the new name; the old one sta
   ];
   assert.deepEqual(files.flatMap((f) => offendingLines(f, OLD_NAME)), []);
   const search = fs.readFileSync(path.join(here, "../src/server/search/providers/SettingsSearchProvider.js"), "utf8");
-  assert.match(search, /proaccount: \[[^\]]*"pro account"/);
-  assert.match(search, /proaccount: "AppMage Account"/);
+  assert.match(search, /"appmage-account": \[[^\]]*"pro account"/);
+  assert.match(search, /"appmage-account": "AppMage Account"/);
 });
 
 test("server messages and RPC/command descriptions use the new name; old phrasings stay intents", () => {

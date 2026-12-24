@@ -99,7 +99,7 @@ test("the session source reads the lock unit and logind over D-Bus and follows t
     const listeners = [];
     const b = {
       kind, listeners,
-      on: (event, fn) => listeners.push(fn),
+      on: (event, fn) => { if (event === "message") listeners.push(fn); },
       emit: (msg) => listeners.forEach((fn) => fn(msg)),
       disconnect() {},
       call: async (msg) => {
@@ -115,12 +115,13 @@ test("the session source reads the lock unit and logind over D-Bus and follows t
     return b;
   };
   const dbus = { Variant, Message, sessionBus: () => bus("user"), systemBus: () => bus("system") };
-  const source = new SessionPresenceSource({ presence, loadDbus: async () => dbus, userBusAddress: "unix:path=/x", uid: 1000 });
+  const source = new SessionPresenceSource({ presence, loadDbus: async () => dbus, userBusAddress: "unix:path=/x", uid: 1000, readMark: async () => "none" });
   await source.start();
   assert.equal(presence.state(), "active");
   buses.find((b) => b.kind === "user").emit({ member: "PropertiesChanged", path: "/unit/lock", body: ["org.freedesktop.systemd1.Unit", { ActiveState: new Variant("active") }] });
   assert.equal(presence.state(), "locked", "our lock screen started");
   buses.find((b) => b.kind === "user").emit({ member: "PropertiesChanged", path: "/unit/lock", body: ["org.freedesktop.systemd1.Unit", { ActiveState: new Variant("inactive") }] });
+  await new Promise((resolve) => setImmediate(resolve)); // the lock's mark is read
   buses.find((b) => b.kind === "system").emit({ member: "PropertiesChanged", path: "/session/2", body: ["org.freedesktop.login1.Session", { IdleHint: new Variant(true) }] });
   assert.equal(presence.state(), "idle", "logind's idle hint for the person's own session");
   source.stop();

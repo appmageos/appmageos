@@ -42,7 +42,7 @@ test("an approval is not sent to the desktop while its conversation is on screen
   await tick();
   assert.deepEqual(added.map((n) => n.id), ["agent-approval-ap1"]);
   // Answered (anywhere): the card becomes its outcome.
-  await svc._approvalRouter().answer("ap1", true, { channel: "notification" });
+  await svc._approvalRouter().answer("ap1", true, { channel: "thread" });
   await tick();
   assert.ok(added.some((n) => n.id === "agent-approval-ap1-outcome"));
 });
@@ -99,7 +99,7 @@ test("the device channel is wired after the desktop and an approval reaches the 
   assert.equal(open.kind, "approval");
   assert.equal(JSON.stringify(open).includes("notes.txt"), false, "a hint carries ids, never the text");
   // Answered (anywhere): the phone's notification is withdrawn.
-  await svc._approvalRouter().answer("ap9", true, { channel: "notification" });
+  await svc._approvalRouter().answer("ap9", true, { channel: "thread" });
   await tick();
   assert.ok(hints.some((h) => h.id === "ap9" && h.state === "closed"));
 });

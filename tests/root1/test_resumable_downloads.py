@@ -115,6 +115,23 @@ class WorkerResumeTests(ResumableDownloadCase):
         self.assertEqual(self.store.requests[1], ("bytes=300000-", '"v1"', 206))
         self.assertFalse(Path(str(self.dest) + ".part.validator").exists())
 
+    def test_a_signal_that_ends_curl_too_is_a_cancel_or_a_pause(self):
+        class Curl:
+            """The signal went to the whole unit: curl is gone at the first look."""
+            returncode, stdout = 2, None
+
+            def __init__(self, asked):
+                self.asked = asked
+
+            def poll(self):
+                self.asked.set()
+                return self.returncode
+        for asked in (worker.stop, worker.paused):
+            self.addCleanup(asked.clear)
+            with patch.object(worker.subprocess, "Popen", lambda *_a, **_k: Curl(asked)):
+                self.assertFalse(self.fetch())
+            asked.clear()
+
     def test_server_ignoring_range_restarts_instead_of_failing(self):
         self.store.drop_after = [300_000]
         self.store.honour_range = False

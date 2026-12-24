@@ -16,14 +16,13 @@ set -euo pipefail
 readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-readonly MIRRORLIST="mkosi.pacman/etc/pacman.d/mirrorlist"
 readonly DOCKERFILE="subsystems/web-runtime/shell/Dockerfile.build"
 readonly TOOLS_TREE="${APPMAGE_TOOLS_TREE:-mkosi.tools}"
 readonly TOOLS_MANIFEST="${APPMAGE_TOOLS_TREE:-mkosi.tools}.manifest"
 
 # --- readers: each value is read from the file that actually pins it --------
 
-arch_pin()        { grep -m1 -oE 'repos/[0-9]{4}/[0-9]{2}/[0-9]{2}' "$MIRRORLIST" | cut -d/ -f2-; }
+arch_pin()        { grep -m1 -oE '^Mirror=.*repos/[0-9]{4}/[0-9]{2}/[0-9]{2}' mkosi.conf | grep -oE '[0-9]{4}/[0-9]{2}/[0-9]{2}$'; }
 builder_base()    { grep -m1 -oE '^FROM [^ ]+' "$DOCKERFILE" | cut -d' ' -f2; }
 tools_pin()       { grep -m1 -oE '^ToolsTreeMirror=.*repos/[0-9]{4}/[0-9]{2}/[0-9]{2}' mkosi.conf | grep -oE '[0-9]{4}/[0-9]{2}/[0-9]{2}$'; }
 builder_pin()     { grep -m1 -oE 'repos/[0-9]{4}/[0-9]{2}/[0-9]{2}' "$DOCKERFILE" | cut -d/ -f2-; }
@@ -72,7 +71,7 @@ cmd_report() {
   local upstream=0
   [[ "${1:-}" == "--upstream" ]] && upstream=1
   local -a rows=(
-    "Arch package snapshot|$(arch_pin)|$MIRRORLIST|just bump-archlinux-pin|$([[ $upstream == 1 ]] && arch_latest)"
+    "Arch package snapshot|$(arch_pin)|mkosi.conf Mirror=|just bump-archlinux-pin|$([[ $upstream == 1 ]] && arch_latest)"
     "Shell builder snapshot|$(builder_pin)|$DOCKERFILE|(moves with bump-archlinux-pin)|"
     "Shell builder base image|$(builder_base | cut -c1-30)...|$DOCKERFILE|edit FROM digest|"
     "Bun|$(bun_version)|scripts/fetch-bun.sh|edit VERSION + both SHA-256|$([[ $upstream == 1 ]] && gh_latest oven-sh/bun)"
@@ -95,8 +94,9 @@ cmd_report() {
 cmd_check() {
   local failed=0 pin built cached_mirror
   pin="$(arch_pin)"
-  [[ "$pin" == "$(builder_pin)" ]] || { echo "FAIL: Arch pin $pin != shell builder pin $(builder_pin); use just bump-archlinux-pin." >&2; failed=1; }
-  [[ "$(tools_pin)" == "$pin" ]] || { echo "FAIL: mkosi tools tree pin ($(tools_pin)) != Arch pin $pin (ToolsTreeMirror= in mkosi.conf); use just bump-archlinux-pin." >&2; failed=1; }
+  [[ ! "$pin" < "$(builder_pin)" ]] || { echo "FAIL: Arch pin $pin is older than the shell builder pin $(builder_pin); use just bump-archlinux-pin." >&2; failed=1; }
+  pin="$(tools_pin)"
+  [[ "$pin" == "$(builder_pin)" ]] || { echo "FAIL: mkosi tools tree pin $pin (ToolsTreeMirror= in mkosi.conf) != shell builder pin $(builder_pin); use just bump-archlinux-pin." >&2; failed=1; }
 
   built="$(tools_built)"
   cached_mirror="$(tools_field mirror)"

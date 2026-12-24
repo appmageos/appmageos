@@ -8,10 +8,14 @@ import { SocketIoCompatibility } from "./SocketIoCompatibility.js";
 import { ServiceRegistry } from "./ServiceRegistry.js";
 import { DEFAULT_LIMITS, MessageType, errorEnvelope, parseClientMessage, resultEnvelope, protocolError } from "../shared/protocol.js";
 import { assertPermission } from "../shared/permissions.js";
+import { INSTALLED_APP, LOGIN_SCREEN, PERSON, mayUse } from "../shared/audience.js";
 import { validate } from "../runtime-kit/Validation.js";
 import { HEALTH_ENDPOINT_PATH, READY_ENDPOINT_PATH, RPC_ENDPOINT_PATH, SESSION_ENDPOINT_PATH } from "../shared/constants.js";
 import { grantGatewayAccess } from "./AccessControl.js";
+import { OwnFiles } from "./OwnFiles.js";
+import { OWN_FILES_PATH } from "../shared/own-files.js";
 import { JobGrants } from "./JobGrants.js";
+import { ACCESS, BYTES, headOf, makeInert, mediaTypeOf } from "../shared/inert-files.js";
 
 // Direct, real-time evidence of event-loop stalls -- every other measurement
 // this session (RPC timeouts firing late, ac-layoutEngine taking 3-79s with
@@ -60,8 +64,11 @@ export function isDaemonOnlyPath(pathname) {
   return DAEMON_ONLY_PATHS.includes(path) || DAEMON_ONLY_PREFIXES.some(prefix => `${path}/`.startsWith(prefix));
 }
 
+/** Who each `access` of a route (inert-files.js) stands for. */
+const ROUTE_AUDIENCE = Object.freeze({ session: [PERSON], login: [PERSON, LOGIN_SCREEN], link: [PERSON, LOGIN_SCREEN, INSTALLED_APP] });
+
 export class SessionServer {
-  constructor({ socketPath, authenticate, registry = new ServiceRegistry(), limits = {}, logger = console, inboundEvents = {}, gatewayUser = process.env.APPMAGE_GATEWAY_USER, ownerIdentity = null } = {}) {
+  constructor({ socketPath, authenticate, registry = new ServiceRegistry(), limits = {}, logger = console, inboundEvents = {}, gatewayUser = process.env.APPMAGE_GATEWAY_USER, ownerIdentity = null, ownFiles = null } = {}) {
     if (typeof authenticate !== "function") throw new TypeError("SessionServer requires an authenticate(request) function");
     this.socketPath = socketPath;
     this.authenticate = authenticate;
@@ -70,6 +77,7 @@ export class SessionServer {
     this.logger = logger;
     this.inboundEvents = new Map(Object.entries(inboundEvents));
     this.gatewayUser = gatewayUser;
+    this.ownFiles = ownFiles;
     this.context = new RequestContext();
     // Jobs keep a scoped right to act after the window that started them closes.
     this.jobGrants = new JobGrants({ context: this.context, ownerIdentity });
@@ -186,10 +194,15 @@ export class SessionServer {
       return Response.json({ success: false, error: "Forbidden" }, { status: 403 });
     }
 
+    // The account's own files, for the gateway only (session/OwnFiles.js).
+    if (pathname.startsWith(`${OWN_FILES_PATH}/`)) return (this.ownFiles ||= new OwnFiles()).handle(request);
+
     // Check custom HTTP route handlers registered via getFileServer()
-    for (const { pattern, handler } of this.httpHandlers) {
+    for (const { pattern, record, handler } of this.httpHandlers) {
       const params = matchPattern(pattern, pathname);
       if (params) {
+        const refused = await this.#refuseRoute(request, record);
+        if (refused) return refused;
         let responseResolve;
         const responsePromise = new Promise(resolve => { responseResolve = resolve; });
         const headers = new Headers();
@@ -210,50 +223,61 @@ export class SessionServer {
             return this;
           },
           send(body) {
+            if (record.bytes !== "system") makeInert(headers);
             responseResolve(new Response(body, { status: statusCode, headers }));
           },
+          // Bytes the system did not write are sent inert, with the type their route declares or their
+          // first bytes show, never the one their name suggests (shared/inert-files.js).
           sendFile(filePath) {
-            const file = Bun.file(filePath);
-            const size = file.size;
-            const rangeHeader = request.headers.get("range");
+            return deliver(filePath).catch((error) => responseResolve(new Response(error.message, { status: 500 })));
+          }
+        };
+        const deliver = async (filePath) => {
+          headers.set("X-Content-Type-Options", "nosniff");
+          if (record.bytes !== "system") {
+            makeInert(headers);
+            if (!headers.has("Content-Type")) headers.set("Content-Type", record.type || mediaTypeOf(await headOf(filePath)) || "application/octet-stream");
+          }
+          const file = Bun.file(filePath);
+          const size = file.size;
+          const rangeHeader = request.headers.get("range");
 
-            if (rangeHeader && rangeHeader.startsWith("bytes=")) {
-              const parts = rangeHeader.substring(6).split("-");
-              let start = 0;
-              let end = size - 1;
+          if (rangeHeader && rangeHeader.startsWith("bytes=")) {
+            const parts = rangeHeader.substring(6).split("-");
+            let start = 0;
+            let end = size - 1;
 
-              if (parts[0] === "") {
-                const num = parseInt(parts[1], 10);
-                if (!isNaN(num)) {
-                  start = size - num;
-                }
-              } else {
-                const parsedStart = parseInt(parts[0], 10);
-                if (!isNaN(parsedStart)) {
-                  start = parsedStart;
-                }
-                const parsedEnd = parseInt(parts[1], 10);
-                if (!isNaN(parsedEnd)) {
-                  end = parsedEnd;
-                }
+            if (parts[0] === "") {
+              const num = parseInt(parts[1], 10);
+              if (!isNaN(num)) {
+                start = size - num;
               }
-
-              if (start < 0) start = 0;
-              if (end >= size) end = size - 1;
-
-              if (start > end) {
-                headers.set("Content-Range", `bytes */${size}`);
-                responseResolve(new Response("Range Not Satisfiable", { status: 416, headers }));
-                return;
-              }
-
-              headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
-              headers.set("Content-Length", String(end - start + 1));
-              responseResolve(new Response(file.slice(start, end + 1), { status: 206, headers }));
             } else {
-              headers.set("Content-Length", String(size));
-              responseResolve(new Response(file, { status: statusCode, headers }));
+              const parsedStart = parseInt(parts[0], 10);
+              if (!isNaN(parsedStart)) {
+                start = parsedStart;
+              }
+              const parsedEnd = parseInt(parts[1], 10);
+              if (!isNaN(parsedEnd)) {
+                end = parsedEnd;
+              }
             }
+
+            if (start < 0) start = 0;
+            if (end >= size) end = size - 1;
+
+            if (start > end) {
+              headers.set("Content-Range", `bytes */${size}`);
+              responseResolve(new Response("Range Not Satisfiable", { status: 416, headers }));
+              return;
+            }
+
+            headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
+            headers.set("Content-Length", String(end - start + 1));
+            responseResolve(new Response(file.slice(start, end + 1), { status: 206, headers }));
+          } else {
+            headers.set("Content-Length", String(size));
+            responseResolve(new Response(file, { status: statusCode, headers }));
           }
         };
 
@@ -403,6 +427,14 @@ export class SessionServer {
     }
   }
 
+  /** Refuses a page the route is not declared for. A local program on this private socket carries no gateway identity. */
+  async #refuseRoute(request, record) {
+    if (!request.headers.has("x-appmage-uid") && !request.headers.has("x-appmage-gateway")) return null;
+    let identity = null;
+    try { identity = await this.authenticate(request); } catch { return new Response("Unauthorized", { status: 401 }); }
+    return mayUse(identity, ROUTE_AUDIENCE[record.access]) ? null : new Response("Forbidden", { status: 403 });
+  }
+
   #createWebSocketHandlers() {
     return {
       open: async (ws) => {
@@ -431,7 +463,8 @@ export class SessionServer {
         try {
           message = parseClientMessage(raw, this.limits);
           if (message.type === MessageType.SUBSCRIBE) {
-            this.transport.subscribe(state, message.topic);
+            const subscribed = this.transport.subscribe(state, message.topic);
+            if (!subscribed && message.id !== undefined) throw protocolError("EVENT_NOT_ALLOWED", `This event is not for this page: ${message.topic}`);
             if (message.id !== undefined) this.transport.send(state, resultEnvelope(message.id, { subscribed: message.topic }));
           } else if (message.type === MessageType.UNSUBSCRIBE) {
             this.transport.unsubscribe(state, message.topic);
@@ -485,6 +518,7 @@ export class SessionServer {
   async #handleInboundEvent(state, message) {
     const policy = this.inboundEvents.get(message.topic);
     if (!policy) throw protocolError("EVENT_NOT_ALLOWED", `Inbound event is not allowed: ${message.topic}`);
+    if (!mayUse(state.identity, policy.audience)) throw protocolError("EVENT_NOT_ALLOWED", `Inbound event is not allowed: ${message.topic}`);
     assertPermission(state.identity, policy.permission);
     const data = validate(policy.schema, message.data);
     let acknowledgement;
@@ -593,8 +627,13 @@ export class SessionServer {
       isProduction: () => process.env.NODE_ENV === "production",
       isDevelopment: () => process.env.NODE_ENV !== "production",
       getFileServer: () => ({
-        registerHandler: (pattern, handler) => {
-          this.httpHandlers.push({ pattern, handler });
+        // Every route says who may call it (`access`), who controls its bytes (`bytes`: "system" for
+        // files of the image, "user", "remote") and, when it has one, its fixed `type`.
+        registerHandler: (pattern, record, handler) => {
+          if (typeof handler !== "function" || !ACCESS.includes(record?.access) || !BYTES.includes(record.bytes)) {
+            throw new TypeError(`Route ${pattern} needs a record: { access: ${ACCESS.join(" | ")}, bytes: ${BYTES.join(" | ")}, type? }`);
+          }
+          this.httpHandlers.push({ pattern, record: Object.freeze({ ...record }), handler });
         }
       }),
       getFrameworkCodeRoot: () => "/usr/share/appmage/web-runtime/apps/user-session-server/framework/src",

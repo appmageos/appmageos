@@ -18,6 +18,8 @@
 // type to search, Enter to choose, Escape to close back to the field.
 // The arrow rules are the desktop's (overlayKeyboardNav.menuIndex): Up/Down wrap, Home/End ends.
 
+import { fieldOwnsKey } from "@appmage/app-sdk/component";
+
 const FLAG = "__installerKeyboard";
 
 export const FOCUSABLE = [
@@ -147,7 +149,7 @@ export function handleInstallerKey(host, event, doc = globalThis.document) {
     return "back";
   }
 
-  if (event.altKey || event.ctrlKey || event.metaKey) return null;
+  if (event.altKey || event.ctrlKey || event.metaKey || fieldOwnsKey(event)) return null;
 
   if (["ArrowDown", "ArrowUp", "Home", "End"].includes(key) && active?.classList?.contains("installer-network-row")) {
     const rows = [...host.querySelectorAll(".installer-network-row:not([disabled])")];

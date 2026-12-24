@@ -11,7 +11,7 @@ function fake(initial) {
     store, commands,
     log: { warn() {}, info() {} },
     identity: { requireCurrentUser: () => ({ username: "u" }) },
-    appServer: { getService: async () => ({ buildUserCommand: (c) => { commands.push(c); return "true"; } }) },
+    appServer: { getService: async () => ({ runUserCommand: async (c) => { commands.push(c); return { success: true }; } }) },
     getSettings: async (name) => store[name],
     saveSettings: async (name, settings) => { store[name] = settings; },
     updateSettingsStrict: async function (n, fn) { const next = await fn(structuredClone((await this.getSettings(n)) || {})); if (next) await this.saveSettings(n, next); return next || (await this.getSettings(n)); }, // Setters read-modify-write under the group's lock
@@ -22,7 +22,7 @@ test("dark mode: only the theme changes, GTK follows, and the result is confirme
   const self = fake({ theme: "light", accent: "#123456", themeId: "aurora" });
   const out = await OSConfigurationService.prototype.setAppearanceTheme.call(self, "dark");
   assert.deepEqual(self.store.appearance, { theme: "dark", accent: "#123456", themeId: "aurora" });
-  assert.match(self.commands[0], /color-scheme 'prefer-dark'/);
+  assert.deepEqual(self.commands[0], ["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", "prefer-dark"]);
   assert.deepEqual([out.ok, out.verified, out.changed, out.observed.theme], [true, true, true, "dark"]);
 });
 

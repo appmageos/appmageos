@@ -15,12 +15,41 @@ export async function projectGrant(appServer, id, expected) {
   return directoryGrant(id, root, expected, "project");
 }
 
+const digest = parts => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+
+// The device numbers a file system can have had (as stat gives them): one without a device of its own
+// (Btrfs) and the block devices of disks, partitions, mapped and virtual drives.
+function* deviceNumbers() {
+  for (let minor = 0; minor < 65536; minor++) yield (minor & 0xff) + (minor & 0xfff00) * 4096;
+  for (const [from, to] of [[8, 9], [65, 71], [128, 135], [179, 179], [202, 202], [240, 259]]) {
+    for (let major = from; major <= to; major++) for (let minor = 0; minor < 256; minor++) yield major * 256 + minor;
+  }
+}
+
+// Grants up to 0.3.0 hold the device number, which can be another one after every start of the computer.
+// Such a grant is for this folder only when its path, inode and birth time give the value with some device number.
+async function grantedBefore(expected, root, info) {
+  let tried = 0;
+  for (const device of deviceNumbers()) {
+    if (digest([root, String(device), String(info.ino), String(info.birthtimeNs)]) === expected) return true;
+    if (++tried % 2048 === 0) await new Promise(resolve => setImmediate(resolve));
+  }
+  return false;
+}
+
 async function directoryGrant(id, root, expected, kind) {
   if (await realpath(root) !== root || /[,"\r\n]/.test(root)) throw new Error("Unsafe " + kind + " path");
   const info = await stat(root, { bigint: true });
   if (!info.isDirectory() || info.uid !== BigInt(process.getuid())) throw new Error("Invalid " + kind + " owner");
-  const fingerprint = createHash("sha256").update(JSON.stringify([root, String(info.dev), String(info.ino), String(info.birthtimeNs)])).digest("hex");
-  if (expected && fingerprint !== expected) throw new Error((kind === "project" ? "Project" : "Folder") + " changed since access was granted");
+  // The birth time tells a folder from a later one with the same inode number. A file system without birth times
+  // gives 0: there the device number stays in, so the folder has to be allowed again when that number changes.
+  const born = info.birthtimeNs > 0n;
+  const fingerprint = digest(born ? [root, String(info.ino), String(info.birthtimeNs)] : [root, String(info.dev), String(info.ino), String(info.birthtimeNs)]);
+  if (expected && fingerprint !== expected && !(born && await grantedBefore(expected, root, info))) {
+    throw Object.assign(new Error(kind === "project"
+      ? "Project changed since access was granted. Remove it from the Box, apply, then choose it again."
+      : "Folder changed since access was granted: " + id + ". Remove it from the Box's shared folders, apply, then add it again."), { code: "BOX_FOLDER_CHANGED" });
+  }
   return { id, fingerprint, root, device: String(info.dev), inode: String(info.ino) };
 }
 

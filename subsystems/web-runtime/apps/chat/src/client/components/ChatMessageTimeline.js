@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { appDialogs } from "@appmage/app-sdk/component";
 /**
  * ChatMessageTimeline
@@ -201,10 +202,10 @@ export class ChatMessageTimeline {
       stage.innerHTML = `<div class="cmv-loading" data-i18n="Loading…">Loading…</div>`;
     } else if (part.kind === "video") {
       stage.innerHTML = full
-        ? `<video src="${src}" controls autoplay class="cmv-media"></video>`
-        : `<div class="cmv-loading"><img src="${src}" class="cmv-media cmv-lowres" /><span data-i18n="Fetching video…">Fetching video…</span></div>`;
+        ? `<video src="${escapeHtml(src)}" controls autoplay class="cmv-media"></video>`
+        : `<div class="cmv-loading"><img src="${escapeHtml(src)}" class="cmv-media cmv-lowres" /><span data-i18n="Fetching video…">Fetching video…</span></div>`;
     } else {
-      stage.innerHTML = `<img src="${src}" class="cmv-media ${full ? "" : "cmv-lowres"}" />`;
+      stage.innerHTML = `<img src="${escapeHtml(src)}" class="cmv-media ${full ? "" : "cmv-lowres"}" />`;
     }
     v.overlay.querySelector(".cmv-meta").textContent =
       `${it.kind === "sticker" ? "Sticker" : it.kind[0].toUpperCase() + it.kind.slice(1)} · ${v.cur + 1}/${v.items.length}`;
@@ -315,7 +316,7 @@ export class ChatMessageTimeline {
       const pinMsg = messagesById.get(topPin.messageId);
       const pinPreview = pinMsg?.parts?.[0]?.textContent || "Pinned message";
       pinnedHeaderHtml = `
-        <div class="chat-pinned-banner" id="btn-pinned-banner" data-msg-id="${topPin.messageId}">
+        <div class="chat-pinned-banner" id="btn-pinned-banner" data-msg-id="${escapeHtml(topPin.messageId)}">
           <div class="pinned-banner-icon"><i class="bi bi-pin-angle-fill"></i></div>
           <div class="pinned-banner-content">
             <span class="pinned-banner-title">Pinned Message (${pinnedList.length})</span>
@@ -483,7 +484,7 @@ export class ChatMessageTimeline {
 
   _quotedSnippetText(quoted) {
     const textPart = (quoted.parts || []).find(p => p.kind === "text");
-    if (textPart?.textContent) return this._escapeHtml(textPart.textContent).slice(0, 120);
+    if (textPart?.textContent) return this._escapeHtml(textPart.textContent.slice(0, 120));
     const first = (quoted.parts || [])[0];
     if (!first) return "";
     const labels = { image: "📷 Photo", video: "🎥 Video", audio: "🎤 Audio", voice: "🎤 Voice message", document: "📄 Document", sticker: "💟 Sticker", location: "📍 Location", contact: "👤 Contact" };
@@ -515,7 +516,7 @@ export class ChatMessageTimeline {
     const quotedHtml = quoted ? `
       <div class="chat-bubble-quoted">
         <span class="chat-bubble-quoted-sender">${this._escapeHtml(quoted.isFromSelf ? "You" : (quoted.senderName || "Contact"))}</span>
-        <span class="chat-bubble-quoted-text">${this._quotedSnippetText(quoted)}</span>
+        <span class="chat-bubble-quoted-text">${escapeHtml(this._quotedSnippetText(quoted))}</span>
       </div>
     ` : "";
 
@@ -532,7 +533,7 @@ export class ChatMessageTimeline {
       reactionsHtml = `
         <div class="chat-bubble-reactions">
           ${Object.entries(counts).map(([emoji, count]) => `
-            <span class="reaction-pill" data-msg-id="${msg.id}" data-emoji="${this._escapeHtml(emoji)}">
+            <span class="reaction-pill" data-msg-id="${escapeHtml(msg.id)}" data-emoji="${this._escapeHtml(emoji)}">
               <span>${this._escapeHtml(emoji)}</span>
               ${count > 1 ? `<span class="reaction-count">${count}</span>` : ''}
             </span>
@@ -542,7 +543,7 @@ export class ChatMessageTimeline {
     }
 
     return `
-      <div class="chat-message-row ${isOut ? 'outgoing' : 'incoming'} ${isConsecutive ? 'consecutive' : ''}" data-msg-id="${msg.id}" id="msg-${msg.id}">
+      <div class="chat-message-row ${isOut ? 'outgoing' : 'incoming'} ${isConsecutive ? 'consecutive' : ''}" data-msg-id="${escapeHtml(msg.id)}" id="msg-${escapeHtml(msg.id)}">
         <div class="chat-bubble ${isOut ? 'outgoing' : 'incoming'} ${isPinned ? 'is-pinned' : ''}">
           ${this._activeIsGroup && !isOut && !isConsecutive && msg.senderName && !/^\+?[\d•\s]+$/.test(msg.senderName) ? `<div class="chat-bubble-sender">${this._escapeHtml(msg.senderName)}</div>` : ''}
           ${isPinned ? `<div class="chat-bubble-pin-badge"><i class="bi bi-pin-angle-fill"></i> Pinned</div>` : ''}
@@ -560,17 +561,17 @@ export class ChatMessageTimeline {
 
           <!-- Quick Actions Trigger on Hover -->
           <div class="chat-bubble-hover-actions">
-            <button class="hover-action-btn btn-quick-react" data-msg-id="${msg.id}" title="React" data-i18n-title="React">😊</button>
-            <button class="hover-action-btn btn-reply-msg" data-msg-id="${msg.id}" title="Reply" data-i18n-title="Reply">
+            <button class="hover-action-btn btn-quick-react" data-msg-id="${escapeHtml(msg.id)}" title="React" data-i18n-title="React">😊</button>
+            <button class="hover-action-btn btn-reply-msg" data-msg-id="${escapeHtml(msg.id)}" title="Reply" data-i18n-title="Reply">
               <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
                 <polyline points="9 17 4 12 9 7"></polyline>
                 <path d="M20 18v-2a4 4 0 0 0-4-4H4"></path>
               </svg>
             </button>
-            <button class="hover-action-btn btn-pin-msg" data-msg-id="${msg.id}" data-pinned="${isPinned ? '1' : '0'}" title="${isPinned ? 'Unpin' : 'Pin'}">
+            <button class="hover-action-btn btn-pin-msg" data-msg-id="${escapeHtml(msg.id)}" data-pinned="${isPinned ? '1' : '0'}" title="${isPinned ? 'Unpin' : 'Pin'}">
               <i class="bi ${isPinned ? 'bi-pin-fill' : 'bi-pin-angle'}"></i>
             </button>
-            ${isOut && !msg.deletedAt ? `<button class="hover-action-btn btn-edit-msg" data-msg-id="${msg.id}" title="Edit" data-i18n-title="Edit"><i class="bi bi-pencil"></i></button><button class="hover-action-btn btn-delete-msg" data-msg-id="${msg.id}" title="Delete" data-i18n-title="Delete"><i class="bi bi-trash"></i></button>` : ''}
+            ${isOut && !msg.deletedAt ? `<button class="hover-action-btn btn-edit-msg" data-msg-id="${escapeHtml(msg.id)}" title="Edit" data-i18n-title="Edit"><i class="bi bi-pencil"></i></button><button class="hover-action-btn btn-delete-msg" data-msg-id="${escapeHtml(msg.id)}" title="Delete" data-i18n-title="Delete"><i class="bi bi-trash"></i></button>` : ''}
           </div>
 
           ${reactionsHtml}
@@ -602,10 +603,10 @@ export class ChatMessageTimeline {
       return `
         <div class="part-image-card" data-msg-thumb="${downloadable ? '1' : ''}">
           ${mediaSrc ? `
-            <img class="timeline-media-img" src="${mediaSrc}" alt="Photo" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
+            <img class="timeline-media-img" src="${escapeHtml(mediaSrc)}" alt="Photo" data-img-fallback="next" />
           ` : (thumbSrc ? `
             <div class="timeline-media-thumbwrap">
-              <img class="timeline-media-img" src="${thumbSrc}" alt="Photo preview" />
+              <img class="timeline-media-img" src="${escapeHtml(thumbSrc)}" alt="Photo preview" />
               <div class="media-dl-badge"><i class="bi bi-download"></i></div>
             </div>
           ` : '')}
@@ -623,10 +624,10 @@ export class ChatMessageTimeline {
       return `
         <div class="part-video-card" data-msg-thumb="${downloadable ? '1' : ''}">
           ${mediaSrc ? `
-            <video class="timeline-media-video" controls preload="metadata" src="${mediaSrc}"></video>
+            <video class="timeline-media-video" controls preload="metadata" src="${escapeHtml(mediaSrc)}"></video>
           ` : (thumbSrc ? `
             <div class="timeline-media-thumbwrap">
-              <img class="timeline-media-img" src="${thumbSrc}" alt="Video preview" />
+              <img class="timeline-media-img" src="${escapeHtml(thumbSrc)}" alt="Video preview" />
               <div class="media-dl-badge"><i class="bi bi-play-fill"></i></div>
             </div>
           ` : `
@@ -644,7 +645,7 @@ export class ChatMessageTimeline {
     if (part.kind === "audio" || part.kind === "voice_note" || part.kind === "voice") {
       return `
         <div class="part-audio-card">
-          ${mediaSrc ? `<audio class="timeline-audio" controls preload="none" src="${mediaSrc}"></audio>`
+          ${mediaSrc ? `<audio class="timeline-audio" controls preload="none" src="${escapeHtml(mediaSrc)}"></audio>`
             : `<div class="part-audio-placeholder"><i class="bi bi-mic-fill"></i><span>${part.kind === "audio" ? "Audio" : "Voice message"}</span>${dlHint}</div>`}
           <span class="audio-duration">${part.metadata?.duration ? `${Math.floor(part.metadata.duration / 60)}:${String(Math.floor(part.metadata.duration % 60)).padStart(2, '0')}` : ''}</span>
         </div>
@@ -659,7 +660,7 @@ export class ChatMessageTimeline {
             <div class="file-name">${this._escapeHtml(part.metadata?.originalFilename || part.metadata?.fileName || "Document")}</div>
             <div class="file-size">${this._formatSize(part.metadata?.size || part.metadata?.fileLength || part.metadata?.fileSize || 0)}${dlHint ? ` · ${expired ? "expired" : "tap to download"}` : ""}</div>
           </div>
-          ${mediaSrc ? `<a href="${mediaSrc}" download class="file-download-btn" title="Download" data-i18n-title="Download"><i class="bi bi-download"></i></a>` : `<i class="bi bi-download file-download-btn"></i>`}
+          ${mediaSrc ? `<a href="${escapeHtml(mediaSrc)}" download class="file-download-btn" title="Download" data-i18n-title="Download"><i class="bi bi-download"></i></a>` : `<i class="bi bi-download file-download-btn"></i>`}
         </div>
       `;
     }
@@ -667,7 +668,7 @@ export class ChatMessageTimeline {
     if (part.kind === "sticker") {
       return `
         <div class="part-sticker-card">
-          ${mediaSrc ? `<img class="timeline-sticker-img" src="${mediaSrc}" alt="Sticker" />` : `<div class="sticker-fallback">💟 Sticker ${dlHint}</div>`}
+          ${mediaSrc ? `<img class="timeline-sticker-img" src="${escapeHtml(mediaSrc)}" alt="Sticker" />` : `<div class="sticker-fallback">💟 Sticker ${dlHint}</div>`}
         </div>
       `;
     }
@@ -680,7 +681,7 @@ export class ChatMessageTimeline {
       const staticImg = hasCoords ? `https://staticmap.openstreetmap.de/staticmap.php?center=${lat},${lng}&zoom=15&size=280x140&markers=${lat},${lng},red-pushpin` : null;
       return `
         <div class="part-location-card">
-          ${staticImg ? `<img class="location-static-map" src="${staticImg}" alt="Map" onerror="this.remove()" />` : ""}
+          ${staticImg ? `<img class="location-static-map" src="${staticImg}" alt="Map" data-img-fallback="remove" />` : ""}
           <div class="location-row">
             <div class="location-icon"><i class="bi bi-geo-alt-fill"></i></div>
             <div class="location-info">
@@ -705,7 +706,7 @@ export class ChatMessageTimeline {
       `;
     }
 
-    return `<div class="part-unsupported">Message (${part.kind})</div>`;
+    return `<div class="part-unsupported">Message (${escapeHtml(part.kind)})</div>`;
   }
 
   _formatDateSeparator(date) {
@@ -723,20 +724,14 @@ export class ChatMessageTimeline {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
-  _escapeHtml(str) {
-    return String(str ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
+  _escapeHtml(str) { return escapeHtml(str); }
 
   // Turn URLs in already-escaped text into links. Operates on escaped input,
   // so it only ever matches http(s):// … up to whitespace.
   _linkify(escaped) {
     return String(escaped).replace(/(https?:\/\/[^\s<]+)/g, (url) => {
       const clean = url.replace(/[.,!?)]+$/, "");
-      return `<a href="${clean}" target="_blank" rel="noopener noreferrer">${clean}</a>${url.slice(clean.length)}`;
+      return `<a href="${clean}" target="_blank" rel="noopener noreferrer">${clean}</a>${url.slice(clean.length)}`; // html-ok: the text was escaped by _formatText
     });
   }
 
@@ -753,7 +748,7 @@ export class ChatMessageTimeline {
     s = s.replace(/(^|[\s(])_(\S(?:[^_\n]*\S)?)_(?=$|[\s).,!?])/g, "$1<em>$2</em>");
     s = s.replace(/(^|[\s(])~(\S(?:[^~\n]*\S)?)~(?=$|[\s).,!?])/g, "$1<s>$2</s>");
     s = s.replace(/\n/g, "<br>");
-    s = s.replace(/@@C(\d+)@@/g, (_m, i) => stash[Number(i)] ?? "");
+    s = s.replace(/@@C(\d+)@@/g, (_m, i) => stash[Number(i)] ?? ""); // html-ok: code held back from the escaped text above
     return s;
   }
 

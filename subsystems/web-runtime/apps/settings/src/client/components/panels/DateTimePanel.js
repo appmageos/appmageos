@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 // The time zone and world clocks use the one shared picker (also the installer's): search by city
 // or country, local time and UTC offset, the full zone list from the system tz database.
 import { renderTimezonePicker, attachTimezonePicker, timezonePlace } from "@appmage/app-sdk/timezone-picker";

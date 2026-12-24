@@ -55,7 +55,7 @@ export function matchCompositorView(views, { viewId, appId, title, index = 0, ap
 
 export default class DesktopWindowRpc extends BaseRpc {
   static agentScope = "global";
-  @rpcMethod({ permission: "system-only", everyday: true, check: "DesktopWindowRpc.listWindows", intents: ["show the desktop", "minimize everything", "hide all windows"], 
+  @rpcMethod({ returns: "own", permission: "system-only", everyday: true, check: "DesktopWindowRpc.listWindows", intents: ["show the desktop", "minimize everything", "hide all windows"], 
     description: "Show the desktop (minimize every window) with show: true, or bring those windows back with show: false; without show it toggles. Answers showingDesktop and verified, read back from the windows.",
     schema: z.object({ show: z.boolean().optional() }).optional()
   })
@@ -203,7 +203,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return { ok: true, threadId, asked: text };
   }
 
-  @rpcMethod({ permission: "system-only", intents: ["which windows are open", "is the app open"], 
+  @rpcMethod({ risk: "read", permission: "system-only", intents: ["which windows are open", "is the app open"], 
     description: "List tracked desktop windows.",
     // Open With cancellation is verified externally after its own view closes.
     ownerApps: ["org.appmage.TaskManager", "org.appmage.OpenWith"],
@@ -241,7 +241,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return service.windowModes().current(windowInstanceId);
   }
 
-  @rpcMethod({ permission: "system-only", everyday: true, check: "DesktopWindowRpc.listCompositorViews", intents: ["work alongside me", "keep the assistant beside my work", "make room for the assistant", "put back the windows you moved"], 
+  @rpcMethod({ returns: "own", permission: "system-only", everyday: true, check: "DesktopWindowRpc.listCompositorViews", intents: ["work alongside me", "keep the assistant beside my work", "make room for the assistant", "put back the windows you moved"], 
     risk: "local-write",
     description: "Arrange an app with the Assistant's own window while it works (for any other arranging use tileWindows or placeWindow): side-by-side (the app 70 %, the Assistant as a full-height side panel), app-focus (the app fills the work area, the Assistant's window is minimized), split (two apps), or restore (put back what was moved). Apps are named by app id; a window the user has moved since is left alone.",
     schema: z.object({
@@ -302,7 +302,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     });
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", everyday: true, check: "DesktopWindowRpc.listCompositorViews",
+  @rpcMethod({ returns: "own", permission: "system-only", risk: "local-write", everyday: true, check: "DesktopWindowRpc.listCompositorViews",
     description: "Place an app's window, named by the app (\"files\", org.appmage.Files; without app, the window in front): snap it to a part of the screen (slot: left, right, top, bottom, top-left, top-right, bottom-left, bottom-right, left-third, center-third, right-third, left-two-thirds, right-two-thirds, center or full), give it any size anywhere (rect: x, y, width, height in pixels, or shares of the screen 0-1 with relative: true; or a size with align, e.g. {width: 1100, height: 820, align: center}), keep it on top of other windows or stop (onTop), or move it to another workspace (workspace, numbered from 1) without switching there. Give one or more; an app with no window yet is started there. Confirms each from the compositor.",
     schema: z.preprocess(normalizePlacement, z.object({
       app: z.string().min(1).max(256).optional(),
@@ -331,7 +331,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return service.placeWindow(payload);
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", everyday: true, check: "DesktopWindowRpc.listCompositorViews", verifies: true,
+  @rpcMethod({ returns: "own", permission: "system-only", risk: "local-write", everyday: true, check: "DesktopWindowRpc.listCompositorViews", verifies: true,
     description: "Tile apps' windows together, named by app: 2 side by side, 3 in columns, 4 in quarters, a grid past that, in the order given (the first is on the left); an app with no window yet is started in its place, so it opens and places in one call. Confirms each from the compositor.",
     intents: ["side by side", "put them side by side", "put the apps side by side", "put two apps side by side", "put files and the browser side by side", "split the screen between two apps", "tile my windows", "show these apps next to each other", "arrange these three apps in columns", "put four apps in quarters",
       // Two apps, each on its side: the first named side gets the first app (2026-12-07 run 160108,
@@ -344,7 +344,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return (await this.appServer.getService("DesktopWindowService")).tileWindows(payload);
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", everyday: true, verifies: true,
+  @rpcMethod({ returns: "own", permission: "system-only", risk: "local-write", everyday: true, verifies: true,
     description: "Remember where an app's windows go, so each new window of it opens there: a named slot (left, right, top, bottom, top-left, top-right, bottom-left, bottom-right, left-third, center-third, right-third, left-two-thirds, right-two-thirds, center or full: the one that says all the person said: left two thirds is left-two-thirds, not left), a rect only for an exact size (pixels, or shares of the screen with relative: true), or neither to keep where its window is now. Places an open window there too when slot or rect is given.",
     intents: ["always open files on the left", "remember where this window is", "open the calculator in the top right from now on", "keep the terminal at the bottom every time", "make the text editor always open in the top-left corner"],
     example: { app: "files", slot: "left" },
@@ -378,7 +378,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return (await this.appServer.getService("DesktopWindowService")).listWindowPlaces();
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", everyday: true, verifies: true,
+  @rpcMethod({ returns: "own", permission: "system-only", risk: "local-write", everyday: true, verifies: true,
     description: "Save the open windows and where they are as a named layout (all of them, or only apps). Saving under an existing name replaces it.",
     intents: ["save this layout", "remember this window arrangement as work", "save my windows as coding"],
     example: { name: "work" },
@@ -388,7 +388,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return (await this.appServer.getService("DesktopWindowService")).saveWindowLayout(payload);
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", everyday: true, verifies: true,
+  @rpcMethod({ returns: "own", permission: "system-only", risk: "local-write", everyday: true, verifies: true,
     description: "Bring back a saved window layout by name: open windows move into place; apps that are not open are opened straight into their places. Confirms each window.",
     intents: ["restore my work layout", "set up my windows like before", "bring back the coding layout", "load my layout",
       // 2026-12-07 run 170113, g.today.layout.restore: ran ui arrange (the Assistant's own window).
@@ -427,7 +427,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return (await this.appServer.getService("DesktopWindowService")).deleteWindowLayout(payload);
   }
 
-  @rpcMethod({ permission: "system-only", agent: false,
+  @rpcMethod({ destinations: { "*": "none" }, permission: "system-only", agent: false,
     description: "Register this RPC connection as the shared transient-surface host.",
     schema: z.object({
       role: z.enum(["system_overlay", "dialog_overlay"]),
@@ -447,7 +447,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return service.registerTransientSurfaceHost(this.socket, payload);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { "*": "fetch" }, permission: "system-only",
     description: "Open registered web content in the shared cached system overlay.",
     schema: z.object({
       requestId: z.string().min(1).optional(),
@@ -462,7 +462,10 @@ export default class DesktopWindowRpc extends BaseRpc {
         appId: z.string().optional(),
         windowInstanceId: z.string().optional().nullable(),
         tabId: z.string().optional().nullable(),
-        coordinateSpace: z.enum(["screen", "window"]).default("screen"),
+        // "output": logical pixels on the source's monitor. "screen": the host page's own.
+        coordinateSpace: z.enum(["screen", "output", "window"]).default("screen"),
+        // The shell window asking (ShellSurface.js): the overlay opens on its monitor (TransientPlace).
+        surface: z.string().regex(/^[A-Za-z0-9_.:@-]{1,96}$/u).optional(),
         // The source page's CSS pixel size, for a "window" anchor (TransientAnchorSpace).
         devicePixelRatio: z.number().positive().max(16).optional()
       }).default({ coordinateSpace: "screen" }),
@@ -500,7 +503,16 @@ export default class DesktopWindowRpc extends BaseRpc {
     return service.noteTransientGeometry(payload);
   }
 
-  @rpcMethod({ permission: "system-only", agent: false, description: "Patch an active transient surface.", schema: z.object({ requestId: z.string(), generation: z.number().int(), patch: z.record(z.any()).default({}) }) })
+  @rpcMethod({ permission: "system-only", agent: false,
+    description: "The overlay host reports that an open surface is on the screen.",
+    schema: z.object({ requestId: z.string(), generation: z.number().int() })
+  })
+  async reportTransientShown(payload) {
+    const service = await this.appServer.getService("DesktopWindowService");
+    return service.noteTransientShown(payload);
+  }
+
+  @rpcMethod({ destinations: { patch: "fetch" }, permission: "system-only", agent: false, description: "Patch an active transient surface.", schema: z.object({ requestId: z.string(), generation: z.number().int(), patch: z.record(z.any()).default({}) }) })
   async updateTransientSurface(payload) {
     const service = await this.appServer.getService("DesktopWindowService");
     return service.updateTransientSurface(payload);
@@ -518,25 +530,25 @@ export default class DesktopWindowRpc extends BaseRpc {
     return service.dismissTransientSurface(payload);
   }
 
-  @rpcMethod({ permission: "system-only", agent: false, description: "Complete a transient surface with an action.", schema: z.object({ requestId: z.string(), generation: z.number().int(), action: z.string(), payload: z.any().optional() }) })
+  @rpcMethod({ destinations: { payload: "fetch" }, permission: "system-only", agent: false, description: "Complete a transient surface with an action.", schema: z.object({ requestId: z.string(), generation: z.number().int(), action: z.string(), payload: z.any().optional() }) })
   async triggerTransientAction(payload) {
     const service = await this.appServer.getService("DesktopWindowService");
     return service.triggerTransientAction(payload);
   }
 
-  @rpcMethod({ permission: "system-only", agent: false, risk: "local-write", description: "Dispatch a non-terminal interaction from an active transient surface.", schema: z.object({ requestId: z.string(), generation: z.number().int(), action: z.string(), payload: z.any().optional() }) })
+  @rpcMethod({ destinations: { payload: "fetch" }, permission: "system-only", agent: false, risk: "local-write", description: "Dispatch a non-terminal interaction from an active transient surface.", schema: z.object({ requestId: z.string(), generation: z.number().int(), action: z.string(), payload: z.any().optional() }) })
   async interactTransientSurface(payload) {
     const service = await this.appServer.getService("DesktopWindowService");
     return service.interactTransientSurface(payload);
   }
 
-  @rpcMethod({ permission: "system-only", description: "Request construction of a desktop context menu.", schema: z.any() })
+  @rpcMethod({ destinations: { "*": "fetch" }, permission: "system-only", description: "Request construction of a desktop context menu.", schema: z.any() })
   async requestContextMenu(payload) {
     const service = await this.appServer.getService("DesktopWindowService");
     return service.requestContextMenu(payload);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { "*": "fetch" }, permission: "system-only",
     description: "Broadcast click event from context menu to originator view.",
     schema: z.any()
   })
@@ -545,7 +557,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return service.triggerMenuAction(payload);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", destinations: { "*": "none" }, permission: "system-only",
     description: "Get the currently active context menu configuration.",
     schema: z.any().optional()
   })
@@ -646,7 +658,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return service.execute(action, { open });
   }
 
-  @rpcMethod({ permission: "system-only", description: "Get authoritative compositor workspace state.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get authoritative compositor workspace state.", schema: z.object({}).optional() })
   async getWorkspaceState() {
     const compositor = await this.appServer.getService("AppMageCompositorService");
     // Always a fresh read: a cached state outlived closed windows when an event was missed.
@@ -697,7 +709,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return { success: moved, viewId, workspace: { x, y }, ...(moved ? {} : { code: "VERIFICATION_FAILED", error: "The window is not on that workspace" }) };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List compositor views (windows) with ids, geometry, workspace and state.",
     schema: z.object({}).optional()
   })
@@ -748,7 +760,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return { success: true, ...(await compositor.clearMirrors(prefix)) };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List everything the capture backend can record: screens, windows, cameras (webcams, capture cards), microphones and desktop audio, each with the spec appmage-streamd records it by.",
     schema: z.object({}).optional()
   })
@@ -787,7 +799,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return result;
   }
 
-  @rpcMethod({ permission: "system-only", everyday: true, check: "DesktopWindowRpc.getWorkspaceState", intents: ["go to workspace two", "switch workspace", "next desktop", "next workspace", "previous workspace", "the workspace on the left", "the workspace on the right"], 
+  @rpcMethod({ returns: "own", permission: "system-only", everyday: true, check: "DesktopWindowRpc.getWorkspaceState", intents: ["go to workspace two", "switch workspace", "next desktop", "next workspace", "previous workspace", "the workspace on the left", "the workspace on the right"], 
     description: "Switch the active workspace: a number (index, from 1), or next/previous from the current one (direction). Returns the workspace it went to.",
     schema: z.object({
       index: z.number().int().min(1).max(9).optional(),
@@ -834,7 +846,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     }
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { items: "fetch" }, permission: "system-only",
     description: "Update the registered system tray items.",
     schema: z.object({
       items: z.array(z.any())
@@ -851,7 +863,7 @@ export default class DesktopWindowRpc extends BaseRpc {
   // Tray control socket. `service` is the item id the watcher publishes ("busname/path"); the
   // daemon resolves its bus name, object path and menu path itself, so only registered items can be
   // reached. Spec: desktop-shell-integration-architecture.md, "System tray (StatusNotifierItem)".
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "The tray items (StatusNotifierItems) currently registered, as the panel shows them.",
     schema: z.object({}).optional()
   })
@@ -861,7 +873,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     try { return JSON.parse(res.body); } catch (e) { return { success: false, items: [], error: e.message }; }
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { menuPath: "none" }, permission: "system-only",
     risk: "local-write",
     description: "Send an interaction to a tray item: activate (primary click), secondary (middle click), context (right click on an item without a menu), scroll, or menu_click on one of its menu entries.",
     schema: z.object({
@@ -883,7 +895,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return { success: res.status === 200, showMenu: body.showMenu === true, ...(res.status === 200 ? {} : { error: body.error || res.error || `status ${res.status}` }) };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", paths: { menuPath: "none" }, permission: "system-only",
     description: "Get a tray item's menu (com.canonical.dbusmenu layout, after AboutToShow).",
     schema: z.object({
       service: z.string().min(1).max(512),
@@ -984,7 +996,7 @@ export default class DesktopWindowRpc extends BaseRpc {
       note: how === "reload" ? "Its page is being reloaded; check listFrozenWindows in a few seconds." : "It gets more time; the notice is hidden." };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ permission: "system-only", risk: "local-write", everyday: true, evidence: "result",
     description: "Toggle desktop peek state (make windows transparent).",
     schema: z.object({
       active: z.boolean()

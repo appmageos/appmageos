@@ -142,3 +142,22 @@ test("S1: an HTML-encoded provider preview shows its text once, and decoding nev
   assert.equal(esc(previewText("&lt;script&gt;x()&lt;/script&gt;")), "&lt;script&gt;x()&lt;/script&gt;");
   assert.equal(previewText("&bogus; &#0;"), "&bogus; &#0;");
 });
+
+test("S1: a draft that quotes a stranger's mail opens without anything active in it", async () => {
+  const { activeMarkup, HOSTILE, withRenderer } = await import("../../system-ui-server/tests/helpers/untrusted-text.js");
+  const { MailComposerModal } = await import("../src/client/components/MailComposerModal.js");
+  const container = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] };
+  const composer = Object.assign(Object.create(MailComposerModal.prototype), { container, _bindEvents() {}, _initEditor() {}, store: { getState: () => ({}) } });
+  composer._buildFullDom({ to: [{ name: EVIL, address: `x"><img src=x onerror=1>@e.example` }], subject: EVIL, attachments: [{ name: EVIL, size: 1 }], bodyHtml: HOSTILE }, "full", [{ id: `"><img src=x onerror=1>`, email: EVIL }]);
+  assert.deepEqual(activeMarkup(container.innerHTML, { ours: ["svg", "input"] }), []);
+  assert.ok(!container.innerHTML.includes("<img"));
+  // The body goes through the shared sanitiser, never straight into the editor.
+  const editor = { removeAttribute() {} };
+  let content;
+  Object.assign(composer, { isRendered: true, container: { querySelector: () => editor } });
+  await withRenderer(() => composer._mountTipTapEditor({ bodyHtml: HOSTILE }, () => {}), {
+    TipTap: { StarterKit: {}, Editor: class { constructor(options) { content = options.content; } } },
+    DOMPurify: { addHook() {}, removeHook() {}, sanitize: (html, limits) => { assert.equal(html, HOSTILE); assert.ok(!limits.ALLOWED_TAGS.includes("img")); return "<p>clean</p>"; } },
+  });
+  assert.equal(content, "<p>clean</p>");
+});

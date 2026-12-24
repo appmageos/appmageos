@@ -1,4 +1,4 @@
-import { DesktopComponentBase, wifiLinkState, wifiLinkWords } from "@appmage/app-sdk/component";
+import { DesktopComponentBase, escapeHtml, wifiLinkState, wifiLinkWords } from "@appmage/app-sdk/component";
 
 export class QuickSettingsApplet extends DesktopComponentBase {
   constructor(config = {}) {
@@ -37,9 +37,7 @@ export class QuickSettingsApplet extends DesktopComponentBase {
     }
   }
 
-  escapeAttr(text) {
-    return String(text ?? "").replace(/[&<>"']/gu, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  }
+  escapeAttr(text) { return escapeHtml(text); }
 
   openPrivacySettings() {
     this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Settings", tab: "security" })
@@ -51,11 +49,6 @@ export class QuickSettingsApplet extends DesktopComponentBase {
     const host = this.element.querySelector("[data-system-indicators]");
     if (!host) return;
     const icons = [];
-    // Remote session streaming indicator
-    if (controls.remoteStreamingActive) {
-      icons.push(`<i class="bi bi-cast os-remote-streaming-indicator" title="${this.t("Remote streaming active")}" aria-label="${this.t("Remote streaming active")}"></i>`);
-    }
-
     // Microphone state & level
     if (controls.isMicMuted) {
       icons.push(`<i class="bi bi-mic-mute-fill os-mic-muted" title="${this.t("Microphone: Muted")}" aria-label="${this.t("Microphone muted")}"></i>`);
@@ -82,7 +75,7 @@ export class QuickSettingsApplet extends DesktopComponentBase {
         ? `${this.t("Microphone in use")}: ${labels.join(", ")} (${controls.micVolume || 0}%)`
         : `${this.t("Microphone in use")} (${controls.micVolume || 0}%)`;
       const indicatorClass = wakeOnly ? "os-microphone-wake-indicator" : "os-microphone-privacy-indicator";
-      icons.push(`<i class="bi bi-mic-fill ${indicatorClass}" title="${title}" aria-label="${title}"></i>`);
+      icons.push(`<i class="bi bi-mic-fill ${indicatorClass}" title="${this.escapeAttr(title)}" aria-label="${this.escapeAttr(title)}"></i>`);
     }
 
     // Camera in use: which apps; a click opens privacy settings.
@@ -126,7 +119,7 @@ export class QuickSettingsApplet extends DesktopComponentBase {
     if (controls.bluetoothAvailable && controls.bluetooth) {
       const isConnected = Boolean(controls.bluetoothStatus?.connectedDevices?.length);
       const title = isConnected ? `${this.t("Bluetooth connected")}: ${controls.bluetoothStatus.connectedDevices.join(", ")}` : this.t("Bluetooth on");
-      icons.push(`<i class="bi bi-bluetooth ${isConnected ? 'os-bluetooth-connected' : 'os-bluetooth-on'}" title="${title}"></i>`);
+      icons.push(`<i class="bi bi-bluetooth ${isConnected ? 'os-bluetooth-connected' : 'os-bluetooth-on'}" title="${this.escapeAttr(title)}"></i>`);
     }
 
     // Volume & Audio level
@@ -177,7 +170,7 @@ export class QuickSettingsApplet extends DesktopComponentBase {
           battClass = "os-battery-charging";
         }
         const stateLabel = isCharging ? this.t("Charging") : this.t("Plugged in");
-        icons.push(`<i class="bi ${battIcon} ${battClass}" title="${this.t("Battery")}: ${pct}% (${stateLabel}${statusText ? ` • ${statusText}` : ""})"></i>`);
+        icons.push(`<i class="bi ${battIcon} ${battClass}" title="${this.t("Battery")}: ${pct}% (${stateLabel}${statusText ? ` • ${this.escapeAttr(statusText)}` : ""})"></i>`);
       } else {
         // Running on battery (discharging)
         if (pct <= 15) {

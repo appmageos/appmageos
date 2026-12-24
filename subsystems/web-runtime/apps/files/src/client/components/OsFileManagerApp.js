@@ -65,7 +65,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.entries(input));
 
   filesNavigate = command({
-    id: "files.navigate", risk: "local-write",
+    id: "files.navigate", risk: "local-write", paths: { path: "read" },
     description: "Open a folder in the active tab by canonical absolute path (or ~ / ~/sub). Verified by the completed listing of that exact folder in the same tab.",
     inputSchema: { type: "object", properties: { path: pathSchema }, required: ["path"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -149,7 +149,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.setPanels(input));
 
   filesTabNew = command({
-    id: "files.tab.new", risk: "local-write",
+    id: "files.tab.new", risk: "local-write", paths: { path: "read" },
     description: "Open a new tab (at the current folder, or at the given path).",
     inputSchema: { type: "object", properties: { path: pathSchema }, additionalProperties: false },
     enabled: () => this.model.ready,
@@ -174,7 +174,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.closeTab(input));
 
   filesSelectionSet = command({
-    id: "files.selection.set", risk: "local-write",
+    id: "files.selection.set", risk: "local-write", paths: { "paths[]": "read" },
     description: "Select exactly the given entries of the current folder (paths, at most 200) or all/none.",
     inputSchema: { type: "object", properties: { paths: { type: "array", maxItems: 200, items: pathSchema }, all: { type: "boolean" } }, additionalProperties: false },
     enabled: () => this.model.ready,
@@ -185,7 +185,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.setSelection(input));
 
   filesEntryRead = command({
-    id: "files.entry.read", risk: "read",
+    id: "files.entry.read", risk: "read", paths: { path: "read" },
     description: "Read one entry's metadata (kind, size, modified time) and, for files up to 8 MB, its SHA-256 digest when digest is true. Never returns file content.",
     inputSchema: { type: "object", properties: { path: pathSchema, digest: { type: "boolean" } }, required: ["path"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -194,7 +194,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.readEntry(input));
 
   filesEntryCreate = command({
-    id: "files.entry.create", risk: "local-write",
+    id: "files.entry.create", risk: "local-write", paths: { parentPath: "write" },
     description: "Create an empty file or a folder with an exact name in the current folder (or parentPath). Never replaces an existing entry. Confirmed by listing the parent.",
     inputSchema: { type: "object", properties: { kind: { type: "string", enum: ["file", "folder"] }, name: { type: "string", maxLength: 255 }, parentPath: pathSchema }, required: ["kind", "name"], additionalProperties: false },
     enabled: () => this.model.ready && !this.model.app.currentTab?.readOnly,
@@ -206,7 +206,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.createEntry(input));
 
   filesEntryRename = command({
-    id: "files.entry.rename", risk: "local-write",
+    id: "files.entry.rename", risk: "local-write", paths: { path: "write-tree" },
     description: "Rename one entry within its folder. Refuses when the new name exists unless onConflict is 'replace'. Confirmed by the old name being gone and the new one present with the same size and digest.",
     inputSchema: { type: "object", properties: { path: pathSchema, newName: { type: "string", maxLength: 255 }, onConflict: conflict }, required: ["path", "newName"], additionalProperties: false },
     enabled: () => this.model.ready && !this.model.app.currentTab?.readOnly,
@@ -220,7 +220,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.renameEntry(input));
 
   filesEntryTransfer = command({
-    id: "files.entry.transfer", risk: "outward",
+    id: "files.entry.transfer", risk: "outward", paths: { "paths[]": "read-tree", targetDirectory: "write" },
     description: "Copy or move up to 50 entries into a folder. Refuses name collisions unless onConflict is 'replace'. Runs as a background task; confirmed by the destination entries (with matching SHA-256 for files up to 8 MB) and, for moves, the sources being gone.",
     inputSchema: { type: "object", properties: { paths: { type: "array", maxItems: 50, items: pathSchema }, targetDirectory: pathSchema, move: { type: "boolean" }, onConflict: conflict }, required: ["paths", "targetDirectory"], additionalProperties: false },
     enabled: () => this.model.ready && !this.model.app.currentTab?.readOnly,
@@ -246,7 +246,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.transfer(input));
 
   filesArchiveCompress = command({
-    id: "files.archive.compress", risk: "local-write",
+    id: "files.archive.compress", risk: "local-write", paths: { "paths[]": "read-tree", targetDirectory: "write" },
     description: "Create a NEW archive (zip, tar.gz or tar.xz) from up to 50 entries of one folder. The name must end with the format; an existing archive is refused unless onConflict is 'replace'. Confirmed by the exact owning task result and by the archive's own listing.",
     inputSchema: { type: "object", properties: { paths: { type: "array", maxItems: 50, items: pathSchema }, archiveName: { type: "string", maxLength: 255 }, format: { type: "string", enum: ["zip", "tar.gz", "tar.xz"] }, targetDirectory: pathSchema, onConflict: conflict }, required: ["paths", "archiveName", "format"], additionalProperties: false },
     enabled: () => this.model.ready && !this.model.app.currentTab?.readOnly,
@@ -262,7 +262,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.compress(input));
 
   filesArchiveExtract = command({
-    id: "files.archive.extract", risk: "local-write",
+    id: "files.archive.extract", risk: "local-write", paths: { archivePath: "read", targetDirectory: "write" },
     description: "Extract an archive into a folder (the archive's folder by default). Every top-level entry is published with the conflict policy; an existing name is refused per entry unless onConflict is 'replace'. Confirmed by the exact owning task result and by every top-level entry existing in the target.",
     inputSchema: { type: "object", properties: { archivePath: pathSchema, targetDirectory: pathSchema, onConflict: conflict }, required: ["archivePath"], additionalProperties: false },
     enabled: () => this.model.ready && !this.model.app.currentTab?.readOnly,
@@ -276,7 +276,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.extract(input));
 
   filesEntryTrash = command({
-    id: "files.entry.trash", risk: "destructive",
+    id: "files.entry.trash", risk: "destructive", paths: { "paths[]": "write-tree" },
     description: "Move up to 50 entries to the Trash (reversible). Protected folders (home and the standard folders) are refused. Confirmed by the sources being gone and new Trash entries appearing.",
     inputSchema: { type: "object", properties: { paths: { type: "array", maxItems: 50, items: pathSchema } }, required: ["paths"], additionalProperties: false },
     enabled: () => this.model.ready && !this.model.app.currentTab?.readOnly,
@@ -290,7 +290,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.trash(input));
 
   filesEntryRestore = command({
-    id: "files.entry.restore", risk: "local-write",
+    id: "files.entry.restore", risk: "local-write", paths: { "paths[]": "write" },
     description: "Restore up to 50 Trash entries to their original locations. Refuses when the original location is occupied. Confirmed by the original reappearing and the Trash entry going away.",
     inputSchema: { type: "object", properties: { paths: { type: "array", maxItems: 50, items: pathSchema } }, required: ["paths"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -302,7 +302,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.restore(input));
 
   filesEntryDelete = command({
-    id: "files.entry.delete", risk: "destructive",
+    id: "files.entry.delete", risk: "destructive", paths: { "paths[]": "write-tree" },
     description: "DESTRUCTIVE and irreversible. Permanently delete up to 50 named entries. Protected folders are refused. Emptying the whole Trash is not available. Confirmed by the sources being gone.",
     inputSchema: { type: "object", properties: { paths: { type: "array", maxItems: 50, items: pathSchema } }, required: ["paths"], additionalProperties: false },
     enabled: () => this.model.ready && !this.model.app.currentTab?.readOnly,
@@ -783,8 +783,7 @@ export class OsFileManagerApp extends OsAppShellBase {
     // Tab State
     this._tabs = [];
     this.activeTabId = null;
-    const params = new URLSearchParams(location.search);
-    const startPath = params.get("path") || params.get("file");
+    const startPath = this.launchIntent.file;
     const newTabRecord = tabPath => ({ id: `tab-${crypto.randomUUID()}`, path: tabPath, history: [tabPath], historyIndex: 0, selectedItems: [], customTitle: null });
     if (startPath) {
       const firstTab = newTabRecord(startPath);

@@ -3,7 +3,7 @@ title: Structured Logging Standard
 description: Mandatory structured journald logging, correlation, redaction and test rules for all new AppMageOS code.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-17
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -32,6 +32,19 @@ Tight loops, per-file success and repeated identical failures are rate-limited
 or summarized. Secrets, tokens, authorization URLs/codes, rclone/Restic
 configuration, clipboard/file contents, provider object names, full home paths
 and unrestricted command/environment dumps are forbidden.
+
+Tokens and keys are never placed in process arguments or log lines: every account of the computer can
+read a command line. A program gets them in its environment or over a pipe. Web content's console and
+addresses are not logged; a log never says where a person has been. `check-shell-bridge.mjs` checks the
+shell's lines.
+
+Log paths, never full addresses. That goes for a picture, a file preview and a wallpaper that did not load as
+well: the line says what failed, not where it was (`address-in-log` in `check-security-denylist.mjs`). A secret goes in a header, the environment or a credential, never in an
+address or on a command line: `OSProcessService.launchUserCommand` takes one as `secretEnv`. Every logger
+redacts message text and text fields as well as named fields (`redactText` in `runtime-kit/Logger.js`,
+`redact_text` in `appmage_logging.py`); both pass the same cases, `tests/logger-canaries.json`. A new shape
+of secret is added to both tables and to the cases. A Rust program logs no address that carries a token.
+A call of the Assistant is logged by its tool, risk and sizes, never by what it says or returns.
 
 Errors carry safe reason code, operation, retryability and causal class. User
 messages are derived from typed state, not journal text. Audit/security events

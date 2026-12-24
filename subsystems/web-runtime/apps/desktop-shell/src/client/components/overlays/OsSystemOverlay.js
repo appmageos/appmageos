@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { surfacePlacement } from "@appmage/app-sdk/presets";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { OsWindowManager, overlayBus } from "@appmage/app-sdk/hosting";
@@ -10,9 +11,11 @@ import { LiveCaptionsOverlay } from "./LiveCaptionsOverlay.js";
 import { reassertAvatarRegion, registerOverlayRegion, clearOverlayRegion, releaseOverlayRegion, setOverlayRegionScale } from "./OverlayInteractionRegionManager.js";
 import { syncToastRegions } from "./ToastRegionSync.js";
 import { OverlayStack } from "./OverlayStack.js";
+import { OverlayPlacement } from "./OverlayPlacement.js";
 import { oneOutputTargets } from "./WorkspaceOverviewLayout.js";
 import { fullscreenCovers } from "../../FullscreenWindows.js";
-import { cssPerLogicalOf, cssRectToLogical, measureCssPerLogical } from "../../CoordinateSpace.js";
+import { cssPerLogicalOf, cssPointToLogical, cssRectToLogical, logicalRectToCss, measureCssPerLogical, windowAnchorInPage } from "../../CoordinateSpace.js";
+import { edgeOf, isSideEdge, panelAt, panelLayout, popupPlacement, regionAnchor } from "../../PanelGeometry.js";
 import { contractError } from "@appmage/app-sdk/component";
 import { command, state } from "@appmage/app-sdk/component";
 import { installUiController, timeSurfaceOpen } from "@appmage/app-sdk/hosting";
@@ -23,6 +26,8 @@ export const PREPARED_OVERLAYS = Object.freeze(["launcher", "shortcuts"]);
 // Parts that live beside menus and panels instead of replacing them: opening or closing a menu never
 // hides them (the call card, dock previews, the capture card, the Assistant's voice orb and panel).
 export const AMBIENT_CONTAINERS = Object.freeze(["calls", "window_preview", "capture_card", "assistant_voice"]);
+// Popups of panel applets: each opens next to its applet (placePopup).
+export const PANEL_POPUPS = Object.freeze(["launcher", "quick", "calendar", "tasks", "cloudsync", "systemmonitor", "agent"]);
 // The Assistant's voice overlay requests from the server (AssistantVoiceSurface.js).
 export const VOICE_OVERLAY_EVENT = "assistant:voice-overlay";
 
@@ -116,6 +121,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
     if (this._toastRegionFrame) cancelAnimationFrame(this._toastRegionFrame);
     this._toastRegionFrame = 0;
     this._toastRegionObserver?.disconnect();
+    this._popupSize?.observer.disconnect();
     this._detachOverlaySocket();
     this._notificationToasts?.clear();
     for (const cleanup of this._overlayListenerCleanups.splice(0)) cleanup();
@@ -245,6 +251,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
     if (target?.workarea) this._compositorTarget = target;
     this.followActiveOutput(state?.activeOutput);
     this.updateAvatarCover();
+    this.placePopup();
     // The open overview follows windows opening, closing and moving.
     if (this.activeOverlay === "workspaces") this.instances?.workspaces?.noteState?.(state);
   }
@@ -263,13 +270,17 @@ export class OsSystemOverlay extends DesktopComponentBase {
 
   /**
    * The overlay is one full-screen surface; on two outputs the shell pins it to the active output, so
-   * menus, the overview, the dock's previews and Spark open where the person is. Moved only while nothing is open
-   * on it (a move remaps the surface) and not during a tour step, which pins it to the panel's output instead.
+   * the avatar, toasts and Spark are where the person is. Moved only while nothing is open on it (a move remaps the
+   * surface) and not during a tour step, which pins it to the panel's output instead. What is opened does not rely
+   * on this: a state can arrive late or not at all, so every open request names its own monitor (placeForRequest).
    */
   followActiveOutput(activeOutput) {
-    if (!activeOutput || this._outputPin || this.activeOverlay || this.activeTransient) return;
-    if (activeOutput === this._overlayOutput || activeOutput === this._requestedOutput) return;
+    if (!activeOutput || this._outputPin || this.activeOverlay || this.activeTransient || this.windowPreviewRequest) return;
+    if (activeOutput === this._overlayOutput) return;
+    // Asked for already. A monitor that went away meanwhile is never reported, so the wait ends.
+    if (activeOutput === this._requestedOutput && Date.now() - this._requestedAt < 1000) return;
     this._requestedOutput = activeOutput;
+    this._requestedAt = Date.now();
     OsWindowManager.configureWindow("system_overlay", { output: activeOutput });
   }
 
@@ -283,11 +294,43 @@ export class OsSystemOverlay extends DesktopComponentBase {
     else this.followActiveOutput(this._lastCompositorState?.activeOutput);
   }
 
-  /** The shell reports the output the overlay is on (on entering one, and when asked at start). */
+  get placement() {
+    return this._placement ||= new OverlayPlacement({
+      configure: properties => OsWindowManager.configureWindow("system_overlay", properties),
+      currentOutput: () => this._overlayOutput || null,
+      moving: () => Boolean(this._requestedOutput)
+    });
+  }
+
+  /**
+   * Moves the overlay to the monitor the request was made on, and waits until it is there. Called with the transition
+   * held and nothing drawn, so what opens never shows on the other monitor first. A stacked surface stays above the
+   * one it covers.
+   */
+  async placeForRequest(request) {
+    if (!request?.place || request.lane === "stacked" || this._outputPin) return;
+    const { placed, moved } = await this.placement.place(request.place);
+    this._requestedOutput = null; // the overlay is where it was asked to be; nothing is under way
+    if (!placed) this.log.warn("The overlay did not reach the monitor it was called from", { component: request.component });
+    // The server placed a window's popup for the monitor the overlay was on.
+    if (moved && request.anchorSpace) {
+      request.resolvedAnchor = windowAnchorInPage({ ...request.anchorSpace, insets: this.readViewportGeometry()?.insets, cssPerLogical: cssPerLogicalOf(this.computeViewportScale()), dpr: window.devicePixelRatio });
+    }
+  }
+
+  /** The shell reports the output the overlay is on (on entering one, and when asked). */
   noteOverlayOutput(output) {
-    if (typeof output !== "string" || !output || output === this._overlayOutput) return;
+    if (typeof output !== "string" || !output) return;
+    const changed = output !== this._overlayOutput;
     this._overlayOutput = output;
+    if (changed) this._outputChanged();
+    this._placement?.arrived(output);
+  }
+
+  _outputChanged() {
     this._requestedOutput = null;
+    // The frame around a recorded area belongs to one monitor.
+    if (this.captureCardRequest?.props?.kind === "frame") this.instances?.capture_card?.activate(this.captureCardRequest);
     if (this._lastCompositorState) this.noteCompositorState(this._lastCompositorState);
     // A moved surface starts click-through: give it back exactly the region this page wants.
     reassertAvatarRegion();
@@ -359,15 +402,11 @@ export class OsSystemOverlay extends DesktopComponentBase {
 
       const x = e.clientX;
       const y = e.clientY;
-      const pos = (this.panelSettings?.panels?.[0]?.position) || this.panelSettings?.position || "top";
-      const autoHide = (this.panelSettings?.panels?.[0]?.autoHide !== undefined ? this.panelSettings.panels[0].autoHide : this.panelSettings.autoHide) || false;
-      let isInsidePanel = false;
-      if (autoHide) {
-        if (pos === "top" && y <= 60) isInsidePanel = true;
-        else if (pos === "bottom" && y >= window.innerHeight - 60) isInsidePanel = true;
-        else if (pos === "left" && x <= 60) isInsidePanel = true;
-        else if (pos === "right" && x >= window.innerWidth - 60) isInsidePanel = true;
-      }
+      // Only an auto-hidden panel lies under this page: the others keep their space free of it.
+      const point = this.onOutput({ x, y });
+      const panel = panelAt(point, this.panelsHere());
+      const panelOutput = panel && this.placement.surfaceOutputs.get(`panel_${panel.id}`);
+      const isInsidePanel = Boolean(panel && (!panelOutput || panelOutput === this._overlayOutput));
 
       if (isInsidePanel) {
         this.log.debug("[trace] pointerdown insidePanel branch. activeTransient.component=", this.activeTransient?.component, "dismissOnOutsideClick=", this.activeTransient?.behavior?.dismissOnOutsideClick);
@@ -378,10 +417,8 @@ export class OsSystemOverlay extends DesktopComponentBase {
         const socket = this.appClient.socket || (typeof window !== "undefined" ? (window.appClient?.socket || window.appClient?.rpcClient?.socket) : null);
         if (socket) {
           socket.emit("forward-panel-click", {
-            x,
-            y,
-            screenWidth: window.innerWidth,
-            screenHeight: window.innerHeight,
+            ...point,
+            panelId: panel.id,
             activeOverlay: previousActiveOverlay
           });
         }
@@ -398,6 +435,8 @@ export class OsSystemOverlay extends DesktopComponentBase {
         this.closeActiveSurface();
       }
     });
+
+    this._listenOverlay(window, "resize", () => this.placePopup());
 
     // Listen to Escape key globally inside system overlay window
     this._listenOverlay(document, "keydown", (e) => {
@@ -565,7 +604,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
       this._offIslandRequest = onIsland(ISLAND_REQUEST_KEY, request => {
         if (!request?.id || !(Date.now() - (request.at || 0) < 5000)) return;
         if (!["open", "close", "cancel", "toggle"].includes(request.action)) return;
-        this._onVoiceOverlay({ action: request.action, view: "panel", source: "panel", requestedAt: request.at, requestId: request.id, anchor: request.anchor || null });
+        this._onVoiceOverlay({ action: request.action, view: "panel", source: "panel", requestedAt: request.at, requestId: request.id, anchor: request.anchor || null, place: request.surface ? { surface: request.surface } : null });
       });
 
       this._registerTransientHost = async () => {
@@ -796,15 +835,16 @@ export class OsSystemOverlay extends DesktopComponentBase {
     const toast = this.el("div", "os-notification-toast");
     const iconClass = notif.icon?.startsWith("bi-") ? notif.icon : "bi-bell-fill";
     // The "default" action is what clicking the notification does (freedesktop spec); it is not a button.
+    // The others are the person's own (data-human-only): one may answer the Assistant's approval.
     const buttons = (Array.isArray(notif.actions) ? notif.actions : []).filter(action => action?.id && action.id !== "default");
     toast.innerHTML = `
       <div class="os-notification-toast-head">
-        <i class="bi ${iconClass}"></i>
+        <i class="bi ${escapeHtml(iconClass)}"></i>
         <strong></strong>
         <span class="os-notification-toast-app"></span>
       </div>
       <p></p>
-      ${buttons.length || notif.replyTarget ? `<div class="os-notification-toast-actions">${notif.replyTarget ? `<button type="button" data-notification-reply></button>` : ""}${buttons.map(() => `<button type="button" data-notification-action></button>`).join("")}</div>` : ""}
+      ${buttons.length || notif.replyTarget ? `<div class="os-notification-toast-actions">${notif.replyTarget ? `<button type="button" data-notification-reply></button>` : ""}${buttons.map(() => `<button type="button" data-human-only data-notification-action></button>`).join("")}</div>` : ""}
     `;
     toast.querySelector("strong").textContent = notif.title || "Notification";
     toast.querySelector(".os-notification-toast-app").textContent = notif.appName || "System";
@@ -993,8 +1033,71 @@ export class OsSystemOverlay extends DesktopComponentBase {
 
   updateAlignment(root) {
     const pos = this.activeSourceEdge || this.resolveOverlayEdge(this.activeOverlay) || "top";
-    const region = this.resolveOverlayRegion(this.activeOverlay);
-    if (root) root.className = `os-system-overlay-wrapper panel-${pos} source-${region}`;
+    if (root) root.className = `os-system-overlay-wrapper panel-${pos}`;
+    this.placePopup();
+  }
+
+  /** The panels as they lie on the monitor this page is on, and its size, in logical pixels. */
+  panelsHere() {
+    const insets = this.readViewportGeometry()?.insets || {};
+    const num = value => Number(value) || 0;
+    const end = this.onOutput({ x: window.innerWidth, y: window.innerHeight });
+    const size = { width: end.x + num(insets.right), height: end.y + num(insets.bottom) };
+    // A monitor without a panel reserves nothing at its edge: no room is left for one there.
+    const panels = (this.panelSettings?.panels || []).filter(panel => panel.autoHide || num(insets[edgeOf(panel)]) > 0);
+    return panelLayout(panels, size);
+  }
+
+  /** A place on this monitor (logical pixels) in this page, which begins after the space the panels reserve. */
+  inPage(rect) {
+    const insets = this.readViewportGeometry()?.insets || {};
+    return logicalRectToCss(rect, { origin: { x: insets.left, y: insets.top }, cssPerLogical: cssPerLogicalOf(this.computeViewportScale()) });
+  }
+
+  /** A point of this page on its monitor, in logical pixels: the inverse of inPage. */
+  onOutput(point) {
+    const insets = this.readViewportGeometry()?.insets || {};
+    return cssPointToLogical(point, { origin: { x: insets.left, y: insets.top }, cssPerLogical: cssPerLogicalOf(this.computeViewportScale()) });
+  }
+
+  /** The clicked applet in this page, or for a popup opened without a click the area of the panel that holds its applet. */
+  popupAnchor(key, edge) {
+    const request = this.activeTransient;
+    if (request?.source?.coordinateSpace === "output" && request.component === key) return this.inPage(request.resolvedAnchor || {});
+    const { panels, area } = this.panelsHere();
+    const id = String(this.activeSourcePanelId || surfacePlacement(this.panelSettings?.panels, key)?.panelId);
+    const across = isSideEdge(edge) ? { width: 0, x: edge === "right" ? area.x + area.width : area.x } : { height: 0, y: edge === "bottom" ? area.y + area.height : area.y };
+    const panel = panels.get(id) || { ...area, ...across, edge };
+    return this.inPage(regionAnchor(this.resolveOverlayRegion(key), panel, { rtl: globalThis.document?.documentElement?.dir === "rtl" }));
+  }
+
+  /** Puts the open panel popup next to its applet, again whenever its size, the page's or the panels change. */
+  placePopup(key = this.activeOverlay) {
+    const container = this.containers?.[key];
+    if (!PANEL_POPUPS.includes(key) || !container?.style) return;
+    const { launcher, launcherAlign } = globalThis.document?.documentElement?.dataset || {};
+    const sides = ["top", "bottom", "left", "right", "max-width", "max-height"];
+    if (key === "launcher" && ["fullscreen-grid", "paged-grid"].includes(launcher)) {
+      for (const side of sides) container.style.removeProperty(side);
+      return;
+    }
+    const edge = this.activeSourceEdge || this.resolveOverlayEdge(key) || "top";
+    // offsetWidth: the opening animation scales the container.
+    const place = popupPlacement({
+      anchor: this.popupAnchor(key, edge), edge, view: { width: window.innerWidth, height: window.innerHeight },
+      size: { width: container.offsetWidth, height: container.offsetHeight },
+      align: key === "launcher" && launcher === "menu" && launcherAlign === "center" ? "screen" : "anchor"
+    });
+    // Physical coordinates in every language.
+    for (const side of sides.slice(0, 4)) container.style.setProperty(side, place[side] === undefined ? "auto" : `${place[side]}px`);
+    container.style.setProperty("max-width", `${place.maxWidth}px`);
+    container.style.setProperty("max-height", `${place.maxHeight}px`);
+    if (globalThis.ResizeObserver && this._popupSize?.target !== container) {
+      this._popupSize?.observer.disconnect();
+      const observer = new ResizeObserver(() => { if (this.activeOverlay === key) this.placePopup(key); });
+      observer.observe(container);
+      this._popupSize = { observer, target: container };
+    }
   }
 
   resolveOverlayRegion(key) {
@@ -1016,7 +1119,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
       ...(["screenshot", "window_preview", "capture_card", "workspaces"].includes(key) ? { readViewportGeometry: () => this.readViewportGeometry() } : {}),
       // The overlays that place compositor mirrors convert their boxes with this page's CSS pixel size (PreviewMirrorRect).
       ...(["window_preview", "workspaces", "screenshot", "capture_card"].includes(key) ? { readViewportScale: () => this.computeViewportScale() } : {}),
-      ...(key === "window_preview" ? { readOverlayOutput: () => this._overlayOutput || null } : {}),
+      ...(["window_preview", "screenshot", "capture_card"].includes(key) ? { readOverlayOutput: () => this._overlayOutput || null } : {}),
       ...(["quick", "launcher", "screenshot", "calendar", "systemmonitor", "agent", "cloudsync", "tasks"].includes(key) ? { readTransientTarget: () => this.activeOverlay === key && this.activeTransient
         ? { requestId: this.activeTransient.requestId, generation: this.activeTransient.generation } : null,
         readTransientProps: () => (this.activeOverlay === key ? { ...(this.activeTransient?.props || {}) } : {}) } : {}),
@@ -1174,6 +1277,9 @@ export class OsSystemOverlay extends DesktopComponentBase {
       }
     };
 
+    await this.placeForRequest(request);
+    if (this._componentDisposed) throw contractError("CONTRACT_CLOSED", "Overlay closed while it moved");
+
     this.updateAlignment(root || this._root);
 
     this._lastOpenTime = Date.now();
@@ -1182,6 +1288,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
     if (this.containers[key]) {
       this.containers[key].style.removeProperty("display");
       this.containers[key].style.removeProperty("visibility"); // Never stay invisible from an idle prepare
+      this.placePopup(key); // measured now, so its first frame is already in place
       this.containers[key].offsetHeight; // trigger reflow
       this.containers[key].classList.add("active");
     }
@@ -1204,7 +1311,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
     }
   }
 
-  async activateMenuComponent(data, root) {
+  async activateMenuComponent(request, root) {
     // Uses the same shared-state transition guard as cached components.
     while (this._transitioning) await this._transitioning;
     let resolveTransition;
@@ -1230,6 +1337,21 @@ export class OsSystemOverlay extends DesktopComponentBase {
 
       this.activeOverlay = "context_menu";
       overlayBus().setOpenMenu("context_menu");
+
+      await this.placeForRequest(request);
+      if (this._componentDisposed) throw contractError("CONTRACT_CLOSED", "Overlay closed while it moved");
+      const onOutput = request.source?.coordinateSpace === "output";
+      const anchor = onOutput ? this.inPage(request.resolvedAnchor || {}) : request.resolvedAnchor || {};
+      const data = {
+        ...request.props,
+        requestId: request.requestId,
+        generation: request.generation,
+        keyboardMode: request.behavior?.keyboard,
+        x: anchor.x || 0,
+        y: (anchor.y || 0) + (request.placement?.startsWith("bottom") ? (anchor.height || 0) : 0),
+        // From a panel: beside it, whatever the menu's size.
+        ...(onOutput && request.props?.sourceEdge ? { anchor, edge: request.props.sourceEdge } : {})
+      };
 
       // Show target container
       if (this.containers.context_menu) {
@@ -1274,7 +1396,15 @@ export class OsSystemOverlay extends DesktopComponentBase {
       // The visible panel inside the full-screen container: its own first element.
       await timing.painted({ element: container?.querySelector?.(":scope > *:not(style)") || container });
     }
+    if (request.mustShow) await this.reportShown(request);
     if (request.owner?.kind === "panel-applet") this.reportMenuGeometry(request);
+  }
+
+  /** A question must be seen: the server takes one that is not reported on the screen as "could not ask". */
+  async reportShown(request) {
+    if (!(await this.placement.onScreen()) || this.activeTransient?.requestId !== request.requestId) return;
+    await this.rpc("DesktopWindowRpc.reportTransientShown", { requestId: request.requestId, generation: request.generation })
+      .catch(error => this.log.warn("A question on the screen was not reported", { error: error?.message }));
   }
 
   /**
@@ -1331,15 +1461,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
     this.activeSourceEdge = request.props?.sourceEdge || null;
     this.activeSourceRegion = request.props?.sourceRegion || null;
     if (["context_menu", "app_shell_menu"].includes(request.component)) {
-      const anchor = request.resolvedAnchor || {};
-      return this.activateMenuComponent({
-        ...request.props,
-        requestId: request.requestId,
-        generation: request.generation,
-        keyboardMode: request.behavior?.keyboard,
-        x: anchor.x || 0,
-        y: (anchor.y || 0) + (request.placement?.startsWith("bottom") ? (anchor.height || 0) : 0)
-      }, root);
+      return this.activateMenuComponent(request, root);
     }
     const key = request.component;
     if (!this.containers?.[key]) return;
@@ -1358,6 +1480,12 @@ export class OsSystemOverlay extends DesktopComponentBase {
     if (this._componentDisposed) return;
     const instance = this.instances.window_preview || await this.createOverlayComponent("window_preview");
     this.windowPreviewRequest = request;
+    while (this._transitioning) await this._transitioning;
+    // Beside an open menu it cannot move the overlay: on another monitor there is no preview until the menu closes.
+    if (this.activeOverlay && this.placement.isElsewhere(request.place)) return this.closeWindowPreview(request);
+    if (!this.activeOverlay) await this.placeForRequest(request);
+    // The pointer left, or a menu opened, while the overlay moved.
+    if (this._componentDisposed || this.windowPreviewRequest !== request) return;
     this.containers.window_preview.style.removeProperty("display");
     instance.activate(request);
   }
@@ -1367,6 +1495,8 @@ export class OsSystemOverlay extends DesktopComponentBase {
     if (this.initPromise) await this.initPromise;
     if (this._componentDisposed) return null;
     const instance = this.instances.assistant_voice || await this.createOverlayComponent("assistant_voice");
+    const opens = ["open", "toggle"].includes(request.action || "open") && request.view !== "orb";
+    if (opens && !this.activeOverlay) await this.placeForRequest(request);
     return instance.handleRequest(request);
   }
 
@@ -1573,94 +1703,12 @@ OsSystemOverlay.styles = `
     box-sizing: border-box;
   }
 
-  /*
-   * Overlay container positioning.
-   *
-   * The system_overlay window is at Layer::Overlay with zero margins. The Wayland compositor
-   * applies the panel's exclusive zone so the WebView viewport origin is already offset past
-   * the panel. Therefore containers only need a small visual gap (4px) from the viewport edge
-   * — NOT the full panel height offset used before consolidation.
-   *
-   * Horizontal alignment mirrors the button position:
-   *   launcher  → left-aligned  (launched from left panel buttons)
-   *   quick     → right-aligned (launched from right system button)
-   *   calendar  → right-aligned (launched from right clock)
-   */
-
-  .panel-top .container-launcher {
-    top: 4px;
-    left: 8px;
-    width: 540px;
-    height: 600px;
-  }
-  .panel-bottom .container-launcher {
-    bottom: 4px;
-    left: 8px;
-    width: 540px;
-    height: 600px;
-  }
-  .panel-left .container-launcher {
-    top: 8px;
-    left: 4px;
-    width: 540px;
-    height: 600px;
-  }
-  .panel-right .container-launcher {
-    top: 8px;
-    right: 4px;
-    width: 540px;
-    height: 600px;
-  }
-
-  .panel-top .container-quick {
-    top: 4px;
-    right: 8px;
-    width: 360px;
-    height: fit-content;
-  }
-  .panel-bottom .container-quick {
-    bottom: 4px;
-    right: 8px;
-    width: 360px;
-    height: fit-content;
-  }
-  .panel-left .container-quick {
-    bottom: 8px;
-    left: 4px;
-    width: 360px;
-    height: fit-content;
-  }
-  .panel-right .container-quick {
-    bottom: 8px;
-    right: 4px;
-    width: 360px;
-    height: fit-content;
-  }
-
-  .panel-top .container-calendar {
-    top: 4px;
-    right: 8px;
-    width: min(720px, calc(100vw - 16px));
-    height: min(520px, calc(100vh - 16px));
-  }
-  .panel-bottom .container-calendar {
-    bottom: 4px;
-    right: 8px;
-    width: min(720px, calc(100vw - 16px));
-    height: min(520px, calc(100vh - 16px));
-  }
-  .panel-left .container-calendar {
-    top: 8px;
-    left: 4px;
-    width: min(720px, calc(100vw - 16px));
-    height: min(520px, calc(100vh - 16px));
-  }
-  .panel-right .container-calendar {
-    top: 8px;
-    right: 4px;
-    width: min(720px, calc(100vw - 16px));
-    height: min(520px, calc(100vh - 16px));
-  }
+  /* Sizes only: placePopup() puts each next to its applet, and limits it to the room on that monitor. */
+  .container-launcher { width: 540px; height: 600px; }
+  .container-quick { width: 360px; height: fit-content; }
+  .container-calendar { width: min(720px, calc(100vw - 16px)); height: min(520px, calc(100vh - 16px)); }
+  .container-tasks, .container-cloudsync { width: min(420px, calc(100vw - 24px)); height: min(480px, calc(100vh - 80px)); }
+  .container-systemmonitor { width: min(480px, calc(100vw - 16px)); height: min(600px, calc(100vh - 60px)); }
 
   .container-tasks,
   .container-cloudsync,
@@ -1688,18 +1736,6 @@ OsSystemOverlay.styles = `
     box-shadow: 0 24px 64px color-mix(in srgb, var(--os-shadow-color) 18%, transparent);
   }
 
-  .panel-top .container-tasks {
-    top: 6px;
-    left: 120px;
-    width: min(420px, calc(100vw - 24px));
-    height: min(480px, calc(100vh - 80px));
-  }
-  .panel-top .container-cloudsync {
-    top: 6px;
-    left: 155px;
-    width: min(420px, calc(100vw - 24px));
-    height: min(480px, calc(100vh - 80px));
-  }
   /* Sized comfortably for rich animation tabs, expressions, and controls */
   .container-agent {
     width: min(380px, calc(100vw - 24px)) !important;
@@ -1707,67 +1743,6 @@ OsSystemOverlay.styles = `
     height: auto !important;
     padding: 8px 10px !important;
   }
-  .panel-top .container-systemmonitor {
-    top: 4px;
-    right: 140px;
-    width: min(480px, calc(100vw - 16px));
-    height: min(600px, calc(100vh - 60px));
-  }
-  .panel-bottom .container-tasks {
-    bottom: 6px;
-    left: 120px;
-    width: min(420px, calc(100vw - 24px));
-    height: min(480px, calc(100vh - 80px));
-  }
-  .panel-bottom .container-cloudsync {
-    bottom: 6px;
-    left: 155px;
-    width: min(420px, calc(100vw - 24px));
-    height: min(480px, calc(100vh - 80px));
-  }
-  .panel-bottom .container-systemmonitor {
-    bottom: 4px;
-    right: 140px;
-    width: min(480px, calc(100vw - 16px));
-    height: min(600px, calc(100vh - 60px));
-  }
-  .panel-left .container-tasks {
-    top: 120px;
-    left: 6px;
-    width: min(420px, calc(100vw - 80px));
-    height: min(480px, calc(100vh - 24px));
-  }
-  .panel-left .container-cloudsync {
-    top: 155px;
-    left: 6px;
-    width: min(420px, calc(100vw - 80px));
-    height: min(480px, calc(100vh - 24px));
-  }
-  .panel-left .container-systemmonitor {
-    bottom: 140px;
-    left: 4px;
-    width: min(480px, calc(100vw - 16px));
-    height: min(600px, calc(100vh - 24px));
-  }
-  .panel-right .container-tasks {
-    top: 120px;
-    right: 6px;
-    width: min(420px, calc(100vw - 80px));
-    height: min(480px, calc(100vh - 24px));
-  }
-  .panel-right .container-cloudsync {
-    top: 155px;
-    right: 6px;
-    width: min(420px, calc(100vw - 80px));
-    height: min(480px, calc(100vh - 24px));
-  }
-  .panel-right .container-systemmonitor {
-    bottom: 140px;
-    right: 4px;
-    width: min(480px, calc(100vw - 16px));
-    height: min(600px, calc(100vh - 24px));
-  }
-
   .container-screenshot {
     top: 0;
     left: 0;
@@ -1964,19 +1939,6 @@ OsSystemOverlay.styles += `
   .os-transient-status.failed {
     border-color: color-mix(in srgb, var(--os-danger) 40%, transparent);
   }
-  .panel-top.source-center :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent),
-  .panel-bottom.source-center :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent){left:50%!important;right:auto!important;transform:translateX(-50%)!important}
-  .panel-top.source-right :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent),
-  .panel-bottom.source-right :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent){left:auto!important;right:8px!important;transform:none!important}
-  .panel-top.source-left :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent),
-  .panel-bottom.source-left :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent){left:8px!important;right:auto!important;transform:none!important}
-  .panel-left.source-center :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent),
-  .panel-right.source-center :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent){top:50%!important;bottom:auto!important;transform:translateY(-50%)!important}
-  .panel-left.source-right :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent),
-  .panel-right.source-right :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent){top:auto!important;bottom:8px!important;transform:none!important}
-  .panel-left.source-left :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent),
-  .panel-right.source-left :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent){top:8px!important;bottom:auto!important;transform:none!important}
-  
   .os-notification-toast-host{inline-size:100%;display:flex;flex-direction:column;gap:10px;pointer-events:none}
   .os-capture-card-slot{display:flex;flex-direction:column;align-items:flex-end;pointer-events:none}
   .os-capture-card-slot:empty{display:none}
@@ -1994,29 +1956,8 @@ OsSystemOverlay.styles += `
   @keyframes os-status-spin{to{transform:rotate(360deg)}}
   :root:is([data-launcher="fullscreen-grid"],[data-launcher="paged-grid"]) .container-launcher{inset:0!important;width:100vw!important;height:100vh!important;transform:none!important}
   :root[data-launcher="menu"] .container-launcher{width:min(640px,calc(100vw - 16px))!important;height:min(720px,calc(100vh - 16px))!important}
-  :root[data-launcher="menu"][data-launcher-align="center"] .container-launcher{left:50%!important;right:auto!important;transform:translateX(-50%)!important}
 
-  /* RTL mirroring for overlay containers and notification toasts */
-  [dir="rtl"] .panel-top.source-left :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent),
-  [dir="rtl"] .panel-bottom.source-left :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent) {
-    right: 8px !important;
-    left: auto !important;
-    transform: none !important;
-  }
-  [dir="rtl"] .panel-top.source-right :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent),
-  [dir="rtl"] .panel-bottom.source-right :is(.container-launcher,.container-quick,.container-calendar,.container-tasks,.container-cloudsync,.container-systemmonitor,.container-agent) {
-    left: 8px !important;
-    right: auto !important;
-    transform: none !important;
-  }
-  [dir="rtl"] .panel-left .container-launcher {
-    left: auto !important;
-    right: 4px !important;
-  }
-  [dir="rtl"] .panel-right .container-launcher {
-    right: auto !important;
-    left: 4px !important;
-  }
+  /* RTL mirroring for notification toasts */
   [dir="rtl"] .panel-top .os-toast-region,
   [dir="rtl"] .panel-bottom .os-toast-region {
     right: auto !important;

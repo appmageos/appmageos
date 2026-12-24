@@ -47,7 +47,7 @@ mod display_title_tests {
     }
 }
 
-fn terminate_webview(webview: &WebView) {
+pub(crate) fn terminate_webview(webview: &WebView) {
     webview.set_is_muted(true);
     webview.set_camera_capture_state(webkit6::MediaCaptureState::None);
     webview.set_microphone_capture_state(webkit6::MediaCaptureState::None);
@@ -120,7 +120,8 @@ fn relax_size_requests(widget: &gtk4::Widget, min_w: i32, min_h: i32) {
     }
 }
 
-pub fn setup_window_bridge(content_manager: &UserContentManager, window: &ApplicationWindow, _app_id: &str) {
+/// `origins`: whose pages the window shows (the system's own, or the installed app's origin).
+pub fn setup_window_bridge(content_manager: &UserContentManager, window: &ApplicationWindow, origins: &[String]) {
     let script = UserScript::new(
         r#"(() => {
 const closeHandlers = new Set();
@@ -190,16 +191,15 @@ window.__appmageDispatchGeometry = (width, height, maximized) => {
   }));
 };
 })();"#,
-        UserContentInjectedFrames::AllFrames,
+        UserContentInjectedFrames::TopFrame,
         UserScriptInjectionTime::Start,
         &[],
         &[],
     );
     content_manager.add_script(&script);
-    content_manager.register_script_message_handler("appmageWindow", None);
     let win_weak = window.downgrade();
-    content_manager.connect_script_message_received(Some("appmageWindow"), move |_, result| {
-        let Ok(request) = serde_json::from_str::<serde_json::Value>(&result.to_string()) else { return; };
+    crate::native_bridge::register(content_manager, "appmageWindow", origins, move |message| {
+        let Ok(request) = serde_json::from_str::<serde_json::Value>(message) else { return; };
         if let Some(window) = win_weak.upgrade() {
             match request["action"].as_str() {
                 Some("minimize") => window.minimize(),
@@ -289,7 +289,7 @@ pub fn bind_maximize_state(window: &ApplicationWindow, webview: &WebView) {
         if let Some(webview) = webview_weak.upgrade() {
             let script = format!(
                 "window.__appmageDispatchMaximize?.({})",
-                win.is_maximized()
+                crate::page_text::js(&win.is_maximized())
             );
             webview.evaluate_javascript(&script, None, None, None::<&gtk4::gio::Cancellable>, |_| {});
         }
@@ -298,7 +298,7 @@ pub fn bind_maximize_state(window: &ApplicationWindow, webview: &WebView) {
     let dispatch_geometry = |win: &ApplicationWindow, webview: &WebView| {
         let script = format!(
             "window.__appmageDispatchGeometry?.({}, {}, {})",
-            win.width(), win.height(), win.is_maximized()
+            crate::page_text::js(&win.width()), crate::page_text::js(&win.height()), crate::page_text::js(&win.is_maximized())
         );
         webview.evaluate_javascript(&script, None, None, None::<&gtk4::gio::Cancellable>, |_| {});
     };
@@ -342,7 +342,7 @@ pub fn spawn_app_window(_app: &Application, app_id: &str, _token: &str) {
     });
 }
 
-pub fn run_app_window(app: &Application, app_id: &str, app_url: &str, token: &str, client_decorated: bool, fullscreen: bool) {
+pub fn run_app_window(app: &Application, app_id: &str, app_url: &str, client_decorated: bool, fullscreen: bool) {
     crate::bridge::apply_theme_from_env();
     let window = ApplicationWindow::builder()
         .application(app)
@@ -365,20 +365,21 @@ pub fn run_app_window(app: &Application, app_id: &str, app_url: &str, token: &st
     }
 
     let content_manager = UserContentManager::new();
-    crate::bridge::inject_token(&content_manager, token);
+    crate::session_cookie::provide(&content_manager);
     crate::bridge::inject_dialog_api(&content_manager);
-    setup_window_bridge(&content_manager, &window, app_id);
+    setup_window_bridge(&content_manager, &window, &crate::native_bridge::system_origins());
 
     let policies = crate::bridge::default_website_policies();
     let webview = WebView::builder()
         .user_content_manager(&content_manager)
         .website_policies(&policies)
         .build();
-    crate::bridge::configure_app_webview(&content_manager, &webview);
+    crate::bridge::configure_app_webview(&content_manager, &webview, crate::view_profile::Profile::System);
+    crate::bridge_policy::lock_to_first_party(&webview);
     crate::file_access::install(&content_manager, &webview, app_id);
     crate::bridge::set_initial_background(&webview, false);
     crate::bridge::setup_webview_logging(&webview);
-    crate::bridge::setup_dialog_bridge(app, &content_manager, &webview);
+    crate::bridge::setup_dialog_bridge(app, &content_manager, &webview, &crate::native_bridge::system_origins(), crate::bridge::Requester::System);
     install_webview_close_teardown(&window, &webview, None);
     bind_maximize_state(&window, &webview);
     // A frozen page offers Wait / Reload.

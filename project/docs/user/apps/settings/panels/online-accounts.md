@@ -4,7 +4,7 @@ description: Managing cloud accounts, email, messaging, storage, and AI provider
 guide: user
 category: settings
 version: 0.3.0
-last_updated: 2026-12-18
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -39,7 +39,7 @@ Online Accounts organizes services into canonical categories derived from the `A
 | **VoIP & Telephony** | `bi-telephone-fill` | Generic SIP / Provider UAs, Telnyx, Twilio | Phone, Dialer, VoIP Agent Bridge |
 | **AI & Machine Learning** | `bi-cpu-fill` | OpenAI, Anthropic, Google Gemini, DeepSeek, Groq, OpenRouter, ElevenLabs, Deepgram | Desktop AI Assistant, Floating Avatar, STT/TTS |
 | **Cloud Object Storage** | `bi-cloud-fill` | Amazon S3 / S3-Compatible, Backblaze B2, MinIO | Cloud Drives, Cloud Sync, Backup & Restore |
-| **Developer Tools** | `bi-terminal-fill` | Claude Code CLI, Codex CLI, Antigravity CLI | Terminal, Coding Agent, CLI Session Manager |
+| **Developer Tools** | `bi-terminal-fill` | Claude Code CLI, Codex CLI | None yet. Claude Code and Codex don't work in the Assistant yet: open them from App Center to use them in the Terminal |
 | **Standard Protocols** | `bi-globe2` | Custom IMAP/SMTP, CalDAV, CardDAV | Mail, Calendar, Contacts |
 
 ---
@@ -59,7 +59,7 @@ Your AppMage login, plan, private network and sync have their own page: [AppMage
    - **OAuth 2.0**: Completes via the native secure browser flow.
    - **API Key**: Enter the API key generated from the provider console.
    - **Form Credentials**: Provide endpoint, access keys, or user/password credentials.
-   - **CLI Session**: Detects installed CLI binaries (e.g. `claude`, `codex`, `agy`) and creates an isolated, managed runtime environment.
+   - **CLI Session**: Signs in to Claude Code or Codex in its Box. The Assistant can't use this account yet, and the Terminal has its own sign-in.
 5. Review the enabled services (Mail, Calendar, Contacts, Chat, AI, Files) and click **Connect**.
 
 ---
@@ -78,7 +78,7 @@ Cloud Drives, Cloud Sync, and System Backup bind to accounts created in Online A
 
 AI providers configured in Online Accounts automatically populate the available backend list for the **AI Assistant** and **Desktop Avatar**:
 
-- **Independent Activity Routing**: In **Settings &rarr; AI Agent**, you can assign different providers for Chat, Vision, Embeddings, STT, TTS, and Coding Agent.
+- **Independent Activity Routing**: In **Settings &rarr; AI Agent**, you can assign different providers for Chat, Vision, Embeddings, STT, and TTS.
 - **Multi-User Isolation**: User A and User B have completely independent AI provider keys and model preferences.
 - **Health Gating**: If an account is paused or invalid, the AI router automatically excludes it from candidate backends.
 

@@ -15,43 +15,25 @@ import pwd
 import stat
 import sys
 import tempfile
-import types
 import unittest
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "mkosi.extra/usr/lib/appmage"))
-
-
-class FakeDBusException(Exception):
-    def __init__(self, message="", name=None):
-        super().__init__(message)
-        self.name = name
-
-    def get_dbus_name(self):
-        return self.name
-
-
-sys.modules.setdefault("dbus", types.SimpleNamespace(exceptions=types.SimpleNamespace(DBusException=FakeDBusException)))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from dbus_isolation import fake_dbus_module  # noqa: E402
+sys.modules.setdefault("dbus", fake_dbus_module())
 import dbus  # noqa: E402
 from appmage_dbus_server import machine_agent  # noqa: E402
+from root1_call import administrator  # noqa: E402
 
 
 class Service:
     def __init__(self):
-        self.commands, self.checks = [], []
+        self.commands = []
 
     def run_command(self, argv, timeout=None):
         self.commands.append(argv)
-
-    def is_session_agent(self, _sender):
-        return True
-
-    def authorize_admin(self, sender, action):
-        self.checks.append(action)
-
-    def authorize(self, sender, action):
-        self.checks.append(action)
 
 
 def config(subscription, machine="m-1", **extra):
@@ -67,6 +49,7 @@ class MachineEnrollmentAccountTests(unittest.TestCase):
         for patch in (mock.patch.object(machine_agent, "STATE", base / "machine-agent"),
                       mock.patch.object(machine_agent, "MARKER", base / "run/enrolled"),
                       mock.patch.object(machine_agent, "PUBLIC", base / "machine-enrollment.json", create=True),
+                      mock.patch.object(machine_agent, "REMOVED", base / "machine-removed.json", create=True),
                       mock.patch.object(machine_agent.pwd, "getpwnam", return_value=agent),
                       mock.patch.object(machine_agent.os, "chown")):
             patch.start()
@@ -92,8 +75,9 @@ class MachineEnrollmentAccountTests(unittest.TestCase):
         self.assertEqual("sub-a", saved["subscriptionId"], "the first account's enrolment is untouched")
         self.assertEqual("t1\n", (self.base / "machine-agent/agent-token").read_text())
         # Release (an administrator's clear), then join: allowed.
-        self.ops.clear(":1.9")
-        self.assertIn(machine_agent.ACCOUNT_ACTION, self.service.checks)
+        root = administrator()
+        root.call("RemoteAgentClear", self.ops.clear)
+        self.assertEqual([(machine_agent.ACCOUNT_ACTION, True)], root.asked)
         self.ops.write_enrollment(config("sub-b", machine="m-2"), "t2")
         self.assertEqual("sub-b", json.loads((self.base / "machine-agent/agent-config.json").read_text())["subscriptionId"])
 

@@ -82,6 +82,12 @@ service answer is a failed sync. A sync that was throttled or joined to one
 already running is reported as such, not as a fresh sync. Local readback
 never proves remote freshness.
 
+### Deleting synced contacts
+
+- Deleting a contact removes it from this computer only. A synced contact
+  stays in its account, and the question before deleting says so. Later syncs
+  do not bring it back here. Removing the account and adding it again does.
+
 ### Contact data trust rules (vCard and synced records)
 
 Names, numbers, addresses, notes and photos from connected accounts (vCard

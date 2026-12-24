@@ -1749,10 +1749,9 @@ export class OsMediaApp extends OsAppShellBase {
     this._beforeUnload = () => this._handleWindowClose();
     window.addEventListener("beforeunload", this._beforeUnload);
 
-    // Parse query parameters
-    const params = new URLSearchParams(window.location.search);
-    const fileParam = params.get("file");
-    const tabParam = params.get("tab");
+    // What the window was opened with
+    const fileParam = this.launchIntent.file;
+    const tabParam = this.launchParameter("tab");
 
     if (tabParam) {
       this.workspace.navigateToTab(tabParam);
@@ -1764,7 +1763,7 @@ export class OsMediaApp extends OsAppShellBase {
 
     // A file opened in Media while this window is open (Files, "play it" when a render is done):
     // the desktop delivers it here instead of starting a new window.
-    this.listenForOpenRequests(this.appClient?.rpcClient?.socket, params.get("windowInstanceId"));
+    this.listenForOpenRequests(this.appClient?.rpcClient?.socket, this.launchParameter("windowInstanceId"));
   }
 
   /** The window shows the section of what is playing (Internet Radio, Music or Video Library: viewForTrack). */

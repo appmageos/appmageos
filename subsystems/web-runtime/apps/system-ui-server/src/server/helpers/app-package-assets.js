@@ -20,7 +20,7 @@ export async function resolvePackageAsset(appsRoot, catalog, packageName, relati
 }
 
 export function installPackageAssetHandlers(fileServer, { appsRoot, catalog, clientIndex, development, log }) {
-  fileServer.registerHandler("/app-packages/:package/:assetPath(*)", async (req, res) => {
+  fileServer.registerHandler("/app-packages/:package/:assetPath(*)", { access: "login", bytes: "system" }, async (req, res) => {
     if (!["GET", "HEAD"].includes(req.method)) return res.status(405).send("");
     let decoded;
     try { decoded = decodeURIComponent(new URL(req.originalUrl || req.url, "http://localhost").pathname); }
@@ -33,7 +33,7 @@ export function installPackageAssetHandlers(fileServer, { appsRoot, catalog, cli
     return res.sendFile(file, error => { if (error) { log?.warn("Package asset delivery failed", { code: error.code }); if (!res.headersSent) res.status(404).send(""); } });
   });
   const resolveSdkAsset = createSdkAssetResolver(path.resolve(appsRoot, "../packages/app-sdk"));
-  fileServer.registerHandler("/app-sdk/:entry", async (req, res) => {
+  fileServer.registerHandler("/app-sdk/:entry", { access: "login", bytes: "system" }, async (req, res) => {
     if (!["GET", "HEAD"].includes(req.method)) return res.status(405).send("");
     const file = await resolveSdkAsset(new URL(req.originalUrl || req.url, "http://localhost").pathname);
     if (!file) return res.status(404).send("");
@@ -41,7 +41,7 @@ export function installPackageAssetHandlers(fileServer, { appsRoot, catalog, cli
     res.set("X-Content-Type-Options", "nosniff");
     return res.sendFile(file);
   });
-  for (const entry of catalog.flatMap(item => item.entrypoints).filter(entry => entry.route)) fileServer.registerHandler(entry.route, (req, res, next) => {
+  for (const entry of catalog.flatMap(item => item.entrypoints).filter(entry => entry.route)) fileServer.registerHandler(entry.route, { access: "login", bytes: "system" }, (req, res, next) => {
     if (path.extname(new URL(req.originalUrl || req.url, "http://localhost").pathname)) return next();
     if (!["GET", "HEAD"].includes(req.method)) return next();
     return res.sendFile(clientIndex);

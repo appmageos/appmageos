@@ -41,6 +41,7 @@ import { AiAllowanceNotifier } from "../ai/aiAllowance.js";
 import { carriedSignInPath, readCarriedSignIn, writeSignBackInHint, removeCarriedSignIn } from "../helpers/account-carry-over.js";
 import { signInPage, normalOrigin, ORIGIN_WINDOW_APP, LOGO_PATH, PAGE_CSP } from "../helpers/account-sign-in-page.js";
 import { environmentMedia } from "../helpers/availability.js";
+import { refuseOtherHosts } from "../../../../user-session-server/src/shared/own-host.js";
 
 export const CLIENT_ID = "appmage-os";
 export const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
@@ -588,6 +589,7 @@ export default class AppMageAccountService extends BaseService {
   listen(flow) {
     return new Promise((resolve, reject) => {
       const server = http.createServer((req, res) => {
+        if (refuseOtherHosts(req, res)) return;
         this.onCallback(flow, req, res).catch((error) => {
           this.log.warn(`AppMage Account callback failed: ${error.message}`);
           if (!res.headersSent) this.sendPage(res, 500, "failed", flow).catch(() => res.end());

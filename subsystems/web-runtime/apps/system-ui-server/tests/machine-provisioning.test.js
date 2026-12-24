@@ -3,11 +3,11 @@
 // session handed to the OS user. Everything outside is a fake; the order and the files are real.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { MachineProvisioning, devIncusMetadata, checkPlan, APPLIED_MARKER, FAILED_MARKER, PROVISIONING_KEYS, provisionedSignInPath } from "../src/server/services/provisioning/MachineProvisioning.js";
-import { MACHINE_POLICY_PATH, assertMachineFeature, machineFeatureAllowed } from "../src/server/helpers/machine-policy.js";
+import { BOOT_SWITCHES, MACHINE_FEATURE_WORDS, MACHINE_POLICY_PATH, assertMachineFeature, machineBootAllowed, machineFeatureAllowed } from "../src/server/helpers/machine-policy.js";
 import { enrollmentPathsIn } from "../src/server/services/OSSupernet.js";
 // Provisioning runs before any login: it writes into the account's /var store (from the resolver) and the
 // files move into the home at the first login (user-home-persistence.md section 1b).
@@ -152,6 +152,35 @@ test("devIncus: the reference, the portal and the machine name come from the gue
   assert.deepEqual(await none.read(), {});
   const noSocket = devIncusMetadata({ exists: async () => false, request: async () => { throw new Error("no"); } });
   assert.deepEqual(await noSocket.read(), {});
+});
+
+test("machine policy: one that can't be read turns off what it could govern, until it can be read", { skip: process.getuid?.() === 0 }, async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "policy-"));
+  const folder = path.join(dir, "config"); const file = path.join(folder, "machine-policy.json");
+  const refused = async (why) => {
+    for (const name of Object.keys(MACHINE_FEATURE_WORDS).filter((n) => n !== "installer")) {
+      await assert.rejects(assertMachineFeature(name, file), { code: "MACHINE_POLICY", feature: name }, why);
+    }
+    for (const name of BOOT_SWITCHES) assert.equal(await machineBootAllowed(name, file), false, why);
+  };
+  try {
+    assert.equal(await machineFeatureAllowed("mailSend", file), true, "no folder: no policy");
+    await mkdir(folder);
+    await writeFile(file, JSON.stringify({ schemaVersion: 1, features: { sync: false } }));
+    assert.equal(await machineFeatureAllowed("mailSend", file), true);
+    await chmod(folder, 0o600); await refused("closed folder");
+    await chmod(folder, 0o755);
+    assert.equal(await machineFeatureAllowed("mailSend", file), true, "opened again, with the same time");
+    await writeFile(file, "[]"); await refused("not a policy");
+    await writeFile(file, '{"features": '); await refused("damaged");
+    await rm(file);
+    await writeFile(file, "{}", { mode: 0o000 }); await refused("closed file");
+    await rm(file);
+    assert.equal(await machineFeatureAllowed("mailSend", file), true, "no file: no policy");
+  } finally {
+    await chmod(folder, 0o755).catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("machine policy: an explicit false turns a feature off with plain words; no file allows everything", async () => {

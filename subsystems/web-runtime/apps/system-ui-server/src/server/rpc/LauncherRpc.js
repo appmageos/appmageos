@@ -85,7 +85,7 @@ export default class LauncherRpc extends BaseRpc {
     return (await this.recent()).list({ limit: limit ?? 12 });
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", everyday: true, check: "LauncherRpc.getRecentFiles",
+  @rpcMethod({ paths: { path: "none" }, permission: "system-only", risk: "local-write", everyday: true, check: "LauncherRpc.getRecentFiles",
     description: "Remove one file from the recent files (the start menu's Recommended list). The file itself is not touched.",
     intents: ["remove from recommended", "remove this file from recent files", "take a file off my recent files but keep it", "hide this from the start menu's recent list"],
     example: { path: "~/Documents/report.pdf" },

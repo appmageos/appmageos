@@ -168,10 +168,12 @@ with tarfile.open(path, mode="r:") as archive:
 if size > pathlib.Path(path).stat().st_size:
     raise ValueError("invalid size")
 `;
+import { childEnvironment } from "@appmage/app-sdk/server";
 
 async function validateArchive(path, digest) {
   await new Promise((resolve, reject) => {
     const child = spawn("/usr/bin/python3", ["-I", "-c", validateTar, path, digest], {
+      env: childEnvironment(),
       timeout: 120000, stdio: "ignore"
     });
     child.once("error", reject);

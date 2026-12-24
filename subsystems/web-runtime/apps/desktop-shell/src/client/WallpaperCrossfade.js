@@ -131,7 +131,7 @@ export class WallpaperCrossfade {
         await image.decode();
       } catch (error) {
         // Still shown: the CSS background loads it the slow way rather than not at all.
-        this.log.warn("Wallpaper picture could not be decoded ahead", { url, error: error?.message });
+        this.log.warn("Wallpaper picture could not be decoded ahead", { error: error?.message });
       }
       if (token !== this.token) return false;
       this.kept = image; // keeps the decoded picture referenced while it is on screen

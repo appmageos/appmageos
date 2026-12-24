@@ -10,7 +10,7 @@ case ${1:---estimate} in
     ;;
   --configure) exec bash scripts/test/webkit-bootstrap.sh ;;
   --estimate)
-    printf '%s\n' "webkitgtk-6.0 $version.1 $flags" '16 vCPU, 250 GB data, 12000 seconds maximum, below USD 1.84 compute cap. No build started.'
+    printf '%s\n' "webkitgtk-6.0 $version.4 $flags" '16 vCPU, 250 GB data, 12000 seconds maximum, below USD 1.84 compute cap. No build started.'
     ;;
   --prepare)
     prepare_webkit "$2" "$3"

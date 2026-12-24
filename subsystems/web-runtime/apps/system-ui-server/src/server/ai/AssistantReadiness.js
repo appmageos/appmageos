@@ -249,6 +249,7 @@ export class AssistantReadinessTracker {
     this._scheduleRecheck(next, noChatModel);
     if (changed) {
       this.log?.info?.("Assistant readiness", { reason: next.reason, chat: next.chat, voice: next.voice, connecting: next.connecting, connectivity: next.connectivity });
+      // events: assistant-readiness-changed
       this.appServer?.io?.emit?.(READINESS_EVENT, next);
     }
     return next;

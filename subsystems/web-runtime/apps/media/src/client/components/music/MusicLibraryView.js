@@ -162,7 +162,7 @@ export class MusicLibraryView {
           <i class="bi ${detail.type === "album" ? "bi-disc-fill" : "bi-person-fill"}"></i>
         </div>
         <div class="media-detail-info">
-          <div class="media-detail-tag">${detail.type.toUpperCase()}</div>
+          <div class="media-detail-tag">${esc(detail.type.toUpperCase())}</div>
           <h1 class="media-detail-title">${esc(detail.name)}</h1>
           <div class="media-detail-meta">${detail.artist ? `${esc(detail.artist)} • ` : ""}${this.songs.length} tracks</div>
           <div class="media-detail-actions">

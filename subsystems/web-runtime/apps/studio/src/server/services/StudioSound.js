@@ -23,6 +23,7 @@ import {
   takeClicks, voiceGain, SFX_DEFAULTS, SPEECH_ROLES,
 } from "../render/AudioDesign.js";
 import { builtinSounds, localSounds, recipeKey, renderSound, CLEAN_LICENSES, cleanLicense } from "../render/SoundLibrary.js";
+import { childEnvironment } from "@appmage/app-sdk/server";
 
 const r2 = v => Math.round(v * 100) / 100;
 export const BED_LUFS = -24;      // a bed sits about 6 LU under narration before ducking
@@ -291,7 +292,7 @@ export async function soundSfx(service, StudioError, { project, clicks = true, t
 /** Decode a file to float samples (mono by default; channels null keeps its own), streamed into `onSamples` (never held whole in memory). */
 export function decodeMono(file, { rate = 48000, onSamples, signal, filters = null, channels = 1 }) {
   return new Promise((resolve, reject) => {
-    const child = spawn("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-i", file, "-vn", ...(filters ? ["-af", filters] : []), ...(channels ? ["-ac", String(channels)] : []), "-ar", String(rate), "-f", "f32le", "pipe:1"], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-i", file, "-vn", ...(filters ? ["-af", filters] : []), ...(channels ? ["-ac", String(channels)] : []), "-ar", String(rate), "-f", "f32le", "pipe:1"], { env: childEnvironment(), stdio: ["ignore", "pipe", "pipe"] });
     let rest = Buffer.alloc(0), stderr = "";
     const abort = () => child.kill("SIGTERM");
     signal?.addEventListener("abort", abort, { once: true });

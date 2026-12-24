@@ -343,6 +343,22 @@ test("a modal dialog closes at its deadline and the next queued one is shown", a
   await service.closeTransientSurface({ requestId: "second", generation: service.activeTransientByLane.get("modal").generation });
 });
 
+test("a dialog with no host to show it is not kept as open, so the next one is shown", async () => {
+  const { service, emitted } = serviceFixture();
+  service.transientModalQueue = [];
+  service.resolveTransientAnchor = async () => ({ x: 0, y: 0 });
+  const host = service.transientTarget();
+  service.transientTarget = () => null;
+  service.awaitTransientTarget = async () => null;
+  await assert.rejects(service.openTransientSurface({ component: "dialog", lane: "modal", requestId: "unseen", placement: "center", deadlineMs: 60000 }), /TRANSIENT_HOST_UNAVAILABLE/);
+  assert.equal(service.activeTransientByLane.size, 0);
+  service.transientTarget = () => host;
+  const next = await service.openTransientSurface({ component: "dialog", lane: "modal", requestId: "seen", placement: "center", deadlineMs: 60000 });
+  assert.equal(next.queued, undefined);
+  assert.ok(emitted.some((e) => e.name === "transient-surface-open" && e.payload.requestId === "seen"));
+  await service.closeTransientSurface({ requestId: "seen", generation: next.generation });
+});
+
 test("login bubbles retain on-demand keyboard through the service and overlay", async () => {
   const { service, emitted } = serviceFixture();
   const behavior = { keyboard: "on-demand", dismissOnOutsideClick: true };

@@ -13,6 +13,11 @@ function dayBounds(offsetDays = 0) {
   return { start: start.toISOString(), end: end.toISOString() };
 }
 
+/** Which days of a repeating event a change is for. */
+const SCOPE = "Of a repeating event: event (one day, by that day's id), following (that day and all later ones) or series (every day); ask when the person didn't say which";
+/** Whether the account mails the event's guests; without it, all of them. */
+const notifyAttendees = z.enum(["all", "external_only", "none"]).optional().describe("Who of the guests is mailed about it (default all)");
+
 /** A time the calendar can store: ISO-like and parseable ("Friday at one" is not). */
 export function isTime(value) {
   return /^\d{4}-\d{2}-\d{2}/u.test(String(value || "")) && Number.isFinite(Date.parse(value));
@@ -107,19 +112,19 @@ export const CALENDAR_CLI = defineCliGroup({
     },
     update: { allowance: asksAgain("may be saved to an online account that other people see"),
       description: "Change an event", risk: "local-write", effect: { effect: "change", target: (a) => (a?.eventId ? `calendar:event:${a.eventId}` : null) },
-      flags: { title: "-t, --title <title>", location: "-l, --location <loc>", start: "-s, --start <iso>", end: "-e, --end <iso>", scope: "--scope <scope>" },
+      flags: { title: "-t, --title <title>", location: "-l, --location <loc>", start: "-s, --start <iso>", end: "-e, --end <iso>", scope: "--scope <scope>", notifyAttendees: "--notify <all|external_only|none>" },
       intents: ["move my appointment", "reschedule", "change the meeting"],
       examples: [{ args: { eventId: "e42", start: "2026-12-08T15:00", end: "2026-12-08T16:00" } }],
       // the event's own field names (CalendarRpc.updateEvent's patch) are the same inputs
       aliases: { startAtUtc: "start", endAtUtc: "end" },
-      args: z.object({ eventId: z.string().min(1), title: z.string().optional(), location: z.string().optional(), start: z.string().optional(), end: z.string().optional(), scope: z.enum(["event", "following", "series"]).default("event") }),
+      args: z.object({ eventId: z.string().min(1), title: z.string().optional(), location: z.string().optional(), start: z.string().optional(), end: z.string().optional(), scope: z.enum(["event", "following", "series"]).default("event").describe(SCOPE), notifyAttendees }),
       positional: ["eventId"],
-      to: (a) => ({ rpc: "CalendarRpc.updateEvent", params: { eventId: a.eventId, scope: a.scope, patch: {
+      to: (a) => ({ rpc: "CalendarRpc.updateEvent", params: { eventId: a.eventId, scope: a.scope, ...(a.notifyAttendees ? { notifyAttendees: a.notifyAttendees } : {}), patch: {
         ...(a.title ? { title: a.title } : {}), ...(a.location ? { location: a.location } : {}),
         ...(a.start && isTime(a.start) ? { startAtUtc: utcTime(a.start) } : a.start ? { startAtUtc: a.start } : {}), ...(a.end && isTime(a.end) ? { endAtUtc: utcTime(a.end) } : a.end ? { endAtUtc: a.end } : {}),
       } } }),
     },
-    delete: { description: "Delete an event", risk: "destructive", flags: { scope: "--scope <scope>" }, effect: { effect: "destructive", target: (a) => (a?.eventId ? `calendar:event:${a.eventId}` : null) }, intents: ["cancel the meeting", "remove the event"], examples: [{ cmd: "calendar delete e42" }], args: z.object({ eventId: z.string().min(1), scope: z.enum(["event", "following", "series"]).default("event") }), positional: ["eventId"], to: (a) => ({ rpc: "CalendarRpc.deleteEvent", params: a }) },
+    delete: { description: "Delete an event", risk: "destructive", flags: { scope: "--scope <scope>", notifyAttendees: "--notify <all|external_only|none>" }, effect: { effect: "destructive", target: (a) => (a?.eventId ? `calendar:event:${a.eventId}` : null) }, intents: ["cancel the meeting", "remove the event"], examples: [{ cmd: "calendar delete e42" }], args: z.object({ eventId: z.string().min(1), scope: z.enum(["event", "following", "series"]).default("event").describe(SCOPE), notifyAttendees }), positional: ["eventId"], to: (a) => ({ rpc: "CalendarRpc.deleteEvent", params: a }) },
     // The organiser is told.
     respond: { description: "Accept, decline or tentatively accept", risk: "outward", effect: { effect: "outward", target: (a) => (a?.eventId ? `calendar:event:${a.eventId}` : null) }, intents: ["accept the invite", "decline the meeting"], examples: [{ cmd: "calendar respond e42 accepted" }], args: z.object({ eventId: z.string().min(1), response: z.enum(["accepted", "declined", "tentative"]) }), positional: ["eventId", "response"], to: (a) => ({ rpc: "CalendarRpc.respondToEvent", params: a }) },
     "delete-cal": { description: "Delete a calendar (and its events)", risk: "destructive", args: ["calendarId"], rpc: "deleteCalendar", params: (a) => ({ calendarId: a.calendarId }) },

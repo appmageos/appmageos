@@ -288,7 +288,8 @@ class appmage_a11y_output_t : public wf::per_output_plugin_instance_t
     };
     wf::axis_callback zoom_axis = [=] (wlr_pointer_axis_event *ev)
     {
-        if (!output->can_activate_plugin(&grab_interface) ||
+        // The magnifier works on the lock screen too, where every other plugin is held back.
+        if (!output->can_activate_plugin(&grab_interface, wf::PLUGIN_ACTIVATION_IGNORE_INHIBIT) ||
             (ev->orientation != WL_POINTER_AXIS_VERTICAL_SCROLL))
         {
             return false;

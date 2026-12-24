@@ -2,7 +2,8 @@
 """Apply the persisted typed AppMage firewall generation during boot."""
 import subprocess
 
-from appmage_dbus_server.firewall import FirewallOperations,FirewallStore
+from appmage_dbus_server.firewall import FirewallOperations,FirewallStore,default_policy
+from appmage_dbus_server.mesh import MeshOperations,TABLE as MESH_TABLE
 from appmage_logging import StructuredLogger
 
 LOG=StructuredLogger("appmage-firewall")
@@ -13,8 +14,20 @@ class BootService:
     def run_command(arguments,timeout=30):
         return subprocess.run(arguments,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,check=True,timeout=timeout)
 
+def deny_mesh_until_configured(service):
+    """The mesh interface accepts nothing until meshd has set its list. A running mesh's list stays."""
+    try:service.run_command(["nft","list","table","inet",MESH_TABLE])
+    except subprocess.CalledProcessError:MeshOperations(service).apply([])
+
 def main():
-    operations=FirewallOperations(BootService(),FirewallStore());record=operations.store.get();operations.apply_record(record,record)
+    service=BootService();operations=FirewallOperations(service,FirewallStore())
+    try:deny_mesh_until_configured(service)
+    except Exception as error:LOG.event("error","firewall.boot.mesh_failed",f"Mesh interface could not be closed: {type(error).__name__}")
+    try:record=operations.store.get();operations.apply_record(record,record)
+    except Exception as error:
+        # A stored policy that can't be read or applied never leaves the computer open.
+        LOG.event("error","firewall.boot.fallback",f"Stored firewall policy not applied ({type(error).__name__}); using the default policy.")
+        record=default_policy();operations.apply_record(record,record)
     LOG.event("info","firewall.boot.applied","Persisted firewall policy applied during boot.",generation=record["generation"],supernetLan=record["supernet"]["shareLan"],supernetExit=record["supernet"]["exitGateway"])
 
 if __name__=="__main__":main()

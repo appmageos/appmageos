@@ -24,6 +24,11 @@ export class StorePortal {
   async base() {
     const value = String(await this.baseUrl() || "").replace(/\/+$/u, "");
     if (!/^https?:\/\/[^/]+/u.test(value)) throw problem("STORE_UNAVAILABLE", "The AppMageOS store's address is not set on this computer.");
+    // Listings, packages and the sign-in all come from here: only over a connection that proves who answers.
+    const { protocol, hostname } = new URL(value);
+    if (protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(hostname)) {
+      throw problem("STORE_INSECURE", "The AppMageOS store's address on this computer does not start with https, so nothing is loaded from it.");
+    }
     return value;
   }
 

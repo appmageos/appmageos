@@ -11,7 +11,7 @@
 
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { BaseClass } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseClass, SharedStores, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { ModelState } from "./LocalModelRegistry.js";
 import { LocalModelCatalogService } from "./LocalModelCatalogService.js";
 
@@ -94,7 +94,7 @@ export class DefaultRunnerLauncher {
         `-p`, `MemoryMax=${memoryMaxMb}M`,
         `-p`, `MemoryHigh=${Math.round(memoryMaxMb * 0.85)}M`,
         "--", ...execCommand,
-      ], { stdio: "ignore", detached: true });
+      ], { env: childEnvironment(), stdio: "ignore", detached: true });
       child.once("spawn", () => { child.unref(); resolve(); });
       child.once("error", reject);
     });
@@ -249,7 +249,12 @@ export class LocalAiOrchestrator extends BaseClass {
     try {
       // 1. Download if missing (§10.2) -- transparent, same DownloadManager flow as
       // manual/first-boot.
-      const modelState = this.registry.getState(entryId);
+      let modelState = this.registry.getState(entryId);
+      if (modelState.state === ModelState.NOT_DOWNLOADED) {
+        // Root may have proven it, or another account installed it, since this session looked.
+        await this.registry.reconcile();
+        modelState = this.registry.getState(entryId);
+      }
       if (modelState.state !== ModelState.DOWNLOADED && !this.downloadOnDemand) {
         // Not an engine error: the registry keeps the model's real state (not downloaded).
         throw Object.assign(new Error(`The on-device model '${entryId}' is not downloaded. Download it in Settings › AI Models.`), { code: "LOCAL_MODEL_NOT_DOWNLOADED", keepState: true });
@@ -361,9 +366,8 @@ export class LocalAiOrchestrator extends BaseClass {
     // path for a real build.
     const LLAMA_SERVER_BIN = "/usr/lib/appmage/llama/llama-server";
     const LOCAL_SPEECH_SERVER_BIN = "/usr/lib/appmage/local-speech-server/appmage-local-speech-server";
-    const AI_MODELS_ROOT = "/var/lib/appmage/ai-models";
     const variant = this.registry.getState(entryId).variant;
-    const entryDir = `${AI_MODELS_ROOT}/${entry?.kind}/${entryId}`;
+    const entryDir = new SharedStores().modelFolder(String(entry?.kind), entryId);
 
     if (entry?.kind === "llm" || entry?.kind === "embed") {
       const fileName = variant?.hfFile || variant?.hfFiles?.[0];

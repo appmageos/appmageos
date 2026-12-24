@@ -3,7 +3,7 @@ title: "Try It Live"
 description: Booting and exploring AppMageOS in read-only live mode without modifying local disks.
 guide: user
 version: 0.2.0
-last_updated: 2026-12-01
+last_updated: 2026-12-21
 maturity: implemented
 ---
 
@@ -47,3 +47,6 @@ Try session resets on reboot without copying the OS root into memory.
 ## Tips
 
 > **Tip:** Ready to keep it? Open **Install AppMageOS** from the Application Launcher to make the USB drive portable or install on a computer. Updates aren't offered in live mode, because nothing is kept between restarts.
+
+For a short overview of trying AppMageOS this way, see
+[Try Linux from a USB stick without installing](https://os.appmage.online/try-linux-from-usb).

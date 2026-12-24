@@ -77,7 +77,7 @@ async function build() {
   app.onTabClosed = function (id) { this._tabs = this._tabs.filter(tab => tab.id !== id); if (this.activeTabId === id) this.activeTabId = this._tabs[0].id; };
   app.newTab = function (start) { const tab = { id: `tab-${this._tabs.length + 1}`, path: start, history: [start], historyIndex: 0, selectedItems: [] }; this._tabs.push(tab); this.activeTabId = tab.id; this.updateWorkspace(); };
   const domain = new FilesModel({ app, isLive: () => app.liveFlag !== false });
-  domain.pollMs = 600; domain.transferWaitMs = 1500;
+  domain.pollMs = 600; domain.transferWaitMs = 20_000; // a busy disk may take seconds; a test that waits in vain sets less
   const commands = filesContract(domain);
   app.model = domain; app.applicationContract = commands;
   await app.updateWorkspace();

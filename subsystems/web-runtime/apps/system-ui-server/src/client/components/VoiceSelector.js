@@ -1,3 +1,4 @@
+import { escapeHtml } from "../core/Security.js";
 // subsystems/web-runtime/apps/system-ui-server/src/client/components/VoiceSelector.js
 //
 // Interactive, glassmorphic Voice Selector component for AppMageOS.
@@ -165,8 +166,8 @@ export class VoiceSelector extends DesktopComponentBase {
       const item = document.createElement("div");
       item.className = `vs-voice-item ${isSelected ? "selected" : ""}`;
 
-      const providerBadge = `<span class="vs-badge vs-badge-provider">${v.provider}</span>`;
-      const genderBadge = `<span class="vs-badge vs-badge-gender">${v.gender || "neutral"}</span>`;
+      const providerBadge = `<span class="vs-badge vs-badge-provider">${escapeHtml(v.provider)}</span>`;
+      const genderBadge = `<span class="vs-badge vs-badge-gender">${escapeHtml(v.gender || "neutral")}</span>`;
       const realtimeBadge = v.isRealtime ? `<span class="vs-badge vs-badge-realtime" data-i18n="Realtime">Realtime</span>` : "";
 
       item.innerHTML = `
@@ -223,7 +224,7 @@ export class VoiceSelector extends DesktopComponentBase {
             </select>
             <select class="vs-select vs-provider-select">
               <option value="all">${this.t("All Providers")}</option>
-              ${this.availableProviders.map((p) => `<option value="${p}">${p.toUpperCase()}</option>`).join("")}
+              ${this.availableProviders.map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p.toUpperCase())}</option>`).join("")}
             </select>
           </div>
         </div>
@@ -307,8 +308,5 @@ export class VoiceSelector extends DesktopComponentBase {
     }
   }
 
-  _escape(str) {
-    if (str === null || str === undefined) return "";
-    return String(str).replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
-  }
+  _escape(str) { return escapeHtml(str); }
 }

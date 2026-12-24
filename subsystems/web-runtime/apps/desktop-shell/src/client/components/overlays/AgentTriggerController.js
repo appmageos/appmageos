@@ -1,3 +1,5 @@
+import { fieldOwnsKey } from "@appmage/app-sdk/component";
+
 /**
  * Trigger controller for the Agent app (org.appmage.Agent).
  *
@@ -51,6 +53,7 @@ export class AgentTriggerController {
 
   _startHotkeySource(fire) {
     const handler = (event) => {
+      if (fieldOwnsKey(event)) return;
       const { key, ctrlKey = false, altKey = false, shiftKey = false, metaKey = false } = this.hotkey;
       if (
         event.key?.toLowerCase() === key.toLowerCase() &&

@@ -127,7 +127,7 @@ test("dialog titles and administrator elevation use the shared single-flight con
   const settings=read("subsystems/web-runtime/apps/settings/src/client/components/OsSettingsShell.js");
   const appCenter=readComponent("OsAppCenterApp");
   assert.match(base,/const elevationFlights = new Map/);
-  assert.match(base,/active\?\.scopeKey === scopeKey/);
+  assert.match(base,/active\?\.requestKey === requestKey/);
   assert.match(base,/if \(active\)[\s\S]+return this\.requestElevationForApp\(app, scopes, options\)/);
   assert.match(base,/Preparing administrator authorization/);
   assert.match(base,/validate: password => this\.rpc\("OSElevationRpc\.requestElevation"/);

@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Pins one package to an exact, unmodified version from a specific Arch
 # Linux Archive snapshot date, independent of the main snapshot pin in
-# mkosi.pacman/etc/pacman.d/mirrorlist -- for "keep this one package back
+# mkosi.conf's Mirror= -- for "keep this one package back
 # for now" without rebuilding it from source. See
 # mkosi.custom-packages/README.md for the companion mechanism
 # (scripts/build-custom-package.sh) when you need a *patched* build
@@ -12,10 +12,9 @@ set -euo pipefail
 #
 # Downloads the real prebuilt .pkg.tar.zst directly -- no compile, so
 # this is fast and has zero build-toolchain risk. Not signature-verified
-# beyond archive.archlinux.org's own TLS (pacman's own SigLevel=Never in
-# this repo's pacman.conf already trusts local/PackageDirectories=
-# content unconditionally -- same trust boundary as
-# build-custom-package.sh's own output).
+# beyond archive.archlinux.org's own TLS (mkosi
+# trusts what is in PackageDirectories= -- same trust boundary as
+# build-custom-package.sh's own output; the allowlist pins each file).
 
 readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly REPO_DIR="$ROOT_DIR/.runtime/custom-packages"

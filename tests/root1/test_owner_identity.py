@@ -67,7 +67,7 @@ class ReusedUidTests(unittest.TestCase):
                                actions=["delete", "keep-blocked"])
         self.reuse_uid()
         ops = InteractionOperations(types.SimpleNamespace(
-            sender_uid=lambda sender: int(sender), authorize=lambda *a, **k: None), store)
+            sender_uid=lambda sender: int(sender), require=lambda *a, **k: None), store)
         self.assertEqual([], json.loads(ops.list(str(UID))))
         with self.assertRaises(sys.modules["dbus"].exceptions.DBusException):
             ops.get(request["requestId"], str(UID))

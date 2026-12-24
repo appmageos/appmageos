@@ -66,13 +66,14 @@ describe("per-user session runtime", () => {
       gatewayUser: "appmage-gateway",
       spawn,
     });
+    // The folder last: whoever can see a socket can also open it.
     expect(commands).toEqual([
-      ["/usr/bin/setfacl", "-m", "u:appmage-gateway:--x", "/run/appmage/sessions/1000"],
       ["/usr/bin/setfacl", "-m", "u:appmage-gateway:rw-", "/run/appmage/sessions/1000/runtime.sock"],
       ["/usr/bin/setfacl", "-m", "u:appmage-gateway:rw-", "/run/appmage/sessions/1000/transport.sock"],
-      ["/usr/bin/setfacl", "-m", "u:appmage-agent:--x", "/run/appmage/sessions/1000"],
+      ["/usr/bin/setfacl", "-m", "u:appmage-gateway:--x", "/run/appmage/sessions/1000"],
       ["/usr/bin/setfacl", "-m", "u:appmage-agent:rw-", "/run/appmage/sessions/1000/runtime.sock"],
       ["/usr/bin/setfacl", "-m", "u:appmage-agent:rw-", "/run/appmage/sessions/1000/transport.sock"],
+      ["/usr/bin/setfacl", "-m", "u:appmage-agent:--x", "/run/appmage/sessions/1000"],
     ]);
   });
 
@@ -357,6 +358,7 @@ describe("per-user session runtime", () => {
     });
     server.httpHandlers.push({
       pattern: "/test-stream",
+      record: { access: "session", bytes: "system" },
       handler: async (req, res) => {
         res.sendFile("package.json");
       }

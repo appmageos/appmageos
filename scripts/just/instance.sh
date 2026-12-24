@@ -15,6 +15,7 @@
 #   instance.sh lan attach|detach|status --name <name> [--address a.b.c.d/len] [--segment N] (see instance-lan.sh)
 #   instance.sh set-login-secret|login|clear-login-secret|auth-prompt --instance <name> [--user <user>] (see instance-login.sh)
 #   instance.sh pointer --instance <name> [--at X,Y|corner] [--uid <uid>] (move the real pointer; see instance-pointer.sh)
+#   instance.sh monitor status|enable|plug|unplug --instance <name> [--connector Virtual-2] (see instance-monitor.sh)
 #   instance.sh usb-attach|usb-detach --name <name> --usb VENDOR:PRODUCT (running VM only, no reboot)
 #   instance.sh remote-vm configure|install|start|stop|status|uninstall --name <name> ... (see remote-vm.sh)
 #   instance.sh usb-install --instance <name> --creds-from <instance> [--user <u>] (see usb-install.sh)
@@ -35,6 +36,8 @@ case "$ACTION" in
   login|set-login-secret|clear-login-secret|auth-prompt) exec "$ROOT_DIR/scripts/just/instance-login.sh" "$ACTION" "$@" ;;
   # Move the real pointer (showcase takes park it in a corner so no hover tooltip shows).
   pointer) exec "$ROOT_DIR/scripts/just/instance-pointer.sh" "$@" ;;
+  # A second monitor: switch a VM's head on, take it away and give it back.
+  monitor) exec "$ROOT_DIR/scripts/just/instance-monitor.sh" "$@" ;;
   # A dev VM on a remote KVM host (registered as type hardware): power/boot medium.
   remote-vm) exec "$ROOT_DIR/scripts/just/remote-vm.sh" "$@" ;;
   # Boot a local VM from the disk its installer wrote, without the stick, as a machine

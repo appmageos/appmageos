@@ -41,6 +41,17 @@ group-writable `/etc/subuid`, so it never reached the desktop.
    `target/` folder inside the checkout (an in-place cargo build) is stray
    build output: remove it, then link again with `just cargo-targets`.
 
+6. **Our WebKit packages:** `just build-webkit --admit`, then
+   `just build-webkit --check-admission`, which must name three packages. Without
+   them the build goes on with the stock engine
+   ([why](../docs/architecture/specs/webkit-webrtc.md#local-admission)). A clone
+   that has no access to the packages builds with the stock engine; say so in the
+   report.
+7. **Bun:** `bun --version` prints the version that `scripts/fetch-bun.sh` pins
+   (1.4.5), also when the workstation has a newer one. If not, put the pinned one
+   first: `scripts/fetch-bun.sh <folder>/bun` and `export PATH=<folder>:$PATH`
+   ([why](../docs/architecture/specs/release-build-provenance-and-development-isolation.md#bun)).
+
 ## 3. Space
 
 1. `df -h "$(readlink -f .runtime)"`: at least 30 GB free is comfortable. The
@@ -54,6 +65,7 @@ group-writable `/etc/subuid`, so it never reached the desktop.
 1. `just build-os dev`, run in the background with its log under
    `.runtime/build-logs/<timestamp>.log`.
 2. Don't edit `scripts/build-os.sh` while it runs (bash reads it by offset).
+3. The log names the engine: "Verified webkitgtk-6.0-…", or "Using stock".
 
 ## 5. Verify before anyone uses it
 

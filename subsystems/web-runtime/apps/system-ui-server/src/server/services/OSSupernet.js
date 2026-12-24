@@ -1,4 +1,5 @@
 import { readFile, writeFile, mkdir, unlink } from 'fs/promises';
+import { CONTROL_CHANNEL_TEXT, controlChannelCode, controlChannelText } from '../../client/core/ControlChannel.js';
 import { existsSync } from 'fs';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -6,6 +7,7 @@ import { dirname } from 'path';
 import { resolveBuildDefaultPortalUrl, reachableFromHere } from './portalUrlDefaults.js';
 import { MeshInspector } from '../mesh/MeshInspector.js';
 import { appmageStateDir } from '../helpers/user-data-paths.js';
+import { MACHINE_REMOVED_PATH, dropRemovedEnrollment, giveUpEnrollment } from '../helpers/machine-enrollment.js';
 
 const getUid = () => (typeof process.getuid === 'function' ? process.getuid() : 1000);
 /**
@@ -17,6 +19,7 @@ const getUid = () => (typeof process.getuid === 'function' ? process.getuid() : 
 export const enrollmentPathsIn = (dir) => ({
   dir,
   agentConfig: `${dir}/agent-config.json`,
+  // protected-place: `dir` comes from the registry (sessionEnrollmentPaths) or is root's own at first boot
   agentToken: `${dir}/agent-token`,
   machineAccount: `${dir}/machine-account.json`
 });
@@ -56,6 +59,7 @@ export function portalLinkLabel(enrolled, link) {
   if (!enrolled) return 'Not joined';
   if (link?.up) return 'Connected';
   if (link?.state === 'rejected') return 'Joined, the portal refused this computer';
+  if (link?.state === 'offline') return link.code === 'network-sign-in' ? 'Joined, network needs sign-in' : 'Joined, no internet';
   if (link?.state === 'awaiting-ack' || link?.state === 'connecting') return 'Joined, waiting for the portal';
   return "Joined, can't reach the portal";
 }
@@ -103,7 +107,7 @@ export default class OSSupernet {
     this.appServer      = appServer;
     this.config         = config;
     this.paths          = { agentConfig: AGENT_CONFIG_PATH, agentToken: AGENT_TOKEN_PATH,
-      machineAccount: MACHINE_ACCOUNT_PATH, portalLeavePending: PORTAL_LEAVE_PENDING_PATH, portalReleasePending: PORTAL_RELEASE_PENDING_PATH, machineEnrollment: MACHINE_ENROLLMENT_PATH };
+      machineAccount: MACHINE_ACCOUNT_PATH, portalLeavePending: PORTAL_LEAVE_PENDING_PATH, portalReleasePending: PORTAL_RELEASE_PENDING_PATH, machineEnrollment: MACHINE_ENROLLMENT_PATH, machineRemoved: MACHINE_REMOVED_PATH };
     this.fetchImpl      = null; // tests
     this.account        = null; // { name, email } of the account this computer joined, when known
     this.log            = appServer?.log || console;
@@ -115,6 +119,7 @@ export default class OSSupernet {
   }
 
   async initialize() {
+    await this._dropRemovedEnrollment();
     // Load saved enrollment state
     if (existsSync(this.paths.agentConfig)) {
       try {
@@ -156,12 +161,28 @@ export default class OSSupernet {
     return true;
   }
 
+  /** The account removed this computer, or somebody left it here: this session's copy goes too. */
+  async _dropRemovedEnrollment() {
+    const { agentConfig, machineRemoved } = this.paths;
+    const removed = await dropRemovedEnrollment({ agentConfig, files: this._enrollmentFiles(), removedPath: machineRemoved });
+    if (!removed || !this.enrolled || this.machineId !== removed) return;
+    this.log.info?.(`OSSupernet: machine ${removed} is no longer in its account`);
+    this._notJoined();
+  }
+
+  _enrollmentFiles() { return [this.paths.agentConfig, this.paths.agentToken, this.paths.machineAccount]; }
+
+  _notJoined() {
+    Object.assign(this, { enrolled: false, machineWide: false, machineId: null, subscriptionId: null, account: null });
+  }
+
   async _checkAgentLink() {
     const linked = await this._isAgentConnected();
     const before = this._agentLinked;
     this._agentLinked = linked;
     if (before === undefined || before === linked) return;
     this.log.info?.(`OSSupernet: machine agent link ${linked ? 'up' : 'down'}`);
+    if (!linked) await this._dropRemovedEnrollment();
     this.appServer?.io?.emit?.('pro-status-changed', await this.getStatus());
   }
 
@@ -238,10 +259,14 @@ export default class OSSupernet {
       // Connected only while the portal acknowledges heartbeats; otherwise why not (2026-12-07:
       // the quick menu said "connected" while the agent talked to the wrong deployment).
       agentConnected,
+      // Why not is a cause code and its plain words (client/core/ControlChannel.js), never a close
+      // code or a raw error; `nextAttemptAt` is the next automatic try, null while offline.
       agentLink: {
         state: link.state || 'down',
         label: portalLinkLabel(this.enrolled, link),
-        reason: agentConnected ? null : (link.reason || null),
+        code: this.enrolled && !agentConnected ? controlChannelCode(link) : null,
+        reason: this.enrolled && !agentConnected ? CONTROL_CHANNEL_TEXT[controlChannelCode(link)] : null,
+        nextAttemptAt: agentConnected ? null : (link.nextAttemptAt || null),
         agentManagerUrl: link.agentManagerUrl || null,
         lastAckAt: link.lastAckAt || null
       },
@@ -279,7 +304,7 @@ export default class OSSupernet {
     if (url) {
       await this.validatePortalUrl(url);
     }
-    // Through the session agent's administrator window: Root1 authorize_admin. A direct
+    // Through the session agent's administrator window: Root1's authorization table. A direct
     // `appmage-rootctl system-portal-set` from this system-manager service has no logind
     // session or polkit agent, so it could never prompt and was always refused (2026-12-07).
     await this._rootAdmin(['system-portal-set', url || ''], 'Changing the portal');
@@ -578,20 +603,11 @@ export default class OSSupernet {
         .catch((err) => { problems.push(`could not keep the leave for the portal: ${err.message}`); return false; });
       if (!saved && agentToken === '') problems.push("this computer's own key was missing, so the portal can't be told later");
     }
-    await Promise.all([
-      this._rootAdmin(['remote-agent-clear'], 'Leaving the account').catch(err => {
-        this.log.warn?.(`Machine agent cleanup failed: ${err.message}`);
-        problems.push(`the machine agent could not be cleared: ${err.message}`);
-      }),
-      unlink(this.paths.agentConfig).catch(() => {}),
-      unlink(this.paths.agentToken).catch(() => {}),
-      unlink(this.paths.machineAccount).catch(() => {})
-    ]);
-    this.enrolled       = false;
-    this.machineWide    = false;
-    this.machineId      = null;
-    this.subscriptionId = null;
-    this.account        = null;
+    problems.push(...await giveUpEnrollment({
+      clearRoot: () => this._rootAdmin(['remote-agent-clear'], 'Leaving the account'),
+      files: this._enrollmentFiles()
+    }));
+    this._notJoined();
     if (disconnectAgent) {
       const agentSvc = await this._getAgentService();
       agentSvc?.disconnect?.({ reconnect: false });
@@ -603,6 +619,28 @@ export default class OSSupernet {
 
   async _isAgentConnected() {
     return !!(await this._agentLink()).up;
+  }
+
+  /**
+   * "Try again": wakes the control channel in the process that holds it. Nothing is tried without
+   * internet. Safe to repeat: that process shares and limits the tries. `opened`: a view showing the
+   * link was opened, which tries at most every 15 s.
+   * { result: connected | trying | offline | failed | lost | agent-down | not-joined, message, status }
+   */
+  async retryLink({ opened = false } = {}) {
+    if (!this.enrolled) await this._loadMachineEnrollment();
+    let result = 'not-joined';
+    if (this.enrolled) {
+      const svc = await this._getAgentService();
+      result = svc?.retryNow ? (await svc.retryNow({ opened })).result : 'agent-down';
+    }
+    const status = await this.getStatus();
+    if (status.agentConnected) result = 'connected';
+    const message = result === 'connected' ? 'The control channel is connected.'
+      : result === 'not-joined' ? "This computer isn't joined to an account."
+        : result === 'agent-down' ? CONTROL_CHANNEL_TEXT['agent-down']
+          : controlChannelText(status.agentLink);
+    return { result, message, status };
   }
 
   /** The machine agent's portal link: { up, state, reason, agentManagerUrl, lastAckAt }. */

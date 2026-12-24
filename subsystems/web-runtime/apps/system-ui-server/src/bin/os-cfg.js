@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { Command } from 'commander';
-import { execSync, execFileSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'fs';
 import { readFile, stat, mkdir as mkdirAsync, writeFile as writeFileAsync, rename as renameAsync, rm as rmAsync, chown as chownAsync } from 'fs/promises';
 import { provisionCredentialAccount, provisionCloudDrive } from './provision-accounts.js';
@@ -392,7 +392,7 @@ const printData = (value, options = {}) => {
 
 function resolveUsername(uid) {
   try {
-    const line = execSync(`getent passwd ${uid}`, { encoding: "utf8" }).trim();
+    const line = execFileSync("getent", ["passwd", "--", String(uid)], { encoding: "utf8" }).trim();
     return line.split(":")[0];
   } catch (e) {
     throw new Error(`No user found for UID ${uid}`);
@@ -403,7 +403,7 @@ function resolveUid(username) {
   if (username === undefined || username === "") return process.getuid(); // --uid omitted: the current user
   if (/^\d+$/.test(username)) return Number(username);
   try {
-    const line = execSync(`getent passwd ${username}`, { encoding: "utf8" }).trim();
+    const line = execFileSync("getent", ["passwd", "--", String(username)], { encoding: "utf8" }).trim();
     return Number(line.split(":")[2]);
   } catch (e) {
     throw new Error(`Unknown user: ${username}`);
@@ -479,7 +479,8 @@ async function openTransportSession(uid, onMessage, onClose, identity = {}) {
               uid: String(uid),
               user: username,
               userId: `unix:${uid}`,
-              appId: identity.appId || "user-session-server"
+              appId: identity.appId || "user-session-server",
+              local: true // a program on the session's private socket, not a page (session/main.js)
             }
           }));
           // RawTransportServer never sends an ack — resolve right after sending preface.
@@ -505,7 +506,7 @@ async function openTransportSession(uid, onMessage, onClose, identity = {}) {
 // APPMAGE_ACTOR=assistant outside the sandbox (the sandbox cannot unset it). Every request then
 // says so, and UI calls refuse human-only controls (helpers/agent-actor.js). A person's own
 // os-cfg sends nothing.
-const ACTOR_CONTEXT = ["assistant", "automation"].includes(process.env.APPMAGE_ACTOR) ? { actor: process.env.APPMAGE_ACTOR } : null;
+const ACTOR_CONTEXT = ["assistant", "automation"].includes(process.env.APPMAGE_ACTOR) ? { actor: process.env.APPMAGE_ACTOR, ...(process.env.APPMAGE_THREAD ? { thread: process.env.APPMAGE_THREAD } : {}) } : null;
 const withActor = (context = {}) => (ACTOR_CONTEXT ? { ...context, ...ACTOR_CONTEXT } : context);
 
 async function callDirectSessionRpc(uid, method, params = {}, timeout = 15000) {
@@ -2017,7 +2018,7 @@ const LOCAL_ADMIN_ACTIONS = {
     print('');
   }),
   'subsystem list': positional((options) => {
-    const output = execSync('/usr/lib/appmage/appmage-subsystemctl list', { encoding: 'utf8' });
+    const output = execFileSync('/usr/lib/appmage/appmage-subsystemctl', ['list'], { encoding: 'utf8' });
     printData(JSON.parse(output), options);
   }),
   'subsystem status': positional((id, options) => {
@@ -2478,9 +2479,8 @@ Commands:
 
     if (options.reload) {
       print('\nReloading session services...');
-      const { execSync } = await import('child_process');
       try {
-        execSync('systemctl restart user-session-server@1000', { stdio: 'inherit' });
+        execFileSync('systemctl', ['restart', 'user-session-server@1000'], { stdio: 'inherit' });
         print('\x1b[32mSession restarted.\x1b[0m');
       } catch (err) {
         printError('\x1b[31mFailed to restart session:\x1b[0m', err.message);

@@ -28,7 +28,15 @@ set -euo pipefail
 # compositor/every GL app in this session. Live sessions get this too,
 # not just installed accounts, for the same "every launcher needs it"
 # reasoning as GSK_RENDERER/VK_ICD_FILENAMES above.
-export GSK_RENDERER=gl VK_ICD_FILENAMES=/nonexistent MESA_SHADER_CACHE_DIR="/var/lib/appmage/cache/mesa/$UID"
+# The driver loads what it finds in its cache, so only a real folder of this account is used
+# (appmage_machines_owner.py makes it before the session). Otherwise no cache for this session.
+shader_cache="/var/lib/appmage/cache/mesa/$UID"
+if [ -d "$shader_cache" ] && [ ! -L "$shader_cache" ] && [ -O "$shader_cache" ]; then
+  export MESA_SHADER_CACHE_DISABLE=false
+else
+  export MESA_SHADER_CACHE_DISABLE=true
+fi
+export GSK_RENDERER=gl VK_ICD_FILENAMES=/nonexistent MESA_SHADER_CACHE_DIR="$shader_cache"
 
 # On a fully installed system (disk install, a persisted live USB, or a
 # provisioned dev fixture -- all write the same installed.json marker, see
@@ -108,7 +116,7 @@ rm -f "$HOME/.config/autostart/org.appmage.Installer.desktop"
   done
 ) &
 
-systemctl --user set-environment GSK_RENDERER=gl VK_ICD_FILENAMES=/nonexistent MESA_SHADER_CACHE_DIR="/var/lib/appmage/cache/mesa/$UID"
+systemctl --user set-environment GSK_RENDERER=gl VK_ICD_FILENAMES=/nonexistent MESA_SHADER_CACHE_DIR="$shader_cache" MESA_SHADER_CACHE_DISABLE="$MESA_SHADER_CACHE_DISABLE"
 # Cursor mode and user compositor config: hardware cursors on physical
 # GPUs so captures and remote streams can leave the pointer out; software cursors
 # only on virtual GPUs. Decided per machine at every login, never globally.

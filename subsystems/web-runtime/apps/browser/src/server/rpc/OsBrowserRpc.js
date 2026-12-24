@@ -67,7 +67,7 @@ export default class OsBrowserRpc extends BaseRpc {
     });
   }
 
-  @rpcMethod({ permission: "system-only", agent: false, risk: "read",
+  @rpcMethod({ permission: "system-only", agent: false, risk: "read", paths: { path: "read" },
     description: "Free space where Browser is about to save a download.",
     schema: z.object({ path: z.string().min(1).max(4096).refine(value => path.isAbsolute(value)) }).strict()
   })
@@ -76,7 +76,7 @@ export default class OsBrowserRpc extends BaseRpc {
     return { availableBytes };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ permission: "system-only", destinations: { url: "fetch" },
     description: "Open a URL in a new tab of the open Browser (it starts the Browser if needed); privateMode opens a private window.",
     schema: z.object({
       url: z.string().optional().default("https://duckduckgo.com"),
@@ -104,7 +104,7 @@ export default class OsBrowserRpc extends BaseRpc {
     };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "List currently tracked browser tabs and windows.",
     schema: z.object({}).optional()
   })
@@ -113,7 +113,7 @@ export default class OsBrowserRpc extends BaseRpc {
     return { tabs: service.listTabs() };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ permission: "system-only", destinations: { url: "fetch" },
     description: "Navigate a browser tab to a specified URL.",
     schema: z.object({
       tabId: z.string(),

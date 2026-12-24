@@ -1,5 +1,6 @@
 import { DesktopComponentBase } from "../DesktopComponentBase.js";
 import { path } from "../../helpers/path.js";
+import { fieldOwnsKey } from "../../core/TextFieldKeys.js";
 
 export class FileSelectorDialog extends DesktopComponentBase {
   static lastSelectedPath = "~";
@@ -336,6 +337,7 @@ export class FileSelectorDialog extends DesktopComponentBase {
     this.container.tabIndex = 0;
 
     this.handleKeyDown = (e) => {
+      if (fieldOwnsKey(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -534,7 +536,7 @@ export class FileSelectorDialog extends DesktopComponentBase {
         const sep = this.el("span", "ofm-dialog-crumb-sep", "/");
         bc.appendChild(sep);
       }
-      const btn = this.button("ofm-dialog-crumb", crumb.label, () => {
+      const btn = this.button("ofm-dialog-crumb", this.escapeHtml(crumb.label), () => {
         if (i < crumbs.length - 1) this._navigate(crumb.path);
       });
       bc.appendChild(btn);

@@ -55,7 +55,9 @@ export default class AvailabilityService extends BaseService {
     this.summary = { generation: this.generation, ...next };
     if (emit) {
       const events = this.appServer?.eventManager;
+      // events: availability-changed
       if (typeof events?.emit === "function") events.emit(AVAILABILITY_EVENT, this.summary);
+      // events: availability-changed
       else this.appServer?.io?.emit?.(AVAILABILITY_EVENT, this.summary);
     }
     return this.summary;

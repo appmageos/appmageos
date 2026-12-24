@@ -1,8 +1,8 @@
+import { escapeHtml as esc } from "@appmage/app-sdk";
 import { accountHealthBadge, accountsNetworkNote, connectionTestWords } from "./helpers/accountHealth.js";
 
 // Account labels, user names and display names come from the person or the remote provider: text, never markup
 // (settings-app.md, "Rendering names from devices, networks, accounts and apps").
-const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[c]);
 
 export default class OnlineAccountsPanel {
   get log() {
@@ -401,7 +401,7 @@ export default class OnlineAccountsPanel {
               <h4 style="margin:0; font-size:var(--os-text-base, 14px); font-weight:700; color:var(--os-text-primary, var(--bs-heading-color)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
                 ${esc(acc.label || acc.displayName || acc.username)}
               </h4>
-              <span class="oa-badge-status ${statusClass}">
+              <span class="oa-badge-status ${esc(statusClass)}">
                 <i class="bi ${statusIcon}"></i> ${statusText}
               </span>
             </div>
@@ -854,7 +854,7 @@ export default class OnlineAccountsPanel {
         if (res?.qrDataUrl || res?.qrCode) renderQr(res);
       }).catch(err => {
         if (qrStatus) {
-          qrStatus.innerHTML = `<i class="bi bi-exclamation-triangle-fill text-warning me-1"></i> ${err.message || this.t("Bridge Offline")}`;
+          qrStatus.innerHTML = `<i class="bi bi-exclamation-triangle-fill text-warning me-1"></i> ${esc(err.message || this.t("Bridge Offline"))}`;
         }
       });
 
@@ -1022,6 +1022,7 @@ export default class OnlineAccountsPanel {
           <h4 style="margin:0; font-size:var(--os-text-base, 14px); font-weight:700;">${provider.name}</h4>
         </div>
       </div>
+      ${authSpec.note ? `<p class="oa-cli-note" style="margin:0 0 14px; font-size:var(--os-text-xs); color:var(--os-text-secondary);">${this.t(authSpec.note)}</p>` : ""}
 
       <div id="oa-cli-loading" style="padding:30px; text-align:center;">
         <div class="spinner-border text-primary" style="width:28px; height:28px;"></div>

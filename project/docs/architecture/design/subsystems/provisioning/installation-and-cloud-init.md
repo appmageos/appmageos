@@ -6,7 +6,7 @@ author: architecture-team
 date: 2026-06-28
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-19
+last_updated: 2026-12-24
 maturity: concept
 ---
 
@@ -106,7 +106,7 @@ Offline automation may import the same signed provisioning document from another
 
 ## 5. Target discovery and coexistence
 
-The root installer service inventories devices using udev, `lsblk`, `blkid`, and Discoverable Partitions Specification metadata. Existing EFI loaders, Linux filesystems, Windows installations, BitLocker/LUKS state, recovery partitions, and unallocated space are reported read-only before a plan is generated.
+The root installer service inventories devices using udev, `lsblk`, `blkid`, and Discoverable Partitions Specification metadata. Existing EFI loaders, Linux filesystems, Windows installations, BitLocker/LUKS state, recovery partitions, and unallocated space are reported read-only before a plan is generated. Looking changes nothing: a partition is mounted so that its journal isn't replayed, also when that system is hibernated or stopped without closing it (`LOOK_ONLY_OPTIONS` in `appmage-installerd.py`).
 
 AppMageOS does not execute arbitrary scripts discovered on other installations. Alongside installation preserves existing partitions and EFI loader files, installs an AppMage systemd-boot entry, and presents detected systems as explicit chain-load options when safe. Unsupported encryption or unsafe resize conditions disable automatic alongside mode and require manual preparation.
 

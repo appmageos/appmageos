@@ -5,6 +5,7 @@ import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/in
 export class AgentTriggerStore extends BaseClass {
   constructor(userConfigDir, appServer = null) {
     super(appServer);
+    // protected-place: the registered "assistant-store" of the settings folder it is given
     this.dir = path.join(userConfigDir, "ai-agent");
     this.file = path.join(this.dir, "triggers.json");
   }
@@ -27,7 +28,7 @@ export class AgentTriggerStore extends BaseClass {
     return all.find((t) => t.id === id) || null;
   }
 
-  async create({ createdByThreadId, targetThreadId, type, config, instruction, label = null }) {
+  async create({ createdByThreadId, targetThreadId, type, config, instruction, setUpWords = "", label = null }) {
     const triggers = await this._readAll();
     const trigger = {
       id: crypto.randomUUID(),
@@ -36,6 +37,7 @@ export class AgentTriggerStore extends BaseClass {
       type,
       config,
       instruction,
+      setUpWords: String(setUpWords || ""), // the person's own words then; what it may do when it fires (Destinations.personsWords)
       ...(label ? { label: String(label).slice(0, 60) } : {}),
       enabled: true,
       createdAt: new Date().toISOString(),

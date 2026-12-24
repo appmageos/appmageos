@@ -5,6 +5,8 @@
 // can put focus on its first control when it opens. The focus ring itself comes from the shared
 // :focus-visible rule, so it shows for the keyboard only.
 
+import { fieldOwnsKey } from "@appmage/app-sdk/component";
+
 export const FOCUSABLE = [
   "button:not([disabled])", "a[href]", "input:not([disabled]):not([type=hidden])", "select:not([disabled])",
   "textarea:not([disabled])", "[tabindex]:not([tabindex='-1'])", "[role=button]:not([aria-disabled=true])",
@@ -81,7 +83,7 @@ export class OverlayKeyboardNav {
   }
 
   onKeyDown(event) {
-    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || fieldOwnsKey(event)) return;
     const active = document.activeElement;
     if ((event.key === "Enter" || event.key === " ") && active?.getAttribute?.("role") === "button" && !/^(BUTTON|A|INPUT)$/u.test(active.tagName)) {
       event.preventDefault();

@@ -45,11 +45,34 @@ pub trait StreamSource: Send + Sync {
         Ok(AuthResult::NotApplicable)
     }
 
+    /// The size of the picture this source captures, when it is known.
+    fn picture_size(&self) -> Option<(i32, i32)> {
+        crate::source::geometry::picture_size(None)
+    }
+
+    /// The monitor this source shows, by its connector name.
+    fn monitor(&self) -> Option<String> {
+        None
+    }
+
+    /// The Wayland display of the desktop this source captures, or None when it captures none.
+    fn captured_display(&self) -> Option<String> {
+        None
+    }
+
+    /// Tells when the shown monitor went away or changed its shape. Given out once.
+    fn take_monitor_watch(&mut self) -> Option<tokio::sync::mpsc::Receiver<crate::source::monitors::Change>> {
+        None
+    }
+
     /// The Wayland session whose clipboard the `appmage-clipboard` channel reads and writes, or
     /// None when this source has no reachable clipboard (the channel then stays inert).
     fn clipboard_env(&self) -> Option<crate::clipboard::ClipboardEnv> {
         None
     }
+
+    /// Whether touchpad gestures reach this source's desktop now.
+    async fn takes_gestures(&self) -> bool { false }
 
     /// Constructs the complete GStreamer pipeline description linking media sources to `webrtcbin name=webrtc`.
     fn build_pipeline_desc(&mut self, session_id: &str, target: &DisplayTarget) -> Result<String, SourceError>;

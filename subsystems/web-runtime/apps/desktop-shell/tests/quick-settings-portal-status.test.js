@@ -13,7 +13,7 @@ const JOINED_UNREACHABLE = {
   enrolled: true,
   agentConnected: false,
   remoteAccessEnabled: false,
-  agentLink: { state: "unreachable", label: "Joined, can't reach the portal", reason: "The portal stopped acknowledging this computer" },
+  agentLink: { state: "unreachable", code: "silent", label: "Joined, can't reach the portal", reason: "The portal stopped acknowledging this computer" },
   supernet: { ok: true, enabled: true, state: "revoked", label: "Removed from the mesh", addresses: ["100.68.118.237"], error: "revoked by the account" }
 };
 
@@ -47,6 +47,59 @@ test("acknowledged link: rows are ticked and the tile says remote ready", () => 
   const html = qs.quickStatusRow("Control channel", "Joined, can't reach the portal", false, "", "why");
   assert.match(html, /data-ok="false"/);
   assert.match(html, /why/);
+});
+
+// "Connection closed (1006)" stayed there with nothing to press.
+test("the control channel row says why in plain words, when it tries again, and has Try again", () => {
+  const link = { state: "unreachable", code: "interrupted", label: "Joined, can't reach the portal", reason: "Connection closed (1006)", nextAttemptAt: Date.now() + 200_000 };
+  const row = qs.getProStatusRows({ ...JOINED_UNREACHABLE, agentLink: link })[1];
+  assert.match(row.detail, /^The connection was interrupted\. It tries again at /);
+  assert.doesNotMatch(row.detail, /1006/);
+  assert.equal(row.action, "retry-link");
+  assert.match(qs.quickStatusRow(row.label, row.value, row.ok, row.extra, row.detail, row.action), /<button[^>]*data-account-retry[^>]*aria-label="Try again"/);
+  const offline = qs.getProStatusRows({ ...JOINED_UNREACHABLE, agentLink: { state: "offline", code: "offline", label: "Joined, no internet" } })[1];
+  assert.equal(offline.detail, "There is no internet connection. This computer reconnects by itself when the internet is back.");
+  for (const status of [{ enrolled: false }, { ...JOINED_UNREACHABLE, agentConnected: true }]) assert.equal(qs.getProStatusRows(status)[1].action, undefined);
+});
+
+test("Try again shows trying, asks once however often it is pressed, then shows the answer", async () => {
+  const view = Object.create(OsQuickSettings.prototype);
+  view.t = (s) => s;
+  view.log = { warn() {} };
+  view.proStatus = JOINED_UNREACHABLE;
+  view.container = {};
+  const painted = [];
+  view.updateProAccountTile = (_root, status) => painted.push(view.getProStatusRows(status)[1]);
+  let calls = 0;
+  let answer;
+  view.rpc = (method) => { assert.equal(method, "SupernetRpc.retryConnection"); calls += 1; return new Promise((resolve) => { answer = resolve; }); };
+  const presses = [view.retryAccountLink(), view.retryAccountLink(), view.retryAccountLink()];
+  assert.equal(painted[0].detail, "Trying to connect…");
+  await Promise.resolve();
+  answer({ result: "connected", status: { ...JOINED_UNREACHABLE, agentConnected: true } });
+  assert.deepEqual((await Promise.all(presses)).map((r) => r.result), ["connected", "connected", "connected"]);
+  assert.equal(calls, 1);
+  assert.equal(painted.at(-1).value, "Connected");
+});
+
+test("opening Quick Settings while the link is down tries once and shows the answer; not while it is up", async () => {
+  const view = Object.create(OsQuickSettings.prototype);
+  for (const name of ["resetToMainView", "bindQuickAudioControls", "registerActiveListeners", "onLanguageChanged", "refreshLiveControls", "refreshMeshTile", "loadAccountDevices"]) view[name] = () => {};
+  globalThis.requestAnimationFrame ||= () => 0;
+  view.log = { warn() {} };
+  view.container = {};
+  view.proStatus = JOINED_UNREACHABLE;
+  const shown = [];
+  view.updateProAccountTile = (_root, status) => shown.push(status.agentConnected);
+  const calls = [];
+  view.rpc = async (...args) => { calls.push(args); return { result: "connected", status: { ...JOINED_UNREACHABLE, agentConnected: true } }; };
+  view.activate();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, [["SupernetRpc.retryConnection", { opened: true }]]);
+  assert.deepEqual(shown, [true]);
+  view.activate();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 1, "connected now");
 });
 
 // appmage-mesh-network.md §7.6 / PAR-6: the mesh row reads the status object; the baseline VPN's

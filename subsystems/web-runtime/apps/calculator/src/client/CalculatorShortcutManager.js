@@ -1,3 +1,5 @@
+import { textFieldOf } from "@appmage/app-sdk/component";
+
 /** Calculator-specific input mapping; execution stays in the shared contract. */
 export class CalculatorShortcutManager {
   constructor(model, commands, onError) {
@@ -27,10 +29,7 @@ export class CalculatorShortcutManager {
       return;
     }
 
-    const tag = e.target?.tagName?.toLowerCase();
-    if (tag === "input" || tag === "textarea" || e.target?.isContentEditable) {
-      return;
-    }
+    if (textFieldOf(e)) return;
 
     const key = e.key;
 

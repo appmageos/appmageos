@@ -19,7 +19,7 @@ export default class StorageRpc extends BaseRpc {
     }
     return operation();
   }
-  @rpcMethod({ permission: "system-only", description: "List administrator and user storage accounts.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List administrator and user storage accounts.", schema: z.object({}).optional() })
   async listAccounts() {
     const list = await (await this.service()).list().catch(() => []);
     const accounts = Array.isArray(list) ? [...list] : [];
@@ -48,7 +48,7 @@ export default class StorageRpc extends BaseRpc {
     }
     return accounts;
   }
-  @rpcMethod({ permission: "system-only", description: "Get one storage account.", schema: z.object({ accountId: id }) })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get one storage account.", schema: z.object({ accountId: id }) })
   async getAccount({ accountId }) {
     const systemAcc = await (await this.service()).get(accountId).catch(() => null);
     if (systemAcc) return systemAcc;
@@ -71,7 +71,7 @@ export default class StorageRpc extends BaseRpc {
     }
     return null;
   }
-  @rpcMethod({ permission: "system-only", description: "Add and validate an S3-compatible storage account.", schema: z.object({
+  @rpcMethod({ destinations: { endpoint: "fetch" }, permission: "system-only", description: "Add and validate an S3-compatible storage account.", schema: z.object({
     label:z.string().min(1).max(80), provider:z.enum(["s3","backblaze-b2"]), endpoint:z.string().min(9).max(512).optional(),
     region:z.string().min(1).max(32).optional(), bucket:z.string().min(3).max(63).optional(), prefix:z.string().max(512).optional(),
     accessKeyId:z.string().min(3).max(256), secretAccessKey:z.string().min(8).max(512)
@@ -79,13 +79,13 @@ export default class StorageRpc extends BaseRpc {
   async addAccount(payload,context) { return this.mutate(context,async()=>(await this.service()).add(payload), true); }
   @rpcMethod({ permission: "system-only", description: "Consume a one-time root-staged storage credential file.", schema: z.object({ importId:id }) })
   async importStagedAccount({ importId },context) { return this.mutate(context,async()=>(await this.service()).importStaged(importId)); }
-  @rpcMethod({ permission: "system-only", description: "Revalidate a storage account.", schema: z.object({ accountId:id }) })
+  @rpcMethod({ risk: "local-write", permission: "system-only", description: "Revalidate a storage account.", schema: z.object({ accountId:id }) })
   async validateAccount({ accountId },context) { return this.mutate(context,async()=>(await this.service()).validate(accountId), true); }
   @rpcMethod({ permission: "system-only", description: "Revoke an unreferenced storage account.", schema: z.object({ accountId:id }) })
   async revokeAccount({ accountId },context) { return this.mutate(context,async()=>(await this.service()).revoke(accountId), true); }
-  @rpcMethod({ permission: "system-only", description: "List persistent Cloud Drives.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List persistent Cloud Drives.", schema: z.object({}).optional() })
   async listDrives() { return (await this.service()).listDrives(); }
-  @rpcMethod({ permission: "system-only", description: "Get one persistent Cloud Drive.", schema: z.object({ driveId:id }) })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get one persistent Cloud Drive.", schema: z.object({ driveId:id }) })
   async getDrive({ driveId }) { return (await this.service()).getDrive(driveId); }
   @rpcMethod({ permission: "system-only", description: "Flush one active Cloud Drive directory cache.", schema: z.object({ driveId:id }) })
   async refreshDrive({ driveId }) { return (await this.service()).refreshDrive(driveId); }
@@ -176,17 +176,17 @@ export default class StorageRpc extends BaseRpc {
   async setDriveEnabled({ driveId, enabled },context) { return this.mutate(context,async()=>(await this.service()).setDriveEnabled(driveId, enabled), true); }
   @rpcMethod({ permission: "system-only", description: "Remove an inactive Cloud Drive.", schema: z.object({ driveId:id }) })
   async removeDrive({ driveId },context) { return this.mutate(context,async()=>(await this.service()).removeDrive(driveId), true); }
-  @rpcMethod({ permission: "system-only", description:"List administrator-defined general Sync policies.",schema:z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description:"List administrator-defined general Sync policies.",schema:z.object({}).optional() })
   async listSyncPolicies(){return (await this.service()).listSyncPolicies();}
-  @rpcMethod({ permission: "system-only", description:"Get one general Sync policy.",schema:z.object({policyId:id}) })
+  @rpcMethod({ risk: "read", permission: "system-only", description:"Get one general Sync policy.",schema:z.object({policyId:id}) })
   async getSyncPolicy({policyId}){return (await this.service()).getSyncPolicy(policyId);}
-  @rpcMethod({ permission: "system-only", description:"Create a brokered general Sync policy.",schema:z.object({
+  @rpcMethod({ paths: { relativePath: "read-tree" }, permission: "system-only", description:"Create a brokered general Sync policy.",schema:z.object({
     label:z.string().min(1).max(80),accountId:id,sourceKind:z.enum(["shared-data","user-home"]),assignedUid:z.number().int().min(1).max(2147483647).optional(),
     relativePath:z.string().max(512),remotePrefix:z.string().max(512).optional(),mode:z.enum(["two-way","upload-replica","download-replica"]),
     deleteLimit:z.number().int().min(0).max(10000).optional(),ignoreRules:z.array(z.string().min(1).max(512)).max(128).optional(),enabled:z.boolean().optional()
   }) })
   async createSyncPolicy(payload,context){await assertAvailable("feature:fileSync");return this.mutate(context,async()=>{const storageService=await this.service();await this.materializeStorageAccount(storageService,payload.accountId);return storageService.createSyncPolicy(payload);}, true);}
-  @rpcMethod({ permission: "system-only",description:"Atomically create a bounded set of general Sync folder mappings.",schema:z.object({policies:z.array(z.object({label:z.string().min(1).max(80),accountId:id,sourceKind:z.enum(["shared-data","user-home"]),assignedUid:z.number().int().min(1).max(2147483647).optional(),relativePath:z.string().max(512),remotePrefix:z.string().max(512).optional(),mode:z.enum(["two-way","upload-replica","download-replica"]),deleteLimit:z.number().int().min(0).max(10000).optional(),ignoreRules:z.array(z.string().min(1).max(512)).max(128).optional(),enabled:z.boolean().optional()})).min(1).max(64)})})
+  @rpcMethod({ paths: { "policies[].relativePath": "read-tree" }, permission: "system-only",description:"Atomically create a bounded set of general Sync folder mappings.",schema:z.object({policies:z.array(z.object({label:z.string().min(1).max(80),accountId:id,sourceKind:z.enum(["shared-data","user-home"]),assignedUid:z.number().int().min(1).max(2147483647).optional(),relativePath:z.string().max(512),remotePrefix:z.string().max(512).optional(),mode:z.enum(["two-way","upload-replica","download-replica"]),deleteLimit:z.number().int().min(0).max(10000).optional(),ignoreRules:z.array(z.string().min(1).max(512)).max(128).optional(),enabled:z.boolean().optional()})).min(1).max(64)})})
   async createSyncPolicies({policies},context){await assertAvailable("feature:fileSync");return this.mutate(context,async()=>{const storageService=await this.service();for(const accountId of new Set(policies.map(p=>p.accountId)))await this.materializeStorageAccount(storageService,accountId);return storageService.createSyncPolicies(policies);}, true);}
   @rpcMethod({ permission: "system-only",description:"Explicitly initialize a Sync policy and its access sentinel.",schema:z.object({policyId:id})})
   async initializeSyncPolicy({policyId},context){await assertAvailable("feature:fileSync");return this.mutate(context,async()=>(await this.service()).initializeSyncPolicy(policyId), true);}
@@ -196,9 +196,9 @@ export default class StorageRpc extends BaseRpc {
   async setSyncPolicyEnabled({policyId,enabled},context){return this.mutate(context,async()=>(await this.service()).setSyncPolicyEnabled(policyId,enabled), true);}
   @rpcMethod({ permission: "system-only",description:"Remove an idle Sync policy.",schema:z.object({policyId:id})})
   async removeSyncPolicy({policyId},context){return this.mutate(context,async()=>(await this.service()).removeSyncPolicy(policyId), true);}
-  @rpcMethod({ permission: "system-only",description:"List configured User Home Sync profiles.",schema:z.object({}).optional()})
+  @rpcMethod({ risk: "read", permission: "system-only",description:"List configured User Home Sync profiles.",schema:z.object({}).optional()})
   async listHomeSync(){return (await this.service()).listHomeSync();}
-  @rpcMethod({ permission: "system-only",description:"Get a User Home Sync profile.",schema:z.object({homeSyncId:id})})
+  @rpcMethod({ risk: "read", permission: "system-only",description:"Get a User Home Sync profile.",schema:z.object({homeSyncId:id})})
   async getHomeSync({homeSyncId}){return (await this.service()).getHomeSync(homeSyncId);}
   @rpcMethod({ permission: "system-only",description:"Configure managed homed-aware User Home Sync policies.",schema:z.object({
     accountId:id,assignedUid:z.number().int().min(1).max(2147483647),classes:z.array(z.enum(["desktop","documents","pictures","music","videos"])).min(1).max(5),
@@ -211,11 +211,11 @@ export default class StorageRpc extends BaseRpc {
   async runHomeSync({homeSyncId},context){return this.mutate(context,async()=>(await this.service()).runHomeSync(homeSyncId), true);}
   @rpcMethod({ permission: "system-only",description:"Enable or disable User Home Sync.",schema:z.object({homeSyncId:id,enabled:z.boolean()})})
   async setHomeSyncEnabled({homeSyncId,enabled},context){return this.mutate(context,async()=>(await this.service()).setHomeSyncEnabled(homeSyncId,enabled), true);}
-  @rpcMethod({ permission: "system-only",description:"List administrator-owned backup policies and cached snapshots.",schema:z.object({}).optional()})
+  @rpcMethod({ risk: "read", permission: "system-only",description:"List administrator-owned backup policies and cached snapshots.",schema:z.object({}).optional()})
   async listBackups(){return (await this.service()).listBackups();}
-  @rpcMethod({ permission: "system-only",description:"Get one backup policy.",schema:z.object({backupId:id})})
+  @rpcMethod({ risk: "read", permission: "system-only",description:"Get one backup policy.",schema:z.object({backupId:id})})
   async getBackup({backupId}){return (await this.service()).getBackup(backupId);}
-  @rpcMethod({ permission: "system-only",description:"Create an encrypted Restic repository over classified state sources.",schema:z.object({
+  @rpcMethod({ paths: { "sources[].relativePath": "read-tree" }, permission: "system-only",description:"Create an encrypted Restic repository over classified state sources.",schema:z.object({
     label:z.string().min(1).max(80),accountId:id,sources:z.array(z.object({classId:z.enum(["machine-config","appmage-state","shared-data","user-home","android-user-data","box-home"]),boxId:z.string().uuid().optional(),assignedUid:z.number().int().min(1).max(2147483647).optional(),relativePath:z.string().max(512).optional()})).min(1).max(32),ignoreRules:z.array(z.string().min(1).max(512)).max(128).optional(),
     schedule:z.union([z.enum(["manual","daily","weekly"]),z.object({mode:z.enum(["manual","daily","weekly","interval"]),time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),weekdays:z.array(z.number().int().min(0).max(6)).max(7).optional(),every:z.number().int().min(1).max(168).optional(),unit:z.enum(["hours","days","weeks"]).optional()})]).optional(),retention:z.enum(["standard","extended"]).optional(),requireExternalPower:z.boolean().optional(),allowMetered:z.boolean().optional(),enabled:z.boolean().optional(),remotePrefix:z.string().max(512).optional()
   })})
@@ -241,7 +241,7 @@ export default class StorageRpc extends BaseRpc {
     }, true);
   }
 
-  @rpcMethod({ permission: "system-only", agent: false, sensitive: true, risk: "privileged",
+  @rpcMethod({ paths: { "sources[].relativePath": "read-tree" }, permission: "system-only", agent: false, sensitive: true, risk: "privileged",
     description: "Attach an existing backup on this computer (after a reinstall or a new disk) with its backup ID and recovery passphrase from the saved recovery key. Human-only.",
     schema: z.object({
     label:z.string().min(1).max(80),accountId:id,sources:z.array(z.object({classId:z.enum(["machine-config","appmage-state","shared-data","user-home","android-user-data","box-home"]),boxId:z.string().uuid().optional(),assignedUid:z.number().int().min(1).max(2147483647).optional(),relativePath:z.string().max(512).optional()})).min(1).max(32),ignoreRules:z.array(z.string().min(1).max(512)).max(128).optional(),
@@ -269,7 +269,7 @@ export default class StorageRpc extends BaseRpc {
   async refreshBackupSnapshots({backupId},context){return this.mutate(context,async()=>(await this.service()).refreshBackupSnapshots(backupId), true);}
   @rpcMethod({ permission: "system-only", risk: "destructive",description:"Apply the backup policy retention preset and prune unreferenced data.",schema:z.object({backupId:id})})
   async maintainBackup({backupId},context){return this.mutate(context,async()=>(await this.service()).maintainBackup(backupId), true);}
-  @rpcMethod({ permission: "system-only",description:"Verify backup repository integrity independently of backup success.",schema:z.object({backupId:id})})
+  @rpcMethod({ risk: "local-write", permission: "system-only",description:"Verify backup repository integrity independently of backup success.",schema:z.object({backupId:id})})
   async checkBackup({backupId},context){return this.mutate(context,async()=>(await this.service()).checkBackup(backupId), true);}
   @rpcMethod({ permission: "system-only",description:"Restore a verified snapshot into protected staging pending security review.",schema:z.object({backupId:id,snapshotId})})
   async stageBackupRestore({backupId,snapshotId},context){return this.mutate(context,async()=>(await this.service()).stageBackupRestore(backupId,snapshotId), true);}

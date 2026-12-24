@@ -1,3 +1,4 @@
+import { escapeHtml } from "../core/Security.js";
 /**
  * AppMageOS adaptation of AppBuilder's MultiSelectDropdown.
  * Source: the AppBuilder framework's MultiSelectDropdown client component.
@@ -24,7 +25,7 @@ export class OsMultiSelectDropdown {
         <i class="bi bi-people" aria-hidden="true"></i><span></span><i class="bi bi-chevron-down os-msd-caret" aria-hidden="true"></i>
       </button>
       <div class="os-msd-panel" role="listbox" aria-multiselectable="true" hidden>
-        <label class="os-msd-search-wrap"><i class="bi bi-search" aria-hidden="true"></i><input class="os-msd-search" type="search" autocomplete="off" placeholder="${this.config.searchPlaceholder || "Search…"}"></label>
+        <label class="os-msd-search-wrap"><i class="bi bi-search" aria-hidden="true"></i><input class="os-msd-search" type="search" autocomplete="off" placeholder="${escapeHtml(this.config.searchPlaceholder || "Search…")}"></label>
         <div class="os-msd-list"></div>
         <div class="os-msd-footer"><button type="button" data-action="all" data-i18n="Select all">Select all</button><button type="button" data-action="none" data-i18n="Clear">Clear</button></div>
       </div>`;

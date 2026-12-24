@@ -1,7 +1,8 @@
 // Where the files a call names really are (security review 2026-12-17): a link in a folder the Assistant
 // writes to, and /proc/self/root/…, are other names for a protected file. Looked up once before the
 // permission check, which then compares both the name and the real place with the profile's file rules.
-import { lstat, realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, readlink, realpath } from "node:fs/promises";
 import path from "node:path";
 import { MOST_NAMES } from "./CommandFolder.js";
 
@@ -19,6 +20,30 @@ async function realPlace(file) {
     }
   }
 }
+
+/**
+ * Opens the file that was checked, and no other: its real place is opened without following a link in the
+ * last part, and what was opened must be at that place. `allowed(real)` says whether the place is still one
+ * the call may use. Returns { handle, real }; the caller closes the handle.
+ */
+export async function openChecked(file, { write = false, allowed = () => true, makeFolder = false } = {}) {
+  let real = await realPlace(file);
+  if (!real || KERNEL_VIEW.test(real) || !allowed(real)) throw Object.assign(new Error("it is not where it was checked"), { code: "MOVED" });
+  if (makeFolder) {
+    await mkdir(path.dirname(real), { recursive: true });
+    if ((await realPlace(file)) !== real) throw Object.assign(new Error("it is not where it was checked"), { code: "MOVED" });
+  }
+  // Not truncated on opening: nothing is changed before the place is confirmed.
+  const flags = (write ? constants.O_RDWR | constants.O_CREAT : constants.O_RDONLY) | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const handle = await open(real, flags, 0o666);
+  try {
+    if (process.platform === "linux" && (await readlink(`/proc/self/fd/${handle.fd}`)) !== real) throw Object.assign(new Error("it is not where it was checked"), { code: "MOVED" });
+    return { handle, real };
+  } catch (error) { await handle.close(); throw error; }
+}
+
+/** The real place of a file, or null when it cannot be told. */
+export const realPlaceOf = realPlace;
 
 /**
  * Looks up the given absolute paths. `at(file)` gives the other names to hold to the file rules;

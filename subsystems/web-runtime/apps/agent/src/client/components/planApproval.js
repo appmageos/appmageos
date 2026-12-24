@@ -12,12 +12,12 @@ const UNSEEN = /[\x00-\x08\x0b-\x1f\x7f-\xa0\xad\u034f\u061c\u115f\u1160\u1680\u
 // Letters that look Latin, inside a word that has Latin letters ("p\u0430cman").
 const MIXED_WORD = /[\w\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}\uff01-\uff5e]+/gu;
 const LOOKALIKE = /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}\uff01-\uff5e]/gu;
-const escape = (c) => `\\u{${c.codePointAt(0).toString(16)}}`;
+const visible = (c) => `\\u{${c.codePointAt(0).toString(16)}}`;
 
 /** The server's visibleText (permissions/VisibleText.js), for what the card draws from the raw call. */
 export function visibleText(text) {
-  return String(text ?? "").replace(UNSEEN, escape)
-    .replace(MIXED_WORD, (word) => (/[A-Za-z]/u.test(word) ? word.replace(LOOKALIKE, escape) : word));
+  return String(text ?? "").replace(UNSEEN, visible)
+    .replace(MIXED_WORD, (word) => (/[A-Za-z]/u.test(word) ? word.replace(LOOKALIKE, visible) : word));
 }
 
 /** A path the person can read: their home folder as ~, never their username. */

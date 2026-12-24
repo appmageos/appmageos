@@ -1,4 +1,4 @@
-import { OsAppShellBase, command, state } from "@appmage/app-sdk";
+import { OsAppShellBase, command, state, escapeHtml, loadSanitizer, renderUntrusted } from "@appmage/app-sdk";
 import { AppCenterModel, APP_ID_LIMIT, VIEWS, OPERATIONS, CONTAINER_ACTIONS } from "../AppCenterModel.js";
 import { canLaunchCatalogRecord, latestTerminalTasks } from "../AppCenterState.js";
 import { MyCreationsView, StoreDetailsSection, storePublisher } from "../StoreViews.js";
@@ -172,7 +172,7 @@ export class OsAppCenterApp extends OsAppShellBase {
   }, input => this.model.setHidden(input));
 
   changeApp = command({
-    id: "appcenter.app.change", risk: "local-write",
+    id: "appcenter.app.change", risk: "destructive",
     description: "DESTRUCTIVE to the installed set: install, uninstall or update one application by exact provider and id. Needs confirm:true; never prompts for administrator approval and fails with ELEVATION_REQUIRED if the user has not unlocked it. Verified only by the task being admitted: completion is read from appcenter.tasks and the installed list.",
     inputSchema: { type: "object", properties: { operation: { type: "string", enum: OPERATIONS }, provider, id: appId, box: { type: "string", maxLength: 64 }, approved: { type: "string", maxLength: 64 }, repository: { type: "string", maxLength: 64 }, confirm }, required: ["operation", "provider", "id", "confirm"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -181,7 +181,7 @@ export class OsAppCenterApp extends OsAppShellBase {
   }, input => this.model.change(input));
 
   addRepository = command({
-    id: "appcenter.repository.add", risk: "local-write",
+    id: "appcenter.repository.add", risk: "outward", destinations: { url: "fetch" },
     description: "Add (or replace) a custom repository for one application format. Needs confirm:true. Verified by the service listing it.",
     inputSchema: { type: "object", properties: { provider, id: { type: "string", maxLength: 64 }, name: { type: "string", maxLength: 128 }, url: { type: "string", maxLength: 512 }, confirm }, required: ["provider", "id", "url", "confirm"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -299,7 +299,7 @@ export class OsAppCenterApp extends OsAppShellBase {
     if (!app.installed && !this.canInstall(app)) return `<span class="ac-built-in">${this.escape(app.reason ? this.tKnown(app.reason) : this.t("Not available"))}</span>`;
     if (app.installed && !this.canRemove(app)) return `<span class="ac-built-in"><i class="bi bi-check-circle"></i> ${this.t(app.contentType === "subsystem" ? "Installed" : "Managed")}</span>`;
     const blocked = !app.installed && !disabled ? this.networkBlockAttrs() : "";
-    return `<button class="${className} ${app.installed ? "danger" : "primary"}" data-id="${this.escape(app.id)}" data-provider="${this.escape(app.provider)}" data-repository="${this.escape(app.repository || "")}" data-installed="${Boolean(app.installed)}" ${disabled ? "disabled" : ""}${blocked}>${this.t(app.installed ? "Remove" : "Install")}</button>`;
+    return `<button class="${className} ${app.installed ? "danger" : "primary"}" data-id="${this.escape(app.id)}" data-provider="${this.escape(app.provider)}" data-repository="${this.escape(app.repository || "")}" data-installed="${Boolean(app.installed)}" data-name="${this.escape(app.name || app.id)}" ${disabled ? "disabled" : ""}${blocked}>${this.t(app.installed ? "Remove" : "Install")}</button>`;
   }
 
   /**
@@ -593,7 +593,7 @@ export class OsAppCenterApp extends OsAppShellBase {
       this.renderQueue();
     });
 
-    this.catalogTab = new URLSearchParams(globalThis.location?.search).get("tab");
+    this.catalogTab = this.launchParameter("tab");
     this.catalogLink = ({ appId, tab } = {}) => {
       if (appId !== "org.appmage.AppCenter" || !tab?.startsWith("catalog/")) return;
       this.catalogTab = tab;
@@ -756,7 +756,7 @@ export class OsAppCenterApp extends OsAppShellBase {
     const action = notice.action;
     grid.removeAttribute("aria-busy");
     grid.innerHTML = `
-      <div class="ac-loading-panel ac-connection-error" role="${notice.tone === "notice" ? "status" : "alert"}" data-network-problem="${this.escape(notice.kind)}" data-tone="${notice.tone}">
+      <div class="ac-loading-panel ac-connection-error" role="${notice.tone === "notice" ? "status" : "alert"}" data-network-problem="${this.escape(notice.kind)}" data-tone="${escapeHtml(notice.tone)}">
         <i class="bi bi-${notice.kind === "portal-unreachable" || notice.kind === "sources" ? "cloud-slash" : "wifi-off"}" style="font-size: calc(var(--os-text-base) * 2);"></i>
         <span>${this.escape(this.t(notice.words))}</span>
         ${action ? `<button type="button" class="btn btn-sm btn-primary ac-retry-btn">${this.escape(this.t(action.label))}</button>` : ""}
@@ -843,9 +843,9 @@ export class OsAppCenterApp extends OsAppShellBase {
     const category = this.workspaceHost.querySelector(".ac-category");
 
     contentSelect.innerHTML = `<option value="all">${this.t("All types")}</option>` +
-      (this.state.contentTypes || []).map(item => `<option value="${this.escape(item.id)}">${this.t(item.name)}</option>`).join("");
+      (this.state.contentTypes || []).map(item => `<option value="${this.escape(item.id)}">${escapeHtml(this.t(item.name))}</option>`).join("");
 
-    category.innerHTML = `<option value="all">${this.t("All categories")}</option>${(this.state.categories || []).map(item => `<option value="${this.escape(item.id)}">${this.t(item.name)}</option>`).join("")}`;
+    category.innerHTML = `<option value="all">${this.t("All categories")}</option>${(this.state.categories || []).map(item => `<option value="${this.escape(item.id)}">${escapeHtml(this.t(item.name))}</option>`).join("")}`;
 
     this.populateFormatSelect(formatSelect);
     if (this.view === "discover") {
@@ -1170,7 +1170,7 @@ export class OsAppCenterApp extends OsAppShellBase {
           return `
             <div class="ac-list-row ${app.hidden ? 'is-hidden-row' : ''}" data-app-id="${this.escape(app.id)}" data-provider="${this.escape(app.provider)}">
               <div class="ac-app-icon small-icon">
-                ${iconUrl ? `<img loading="lazy" decoding="async" src="${this.escape(iconUrl)}" alt="" onerror="this.remove()" />` : ""}
+                ${iconUrl ? `<img loading="lazy" decoding="async" src="${this.escape(iconUrl)}" alt="" data-img-fallback="remove" />` : ""}
                 <span class="os-img-fallback" aria-hidden="true">${this.escape(initials)}</span>
               </div>
               <div class="ac-list-copy">
@@ -1215,7 +1215,7 @@ export class OsAppCenterApp extends OsAppShellBase {
         return `
         <article class="ac-card" role="listitem" data-app-id="${this.escape(app.id)}" data-provider="${this.escape(app.provider)}">
           <div class="ac-app-icon">
-            ${iconUrl ? `<img loading="lazy" decoding="async" src="${this.escape(iconUrl)}" alt="" onerror="this.remove()" />` : ""}
+            ${iconUrl ? `<img loading="lazy" decoding="async" src="${this.escape(iconUrl)}" alt="" data-img-fallback="remove" />` : ""}
             <span class="os-img-fallback" aria-hidden="true">${app.iconName || format?.icon ? `<i class="bi bi-${this.escape(app.iconName || format?.icon)}"></i>` : this.escape(initials)}</span>
           </div>
           <div class="ac-app-copy">
@@ -1223,7 +1223,7 @@ export class OsAppCenterApp extends OsAppShellBase {
             <p>${this.escape(app.description ? this.tKnown(app.description) : app.id)}</p>
             <div class="ac-meta">
               ${storePublisher(app) ? `<span class="ac-publisher" data-testid="ac-card-publisher"><i class="bi bi-person" aria-hidden="true"></i> ${this.escape(storePublisher(app, (s) => this.t(s)))}</span>` : ""}
-              <span>${this.t(contentType)}</span>
+              <span>${escapeHtml(this.t(contentType))}</span>
               ${app.categories?.[0] ? `<span>${this.escape(this.categoryLabel(app.categories[0]))}</span>` : ""}
               ${app.version ? `<span>${this.escape(app.version)}</span>` : ""}
             </div>
@@ -1466,13 +1466,15 @@ export class OsAppCenterApp extends OsAppShellBase {
     const operation = button.classList.contains("ac-update") ? "update" : button.dataset.installed === "true" ? "uninstall" : "install";
     const provider = button.dataset.provider;
     button.disabled = true;
+    const source = this.state.providers.find(item => item.id === provider);
+    // Sources with a plan ask in the plan's own card below.
+    if (operation === "uninstall" && !source?.transactionPlan && !await this.confirmRemoval(provider, button.dataset)) { button.disabled = false; return null; }
     if (this.requiresElevation(provider)) {
       try { await this.ensureElevated(operation === "uninstall" ? "app.remove" : "app.install"); this.updateElevationHeader(); }
       catch { this.setStatus("Elevation cancelled", true); button.disabled = false; return null; }
     }
     const repository = button.dataset.repository || undefined;
     let selection;
-    const source = this.state.providers.find(item => item.id === provider);
     if ((operation === "install" && source?.boxTarget) || source?.transactionPlan) {
       try { selection = await this.confirmBoxInstall(source, button.dataset.id, repository, operation); }
       catch (error) { this.log?.warn?.("Box choice failed", { message: error?.message }); this.setStatus(this.boxProblemText(error), true); selection = null; }
@@ -1487,6 +1489,16 @@ export class OsAppCenterApp extends OsAppShellBase {
     const result = await this.runCommand("appcenter.app.change", { operation, provider, id: button.dataset.id, ...(selection?.box ? { box: selection.box } : {}), ...(selection?.approved ? { approved: selection.approved } : {}), ...(repository && operation === "install" ? { repository } : {}), confirm: true });
     if (result === null) button.disabled = false;
     return result;
+  }
+
+  /** Removing always asks, and says so when the app's own files go with it. */
+  confirmRemoval(provider, { id, name }) {
+    const app = name || id;
+    const message = ["windows", "android"].includes(provider)
+      ? this.t("Remove {name}? Its settings and the files it keeps inside itself are deleted too. This can't be undone.", { name: app })
+      : provider === "cli" ? this.t("Remove {name}? The accounts it is signed in to in its Box are signed out too.", { name: app })
+      : this.t("Remove {name}? To use it again, you need to install it again.", { name: app });
+    return this.destructiveDialog(message, { title: this.t("Remove {name}", { name: app }), confirmLabel: this.t("Remove") });
   }
 
   async applyContent(button) {
@@ -1613,6 +1625,7 @@ export class OsAppCenterApp extends OsAppShellBase {
     } catch (err) {
       this.log.error("Failed to fetch app details:", err);
     }
+    await loadSanitizer().catch((error) => this.log.warn("The sanitiser did not load", { error: error?.message }));
     if (this.destroyed || !loadingModal.isConnected) return;
     loadingModal.remove();
 
@@ -1629,7 +1642,7 @@ export class OsAppCenterApp extends OsAppShellBase {
         <header style="padding: 24px; display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid var(--os-border-color, var(--bs-border-color)); flex-shrink: 0;">
           <div style="display: flex; gap: 16px; align-items: center;">
             <div class="ac-app-icon" style="width: 56px; height: 56px; background: transparent;">
-              <img src="${this.escape(iconUrl)}" onerror="this.src='/assets/icons/system-run';this.onerror=null;" style="width: 100%; height: 100%; object-fit: contain; border-radius: var(--os-radius-md);" />
+              <img src="${this.escape(iconUrl)}" data-img-fallback="icon" style="width: 100%; height: 100%; object-fit: contain; border-radius: var(--os-radius-md);" />
             </div>
             <div>
               <h2 style="margin: 0; font-size: calc(var(--os-text-base) * 1.429); font-weight: 700;">${this.escape(details.name || details.id)}</h2>
@@ -1641,7 +1654,7 @@ export class OsAppCenterApp extends OsAppShellBase {
         <div class="app-details-body" style="flex: 1; overflow-y: auto; padding: 24px; display: flex; flex-direction: column; gap: 24px;">
           <div>
             <h4 style="font-size: var(--os-text-sm); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--os-text-secondary, var(--bs-secondary-color)); margin: 0 0 8px;">${this.t("Description")}</h4>
-            <div style="font-size: var(--os-text-base); line-height: 1.6; margin: 0; color: var(--os-text-primary, var(--bs-body-color));">${details.description ? this.tKnown(details.description) : this.t("No description provided.")}</div>
+            <div style="font-size: var(--os-text-base); line-height: 1.6; margin: 0; color: var(--os-text-primary, var(--bs-body-color));">${details.description ? renderUntrusted(this.tKnown(details.description), { format: "html" }) : this.t("No description provided.")}</div>
           </div>
           ${this.containerAccessSection(details)}
           ${details.provider === "store" ? (this.storeDetails ||= new StoreDetailsSection(this)).html(details) : ""}
@@ -1963,7 +1976,7 @@ export class OsAppCenterApp extends OsAppShellBase {
     el.classList.toggle("error", tone === true || tone === "error");
     el.classList.toggle("notice", tone === "notice");
   }
-  escape(value) { const node = document.createElement("span"); node.textContent = String(value ?? ""); return node.innerHTML; }
+  escape(value) { return escapeHtml(value); }
 
   updateDetailModal(task, appId) {
     const modal = this.workspaceHost.querySelector(".ac-modal-backdrop");
@@ -2048,7 +2061,6 @@ export class OsAppCenterApp extends OsAppShellBase {
   .ac-store-publisher-reply{margin:0;padding:8px 12px;border-inline-start:3px solid var(--os-accent);background:var(--os-surface-2);border-radius:var(--os-radius-sm);font-size:var(--os-text-xs)}
   .ac-store-details{display:flex;flex-direction:column;gap:10px}.ac-store-reviews{display:flex;flex-direction:column;gap:8px}
   .ac-detail-heading{font-size:var(--os-text-sm);font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--os-text-secondary);margin:6px 0 0}
-  .ac-store-perms{display:flex;flex-wrap:wrap;gap:6px;margin:0;font-size:var(--os-text-sm)}.ac-store-perm{padding:2px 10px;border-radius:var(--os-radius-pill);background:var(--os-surface-3);font-size:var(--os-text-xs)}
   .ac-store-star-input{display:flex;gap:4px}.ac-store-star-input label{cursor:pointer;color:var(--os-text-secondary);font-size:var(--os-text-lg);transition:color var(--os-motion-duration-fast) var(--os-motion-easing-standard)}
   .ac-store-star-input input{position:absolute;opacity:0;inline-size:1px;block-size:1px}.ac-store-star-input label:has(input:checked),.ac-store-star-input label:has(~ label input:checked),.ac-store-star-input label:hover{color:var(--os-warning)}
   .ac-store-star-input label:has(input:focus-visible){outline:2px solid var(--os-accent);border-radius:var(--os-radius-sm)}

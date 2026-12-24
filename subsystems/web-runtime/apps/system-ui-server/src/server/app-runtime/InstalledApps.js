@@ -40,9 +40,11 @@ export async function resolveInstalledApp(home, id, { mounts = null, knownBad = 
     if (error.code === "NOT_FOUND") return null;
     throw error;
   }
+  // The manifest the installer checked. The image carries a copy of its own, which nobody checked against it.
   let manifest;
-  try { manifest = await readJson(path.join(located.root, "app.json")); } catch { return null; }
+  try { ({ manifest } = await currentManifest(home, id)); } catch { return null; }
   if (manifest.id !== id) return null;
+  if (located.packageVersion) manifest = { ...manifest, version: located.packageVersion };
   return { id, version: located.packageVersion ? `${located.version}-${located.packageVersion}` : String(located.version), trust: located.trust || manifest.trust,
     grants: granted(id) || [], root: located.root, dataFolder: AppPackages.appDataFolder(home, id), manifest };
 }

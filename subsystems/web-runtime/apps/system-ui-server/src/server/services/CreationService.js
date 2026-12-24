@@ -416,6 +416,14 @@ export default class CreationService extends BaseService {
     return false;
   }
 
+  /** Whether a theme, widget, applet or experience with this id is on this computer now, however it was removed. */
+  async contentInstalled(kind, id) {
+    if (kind === "theme") return ((await (await this.appServer.getService("ThemeService")).listThemes()) || []).some((theme) => theme.id === id);
+    if (kind === "widget" || kind === "applet") return (await listInstalled(this.home())).some((item) => item.id === id);
+    const { path: projectRoot } = await (await this.appServer.getService("ExperienceRuntimeService")).ensureDefaultProject();
+    return stat(path.join(projectRoot, "src", "entrypoints", `${id}.js`)).then(() => true, () => false);
+  }
+
   async uninstallInstalled(creation) {
     const home = this.home();
     if (creation.kind === "theme") return (await this.appServer.getService("ThemeService")).removeTheme(creation.id);
@@ -435,14 +443,14 @@ export default class CreationService extends BaseService {
   }
 
   /** Install one version folder of a creation. Throws (with code) when it can't. */
-  async install(creation, dir, { apply = false, publicFiles = null } = {}) {
+  async install(creation, dir, { apply = false, publicPackage = null } = {}) {
     const home = this.home();
     if (creation.kind === "theme") {
       const data = await readFile(path.join(dir, "theme.json"));
       const theme = JSON.parse(data.toString("utf8"));
       if (theme?.id !== creation.id) throw Object.assign(new Error("The theme ID differs from the creation ID."), { code: "BAD_PACKAGE" });
       const themes = await this.appServer.getService("ThemeService");
-      const source = publicFiles && { data, signed: publicFiles.find(([file]) => file === "theme.json") };
+      const source = publicPackage && { data, envelope: publicPackage, signed: publicPackage.body.files.find(([file]) => file === "theme.json") };
       // A v2 theme's wallpapers and sounds come from the same verified folder (themes spec §3).
       const result = await themes.installTheme(theme, { packages: this.packages(), source, assetsDir: dir });
       // A person who asks for a theme wants to see it: the deploy they approved switches to it (apply: false keeps the
@@ -459,7 +467,7 @@ export default class CreationService extends BaseService {
     if (creation.kind === "widget" || creation.kind === "applet") {
       // dir is the pipeline's own: the project folder (under the data home) or a verified
       // package unpacked to staging, so it is trusted even outside the home folder.
-      const result = await installFolder(home, dir, { trusted: true, expected: creation, publicFiles, packages: this.packages() });
+      const result = await installFolder(home, dir, { trusted: true, expected: creation, publicPackage, packages: this.packages() });
       const listed = (await listInstalled(home)).find((item) => item.id === result.extension.id);
       if (!listed || listed.broken) throw Object.assign(new Error("It was copied but does not read back as installed."), { code: "NOT_VERIFIED" });
       this.changed({ action: "installed", id: result.extension.id, kind: result.extension.kind });
@@ -591,8 +599,7 @@ export default class CreationService extends BaseService {
       else out.push({ kind: creation.kind, id: creation.id, ...details, project: registration.id, current: -1, previous: -1, draft: true });
     }
     for (const entry of out) entry.projectHere = here.has(entry.project);
-    return { creations: out, apps: await listPackages(this.dataHome()), sources: await listSources(this.dataHome()),
-      allowUnsignedPackages: (await this.packages().developerSettings()).allowUnsignedPackages === true };
+    return { creations: out, apps: await listPackages(this.dataHome()), sources: await listSources(this.dataHome()) };
   }
 
   async uninstallApp({ appId, keepData, expectedStore }) {

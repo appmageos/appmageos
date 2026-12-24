@@ -55,7 +55,7 @@ export class EventQuickCreatePopover {
       await store.run("calendar.event.create", {
         calendarId, title, allDay: false,
         start: initialData.startAtUtc, end: initialData.endAtUtc,
-        acknowledgeRemoteWrite: true, notifyAttendees: "default"
+        acknowledgeRemoteWrite: true, notifyAttendees: "none" // it has no guests
       });
     };
     saveBtn.onclick = doSave;

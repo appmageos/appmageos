@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { openRecoveryKeyReveal } from "@appmage/app-sdk/recovery-key";
 
 export default class SecurityPanel {
@@ -297,7 +298,7 @@ export default class SecurityPanel {
                   ${shell.t("Malware Definition Signatures")}
                 </h3>
                 <span style="font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color)); display:block; margin-top:2px;">
-                  <span data-i18n="Database Version">${shell.t("Database Version")}</span>: <strong>${shell.escapeHtml(stat.dbVersion || "Daily Updates")}</strong> · <span data-i18n="Threat Signatures">${shell.t("Threat Signatures")}</span>: <strong>${(stat.signatureCount || 0).toLocaleString()}</strong>
+                  <span data-i18n="Database Version">${shell.t("Database Version")}</span>: <strong>${shell.escapeHtml(stat.dbVersion || "Daily Updates")}</strong> · <span data-i18n="Threat Signatures">${shell.t("Threat Signatures")}</span>: <strong>${escapeHtml((stat.signatureCount || 0).toLocaleString())}</strong>
                 </span>
               </div>
             </div>
@@ -793,7 +794,7 @@ export default class SecurityPanel {
                 <input type="radio" name="scanType" value="custom" id="radio-custom-scan" style="width:18px; height:18px;">
                 <div style="flex:1;">
                   <strong style="font-size:var(--os-text-base, 14px); display:block; color:var(--os-text-primary, var(--bs-heading-color));" data-i18n="Custom Directory Path">${this.t("Custom Directory Path")}</strong>
-                  <input type="text" name="customPath" id="input-custom-scan-path" placeholder="${defaultCustomPath}" value="${defaultCustomPath}" class="settings-input" style="width:100%; margin-top:6px;">
+                  <input type="text" name="customPath" id="input-custom-scan-path" placeholder="${escapeHtml(defaultCustomPath)}" value="${escapeHtml(defaultCustomPath)}" class="settings-input" style="width:100%; margin-top:6px;">
                 </div>
               </label>
             </div>
@@ -890,7 +891,7 @@ export default class SecurityPanel {
           </div>
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; font-size:var(--os-text-sm, 13px);">
             <div><span data-i18n="Target">${this.t("Target")}</span>: <code>${shell.escapeHtml(res.targetPath)}</code></div>
-            <div><span data-i18n="Scanned Files">${this.t("Scanned Files")}</span>: <strong>${(res.scannedFiles || 0).toLocaleString()}</strong></div>
+            <div><span data-i18n="Scanned Files">${this.t("Scanned Files")}</span>: <strong>${escapeHtml((res.scannedFiles || 0).toLocaleString())}</strong></div>
             <div><span data-i18n="Infected Files">${this.t("Infected Files")}</span>: <strong>${res.infectedFiles}</strong></div>
             <div><span data-i18n="Duration">${this.t("Duration")}</span>: <strong>${(res.durationMs / 1000).toFixed(2)}s</strong></div>
           </div>

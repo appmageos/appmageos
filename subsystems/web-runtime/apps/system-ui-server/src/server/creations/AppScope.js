@@ -13,6 +13,7 @@
  *   open_external  "browser" (default) opens leaving pages in the default browser; "deny" refuses
  */
 
+import { vettedFetch } from "../helpers/vetted-fetch.js";
 import { manifestWindowOptions } from "../desktop/AppWindowOptions.js";
 
 export const SCOPE_FIELDS = ["start_url", "scope", "scope_exclude", "sign_in", "open_external"];
@@ -112,12 +113,31 @@ export async function discoverScope(url, options = {}) {
   return (await discoverAppManifest(url, options))?.scope || null;
 }
 
+const THIS_MACHINE = /^(?:localhost|127\.0\.0\.1|\[::1\])$/u;
+/**
+ * The person may install an app of their own network; every hop is checked (vetted-fetch.js). One they
+ * installed from this machine (`ownOrigin`) is asked there too, at that origin and nowhere else.
+ */
+export const siteFetch = (ownOrigin) => (target, init) => vettedFetch(target, init, { reach: "network", ownOrigin });
+
+/** The origin of a page on this machine, else null. */
+export function localOrigin(url) {
+  if (!URL.canParse(url)) return null;
+  const { hostname, origin } = new URL(url);
+  return THIS_MACHINE.test(hostname) ? origin : null;
+}
+
+/** The origin on this machine a web app was installed from by the person (not from the store), else null. */
+export function installedLocalOrigin(app) {
+  return app?.userInstalled === true && ["local", "side-loaded"].includes(app.trust) ? localOrigin(app.url) : null;
+}
+
 /**
  * What a site's web manifest says about its app window: `scope` (its `app_scope`, or null) and
  * `windowOptions` (its `app_options`: tray, closeToTray, startMinimized; AppWindowOptions.js).
  * Null when the site links no same-origin manifest or does not answer in time.
  */
-export async function discoverAppManifest(url, { fetchImpl = fetch, timeoutMs = 2500 } = {}) {
+export async function discoverAppManifest(url, { ownOrigin = null, fetchImpl = siteFetch(ownOrigin), timeoutMs = 2500 } = {}) {
   const origin = new URL(url).origin;
   const get = (target) => fetchImpl(target, { redirect: "follow", signal: AbortSignal.timeout(timeoutMs), headers: { accept: "text/html,application/manifest+json,application/json" } });
   const page = await get(url);

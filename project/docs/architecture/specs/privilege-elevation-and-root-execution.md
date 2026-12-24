@@ -2,12 +2,19 @@
 title: Privilege Elevation and Root Execution
 description: The authenticated per-user path from a desktop elevation prompt to narrowly typed root operations.
 guide: architecture
-version: 0.3.2
-last_updated: 2026-12-17
+version: 0.3.5
+last_updated: 2026-12-24
 maturity: preview
 ---
 
 # Privilege Elevation and Root Execution
+
+Root decides. Every `org.appmage.Root1` method declares one authorization class in the Root1
+authorization table, and Root1 enforces it: the caller's kernel UID, its administrator role, and a
+password that a root-owned verifier checked. A process that runs as the person (session server,
+session agent, shell, app) may filter and shape a request; it is never the party that states that a
+person approved it or that an account is an administrator. A new method without a class fails
+`just sync` and the build.
 
 ## Dev images: answering the desktop administrator prompt (2026-12-09)
 
@@ -29,29 +36,97 @@ connection was refused for an unlocked administrator because `SetPortalUrl`
 checked `org.appmage.system.portal.policy` that way; `SetUpdatePreferences`
 had the same fault.
 
-Every administrator-gated Root1 method reached from the desktop now uses
-`RootService.authorize_admin(sender, action)`:
+### Root1's authorization table
 
-- from the trusted session agent: polkit with the `appmage.session-agent`
-  detail (`35-appmage-session-agent.rules`) **and** that UID's mirrored
-  elevation window (`SessionElevationNotify`), so the desktop's own
-  administrator prompt (OSElevationService + PAM) is what authorizes it;
-- from any other caller (root, a real polkit agent): an ordinary interactive
-  polkit check for the same action.
+Root decides. Every `org.appmage.Root1` method has exactly one entry in
+`TABLE` (`appmage_dbus_server/authorization.py`), and the `enforce` class
+decorator on `RootService` applies it before the method body runs. A method
+without an entry is refused.
 
-**One-time approvals (`RootService.authorize_one_time(sender, action, scope)`).**
+| Class | Root1 checks |
+|---|---|
+| `PUBLIC_READ` | nothing: a read that names no person's data; the entry gives the reason |
+| `OWN_RESOURCE` | the caller's kernel UID; the method resolves the record and checks its owner |
+| `USER_FIRST` | the caller is the session agent, for that account's own things; the entry gives the reason it reaches nobody else |
+| `EVERYONE` | the caller is the person at this computer's own screen and nobody else is signed in, there or remotely; otherwise as administrator |
+| `ADMINISTRATOR` | the session agent, an account that is an administrator (root or `wheel`), an open approval for that account, and polkit |
+| `ONE_TIME` | as administrator, with its own approval that is used once |
+| `SERVICE` | a named system account or root |
+| `GREETER` | the login screen's account |
+
+- A `USER_FIRST` method is written as if any account could call it: the session
+  agent runs as the person, so it shapes a request and proves nothing more than
+  the account. Whatever changes the computer for everybody (a restart, a
+  subsystem) is `EVERYONE` or `ADMINISTRATOR`.
+  `scripts/check-root1-authorization.py` follows each method into its code and
+  fails when a method without a password reaches such a change.
+- Where polkit asks for the password itself, the action's own default must ask
+  too. The same check fails on a default of yes.
+- A polkit action that lets anyone in without a password, in any session, is
+  listed in `OPEN_ACTIONS` with its reason. The same check fails on one that is not.
+- The administrator role is read by Root1 from the account database for the
+  caller's kernel UID on every request. An approval alone is not enough.
+- The session agent is recognised by a process handle the bus pinned when the
+  connection was made (`ProcessFD`), its executable and the exact cgroup path of
+  its unit for that UID.
+- Some administrator methods also accept a caller that is not the desktop (a
+  root service, an administrator's terminal). Polkit then asks in its own way.
+- Changing one's own name needs no approval. Changing one's own password needs
+  the current password, which systemd-homed or PAM checks as root. Either
+  change to another account is an administrator's.
+- An approval covers the scopes the person was asked for and nothing else. Each
+  administrator entry names the scopes that cover it (`firewall.manage` for the
+  firewall, `disk.manage` for formatting).
+- Only Root1 opens an approval, and only in the call in which it checked the
+  password (`elevation.py`). Every account can close its own.
+
+**System updates and subsystems.** Everybody on a computer runs the same system, so:
+
+| Request | Who |
+|---|---|
+| look for an update, read its state and history | anyone |
+| start or cancel an update, start or stop a subsystem | an administrator |
+| restart into an update that is prepared and verified | the person at the screen while nobody else is signed in, otherwise an administrator (`EVERYONE`) |
+| add, remove or pause a printer, change someone else's print job | an administrator |
+| printing, one's own print jobs, one's own default printer | nobody is asked: CUPS knows whose they are |
+| automatic updates | nobody is asked: root's own timer does what an administrator chose in Settings |
+
+**Root1 never waits on its main loop.** One thread answers every request, so one
+slow request would hold up everybody's. An authorization question is asked without
+waiting for its answer. A method that starts a program or uses the network has a
+lane in `authorization.LANES` (`lanes.py`): one worker for each area, so two
+changes to one area still follow each other while other areas go on. Code in a lane
+reaches the bus only through `on_main`. `BRIEF` lists, each with its reason, the methods
+that only have a short word with systemd: signal a unit, start one with `--no-block`, or
+start a worker whose unit answers at once (`Type=exec`, and it doesn't wait for the
+network). `scripts/check-root1-authorization.py` follows every method into its code. It
+fails when one can wait without a lane, and when a `BRIEF` method does anything else that
+waits: another program, a pause, or a `systemctl` call without a limit of 15 seconds.
+
+**Every request ends.** polkit's answer is one value, `(authorized, challenge, details)`; an
+answer that can't be read, an error or no answer at all is a refusal and an error in the
+log, never a yes. A result that can't be sent back ends the request as
+`Error.OperationFailed`. In the tests, a stand-in for polkit, homed, logind or the bus takes
+the shape of its answers from their interface descriptions (`tests/root1/real_dbus.py`), so
+code that expects another shape fails there.
+
+**Every job ends.** The unit of a job runs `appmage-job-ended` when it stops: a record that
+still says the job is at work becomes cancelled, paused or failed (`interrupted`). Root1 does
+the same for a job without a unit when it is cancelled, and when it starts for jobs that a power cut
+ended, also those still queued. Root1, the worker and `appmage-job-ended` change a record under its lock, and
+a job that has ended keeps its end. Whoever started a job can cancel it without an administrator (`job-cancel`).
+
+**One-time approvals (`ONE_TIME` entries).**
 A few machine secrets need a fresh approval for each action, never the
 administrator window (which the Assistant's `agent.run-privileged` also opens).
 Today that is the scope `disk.recovery-key`: showing or replacing this
 computer's recovery key and turning automatic unlock back on
 ([Disk Encryption and Home Storage](disk-encryption-and-home-storage.md) §13).
-An elevation token for such a scope never opens the window
-(`OSElevationService.syncSessionAgentGrant` ignores it); the RPC spends it
-with `armOneTimeGrant`, which sends the session agent a `one-time-grant`
-request. The agent forwards it to Root1 (`SessionOneTimeGrantNotify(scope,
-expires_at)`, known scopes only, at most 2 minutes ahead) and runs the
-matching verb only by spending its own copy; Root1 spends its copy before the
-polkit check. Any other caller gets an ordinary interactive polkit check.
+Root1 opens that approval with the password, for at most 2 minutes, and uses it
+up with the next matching action, before the polkit check. The RPC spends its
+token with `armOneTimeGrant`, and the session agent spends its own copy, so one
+password covers one action at every level. Any other caller gets an ordinary
+interactive polkit check.
 
 The session server reaches these methods only through `Root1ClientService`
 (session-agent verbs `system-portal-set`, `system-update-set-preferences`,
@@ -59,15 +134,18 @@ The session server reaches these methods only through `Root1ClientService`
 is user-first, so the agent also requires its grant). The RPC layer checks the
 elevation token first (`settings.system` for portal/update policy,
 `account.machine` for account changes). `tests/root1/test_admin_authorization.py`
-fails if any Root1 `authorize()` call checks an action whose polkit default is
-not `allow_any=yes` without the session agent, other than the machine agent's
-own `org.appmage.remote-session.control`.
+runs every administrator entry of the table as a standard account, without an
+approval and with both.
 
 `SetAiDevicePolicy(name, json)` (2026-12-16) writes the Assistant's device policy
 (`settings` or `permission-policy`, a JSON object of at most 64 KiB) into the
-root-owned `/var/lib/appmage/ai-agent/`, gated by `authorize_admin` on
-`org.appmage.system.configure`; session-agent verb `ai-device-policy-set`, not
+root-owned `/var/lib/appmage/ai-agent/`, an administrator entry covered by
+`settings.system`, with `org.appmage.system.configure`; session-agent verb `ai-device-policy-set`, not
 user-first. Before this, the folder was mode 1777 and shared by every account.
+
+Root1 and the installer ask polkit by its name on the bus, so a polkit that restarts is asked again without a
+restart of Root1. While polkit is away the answer is no. The same goes for every service whose proxy a root
+service keeps longer than one request (`tests/root1/test_dbus_answers.py`).
 
 ### Machine-level AppMage Account changes
 
@@ -82,10 +160,15 @@ polkit action is `org.appmage.account.manage-machine` (`allow_active`
    `account.machine` scope (`helpers/machine-account-admin.js`). The check
    never records an elevation need, so the Assistant never asks for this
    password: its commands say an administrator must approve it in Settings.
-2. Root1 `MachineAccountAuthorize` (session agent → `authorize_admin`) is
+2. Root1 `MachineAccountAuthorize` (session agent, administrator entry) is
    called before the portal is asked to release the computer or change a
    remote login, and `RemoteAgentEnroll`/`RemoteAgentClear` check the same
    action when the desktop joins or leaves.
+
+When the account itself removes this computer, nobody at the computer is asked:
+the machine agent calls `MachineRemoved`, whose own action
+`org.appmage.machine-removed.clear` only the `appmage-agent` service user has
+([Agent Connection Protocol](../design/subsystems/core/supernet/agent-connection-protocol.md)).
 
 In Settings the controls are behind the Settings lock, like the other
 administrator settings (portal URL and update preferences too): the unlock's
@@ -126,9 +209,68 @@ their session server reads it as them. It is still gated on the person typing
 their **login password again** (`helpers/own-password.js` `verifyOwnPassword`:
 the PAM helper with the password on stdin, never argv), and refused for any
 agent actor before the password is checked. The RPC is `agent: false`,
-`sensitive: true`, and its client control is `data-human-only`. Current user:
-the sync recovery code (`AccountSyncRpc.syncCode`). There is no per-home
+`sensitive: true`, and its client control is `data-human-only`. Current users:
+the sync recovery code (`AccountSyncRpc.syncCode`), a password shown or copied in Wallet, the password
+change and the lock screen. There is no per-home
 recovery key any more.
+
+### A person's own password
+
+PAM is the only place a password is checked: `appmage-pam-auth`, run as the person asking, for their
+own account. No program compares a password with a stored hash, and the gateway checks no password.
+The sign-in screen's check is greetd's own.
+
+Wrong answers are counted for the account over every place that asks, one check at a time. After five in
+a row the next check waits 15 seconds, doubling, at most 5 minutes; a right answer, or 15 minutes without
+a wrong one, clears the count. The wait always ends by itself. A check that could not run is an error of
+its own: it never says that the password is wrong and is not counted.
+
+## What a started program gets
+
+The session server is started with values that are its own business, client secrets among them. A program it
+starts gets an environment built for it, never the server's:
+
+- `childEnvironment(extra)` (`runtime-kit/ChildEnvironment.js`, also exported by `@appmage/app-sdk/server`)
+  builds it from a list of names and families: the person, the desktop, language, network proxy, drivers and
+  our own paths. A variable that is not listed does not pass. A new one is added to that list, or given by the
+  caller in `extra`.
+- A name that says secret, token, password, credential or key never passes from the server, listed or not.
+  One that a program needs (an elevation token) is given in `extra` by the code that hands it over.
+- The server's secrets leave its environment before any other module of it is loaded
+  (`session/take-secrets.js`). Code reads one with `serverSecret(name)`.
+- A command line, a log line, a unit and a stored file hold no value of the environment. `systemd-run` gets
+  `--setenv=NAME`, without the value. Run a command of the person with
+  `OSProcessService.runUserCommand` or `launchUserCommand`.
+- A start-at-login entry (`desktop/StartupEntries.js`) has one plain `Exec` line: the program and its
+  arguments. At sign-in, entries that AppMageOS 0.3.0 or older wrote with an environment in that line are
+  rewritten; their other lines, and entries written by anybody else, stay as they are.
+
+`scripts/check-child-environment.mjs` fails the build and `just sync` on a program started with
+`process.env` or without `env` (only the programs in its `INHERITS` table may be, each kind with its reason), on a value in `--setenv=`, on `Bun.spawn` without `env` (it passes the environment the server
+was started with, deleted variables included) and on a secret read from `process.env`.
+
+## No shell between a value and a program
+
+A program is started with its arguments as a list. `OSProcessService` refuses a command given as one line. A shell
+gets a fixed script only, and values as its arguments. The `Exec` line of a desktop entry is read by
+`helpers/desktop-exec.js`, so a file name or an address is always one argument. `scripts/check-shell-commands.mjs`
+fails the build and `just sync` on anything else in the server code; its `ALLOWED` table names the exceptions, such
+as the Assistant's shell tool, with their reasons.
+
+An identifier becomes a file name only through `idPath()` (`runtime-kit/PlainId.js`), which takes plain names only.
+
+Folders that every account can write, such as `/tmp`, hold no known names: a program makes a new random folder there
+or uses its account's `XDG_RUNTIME_DIR`. No program, library or plugin is loaded from there.
+`scripts/check-security-denylist.mjs` checks both.
+
+## What root reads to decide
+
+A root program takes its decisions only from files that root alone can write. State it shares with an
+account lives in a folder of root's: the account's group may read it and the sticky bit keeps each file
+with its maker. Root opens such a file by descriptor without following links and checks its owner, and
+replaces it by renaming a new file over it; it never changes the owner of a path inside a folder an
+account can write. An identifier from a caller is a plain name: letters, digits, `.`, `_` and `-`,
+starting with a letter or a digit. Remote sessions do this in `appmage_dbus_server/remote_state.py`.
 
 ## The sign-in screen's display scale: no password, only at this computer
 
@@ -137,6 +279,35 @@ verb `sign-in-scale-set`, user-first; polkit `org.appmage.display.sign-in-scale`
 agent, and Root1 also asks logind whether that account has an active, local, graphical session on a seat. Input is
 connector names and the scales Settings offers; Root1 reads the screen's identity itself. See
 [Sign-in screen display scale](sign-in-screen-scale.md).
+
+## The login screen: its own account writes it, an administrator changes it
+
+Everybody who uses this computer sees the login screen, so no account may change it for the others. Its settings
+(`/var/lib/appmage/greeter.json`) and its picture (`/var/lib/appmage/wallpaper/`) belong to the login screen's own
+account, `greeter`, and nobody else can write them. That account notes the last name used and, when the picture
+rotates, fetches the next one while the login screen is shown. Every account can read them: the lock screen shows
+the same picture.
+
+Everybody else asks Root1, through the session agent (polkit `org.appmage.login-screen.manage`):
+
+| Method | Verb | Who |
+|---|---|---|
+| `LoginScreenSet(json)` | `login-screen-set` | An administrator with an open `settings.system` approval. Light or dark alone: the person at this computer's own screen, without an approval, so the login screen follows their style |
+| `LoginScreenPictureSet(fd)` | `login-screen-picture-set` | An administrator with an open `settings.system` approval |
+
+Root1 accepts known settings only and keeps the ones a request does not name. It opens no path a caller names: the
+session agent reads the picture as that person into a sealed memory file, and Root1 takes nothing else. A picture is
+at most 40 MB and must be a JPEG, PNG, GIF, WebP or AVIF by its first bytes. A refusal reaches the person; nothing
+reports a change that was not saved.
+
+**A folder every account may add to** is sticky (mode 1777), and `SHARED_FOLDERS` in
+`scripts/check-security-denylist.mjs` names it with its reason. The build fails on any other one, and on a file or
+folder every account can change.
+
+**A store every account reads** (AI models, assets) belongs to root. An entry gets its name only when root has
+hashed the content itself: the name is the hash, or the hash is on a list in the system image. The caller never
+supplies the expected value, and root reads the caller's file with the caller's rights
+(`appmage_storage_server/shared_store.py`).
 
 ## The machine recovery key: Root1 + polkit, administrators only
 
@@ -211,55 +382,80 @@ directly. Every new privileged feature needs its own typed request, validation,
 ```text
 desktop WebView
   -> privileged RPC carrying a signed, scoped elevation token
-  -> OSElevationService verifies the current user with appmage-pam-auth
-  -> user-session-server sends the short-lived grant to
+  -> the password prompt: OSElevationService sends the password and the scopes to
      /run/user/<uid>/appmage/session-agent.sock
-  -> appmage-session-agent holds the grant only in memory
+  -> appmage-session-agent passes the password to Root1 on a pipe
+     (SessionElevationAuthenticate)
+  -> Root1 checks the account's role, has PAM verify the password and opens the approval
   -> SubsystemService sends a typed subsystem request over that socket
   -> appmage-session-agent calls org.appmage.Root1 on the system bus
   -> appmage-dbus-server verifies the D-Bus caller executable and systemd cgroup
-  -> polkit evaluates the declared action and appmage-dbus-server performs it
+  -> Root1 checks the method's entry in the authorization table, then polkit the declared
+     action, and appmage-dbus-server performs it
 ```
 
 There are two complementary gates:
 
 1. The RPC token is HMAC-signed, scoped, bound to the authenticated OS user,
    and time limited. It provides an early, user-facing rejection.
-2. `appmage-dbus-server` is the enforcement boundary. Protected subsystem methods accept only
-   `/usr/bin/appmage-session-agent` running in
-   `appmage-session-agent.service`, then make a non-interactive polkit check
-   with the server-supplied `appmage.session-agent=true` detail.
+2. `appmage-dbus-server` is the enforcement boundary. Its authorization table
+   (above) requires the account's administrator role and an open approval that
+   Root1 itself gave, accepts only `/usr/bin/appmage-session-agent` running in
+   `appmage-session-agent.service`, then makes a non-interactive polkit check
+   with the server-supplied `appmage.session-agent=true` detail. The session
+   agent's own checks filter requests; they decide nothing.
 
-An arbitrary caller cannot supply that trusted detail. The server adds it only after
-resolving the caller's kernel-backed D-Bus process ID and checking both
-`/proc/<pid>/exe` and its cgroup. A direct `appmage-rootctl install ...` call
+Root1 adds that detail itself, after it has looked up the calling process and its
+unit. The detail says which program is asking. It does not say that the person
+agreed, so no administrator action rests on it alone: the role and the approval
+are checked as well. A direct `appmage-rootctl install ...` call
 is denied.
 
 ## Authentication and grant lifetime
 
-`OSElevationService.requestElevation()` obtains the username from the trusted
-session identity; the browser cannot select another account. The password is
-sent on standard input to `/usr/bin/appmage-pam-auth`, a non-setuid Rust helper
-that authenticates through the dedicated `polkit-1` PAM service. It is not
-written to disk, placed in argv, or forwarded to the D-Bus server.
+The dialog and its wording are the desktop's. The decision is Root1's:
 
-After PAM succeeds, the backend issues its signed elevation token and notifies
-the session agent of the expiry. The agent stores only that expiry in memory.
-If the agent is unavailable, token issuance is revoked and the request fails
-closed. Restarting the agent or logging out discards the agent-side grant.
+1. `OSElevationService.requestElevation()` sends the password and the requested
+   scopes to the session agent. The account is the session's own; the browser
+   cannot select another.
+2. The agent writes the password into a pipe and calls
+   `SessionElevationAuthenticate(h password, s request)`. The request is
+   `{"scopes": [...], "digests": [...]}`; `digests` is optional.
+3. Root1 checks the caller, that its account is an administrator, and reads the
+   password (at most 4096 bytes, the pipe must end within 5 seconds).
+   `password_check.py` gives it on standard input to `/usr/bin/appmage-pam-auth`,
+   which authenticates through the `polkit-1` PAM service. This runs on a worker
+   thread, so Root1 keeps serving.
+4. On success Root1 opens each scope for that account (UID and homed UUID): 15
+   minutes, 5 for `agent.run-privileged`, 2 for a one-time scope. It answers with
+   the expiry of each, and the session server's token never outlives them.
+
+The password is never written to disk, put in argv, logged, or sent as a D-Bus
+string. One attempt at a time is checked for an account. After five wrong
+answers in a row Root1 waits before it asks PAM again (15 seconds, doubling, at
+most 5 minutes); after 15 minutes without a wrong answer the count starts again.
+During the wait Root1 answers `TooManyAttempts` with the seconds left, and the
+dialog says when to try again. This wait is the limit for homed accounts. For an
+account with a local password `pam_faillock` also counts (10 wrong answers lock it
+for 60 seconds). A password helper that does not end is stopped after 25 seconds,
+and Root1 does not wait more than 2 seconds for it to go. Each attempt is in
+the journal as `elevation.password` with the UID, the scopes and the outcome.
+
+`SessionElevationRevoke(s keep)` closes every approval that `keep`
+(`{scope: expiry}`) does not name; it can shorten one, never lengthen or open
+it. The session server calls it when an app locks its controls, a token is
+revoked, or the desktop locks. If the agent or Root1 can't be reached, the
+request fails and no token exists.
 
 The socket is user-owned with mode `0600`. The agent also checks the connecting
 process using `SO_PEERCRED` and accepts only the same UID's session server
 **main process**: the peer must be in the `user-session-server@<uid>.service`
 cgroup *and* its PID must equal that unit's `MainPID` (read from systemd over
 the system bus for every connection). The cgroup alone is not enough: Terminal
-tabs and unsandboxed Assistant commands are child processes in that same cgroup,
-and a `grant` request opens the administrator window on the agent's word, so a
-child that could reach the socket could open the window without a password
-(found and fixed 2026-12-03; a probe from a Terminal tab was accepted
-before and is refused now). It validates subsystem identifiers and exposes
+tabs and unsandboxed Assistant commands are child processes in that same
+cgroup. It validates subsystem identifiers and exposes
 neither a shell nor a free-form command interface. Each connection is served on
-its own thread (the grant expiry is shared), so a long operation never blocks
+its own thread (the approvals are shared), so a long operation never blocks
 the others.
 
 ## Local, shadow, and private sessions
@@ -290,9 +486,10 @@ compatibility aliases. Development sync installs and restarts only the
 canonical service.
 
 The executable is a thin D-Bus facade. Implementations are split under
-`/usr/lib/appmage/appmage_dbus_server/` into `subsystems.py`,
-`system_control.py`, `machine_agent.py`, `remote_sessions.py`, `users.py`,
-`network.py`, and `system_config.py`. D-Bus
+`/usr/lib/appmage/appmage_dbus_server/`, one module for each domain (for
+example `users.py`, `firewall.py`, `remote_sessions.py`). Who may call a method
+is in `authorization.py`, approvals are in `elevation.py`, and slow requests
+wait in `lanes.py`. D-Bus
 decorators, signatures, authorization entry points, helper execution, and
 startup restoration remain in the facade so the public wire contract has one
 auditable definition. Each domain module receives the facade as its service
@@ -305,7 +502,17 @@ The server validates every untrusted input before doing work:
 - extension downloads are SHA-256 checked and integrity tested before use;
 - privileged working directories are root-owned and created by tmpfiles;
 - self-service methods derive the caller UID from D-Bus and remain limited to
-  that caller's resources.
+  that caller's resources;
+- a Root1 method that names a stored record resolves it to a `Resource` and passes
+  `auth.authorize` before it reads or changes anything, including records it finds
+  by reference. Record identifiers are made by Root1.
+
+For storage that means: a drive, sync policy or backup names only an account of its
+own owner, when it is made and again each time it runs (`store.account_for`). One
+identifier comes from outside: the mirror of an Online Account keeps that account's
+id (`AccountStore.create_with_id`), which is accepted when it is unused or already
+the same person's. A record that names another person's account is listed with the
+reason `account-other-owner`, and Settings says what to do.
 
 ### Ownership boundary
 
@@ -371,6 +578,49 @@ revokes every elevation for the current user. This is stricter than polkit's
 `*_KEEP` temporary-authorization behavior and prevents same-origin web apps
 from treating browser storage as a privilege vault.
 
+## polkit rules
+
+A rule returns YES only for `subject.local && subject.active`, or for one named
+service user and the specific actions that service needs. Group membership alone
+never returns YES for a new rule. One action covers one kind of effect.
+
+`tests/polkit-rules.test.mjs` runs every rule against every kind of caller and
+holds the full list of what each gets without a password, with the reason where
+it is not the person at the computer. A new grant fails it until it is listed.
+
+Restart, shut down and suspend need no password for the person at the computer
+and for the session server (`user-session-server@<uid>.service`, by the unit polkit
+reads from the calling process), which has no login session of its own and asks the
+person first. The login screen's power menu works the same way. Any other service or
+background program, and a remote (SSH) or inactive session, gets logind's defaults. Going on
+over a block, such as the one the installer holds while it writes the disk,
+always needs an administrator.
+
+## Sockets
+
+Access to a socket is by owner, group or a broker, never mode 0666. The display
+of a virtual machine (`/run/incus/<machine>/*.spice`) is its screen, keyboard and
+mouse: `appmage-incus-permission-watch` opens it to the accounts that manage
+machines and to nobody else. `scripts/check-security-denylist.mjs` fails on a
+file, folder or socket every account can write, unless its table gives a reason.
+
+## Kernel baseline
+
+`/usr/lib/sysctl.d/60-appmage-hardening.conf` is part of every image
+(`tests/test_system_hardening.py`):
+
+| Setting | Stops |
+| --- | --- |
+| `kernel.yama.ptrace_scope=1` | a program attaching to another program of the same person, except its own children |
+| `kernel.kptr_restrict=2`, `kernel.dmesg_restrict=1` | reading kernel addresses and the kernel log without rights |
+| `kernel.unprivileged_bpf_disabled=1`, `net.core.bpf_jit_harden=2` | loading kernel programs without rights, and shaping compiled ones |
+| `kernel.kexec_load_disabled=1` | replacing the running kernel, which would pass by Secure Boot |
+| `fs.protected_symlinks`, `_hardlinks`, `_fifos`, `_regular` | planting links and files in shared folders such as `/tmp` |
+
+Left as systemd sets them: unprivileged user namespaces (Boxes, WebKit's sandbox
+and Flatpak need them), `fs.suid_dumpable` (crash reports; only root reads them)
+and `kernel.sysrq` (sync only).
+
 ## Rebuild contract
 
 A rebuild is complete only when all components land together:
@@ -414,7 +664,12 @@ interactive, backgroundable, Ctrl-C works. Every layer narrows it.
    (`requestElevationForApp`) and passes the token in the RPC context;
    `AIAgentService._acceptElevation` verifies it for app `org.appmage.Agent` and
    that scope, else `ELEVATION_REQUIRED`. The grant lasts 5 minutes
-   (`OSElevationService` `SCOPE_TTL_MS`) or one command when "ask every time" is on.
+   (`OSElevationService` `SCOPE_TTL_MS`), a short series the person allowed; the
+   password dialog says that it covers the other commands too. When
+   "ask every time" is on, the approval names the waiting request's root commands by
+   digest (`approvedRootJobs`), and Root1 runs exactly those, once each. A plan with
+   several root commands asks once, and a second approval adds to what the first has
+   left.
 4. **Terminal** (`AgentTerminal.runRoot`): the thread's `root` terminal session (an
    unsandboxed bash; the root process is not sandboxed anyway) runs
    `/usr/lib/appmage/appmage-agent-root-wait <id> <timeout> <description>` as the
@@ -432,7 +687,9 @@ interactive, backgroundable, Ctrl-C works. Every layer narrows it.
      verified session agent only (`35-appmage-session-agent.rules`; a direct call
      from the user is refused), re-validates, re-applies the exclusions, checks the
      tty is a character device owned by the caller's UID, and for a script checks
-     the SHA-256 of the normalized text against the approved one and stores it as
+     the SHA-256 of the normalized text against the request. When the approval names
+     digests, the job's own (`job_digest`: the script, or the exact argv) must be one
+     of them and is used up. A script is stored as
      `/run/appmage/agent-root/scripts/<id>.sh` (directory root 0700, removed after
      the job). It starts `systemd-run --wait --collect --service-type=exec
      --unit=appmage-agent-root-<id> -p RuntimeMaxSec=N -p StandardInput=file:<tty>
@@ -457,13 +714,29 @@ The exclusions are defence in depth against a misled agent, not a sandbox: a
 root command can do anything, which is why each one needs the user's password
 and shows the exact argv or the whole script.
 
+## Root and folders a person can write
+
+Root does not open by name anything below a folder a person can write: a home, a runtime folder, a mounted
+drive. Such work runs as that person (`systemd-run --uid`), or through descriptors opened with `O_NOFOLLOW`.
+Where root is needed, the program runs in a unit that sees nothing but that folder. A check that returns a
+path is an early, clear refusal and nothing more, because the folder can change after the answer.
+
+Storage tools follow this in `appmage_storage_server/tool_unit.py`. `scripts/check-root1-authorization.py`
+fails on a storage tool that does not say whose rights it has, or that is root without a reason.
+
 ## Checklist for a new privileged operation
 
 1. Add a scoped elevation-token check at the RPC boundary.
 2. Add a typed session-agent request; never expose arbitrary argv or a shell.
 3. Validate every parameter in both the Rust agent and D-Bus server.
-4. Add an `org.appmage.Root1` D-Bus method and named polkit action.
-5. Require the verified session-agent sender for administrator operations.
+4. Add an `org.appmage.Root1` D-Bus method, a named polkit action, and the method's
+   entry in Root1's authorization table.
+5. For an administrator operation, name the approval scopes that cover it in that entry.
+   `scripts/check-root1-authorization.py` fails the build and `just sync` when a method has no
+   entry, an entry is incomplete, a module asks polkit itself, an own-resource method never
+   compares the record's owner, a store takes a new record's identifier from its caller, or a
+   method can wait on Root1's main loop (give it a lane). It also fails when the session agent
+   wants the administrator window for a verb that Root1 gives to its owner, or the reverse.
 6. Install all components through image-build and development-sync paths.
 7. Test direct-call rejection, missing/expired grants, successful desktop
    authentication, failure notification, reboot/rebuild presence, and relevant
@@ -484,7 +757,7 @@ work, which is root-equivalent:
 
 1. `MachinesNetworkRpc.isolate` checks the `machines.network` grant for `org.appmage.Machines`.
 2. The session agent forwards only `machines-network-isolate <json>` (typed keys and network name).
-3. Root1 `MachinesNetworkIsolate` calls `authorize_admin` for `org.appmage.machines.network`,
+3. Root1 `MachinesNetworkIsolate` is an administrator entry with `org.appmage.machines.network`,
    validates every field, and runs one fixed helper with the request on stdin.
 
 The machine agent (`appmage-agent` in `incus-admin`) is the documented trusted exception for pool

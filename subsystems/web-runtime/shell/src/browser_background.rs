@@ -28,7 +28,16 @@ pub fn is_browser_page(uri: &str) -> bool {
     let uri = uri.trim();
     uri.is_empty()
         || uri.to_ascii_lowercase().starts_with("about:")
-        || (uri.starts_with("http://localhost:7070/") && uri.contains("overlay=OsBrowserNewTab"))
+        || is_new_tab_page(uri)
+}
+
+/// The New Tab page of any profile, by origin, path and exact parameter.
+fn is_new_tab_page(uri: &str) -> bool {
+    url::Url::parse(uri).is_ok_and(|url| {
+        url.origin().ascii_serialization() == crate::tab_policy::SYSTEM_ORIGIN
+            && url.path() == "/desktop"
+            && url.query_pairs().filter(|(key, _)| key == "overlay").map(|(_, value)| value).eq(["OsBrowserNewTab"])
+    })
 }
 
 /// The view background for a load that commits `uri`; `error_page` is true when the commit is
@@ -92,6 +101,7 @@ mod tests {
         assert_eq!(background_for("https://google.com/", true, theme), theme, "the error page for a failed address");
         assert_eq!(background_for("https://google.com/", false, theme), WEB_PAGE, "a real site keeps the white canvas");
         assert_eq!(background_for("http://localhost:7070/settings", false, theme), WEB_PAGE, "only the New Tab overlay is ours");
+        assert_eq!(background_for("http://localhost:7070/settings?x=overlay=OsBrowserNewTab", false, theme), WEB_PAGE);
     }
 
     #[test]

@@ -5,7 +5,7 @@ status: active
 date: 2026-06-19
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-08
+last_updated: 2026-12-24
 maturity: concept
 ---
 
@@ -210,6 +210,17 @@ The chrome row order is menu, tabs, flexible drag surface, optional contextual p
 For tabbed apps, the tab region order is search/tab-list toggle, new-tab action, then the scrollable tabs. Horizontal mode is the default. Its search toggle opens a vertical searchable tab drawer; vertical mode keeps a search field above its tab list. Horizontal tabs scroll when they overflow, and both orientations implement the matching ARIA arrow-key behavior. A lone horizontal tab label is hidden by default to recover space while the search and new-tab actions remain available; apps may opt in to showing it when the resource title is essential context.
 
 Keyboard commands use the framework `ApplicationClient.hotkeys` / `HotkeyManager` as the single dispatcher. Components register through the `ComponentBase.registerHotkey()` lifecycle adapter so bindings are scoped and automatically removed by `destroy()`. Do not add global `keydown` dispatchers for app commands. Local key handling remains appropriate for established widget interactions such as list navigation, text editing, and ARIA tab behavior.
+
+#### Keys in text fields
+
+While a person is in a text field, the keys that type, move the caret, select, copy, paste, delete and undo belong to that field. This covers Ctrl+A/C/X/V/Z/Y, Ctrl+Shift+Z, Left, Right, Home and End with or without Shift and Ctrl, Backspace, Delete and every character.
+
+- **A key handler outside the field** (on the window, the document, a list, a menu) starts with `if (fieldOwnsKey(event)) return;`. A handler that refuses `selectstart` asks `textFieldOf(event)` first. Both come from `@appmage/app-sdk/component`. Do not write another test for `INPUT` or `contenteditable`.
+- **`HotkeyManager` already does this.** A hotkey on such a key works only outside text fields.
+- **A global shortcut** (`wayfire.ini`, the defaults in Settings) needs Super or Alt, or a key that is not used for text. The compositor takes a bound key before any app sees it.
+- **Never change a field's text or selection while a person is in it.** Hold the new value until they leave the field, as the Browser's address bar does, and do not select everything again when the window gets the keyboard back.
+
+`scripts/check-text-field-keys.mjs` (build, `just sync`, `just check-agent-docs`) fails on a handler or a binding that breaks this. When a handler's element can never hold a text field, write `// not-a-text-field: <reason>` above the line that adds it. `system-ui-server/tests/browser/text-field-keys/run.sh` presses the real keys in WebKit.
 
 ### Visual Shell Contract
 
@@ -435,6 +446,9 @@ Components communicate through typed commands/events and narrow injected service
 
 ## Security And Native Integration
 
+Built-in apps load no inline script and no script from another origin. Page script never holds the session
+token: requests to the system origin carry it by themselves.
+
 Follow the framework client security checklist. In particular, do not insert user-controlled strings with `innerHTML`, expose filesystem paths or command execution through generic RPC methods, or put secrets in browser storage.
 
 Every native RPC validates the authenticated Unix user, normalizes and authorizes resource identifiers, constrains operations to its declared capability, and returns structured errors. File manager, terminal, and browser components require separate capabilities. A super-app container must not aggregate those privileges into a universal client API.
@@ -470,3 +484,8 @@ active tab changes while the destination picker is open, it rejects with
 `STALE_TARGET` before writing. Apps overriding persistence must preserve these
 invariants and independently verify their domain-specific artifact. Regression
 coverage is `tests/app-shell-document-save.test.js`.
+
+A saved or replaced file keeps the exact permissions it had, whatever the
+session's umask (`keepMode` in `runtime-kit/AtomicPersistence.js`). Where the
+drive or share refuses the change, the file is saved with the tighter
+permissions instead of failing.

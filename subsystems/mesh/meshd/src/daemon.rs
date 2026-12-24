@@ -98,6 +98,9 @@ impl<P: DataPlane> Daemon<P> {
 
     /// At boot, before the agent channel is up: re-verify and apply the LKG.
     pub fn boot(&mut self, now_ms: i64) -> MeshState {
+        // What was applied before stays the floor also when the stored map is missing or refused:
+        // an older signed map is never accepted again.
+        self.last_seq = self.last_seq.max(self.applier.lkg.last_seq().unwrap_or(0));
         let loaded = self.applier.lkg.load(&self.verifier, now_ms);
         match loaded {
             Ok(LkgLoad::Empty) => self.state = MeshState::Enrolling,

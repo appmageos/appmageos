@@ -4,6 +4,7 @@
 // screen reader").
 // The magnifier and colour filters are drawn by the compositor (appmage-a11y plugin); text size,
 // contrast and reduce motion stay in Appearance, linked from here.
+import { escapeHtml as esc } from "@appmage/app-sdk";
 const STYLE_ID = "settings-accessibility-style";
 const STYLES = `
   .a11yp { display: flex; flex-direction: column; gap: 14px; }
@@ -43,7 +44,6 @@ export const MAGNIFIER_FOLLOW = Object.freeze([["pointer", "The pointer"], ["foc
 export const MAGNIFIER_MODES = Object.freeze([["full", "Whole screen"], ["lens", "Lens around the pointer"]]);
 export const CAPTION_SOURCES = Object.freeze([["system", "Sound from this computer"], ["microphone", "Microphone (people near you)"]]);
 
-const esc = (value) => String(value ?? "").replace(/[&<>"']/gu, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 export default class AccessibilityPanel {
   static id = "accessibility";

@@ -1,7 +1,5 @@
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
+import { escapeHtml } from "@appmage/app-sdk";
 /**
  * MachinesComponentCard — Component card displaying intent, status, IP, metrics, and actions (UX Correction #5, #13)
  * Follows the agent-app modular pattern: (host, callbacks) + mount(parentEl) + render(state).
@@ -84,7 +82,7 @@ export class MachinesComponentCard {
     const cpuStr = this.component.live?.cpuPercent != null ? `${this.component.live.cpuPercent}%` : "—";
     const ramStr = this.component.live?.memoryUsedMb != null ? `${Math.round(this.component.live.memoryUsedMb)} MB` : "—";
     metricsRow.innerHTML = `
-      <span><i class="bi bi-cpu"></i> ${cpuStr}</span>
+      <span><i class="bi bi-cpu"></i> ${escapeHtml(cpuStr)}</span>
       <span><i class="bi bi-memory"></i> ${ramStr}</span>
     `;
     this.container.appendChild(metricsRow);

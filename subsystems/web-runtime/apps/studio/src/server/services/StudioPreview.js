@@ -429,7 +429,10 @@ export function issueLiveLink(service, { project, format = null, tier = "final" 
   return link;
 }
 
-const CORS_HTML_CSP = "default-src 'self' 'unsafe-inline' blob: data:; connect-src 'self' blob: data:; img-src 'self' blob: data:; media-src 'self' blob:; frame-src 'self'";
+// The player page is ours. A page made from a project runs like the overlay frame that shows it: scripts, but never
+// the system origin.
+const PLAYER_CSP = "default-src 'self' 'unsafe-inline' blob: data:; connect-src 'self' blob: data:; img-src 'self' blob: data:; media-src 'self' blob:; frame-src 'self'";
+const PROJECT_CSP = `sandbox allow-scripts; ${PLAYER_CSP}`;
 
 /**
  * Register GET /api/studio/preview/<link>/<path> on the session file server. A live link (issueLiveLink) serves the
@@ -442,11 +445,20 @@ export function registerPreviewRoute(service, live) {
   if (!fileServer || typeof fileServer.registerHandler !== "function") return false;
   service.previewGrants ??= new Map();
   service.previewLiveLinks ??= new Map();
-  fileServer.registerHandler(`${PREVIEW_ROUTE}/:link/:path(*)`, async (req, res) => {
+  // A live link's player (its page and modules) comes from Studio's own folder; everything else under a link, and
+  // every file of a prepared bundle, is project data.
+  const player = async (req, res, next) => {
+    const parts = previewRequest(req);
+    const known = parts && /^(?:index\.html|player\/[^/]+)$/u.test(parts.relative) && (service.previewLiveLinks.has(parts.link) || await service.previewShares?.resolve(parts.link));
+    return known && live ? serve(req, res, PLAYER_CSP) : next();
+  };
+  fileServer.registerHandler(`${PREVIEW_ROUTE}/:link/index.html`, { access: "link", bytes: "system" }, player);
+  fileServer.registerHandler(`${PREVIEW_ROUTE}/:link/player/:name`, { access: "link", bytes: "system" }, player);
+  fileServer.registerHandler(`${PREVIEW_ROUTE}/:link/:path(*)`, { access: "link", bytes: "user" }, (req, res) => serve(req, res, PROJECT_CSP));
+
+  async function serve(req, res, pagePolicy) {
     if (!["GET", "HEAD"].includes(req.method)) return res.status(405).send("");
-    let pathname;
-    try { pathname = decodeURIComponent(new URL(req.originalUrl || req.url, "http://localhost").pathname); } catch { return res.status(400).send(""); }
-    const parts = parsePreviewPath(pathname, PREVIEW_ROUTE);
+    const parts = previewRequest(req);
     if (!parts) return res.status(404).send("");
     res.set("X-Content-Type-Options", "nosniff");
     res.set("Referrer-Policy", "no-referrer");
@@ -471,14 +483,14 @@ export function registerPreviewRoute(service, live) {
       }
       if (out.text !== undefined) {
         res.set("Content-Type", out.type);
-        if (out.type.startsWith("text/html")) res.set("Content-Security-Policy", CORS_HTML_CSP);
+        if (out.type.startsWith("text/html")) res.set("Content-Security-Policy", pagePolicy);
         return res.status(out.status ?? 200).send(out.text);
       }
       res.set("Content-Type", contentType(out.file));
       res.set("Accept-Ranges", "bytes");
       const st = await stat(out.file).catch(() => null);
       if (st) { res.set("ETag", fileEtag(st.size, st.mtimeMs)); res.set("Last-Modified", new Date(Math.floor(st.mtimeMs / 1000) * 1000).toUTCString()); }
-      if (out.file.endsWith(".html")) res.set("Content-Security-Policy", CORS_HTML_CSP);
+      if (out.file.endsWith(".html")) res.set("Content-Security-Policy", pagePolicy);
       return res.sendFile(out.file, error => { if (error && !res.headersSent) res.status(404).send(""); });
     }
     const file = await resolveBundleFile(service.previewGrants, parts.link, parts.relative);
@@ -486,8 +498,12 @@ export function registerPreviewRoute(service, live) {
     res.set("Cache-Control", "private, max-age=300");
     res.set("Content-Type", contentType(file));
     res.set("Accept-Ranges", "bytes");
-    if (file.endsWith(".html")) res.set("Content-Security-Policy", CORS_HTML_CSP);
+    if (file.endsWith(".html")) res.set("Content-Security-Policy", pagePolicy);
     return res.sendFile(file, error => { if (error && !res.headersSent) res.status(404).send(""); });
-  });
+  }
   return true;
+}
+
+function previewRequest(req) {
+  try { return parsePreviewPath(decodeURIComponent(new URL(req.originalUrl || req.url, "http://localhost").pathname), PREVIEW_ROUTE); } catch { return null; }
 }

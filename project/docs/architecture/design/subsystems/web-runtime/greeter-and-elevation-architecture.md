@@ -5,7 +5,7 @@ category: Web Runtime
 description: Technical preview documentation for Login Screen & Administrative Elevation Architecture.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-08-13
+last_updated: 2026-12-23
 maturity: concept
 ---
 
@@ -30,8 +30,8 @@ Because unauthenticated environments run under separate profiles and user bounda
 
 ## 2. Decoupled Greeter Configuration System
 
-System-wide Login Screen settings are decoupled into a dedicated, system-writable configuration file:
-* **State File:** `/usr/share/appmage/web-runtime/apps/system-ui-server/src/server/defaults/greeter.json`
+System-wide Login Screen settings live in `/var/lib/appmage/greeter.json`, which only the login screen's own account and Root1 write ([The login screen](../../../specs/privilege-elevation-and-root-execution.md)):
+* **Defaults:** `/usr/share/appmage/web-runtime/apps/system-ui-server/src/server/defaults/greeter.json`
 * **Baseline Settings:**
   ```json
   {
@@ -74,7 +74,7 @@ The following RPC endpoints enforce administrative token verification against `O
 1. **`OSConfigurationRpc.getLoginUsers`:**
    Returns a filtered list of regular login users on the system (hiding internal/daemon system accounts from standard users).
 2. **`OSConfigurationRpc.saveGreeterSettings`:**
-   Saves the modified greeter preferences to `greeter.json`.
+   Saves the modified greeter preferences through Root1 (`LoginScreenSet`), which checks the approval again.
 3. **`SystemRpc.enableAutologin` & `SystemRpc.disableAutologin`:**
    Enables or disables Greetd's `initial_session` automatic login section in `/etc/greetd/config.toml`.
 

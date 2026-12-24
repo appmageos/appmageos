@@ -1,3 +1,5 @@
+import { fieldOwnsKey } from "./TextFieldKeys.js";
+
 export class HotkeyManager {
     constructor(config) {
         this.log = config?.appClient?.Logger ? new config.appClient.Logger("HotkeyManager") : ((typeof window !== "undefined" && window.Logger) ? new window.Logger("HotkeyManager") : console);
@@ -98,6 +100,8 @@ export class HotkeyManager {
     }
 
     _onKeyDown(e) {
+        // Typing, selecting, copying and undo belong to the field, whatever a binding asks for.
+        if (fieldOwnsKey(e)) return;
         const target = e.target;
         const isEditable = target instanceof Element && Boolean(target.closest("input, textarea, select, [contenteditable='true']"));
 

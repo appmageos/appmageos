@@ -1,8 +1,9 @@
-"""Generic extensions require an explicit registry record and verified image."""
+"""Extensions are activated only from an image that a signed description names."""
 import hashlib
-import io
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,64 +11,125 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mkosi.extra/usr/lib/appmage"))
-from appmage_dbus_server import subsystems as ext
+from appmage_dbus_server import signed_artifacts, subsystems as ext
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from root1_call import administrator  # noqa: E402
+
+NAME, IMAGE, DESCRIPTION = "linux-apps", "appmage-linux-apps.raw.zst", "appmage-linux-apps.payload.json"
+REFUSED = ext.dbus.exceptions.DBusException
 
 
-class ExtensionRegistryTests(unittest.TestCase):
+@unittest.skipUnless(shutil.which("openssl") and shutil.which("zstd"), "needs openssl and zstd")
+class SignedExtensionTests(unittest.TestCase):
     def setUp(self):
-        self.service = Mock()
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.portal, self.archive, self.trust = (self.tmp / n for n in ("portal", "archive", "trust"))
+        for folder in (self.portal, self.archive, self.trust, self.tmp / "dev-trust"):
+            folder.mkdir()
+        self.enterContext(patch.multiple(ext, ARCHIVE=self.archive, ACCEPTED=self.tmp / "accepted.json",
+                                         download_resumable=self.fetch))
+        self.enterContext(patch.multiple(signed_artifacts, TRUSTED_KEYS_DIR=self.trust,
+                                         DEVELOPMENT_KEYS_DIR=self.tmp / "dev-trust",
+                                         DEV_MODE_MARKER=self.tmp / "development-mode",
+                                         IMAGE_RELEASE_FILE=self.tmp / "release.json"))
+        self.url = "https://portal.invalid"
+        self.enterContext(patch.object(ext.system_config, "resolve_portal_url", side_effect=lambda: self.url))
+        self.service, self.fetched = Mock(), []
         self.ops = ext.SubsystemOperations(self.service)
-        self.archive = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(ext, "ARCHIVE", self.archive))
-        self.base = "https://fixture.invalid/extensions"
-        self.name = "linux-apps"
-        self.image = "appmage-linux-apps.raw.zst"
-        self.payload = "appmage-linux-apps.payload.json"
-        self.data = subprocess.check_output(["zstd", "-q", "-c"], input=b"generic extension")
-        self.raw = dict(file=self.image, sha256=hashlib.sha256(self.data).hexdigest(), size=len(self.data))
-        self.record = dict(id=self.name, payloadPath=self.payload, artifacts={"raw": self.raw})
-        self.registry = dict(schemaVersion=1, subsystems=[None, {"id": "android"}, {"id": "windows"},
-                                                          {"id": 42}, self.record])
-        self.metadata = dict(schemaVersion=1, subsystem=self.name, artifacts={"raw": self.raw})
-        self.fetch = self.enterContext(patch.object(ext.urllib.request, "urlopen", side_effect=self.response))
+        self.key = self.make_key("release", self.trust)
+        self.publish()
 
-    def response(self, request, timeout):
-        values = {"manifest.json": json.dumps(self.registry).encode(), self.payload: json.dumps(self.metadata).encode(),
-                  self.image: self.data}
-        return io.BytesIO(values[request.full_url.removeprefix(self.base + "/")])
+    def make_key(self, name, trust=None):
+        key = self.tmp / f"{name}.key"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-384",
+                        "-pkeyopt", "ec_param_enc:named_curve", "-out", key], check=True, capture_output=True)
+        if trust:
+            subprocess.run(["openssl", "pkey", "-in", key, "-pubout", "-out", trust / f"{name}.pem"], check=True)
+        return key
 
-    def test_registered_extension_is_verified_and_activated(self):
-        self.ops.install(self.name, self.base, ":1.20")
-        self.assertEqual((self.archive / self.image).read_bytes(), self.data)
-        self.assertEqual(json.loads((self.archive / self.payload).read_bytes()), self.metadata)
-        self.service.authorize.assert_called_once_with(":1.20", "org.appmage.subsystem.install", session_agent=True)
-        self.service.run_helper.assert_called_once_with("enable", self.name, timeout=1800)
+    def publish(self, key=None, content=b"extension", **changes):
+        self.data = subprocess.check_output(["zstd", "-q", "-c"], input=content)
+        (self.portal / IMAGE).write_bytes(self.data)
+        description = {"schemaVersion": 1, "product": "AppMageOS", "kind": "extension", "channel": "stable",
+                       "profile": "release", "architecture": os.uname().machine, "releaseSequence": 100,
+                       "issuedAt": "2026-12-20T00:00:00Z", "expiresAt": "2999-01-01T00:00:00Z", "subsystem": NAME,
+                       "artifacts": {"raw": {"file": IMAGE, "size": len(self.data),
+                                             "sha256": hashlib.sha256(self.data).hexdigest()}}, **changes}
+        (self.portal / DESCRIPTION).write_text(json.dumps(description))
+        subprocess.run(["openssl", "dgst", "-sha384", "-sign", key or self.key, "-out",
+                        self.portal / f"{DESCRIPTION}.sig", self.portal / DESCRIPTION], check=True)
+
+    def fetch(self, url, path):
+        self.fetched.append(url)
+        shutil.copyfile(self.portal / url.rsplit("/", 1)[1], path)
+
+    def assert_refused(self, action=None):
+        before = {p.name: p.read_bytes() for p in self.archive.iterdir()}
+        with self.assertRaises(REFUSED) as raised:
+            (action or self.ops.install)(NAME, ":1.20")
+        self.service.run_helper.assert_not_called()
+        self.assertEqual({p.name: p.read_bytes() for p in self.archive.iterdir()}, before)
+        return str(raised.exception)
+
+    def test_a_signed_extension_is_staged_and_activated(self):
+        root = administrator()
+        root.call("Install", self.ops.install, NAME)
+        self.assertEqual((self.archive / IMAGE).read_bytes(), self.data)
+        self.assertEqual([("org.appmage.subsystem.install", True)], root.asked)
+        self.service.run_helper.assert_called_once_with("enable", NAME, timeout=1800)
+        self.assertEqual({url.rsplit("/", 1)[0] for url in self.fetched}, {"https://portal.invalid/artifacts/subsystems"})
+
+    def test_a_consistent_but_unsigned_extension_is_refused_before_its_image_is_fetched(self):
+        for sig in (b"", b"not a signature"):
+            (self.portal / f"{DESCRIPTION}.sig").write_bytes(sig)
+            self.assertIn(ext.UNVERIFIED, self.assert_refused())
+        self.publish(self.make_key("someone-else"))
+        self.assertIn(ext.UNVERIFIED, self.assert_refused())
+        self.assertFalse([url for url in self.fetched if url.endswith(IMAGE)])
+
+    def test_another_image_than_the_signed_one_is_refused_and_the_working_one_stays(self):
+        for name in (IMAGE, DESCRIPTION):
+            (self.archive / name).write_bytes(b"prior")
+        (self.portal / IMAGE).write_bytes(subprocess.check_output(["zstd", "-q", "-c"], input=b"changed"))
+        self.assertIn(ext.UNVERIFIED, self.assert_refused(self.ops.update))
+
+    def test_a_description_for_something_else_is_refused(self):
+        for change in ({"subsystem": "other"}, {"kind": "os-manifest"}, {"channel": "beta"}, {"architecture": "riscv64"},
+                       {"expiresAt": "2026-12-21T00:00:00Z"}, {"artifacts": {"raw": {"file": "appmage-other.raw.zst"}}},
+                       {"releaseSequence": None}):
+            with self.subTest(change=change):
+                self.publish(**change)
+                self.assertIn(ext.UNVERIFIED, self.assert_refused())
+
+    def test_an_older_signed_build_never_replaces_a_newer_one(self):
+        self.ops.install(NAME, ":1.20")
+        self.ops.install(NAME, ":1.20")
+        self.service.run_helper.reset_mock()
+        self.publish(releaseSequence=99)
+        self.assertIn(ext.UNVERIFIED, self.assert_refused())
+
+    def test_http_and_the_workspace_key_are_for_development_images(self):
+        dev = self.make_key("dev", self.tmp / "dev-trust")
+        self.publish(dev)
+        self.assertIn(ext.UNVERIFIED, self.assert_refused())
+        self.publish()
+        self.url = "http://10.0.2.2:4035"
+        self.fetched.clear()
+        self.assertIn("https", self.assert_refused())
+        self.assertEqual(self.fetched, [])
+        (self.tmp / "development-mode").touch()
+        self.publish(dev)
+        self.ops.install(NAME, ":1.20")
+        self.service.run_helper.assert_called_once()
 
     def test_retired_ids_cannot_reach_download_or_activation(self):
-        for name in ("android", "windows"):
+        for name in ("android", "windows", "../x"):
             for action in (self.ops.install, self.ops.update):
-                with self.assertRaises(ext.dbus.exceptions.DBusException):
-                    action(name, self.base, ":1.20")
-        self.fetch.assert_not_called()
+                with self.assertRaises(REFUSED):
+                    action(name, ":1.20")
+        self.assertEqual(self.fetched, [])
         self.service.run_helper.assert_not_called()
 
-    def test_missing_ambiguous_or_redirected_entries_never_guess_downloads(self):
-        for entries in ([], [self.record]*2, [dict(self.record, payloadPath="other.payload.json")],
-                        [dict(self.record, payloadUrl="file:///tmp/other")],
-                        [dict(self.record, artifacts={"raw": {"file": "appmage-android.raw.zst"}})]):
-            self.registry["subsystems"] = entries
-            self.fetch.reset_mock()
-            with self.assertRaises((ValueError, ext.dbus.exceptions.DBusException)):
-                self.ops.download_and_stage(self.name, self.base)
-            self.assertEqual(self.fetch.call_count, 1)
-            self.assertEqual(list(self.archive.iterdir()), [])
 
-    def test_bad_update_keeps_previous_metadata_and_image(self):
-        for name in (self.image, self.payload):
-            (self.archive / name).write_bytes(b"prior")
-        self.data += b"changed"
-        with self.assertRaises(ext.dbus.exceptions.DBusException):
-            self.ops.update(self.name, self.base, ":1.20")
-        self.service.run_helper.assert_not_called()
-        self.assertEqual({p.name: p.read_bytes() for p in self.archive.iterdir()},
-                         {self.image: b"prior", self.payload: b"prior"})
+if __name__ == "__main__":
+    unittest.main()

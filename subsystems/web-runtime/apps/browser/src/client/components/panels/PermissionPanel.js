@@ -8,7 +8,13 @@ export class PermissionPanel {
 
   render(props) {
     const { host } = this;
-    const origin = (() => { try { return new URL(props.origin || "").host; } catch { return props.origin || ""; } })();
+    // A site by its host; a page from a file by the file's name.
+    const origin = (() => {
+      try {
+        const url = new URL(props.origin || "");
+        return url.host || decodeURIComponent(url.pathname.split("/").pop());
+      } catch { return props.origin || ""; }
+    })();
 
     // Icon map for common permissions
     const getPermIcon = (kind) => {
@@ -48,6 +54,12 @@ export class PermissionPanel {
     promptText.style.fontSize = "var(--os-text-sm, 12.5px)";
 
     titleText.append(originBadge, promptText);
+    if (props.hosts?.length) {
+      const from = host.el("bdi", "obtp-row-hint", props.hosts.join(", "));
+      from.style.fontSize = "var(--os-text-sm, 12.5px)";
+      from.style.overflowWrap = "anywhere";
+      titleText.append(from);
+    }
     header.append(iconWrapper, titleText);
     host.container.append(header);
 

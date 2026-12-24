@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 /**
  * Settings → AI → Avatar panel (admin/user, mirrors ai-agent/ai-provider-keys'
  * grouping and layout conventions).
@@ -118,7 +119,7 @@ export default class AvatarSettingsPanel {
             <span class="row-desc" data-i18n="Select between the Articulated V2 Mascot and Classic editions.">${this.t('Select between the Articulated V2 Mascot and Classic editions.')}</span>
           </div>
           <select id="av-model" class="settings-select form-select" style="max-width:320px;">
-            ${AvatarSettingsPanel.AVATAR_MODELS.map(m => `<option value="${m.id}" ${currentModelId === m.id ? 'selected' : ''}>${this._escape(m.displayName)}</option>`).join('')}
+            ${AvatarSettingsPanel.AVATAR_MODELS.map(m => `<option value="${escapeHtml(m.id)}" ${currentModelId === m.id ? 'selected' : ''}>${this._escape(m.displayName)}</option>`).join('')}
           </select>
         </div>
 
@@ -129,7 +130,7 @@ export default class AvatarSettingsPanel {
             <span class="row-desc" data-i18n="Scale footprint on the desktop (Compact 50% Default, Mini 70%, Standard 100%, or Grand PiP).">${this.t('Scale footprint on the desktop (Compact 50% Default, Mini 70%, Standard 100%, or Grand PiP).')}</span>
           </div>
           <select id="av-size" class="settings-select form-select" style="max-width:320px;">
-            ${AvatarSettingsPanel.AVATAR_SIZES.map(s => `<option value="${s.id}" ${currentSizeId === s.id ? 'selected' : ''}>${this._escape(s.name)}</option>`).join('')}
+            ${AvatarSettingsPanel.AVATAR_SIZES.map(s => `<option value="${escapeHtml(s.id)}" ${currentSizeId === s.id ? 'selected' : ''}>${this._escape(s.name)}</option>`).join('')}
           </select>
         </div>
 
@@ -140,7 +141,7 @@ export default class AvatarSettingsPanel {
             <span class="row-desc" data-i18n="Choose from 12 curated themes including Cosmic Pearl and Final For Default.">${this.t('Choose from 12 curated themes including Cosmic Pearl and Final For Default.')}</span>
           </div>
           <select id="av-theme" class="settings-select form-select" style="max-width:320px;">
-            ${AvatarSettingsPanel.AVATAR_THEMES.map(t => `<option value="${t.id}" ${currentThemeId === t.id ? 'selected' : ''}>${this._escape(t.name)}</option>`).join('')}
+            ${AvatarSettingsPanel.AVATAR_THEMES.map(t => `<option value="${escapeHtml(t.id)}" ${currentThemeId === t.id ? 'selected' : ''}>${this._escape(t.name)}</option>`).join('')}
           </select>
         </div>
 
@@ -151,7 +152,7 @@ export default class AvatarSettingsPanel {
             <span class="row-desc" data-i18n="Apply racing stripes, equator, hex matrix, continents, or clean minimalist shell.">${this.t('Apply racing stripes, equator, hex matrix, continents, or clean minimalist shell.')}</span>
           </div>
           <select id="av-pattern" class="settings-select form-select" style="max-width:320px;">
-            ${AvatarSettingsPanel.AVATAR_PATTERNS.map(p => `<option value="${p.id}" ${currentPatternId === p.id ? 'selected' : ''}>${this._escape(p.name)}</option>`).join('')}
+            ${AvatarSettingsPanel.AVATAR_PATTERNS.map(p => `<option value="${escapeHtml(p.id)}" ${currentPatternId === p.id ? 'selected' : ''}>${this._escape(p.name)}</option>`).join('')}
           </select>
         </div>
 
@@ -162,7 +163,7 @@ export default class AvatarSettingsPanel {
             <span class="row-desc" data-i18n="Voice the avatar speaks with when answering questions and conversing.">${this.t("Voice the avatar speaks with when answering questions and conversing.")}</span>
           </div>
           <select id="av-voice" class="settings-select form-select" style="max-width:320px;">
-            ${AvatarSettingsPanel.VOICES.map(v => `<option value="${v}" ${(avatar.voice || AvatarSettingsPanel.VOICES[0]) === v ? 'selected' : ''}>${v}</option>`).join('')}
+            ${AvatarSettingsPanel.VOICES.map(v => `<option value="${escapeHtml(v)}" ${(avatar.voice || AvatarSettingsPanel.VOICES[0]) === v ? 'selected' : ''}>${escapeHtml(v)}</option>`).join('')}
           </select>
         </div>
 
@@ -245,9 +246,9 @@ export default class AvatarSettingsPanel {
             <!-- Segmented Pill Tabs -->
             <div style="display:flex;gap:4px;padding:3px;background:color-mix(in srgb, var(--os-scrim-color) 25%, transparent);border-radius:var(--os-radius-sm);margin-bottom:10px;overflow-x:auto;width:fit-content;max-width:100%;">
               ${Object.entries(ANIMATION_CATEGORIES).map(([catKey, cat]) => `
-                <button type="button" class="btn av-cat-pill ${this.activeCategory === catKey ? 'active' : ''}" data-cat="${catKey}" style="font-size:var(--os-text-xs);padding:4px 12px;border-radius:var(--os-radius-sm);border:none;color:${this.activeCategory === catKey ? '#fff' : 'rgba(255,255,255,0.7)'};background:${this.activeCategory === catKey ? 'var(--os-accent, #38bdf8)' : 'transparent'};cursor:pointer;display:flex;align-items:center;gap:5px;white-space:nowrap;transition:background var(--os-motion-duration-fast);">
-                  <i class="bi ${cat.icon}"></i>
-                  <span>${cat.name}</span>
+                <button type="button" class="btn av-cat-pill ${this.activeCategory === catKey ? 'active' : ''}" data-cat="${escapeHtml(catKey)}" style="font-size:var(--os-text-xs);padding:4px 12px;border-radius:var(--os-radius-sm);border:none;color:${this.activeCategory === catKey ? '#fff' : 'rgba(255,255,255,0.7)'};background:${this.activeCategory === catKey ? 'var(--os-accent, #38bdf8)' : 'transparent'};cursor:pointer;display:flex;align-items:center;gap:5px;white-space:nowrap;transition:background var(--os-motion-duration-fast);">
+                  <i class="bi ${escapeHtml(cat.icon)}"></i>
+                  <span>${escapeHtml(cat.name)}</span>
                 </button>
               `).join('')}
             </div>
@@ -255,9 +256,9 @@ export default class AvatarSettingsPanel {
             <!-- Motion Action Grid -->
             <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(170px, 1fr));gap:8px;">
               ${currentCategoryItems.map(item => `
-                <button type="button" class="btn av-motion-card" data-gesture="${item.id}" style="font-size:var(--os-text-xs);text-align: start;display:flex;align-items:center;gap:8px;padding:8px 10px;background:color-mix(in srgb, var(--os-text-primary) 5%, transparent);border:1px solid color-mix(in srgb, var(--os-text-primary) 10%, transparent);border-radius:var(--os-radius-sm);color:inherit;cursor:pointer;transition:all var(--os-motion-duration-fast);overflow:hidden;">
+                <button type="button" class="btn av-motion-card" data-gesture="${escapeHtml(item.id)}" style="font-size:var(--os-text-xs);text-align: start;display:flex;align-items:center;gap:8px;padding:8px 10px;background:color-mix(in srgb, var(--os-text-primary) 5%, transparent);border:1px solid color-mix(in srgb, var(--os-text-primary) 10%, transparent);border-radius:var(--os-radius-sm);color:inherit;cursor:pointer;transition:all var(--os-motion-duration-fast);overflow:hidden;">
                   <i class="bi bi-play-circle-fill" style="color:var(--os-accent, #38bdf8);font-size:var(--os-text-sm);flex:none;"></i>
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${item.name}</span>
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(item.name)}</span>
                 </button>
               `).join('')}
             </div>
@@ -375,7 +376,5 @@ export default class AvatarSettingsPanel {
     return { success: true };
   }
 
-  _escape(value) {
-    return String(value ?? '').replace(/[&<>"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char]);
-  }
+  _escape(value) { return escapeHtml(value); }
 }

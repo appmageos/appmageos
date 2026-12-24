@@ -7,7 +7,7 @@ const IMAGE = /\.(png|jpe?g|webp|bmp|tiff?|gif|pnm|pbm|pgm|ppm)$/i;
 export default class OcrRpc extends BaseRpc {
   static ownerApps = ["org.appmage.Screenshot", "org.appmage.Files"];
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { path: "read" }, permission: "system-only",
     risk: "read", everyday: true,
     description: "Read the text in an image file in your home folder (a screenshot, a photo of a page), locally and offline. Returns the text, and each line with its box in image pixels so it can be selected. To copy it, put the text on the clipboard.",
     intents: ["copy the text in this screenshot", "what does this image say", "read the text in the picture", "extract text from image", "ocr"],

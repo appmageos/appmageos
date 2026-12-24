@@ -40,6 +40,9 @@ App Center's controls live in its title bar:
 On a phone-sized window the bar is 44 px tall; minimize and maximize move into
 **⋯** (its Window group) and Close stays visible.
 
+**Remove** always asks first, and says when the app's own settings and files are
+deleted with it (Windows and Android apps).
+
 Install, uninstall, update and repository changes need explicit scope confirmation.
 Operations requiring elevation fail closed if the user has not granted the
 administrator unlock. Never use an agent control to bypass that approval.
@@ -165,7 +168,7 @@ Launch opens a Terminal tab inside the Box. If the Box cannot start, the tool st
 
 Open the Android or Windows catalog, select a compatible application and choose Install. Follow progress in Tasks. The first install can require a large runtime download. Manage the resulting Box in Machines.
 
-Launch the installed app from the desktop. If startup fails, check Tasks and the Box in Machines. Removing a Windows app also deletes its private Windows configuration and files. Back up anything you need before removal.
+Launch the installed app from the desktop. If startup fails, check Tasks and the Box in Machines. Removing a Windows app also deletes its private Windows configuration and files; App Center says so and asks before removing any app. Back up anything you need before removal.
 
 ## Distribution packages in the 0.3 preview
 

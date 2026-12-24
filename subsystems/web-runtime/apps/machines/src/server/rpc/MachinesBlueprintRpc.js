@@ -11,25 +11,25 @@ export default class MachinesBlueprintRpc extends BaseRpc {
     return await this.appServer.getService("MachinesService");
   }
 
-  @rpcMethod({ permission: "system-only", description: "List all blueprints", schema: z.object({ scope: MachineScope.optional() }).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List all blueprints", schema: z.object({ scope: MachineScope.optional() }).optional() })
   async list(params = {}) {
     const s = await this.service();
     return await s.blueprintManager.listBlueprints(params.scope || "user", this.context?.uid);
   }
 
-  @rpcMethod({ permission: "system-only", description: "Get blueprint by ID", schema: z.object({ id: machineId, scope: MachineScope.optional() }) })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get blueprint by ID", schema: z.object({ id: machineId, scope: MachineScope.optional() }) })
   async get(params) {
     const s = await this.service();
     return await s.blueprintManager.getBlueprint(params.id, params.scope || "user", this.context?.uid);
   }
 
-  @rpcMethod({ permission: "system-only", description: "Save or import a blueprint", schema: z.object({ blueprint: z.record(z.any()), scope: MachineScope.optional() }) })
+  @rpcMethod({ destinations: { blueprint: "fetch" }, permission: "system-only", description: "Save or import a blueprint", schema: z.object({ blueprint: z.record(z.any()), scope: MachineScope.optional() }) })
   async save(params) {
     const s = await this.service();
     return await s.blueprintManager.saveBlueprint(params.blueprint, params.scope || "user", this.context?.uid);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { parameters: "fetch" }, permission: "system-only",
     description: "Apply a blueprint into an environment",
     schema: z.object({
       blueprintId: machineId,

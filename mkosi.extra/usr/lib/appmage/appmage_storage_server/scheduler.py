@@ -18,6 +18,8 @@ import time
 from gi.repository import GLib
 
 from appmage_dbus_server import owner_identity
+from appmage_dbus_server.lanes import tell_main
+from .store import OTHER_OWNER, OtherOwner, account_for
 from .sync import SyncPolicyStore, home_is_active, resolve_source
 
 SETTLE_MS = 5_000
@@ -104,7 +106,9 @@ def backup_next_due(schedule,after_ms):
 def dependency_reason(policy, service):
     """Return a stable blocking reason or None; never performs remote I/O."""
     try:
-        account = service.storage_accounts.store.get(policy["accountId"])
+        account = account_for(service.storage_accounts.store, policy)
+    except OtherOwner:
+        return OTHER_OWNER
     except Exception:
         return "account-missing"
     if account.get("health") not in {"usable", "degraded"}: return "account-unusable"
@@ -240,8 +244,10 @@ class StorageScheduler:
                           reason=reason)
         self.wake()
 
-    def policy_changed(self, _record=None): self._rebuild_watch(); self.wake()
-    def policy_removed(self, _policy_id=None): self._rebuild_watch(); self.wake()
+    # The watcher and the timer belong to the main loop; a method that changes a policy may run in its lane.
+    def policy_changed(self, _record=None): tell_main(self._policies_changed)
+    def policy_removed(self, _policy_id=None): tell_main(self._policies_changed)
+    def _policies_changed(self): self._rebuild_watch(); self.wake()
 
     def _next_due(self):
         deadlines=[]
@@ -292,7 +298,8 @@ class StorageScheduler:
 
     def _backup_reason(self,backup):
         state=self.service.platform.refresh(emit=False)["operational"]
-        try:account=self.service.storage_accounts.store.get(backup["accountId"])
+        try:account=account_for(self.service.storage_accounts.store,backup)
+        except OtherOwner:return OTHER_OWNER
         except Exception:return "account-missing"
         if account.get("health") not in {"usable","degraded"}:return "account-unusable"
         if state["network.internet"]["state"] not in {"available","degraded"}:return "internet-unavailable"

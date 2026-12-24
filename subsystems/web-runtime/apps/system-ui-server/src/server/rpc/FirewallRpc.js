@@ -42,13 +42,13 @@ export default class FirewallRpc extends BaseRpc {
     }
     return operation();
   }
-  @rpcMethod({ permission: "system-only", description: "Get the effective AppMage firewall and Supernet routing policy.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Get the effective AppMage firewall and Supernet routing policy.", schema: z.object({}).optional() })
   async getPolicy() { return (await this.service()).getPolicy(); }
   @rpcMethod({ permission: "system-only", check: "FirewallRpc.getPolicy", description: "Atomically replace the typed AppMage firewall policy generation.", schema: policy })
   async configure(payload, context) { return this.mutate(context, async () => (await this.service()).configure(payload)); }
   @rpcMethod({ permission: "system-only", description: "Reapply the persisted AppMage firewall generation.", schema: z.object({}).optional() })
   async apply(_payload, context) { return this.mutate(context, async () => (await this.service()).apply()); }
-  @rpcMethod({ permission: "system-only", description: "Whether this computer accepts remote logins over SSH (the OpenSSH server is enabled/running).", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Whether this computer accepts remote logins over SSH (the OpenSSH server is enabled/running).", schema: z.object({}).optional() })
   async getRemoteLogin() { return (await this.service()).getRemoteLogin(); }
   @rpcMethod({ permission: "system-only", description: "Turn remote login over SSH on or off. Administrator only.", schema: z.object({ enabled: z.boolean() }) })
   async setRemoteLogin({ enabled }, context) { return this.mutate(context, async () => (await this.service()).setRemoteLogin(enabled)); }

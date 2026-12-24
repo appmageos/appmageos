@@ -4,8 +4,9 @@ RunAgentTerminal(payload) starts one root job whose stdin, stdout and stderr are
 the caller's own terminal (a /dev/pts/N owned by the caller), the way sudo or
 run0 works for a coding agent, without sudo:
 
-- only the verified appmage-session-agent may call it, and only while the user
-  holds an administrator elevation grant (the session agent enforces that);
+- only the verified appmage-session-agent of an administrator may call it, with an
+  approval root opened (authorization.py); an approval that names digests covers
+  exactly those jobs, once each;
 - polkit decides through ``org.appmage.agent.run-privileged`` (non-interactive,
   with the server-supplied ``appmage.session-agent`` detail);
 - argv (never a shell string) or a whole bash script the user approved in full,
@@ -43,7 +44,6 @@ import dbus
 
 from . import agent_jobs
 
-ACTION = "org.appmage.agent.run-privileged"
 SYSTEMD_RUN = "/usr/bin/systemd-run"
 SYSTEMCTL = "/usr/bin/systemctl"
 MAX_ARGS = 64
@@ -198,6 +198,13 @@ def script_exclusion(script):
     return None
 
 
+def job_digest(argv=None, script=None):
+    """What an approval of one root job names: the SHA-256 of the script, or of the exact argv
+    (PrivilegedCommand.js rootJobDigest makes the same)."""
+    text = script if script is not None else "\0".join(["argv", *argv])
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def normalize_script(script):
     text = str(script).replace("\r\n", "\n").replace("\r", "\n").rstrip() + "\n"
     if not text.strip():
@@ -230,7 +237,6 @@ class AgentCommandOperations:
 
     def start(self, payload, sender):
         """Validates, authorizes and starts a root job on the caller's terminal; returns at once."""
-        self.service.authorize(sender, ACTION, session_agent=True)
         uid = self.service.sender_uid(sender)
         try:
             request = json.loads(payload)
@@ -251,7 +257,7 @@ class AgentCommandOperations:
         script = request.get("script")
         if script:
             text = normalize_script(script)
-            digest = hashlib.sha256(text.encode()).hexdigest()
+            digest = job_digest(script=text)
             if digest != str(request.get("sha256", "")):
                 raise _error("the script is not the one that was approved (SHA-256 differs)", "NotAuthorized")
             refused = script_exclusion(text)
@@ -260,6 +266,7 @@ class AgentCommandOperations:
         else:
             argv, cwd, _ = validate(request.get("argv") or [], cwd, min(timeout, MAX_TIMEOUT))
             refused = exclusion(argv)
+            digest = job_digest(argv=argv)
             what = {"argv": json.dumps(argv)[:2000]}
             text = None
         if refused:
@@ -270,6 +277,9 @@ class AgentCommandOperations:
         with self.lock:
             if job_id in self.jobs:
                 raise _error("this job id is already in use")
+            if not self.service.spend_root_job(uid, digest):
+                self.service.log.event("warning", "agent.privileged.refused", "not the approved job", actorUid=uid, **what)
+                raise _error("This command is not the one that was approved.", "NotAuthorized")
             unit = f"{agent_jobs.UNIT_PREFIX}{job_id}"
             self.jobs[job_id] = {"uid": uid, "unit": unit}
         command = [SYSTEMD_RUN, "--wait", "--collect", "--quiet", "--service-type=exec",
@@ -342,7 +352,6 @@ class AgentCommandOperations:
         """Ctrl-C / stop from the user's side, for the caller's own running job only. No new
         polkit check: the job was authorized when it started, and a long job outlives the
         5-minute elevation window; only its own user, through the verified session agent."""
-        self.service.require_session_agent(sender)
         uid = self.service.sender_uid(sender)
         signal = SIGNALS.get(str(name))
         if not signal:
@@ -351,6 +360,6 @@ class AgentCommandOperations:
             job = self.jobs.get(str(job_id))
         if not job or job["uid"] != uid:
             raise _error("no such running job for this user", "NotFound")
-        self.runner([SYSTEMCTL, "kill", f"--signal={signal}", "--kill-whom=all", f"{job['unit']}.service"], capture_output=True, timeout=30, check=False)
+        self.runner([SYSTEMCTL, "kill", f"--signal={signal}", "--kill-whom=all", f"{job['unit']}.service"], capture_output=True, timeout=15, check=False)
         self.service.log.event("info", "agent.privileged.signal", f"{signal} to the Assistant root job of uid {uid}", actorUid=uid, unit=job["unit"])
         return json.dumps({"ok": True})

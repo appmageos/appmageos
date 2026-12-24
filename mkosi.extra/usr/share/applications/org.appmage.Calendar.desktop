@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=Calendar
 Comment=AppMageOS Unified Calendar and Agenda Manager
-Exec=appmage-desktop-launch org.appmage.Calendar
+Exec=/usr/bin/os-app-launch org.appmage.Calendar
 Icon=appmage-calendar
 Terminal=false
 Type=Application

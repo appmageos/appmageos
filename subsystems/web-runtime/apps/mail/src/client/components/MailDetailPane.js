@@ -392,7 +392,7 @@ export class MailDetailPane {
                   <div class="collapsed-avatar">${esc(msgFromName.slice(0, 2).toUpperCase())}</div>
                   <span class="collapsed-sender">${esc(msgFromName)}</span>
                   <span class="collapsed-snippet">${esc(previewText(msg.snippet || ""))}</span>
-                  <span class="collapsed-date">${this._formatFullDate(msg.date)}</span>
+                  <span class="collapsed-date">${esc(this._formatFullDate(msg.date))}</span>
                   <button class="expand-strip-btn" data-id="${esc(msg.id)}" title="Expand message" data-i18n-title="Expand message">
                     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
                       <polyline points="6 9 12 15 18 9"></polyline>
@@ -432,7 +432,7 @@ export class MailDetailPane {
                   </div>
 
                   <div class="message-card-header-right">
-                    <span class="message-timestamp">${this._formatFullDate(msg.date)}</span>
+                    <span class="message-timestamp">${esc(this._formatFullDate(msg.date))}</span>
                     <div class="message-card-actions">
                       <button class="card-quick-reply-btn" data-action="reply" data-id="${esc(msg.id)}" title="Reply (R)" data-i18n-title="Reply (R)">
                         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">

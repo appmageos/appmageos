@@ -2,7 +2,8 @@
 // guessed some, and the reviewer rightly blocked it twice. display.scale is now one setting like the others.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import OSConfigurationService, { monitorsFromDisplays } from "../src/server/services/OSConfigurationService.js";
+import OSConfigurationService from "../src/server/services/OSConfigurationService.js";
+import { monitorsFromDisplays } from "../src/server/desktop/DisplayLayouts.js";
 import { checkSettingValue, loadSettingsSchema, settingSpec } from "../src/server/helpers/os-config/SettingsSchema.js";
 
 const screen = (scale = 1, extra = {}) => ({ name: "Virtual-1", enabled: true, currentMode: "1920x1080", currentRefresh: 74.998, position: "0,0", transform: "normal", scale, ...extra });

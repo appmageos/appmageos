@@ -17,7 +17,7 @@ export class ContactsStorage extends BaseClass {
 
     // In-memory active cache
     this.sources = new Map();         // sourceId -> source
-    this.rawContacts = new Map();     // rawContactId -> rawContact
+    this.rawContacts = new Map();     // rawContactId -> rawContact; with deletedAt: deleted here, kept so a sync does not bring it back
     this.contactData = new Map();     // dataId -> dataItem
     this.contacts = new Map();        // contactId -> aggregateContact
     this.members = new Map();         // contactId -> Set<rawContactId>
@@ -63,7 +63,7 @@ export class ContactsStorage extends BaseClass {
       });
     });
 
-    const raws = await this.sqliteDb.prepare("SELECT * FROM raw_contacts WHERE deleted_at IS NULL").all() || [];
+    const raws = await this.sqliteDb.prepare("SELECT * FROM raw_contacts").all() || [];
     raws.forEach(r => {
       this.rawContacts.set(r.id, {
         id: r.id,
@@ -182,7 +182,8 @@ export class ContactsStorage extends BaseClass {
       const now = new Date().toISOString();
       const ops = [];
 
-      // 1. Flush Sources
+      // 1. Flush Sources (what is no longer in memory was removed, and goes from the file too)
+      ops.push({ type: "exec", sql: "DELETE FROM contact_sources;" });
       for (const s of this.sources.values()) {
         ops.push({
           type: "run",
@@ -199,6 +200,7 @@ export class ContactsStorage extends BaseClass {
       }
 
       // 2. Flush Raw Contacts
+      ops.push({ type: "exec", sql: "DELETE FROM raw_contacts;" });
       for (const r of this.rawContacts.values()) {
         ops.push({
           type: "run",

@@ -11,7 +11,7 @@ export default class MachinesMetricsRpc extends BaseRpc {
     return await this.appServer.getService("MachinesService");
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Sample one of your components' metrics from its engine: CPU (% of one core since the previous sample), memory used and limit, network bytes per second. A value the engine does not give is null, never an estimate; the first sample has no rates yet (measuring). Without componentId: an environment's totals of known values, or the sampler status.",
     schema: z.object({
       environmentId: machineId.optional(),

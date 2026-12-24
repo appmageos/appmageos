@@ -1,6 +1,7 @@
 // The AppMageOS store on this computer: the person's store account, publishing what the
 // Assistant built for them (and following it through review), and installing, updating, rating
 // and reviewing store apps. See services/AppStoreService.js. Outward calls carry risk "outward".
+import { describePermissions } from "../permissions/AppPermissions.js";
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 const appId = z.string().min(3).max(120).describe("The app's id, like local.me.WaterTracker");
@@ -22,7 +23,7 @@ export default class AppStoreRpc extends BaseRpc {
     try {
       return await callback();
     } catch (error) {
-      return { ok: false, code: error.code || "STORE_FAILED", error: error.message, ...(error.added ? { added: error.added } : {}), ...(error.next ? { next: error.next } : {}) };
+      return { ok: false, code: error.code || "STORE_FAILED", error: error.message, ...(error.added ? { added: error.added, asksFor: describePermissions(error.added) } : {}), ...(error.next ? { next: error.next } : {}) };
     }
   }
 
@@ -138,7 +139,7 @@ export default class AppStoreRpc extends BaseRpc {
     return this.guard(async () => (await this.service()).captureScreenshots(input));
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", check: "AppStoreRpc.prepare",
+  @rpcMethod({ paths: { file: "read" }, permission: "system-only", risk: "local-write", check: "AppStoreRpc.prepare",
     description: "Add a PNG or JPEG from the person's home (at most 1 MiB) to a creation's store listing screenshots (at most 5).",
     intents: ["use this picture as a store screenshot"],
     example: { project: "app-local-me-watertracker", file: "~/Pictures/Screenshots/water.png" },
@@ -157,7 +158,7 @@ export default class AppStoreRpc extends BaseRpc {
     return this.guard(async () => (await this.service()).removeScreenshot(input));
   }
 
-  @rpcMethod({ permission: "system-only", risk: "outward", check: "AppStoreRpc.submissions",
+  @rpcMethod({ paths: { "screenshots[]": "read" }, permission: "system-only", risk: "outward", check: "AppStoreRpc.submissions",
     description: "Publish a creation project to the AppMageOS store, with the person's approval: the same run check and AI review as packaging, a signed .appmage (the next version after the store's latest unless given), a listing with the package's icon and screenshots (the files named, else the run check's, else a capture of the app's window, opened for it if needed; with none it stops with SCREENSHOTS_NEEDED: ask the person for some), then submitted for the store's checks and review. Returns the submission's status, any problems with how to fix each, and the next step. Needs the person signed in (App Center › My creations).",
     intents: ["publish my app to the store", "submit my widget to the app store", "put my app in the store", "resubmit my app"],
     example: { project: "app-local-me-watertracker", description: "Track how much water you drink in a day." },
@@ -276,7 +277,7 @@ export default class AppStoreRpc extends BaseRpc {
     return this.guard(async () => (await this.service()).details(input));
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", check: "AppStoreRpc.search",
+  @rpcMethod({ permission: "system-only", risk: "outward", check: "AppStoreRpc.search",
     description: "Install an app from the AppMageOS store, with the person's approval: downloaded from the store, checked against the app's store key and listed digest, installed read-only and pinned to that store key (records the install so the person can rate it).",
     intents: ["install the app from the store", "get that store app", "install the top rated one"],
     example: { appId: "local.me.WaterTracker" },
@@ -295,7 +296,7 @@ export default class AppStoreRpc extends BaseRpc {
     return this.guard(async () => (await this.service()).updates());
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", check: "AppStoreRpc.updates",
+  @rpcMethod({ permission: "system-only", risk: "outward", check: "AppStoreRpc.updates",
     description: "Update a store app, fetching only the chunks of the new image it lacks; it must still be signed by the store key it was installed with. An update that asks for more permissions stops with PERMISSIONS_ADDED (and what was added): ask the person, then pass acceptPermissions.",
     intents: ["update the store app", "update my apps from the store"],
     example: { appId: "local.me.WaterTracker" },

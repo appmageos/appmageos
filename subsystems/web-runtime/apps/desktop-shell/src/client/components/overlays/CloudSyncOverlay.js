@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { contractError } from "@appmage/app-sdk/component";
 import { command, state } from "@appmage/app-sdk/component";
@@ -860,7 +861,7 @@ export class CloudSyncOverlay extends DesktopComponentBase {
       const card = this.el("div", "os-cs-card");
       card.style.padding = "8px 12px";
       card.innerHTML = `
-        <i class="bi ${item.icon}" style="font-size:var(--os-text-lg);"></i>
+        <i class="bi ${escapeHtml(item.icon)}" style="font-size:var(--os-text-lg);"></i>
         <div class="os-cs-card-info">
           <div class="os-cs-card-name" style="font-size:var(--os-text-xs);">${this.escapeHtml(item.name)}</div>
           <div class="os-cs-card-sub" style="font-size:var(--os-text-2xs);">${this.escapeHtml(item.size)} · ${this.escapeHtml(item.time)}</div>

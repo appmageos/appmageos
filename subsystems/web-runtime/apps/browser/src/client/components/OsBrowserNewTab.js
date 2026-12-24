@@ -1,6 +1,7 @@
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { BrowserProfileStorage } from "../BrowserProfileStorage.js";
 import { OsBrowserHistoryStore } from "../OsBrowserHistoryStore.js";
+import { BrowserFaviconCache } from "../BrowserFaviconCache.js";
 import { resolveAddressInput } from "../OsBrowserSettingsStore.js";
 
 const DEFAULT_DIALS = [
@@ -63,6 +64,7 @@ export class OsBrowserNewTab extends DesktopComponentBase {
       incognito: params.get("incognito") === "true"
     });
     this.historyStore = new OsBrowserHistoryStore(this.profileStorage);
+    this.faviconCache = new BrowserFaviconCache(this.profileStorage);
     this.dials = [];
     this.applyStyles("OsBrowserNewTab-style", this.constructor.styles);
   }
@@ -105,6 +107,17 @@ export class OsBrowserNewTab extends DesktopComponentBase {
       .sort((a, b) => b.visitCount - a.visitCount || b.lastVisitTime - a.lastVisitTime)
       .slice(0, MAX_MOST_VISITED);
     return ranked.length ? ranked : DEFAULT_DIALS.filter(d => !hidden.has(this._extractDomain(d.url)));
+  }
+
+  /**
+   * A tile's icon comes only from this profile's own store: the icon cache, else the icon its
+   * history entry kept. Never an icon service on the internet (that told a third party every
+   * site in Most Visited, and showed nothing offline). No stored icon: the globe glyph.
+   */
+  _dialIcon(dial) {
+    const cached = this.faviconCache?.get(dial?.url);
+    if (cached) return cached;
+    return BrowserFaviconCache.accepts(dial?.favicon) ? dial.favicon : null;
   }
 
   _loadHiddenOrigins() {
@@ -207,7 +220,7 @@ export class OsBrowserNewTab extends DesktopComponentBase {
       item.href = dial.url;
 
       const domain = this._extractDomain(dial.url);
-      const faviconUrl = domain ? `https://icons.duckduckgo.com/ip3/${domain}.ico` : null;
+      const faviconUrl = this._dialIcon(dial);
 
       const iconWrap = this.el("div", "oba-dial-icon-wrap");
       if (faviconUrl) {

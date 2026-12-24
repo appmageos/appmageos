@@ -3,7 +3,7 @@ title: WebKitGTK WebRTC package for the Browser and shell
 description: Why and how AppMageOS rebuilds WebKitGTK with WebRTC, the pinned inputs, admission, acceptance and the engine defects found on the way.
 guide: architecture
 version: 1
-last_updated: 2026-12-19
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -60,7 +60,7 @@ Use just build-webkit --estimate on any x86-64 Docker host. Only after
 approval use --build with a fresh output directory outside the source tree.
 Resolve the shell builder's digest and archive mirror, check the PKGBUILD
 before evaluating it, keep upstream source hashes and signature checks,
-and use version 2.54.3-1.2 for Rice. Capture the package, SHA-256 and CMake cache.
+and take the versions from `scripts/just/webkit-admission.py`. Capture the package, SHA-256 and CMake cache.
 Verify two independent builds and compare .BUILDINFO and payloads before
 claiming bit reproducibility. A maintainer reviews and admits the main
 package and its matching Rice dependency to .runtime/custom-packages/ for the existing mkosi.conf
@@ -101,6 +101,14 @@ and WebKit in that order without clobbering any file and
 roll back only newly linked files on failure. Reject partial, changed,
 symlinked and competing versions before mkosi. Report all three digests
 or the stock selection. No automatic download or OS build on clean clones.
+
+**Admission comes before the image build.** `scripts/build-os.sh` only checks
+what is in `.runtime/custom-packages`. A partial, changed or older set stops it.
+With no set at all it says "No local WebKit override. Using stock." and goes on,
+and the image has the stock engine, without WebRTC and without our patches. So
+an image that needs our engine starts with `just build-webkit --admit`, and the
+build log has to name the three packages
+(`project/workflows/image-build.md`).
 
 ## Acceptance
 
@@ -266,3 +274,83 @@ RTCP through the relay. A page with a canvas video track and a data channel
 still stalls in ICE checking; the same happens with the earlier 1.5 libraries,
 so it is not a 1.9 regression and is followed up separately. Browser-to-remote
 desktop over forced TURN and the performance comparison remain open.
+
+### A page finds no camera while the computer is busy, 2026-12-23
+
+A website that asks for the camera or for the screen gets it while the computer is under load, too.
+
+WebKitGTK 2.54.5 gives the desktop portal 10 ms for each answer (`DesktopPortal.cpp`,
+`s_dbusCallTimeout`; upstream main is the same on this date). On a test machine under load
+`OpenPipeWireRemote` took 5.8 to 13.8 ms. The page then got `OverconstrainedError` in six of six tries, and
+nobody was asked anything. `0019-webkit-portal-timeout.patch` (2.54.5-1.2) waits up to 1 s.
+
+- The calls block. They run in the web process, so a portal that does not answer holds up that process, with every
+  tab in it, and not the Browser's window. The waits add up: about 2 s at worst for the camera.
+- 1 s covers every call with that constant: the camera's `IsCameraPresent` and `OpenPipeWireRemote`, and the
+  screen's `version`, `CreateSession`, `SelectSources`, `Start` and `OpenPipeWireRemote`. None of them waits
+  for the person: the person's answer comes later, as a signal without a limit.
+- The first start of the portal is not part of it. It happens while WebKit connects, with D-Bus's own limit.
+- Closing a screen session keeps its 100 ms: the request is sent by then.
+
+Acceptance: in a fresh Browser on a loaded machine a page gets the camera in five of five tries and shares the
+screen ten times in a row, a "no" in the Browser's question gives no camera, a video plays and ordinary browsing works.
+
+### A muted live video stays black, 2026-12-23
+
+A muted video that shows a live picture (camera, shared screen or canvas) shows it from the start, like one with
+sound. A call shows people their own picture this way.
+
+In WebKitGTK 2.54.5 the player does not know yet that it plays a live stream while its pipeline is created. It then
+treats the muted video as one that nobody sees, suspends it and never resumes it. `0020-webkit-mediastream-player.patch`
+(2.54.5-1.3) is upstream 149aa30da8b4 (327013@main) without a change: the player looks at the stream it was given.
+
+- Only `MediaPlayerPrivateGStreamer::isMediaStreamPlayer()` changes. Ordinary videos and pages with sound have no
+  stream, so nothing is different for them.
+- A muted live video that is off the screen is no longer suspended, as in upstream.
+
+Acceptance: camera, screen and canvas, each muted and not muted, show their picture in ten of ten fresh Browsers and
+in ten streams in a row in one Browser. An ordinary video and a page with sound play as before, and memory does not
+keep growing during a minute of a muted live video.
+
+### Camera and sharing stop after the Browser window is reopened, 2026-12-23
+
+A page gets the camera and shares the screen no matter which windows and tabs were closed before. When the portal refuses with
+an error, the page is told "no"; it never stands still.
+
+The desktop portal looks up the running process behind a request by the `instance-id` in `/.flatpak-info`. WebKitGTK
+2.54.5 makes that file's content once (`createFlatpakInfo()`), so all later web processes, and the D-Bus proxies the
+portal sees as the callers, carry the name of the first one, the Browser window's own frame. After its end every request fails with "Unable to pidfd".
+Upstream main is the same on this date.
+
+- `0021-webkit-portal-instance.patch` (2.54.5-1.4) makes the content for every process, and the proxy names the web
+  process that it works for, as in Flatpak. That name is in the process's own `bwrapinfo.json` already.
+- `0022-webkit-portal-error.patch` (2.54.5-1.4): `accessCamera()` threw away the error of `AccessCamera` and waited
+  for a signal that never comes, using a whole processor. The error now ends the wait as a refusal.
+- The build gives a patched file its old time back when its content is that of the last build. A warm build then
+  compiles only what a new or changed patch touches (an addition for speed; the digests are checked as before).
+
+Acceptance: open the Browser, close its window, open it again: a page then gets the camera, and sharing the screen
+works. With the portal's camera request refused, the page gets an error at once.
+
+### Admission of 2.54.5-1.4, 2026-12-24
+
+2.54.5-1.4 (job e0b23644018d) is the engine of 0.3.1. It passed a review and these live tests (–: no result recorded).
+
+| Test | Virtual machine, stand-in camera | Laptop, real camera |
+| --- | --- | --- |
+| Live video, muted and not muted | canvas 20 of 20, camera 21 of 21 | 640x360, 98 pictures, not black, changing |
+| Camera under load | 5 of 5 | – |
+| Browser window closed and reopened | 3 of 3 | camera listed after two reopened windows |
+| Portal refuses or is stopped | an error within about 2 s | – |
+| Question open for 40 s, then allowed | works | – |
+| Second page asks after the first was closed | works | – |
+| Remembered answers | Allow and Block hold | Block |
+| Fresh starts | 32 first page loads without a crash | 26 of 26 |
+
+Known and open:
+
+- Sharing the screen with a website is unreliable with the stock capture program ("started frame without buffer"),
+  with older engines too. First share in a fresh Browser with moving content on the laptop: 6 of 20 with 2.54.5-1.4,
+  8 of 10 with the engine of 0.3.0. In the virtual machine: 0 of 4, and 0 of 3 with 2.54.5-1.1. So the sharing part of
+  the acceptance above is not met, and these numbers do not show whether the engine has a part in the difference.
+- Two Browser aborts were seen earlier. Their cause is unknown; they did not happen again in these tests.

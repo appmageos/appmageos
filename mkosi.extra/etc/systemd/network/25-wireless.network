@@ -8,7 +8,7 @@ DHCP=yes
 # systemd.network(5) recommends a short timespan for exactly this case.
 IgnoreCarrierLoss=3s
 IPv6AcceptRA=yes
-LLMNR=yes
+LLMNR=no
 MulticastDNS=yes
 
 [DHCPv4]

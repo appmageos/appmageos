@@ -3,7 +3,7 @@ title: Creating and Sharing AppMageOS Artifacts
 description: Project hygiene and truthful guidance for agents creating apps, games, research, media, assets, automation, and distributable work.
 guide: developer
 version: 0.2.0
-last_updated: 2026-12-12
+last_updated: 2026-12-22
 maturity: preview
 topic_id: agent.create
 token_budget: 2000
@@ -34,7 +34,7 @@ documents.
 Themes, widgets, applets, experiences and apps are each built as a project:
 `create new` (`CreationRpc.start`), edit its `creation/` folder, `create
 check`, `create review`, then `create deploy` (installs it on this computer;
-the person approves). The check and the AI review must pass.
+the person approves). Check and AI review must pass.
 
 - **A theme, a desktop widget or a panel applet:** `docs show agent.customize`.
 - **A 3D experience:** `docs show agent.experiences`, "Building a new
@@ -51,32 +51,34 @@ the person approves). The check and the AI review must pass.
   `create new {kind: "app", appType: "full", shell, commands}` writes the
   OS app template, scoring fully on the compliance check:
   - `shell`: "single" (one view) or "tabs" (things side by side).
+  - `permissions`: name each site (`network:api.example.org`) and
+    settings group (`settings.read:display`). Only the backend fetches
+    (`app.fetch()`); the window calls it. No OS programs.
   - `commands`: id, title, description, two or more intents, risk,
     `input` schema. Each is wired into app.json, a backend handler, a
-    form or button, `tests/commands.json` and the docs. Without them:
-    a small notes app to reshape.
+    form or button, `tests/commands.json` and the docs. Default: a notes app.
   - The window extends `AppShell` (`/app-sdk/app-shell`): our menu and
     tabs (the OS frame draws the window buttons), tokens,
     `command`/`state` fields, `data-command`, `this.t()`, `this.ask()`.
   - Design for its purpose: a hero (`this.progressRing` for a goal),
     `this.quickActions`, `this.entryList`, `this.emptyState`,
     `this.stat`. Labels from `this.t()` or a field's `title`/`unit`.
-  - `create check` reports `compliance`; each missing item is a
-    warning. A target, not a gate: reach 100% before packaging.
-  - Once installed, its commands join the catalogue: run one without
-    opening the app with `do app:<appId>:<command>`.
+  - `create check` reports `compliance`: reach 100% first.
+  - Once installed, run its commands without opening it:
+    `do app:<appId>:<command>`.
 - **Package to share or publish:** `create package <project> [version]`
   makes a signed `<id>-<version>.appmage` in the project's `packages/`
-  folder (with `repo`, also into an update repository folder). Packaging
-  repeats the check and review.
+  folder (with `repo`, also into an update repository). Check and
+  review run again.
 - **Install a package file:** `create install <file>`. SOURCE_NOT_ALLOWED
   (new publisher): ask, then `create allow-source`. PERMISSIONS_ADDED: ask,
-  then pass `acceptPermissions`.
+  then pass `acceptPermissions`. UNSIGNED: only the person can,
+  in App Center.
 - **Update and roll back an installed app:** packages/ is not a
   repository. Package into one (`create package <project> <version>` with
   `repo`, e.g. ~/AppMageRepo), then `create update {appId, repo}` fetches
   only changed chunks; `create rollback-app <appId>` goes back one version;
-  `create disable` turns an app off and keeps its data.
+  `create disable` turns an app off, data kept.
 - **Publish to the store:** person signs in (App Center › My
   creations). `create screenshots <project>` (1-5), then
   `create publish <project>` (asks); then `create

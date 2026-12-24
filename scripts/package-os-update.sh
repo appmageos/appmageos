@@ -27,6 +27,7 @@ cd "$ROOT_DIR"
 
 PROFILE="${1:?usage: $0 <profile> <raw-image> <version> <release-sequence> [channel] [out-dir]}"
 IMAGE="${2:?raw image path}"
+[[ ! -e "${IMAGE%.raw}.not-releasable.txt" ]] || { cat "${IMAGE%.raw}.not-releasable.txt" >&2; exit 1; }
 VERSION="${3:?version}"
 RELEASE_SEQ="${4:?release sequence integer}"
 CHANNEL="${5:-stable}"
@@ -110,6 +111,17 @@ roothash="${root_uuid//-/}${verity_uuid//-/}"
 root_partuuid_expected="$root_uuid"
 verity_partuuid_expected="$verity_uuid"
 
+# The number published is the number inside the image (its anti-replay floor). A test that relabels an
+# image sets APPMAGE_UPDATE_TEST_SEQUENCE=1; an image from before 0.3.1 carries none.
+UKI_MNT="$(mktemp -d)"
+sudo mount -o ro "$root_dev" "$UKI_MNT"
+image_seq="$(jq -r '.releaseSequence // empty' "$UKI_MNT/usr/lib/appmage/release.json" 2>/dev/null || true)"
+sudo umount "$UKI_MNT"; rmdir "$UKI_MNT"; UKI_MNT=""
+if [[ -n "$image_seq" && "$image_seq" != "$RELEASE_SEQ" && "${APPMAGE_UPDATE_TEST_SEQUENCE:-0}" != 1 ]]; then
+  echo "FAIL: the image carries release sequence $image_seq, not $RELEASE_SEQ (mkosi.release-sequence)" >&2
+  exit 1
+fi
+
 echo "==> root=$root_dev  verity=$verity_dev  roothash=$roothash"
 
 echo "==> desync make -> $REL_DIR/root.caibx  (store $STORE_DIR)"
@@ -168,14 +180,11 @@ VAR_SCHEMA_VERSION="${APPMAGE_VAR_SCHEMA_VERSION:-1}"
 MIN_COMPAT_VAR_SCHEMA="${APPMAGE_MIN_COMPAT_VAR_SCHEMA:-1}"
 MIN_UPDATER_VERSION="${APPMAGE_MIN_UPDATER_VERSION:-1}"
 MIN_SLOT_BYTES="${APPMAGE_MIN_SLOT_BYTES:-6442450944}"
-PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 echo "==> manifest.json"
-python3 - <<PY
-import json
-m={
- "schemaVersion":1,"product":"AppMageOS","profile":"release","architecture":"x86_64",
- "channel":"$CHANNEL","version":"$VERSION","releaseSequence":$RELEASE_SEQ,"publishedAt":"$PUBLISHED_AT",
+facts="$(mktemp)"
+cat > "$facts" <<JSON
+{"channel":"$CHANNEL","version":"$VERSION","releaseSequence":$RELEASE_SEQ,
  "root":{"index":"root.caibx","indexSha256":"$root_index_sha","payloadSize":$root_payload_bytes,
          "chunkCount":$chunk_count,"expectedPartUuid":"$root_partuuid_expected"},
  "chunkStore":{"stores":["../../store/v1/"]},
@@ -185,21 +194,15 @@ m={
  "uki":{"artifact":"AppMageOS_${VERSION}.efi","sha256":"$uki_sha","bootAttempts":3},
  "requirements":{"minimumSlotBytes":$MIN_SLOT_BYTES,"minimumUpdaterVersion":$MIN_UPDATER_VERSION,
                  "varSchemaVersion":$VAR_SCHEMA_VERSION,"minimumCompatibleVarSchemaVersion":$MIN_COMPAT_VAR_SCHEMA},
- "releaseNotes":{"summary":"","url":""}
-}
-open("$REL_DIR/manifest.json","w").write(json.dumps(m,indent=2)+"\n")
-PY
+ "releaseNotes":{"summary":"","url":""}}
+JSON
+python3 scripts/update-metadata.py manifest "$REL_DIR/manifest.json" "$facts"
+rm -f "$facts"
 scripts/sign-update-manifest.sh "$REL_DIR/manifest.json"
-manifest_sha="$(sha256sum "$REL_DIR/manifest.json" | cut -d' ' -f1)"
 
 # Channel pointer -- the COMMIT POINT, emitted + signed LAST (spec §18).
 echo "==> channels/$CHANNEL.json  (commit point -- written last)"
-python3 - <<PY
-import json
-c={"schemaVersion":1,"channel":"$CHANNEL","releaseSequence":$RELEASE_SEQ,"version":"$VERSION",
-   "publishedAt":"$PUBLISHED_AT","manifest":"releases/$VERSION/manifest.json","manifestSha256":"$manifest_sha"}
-open("$CH_DIR/$CHANNEL.json","w").write(json.dumps(c,indent=2)+"\n")
-PY
+python3 scripts/update-metadata.py channel "$CH_DIR/$CHANNEL.json" "$REL_DIR/manifest.json"
 scripts/sign-update-manifest.sh "$CH_DIR/$CHANNEL.json"
 
 echo "==> Done. $REL_DIR:"

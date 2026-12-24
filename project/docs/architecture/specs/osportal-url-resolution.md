@@ -3,7 +3,7 @@ title: OSPortal URL Resolution
 description: The single canonical way every AppMageOS component learns where OSPortal is, and why nothing else may hardcode or re-derive it.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-15
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -109,16 +109,11 @@ nothing will tell you.**
    connectivity probe (`platform.py` / `connectivity.py`) imports
    `resolve_portal_url()` in-process; an unusable value makes the portal
    step `unknown`, never a default of its own.
-3. **Subsystem installs still use the caller-resolves-and-passes-down
-   pattern**, and that's correct for them specifically: they always run from
-   a live user session, so there's always a Node-side caller available.
-   `appmage-dbus-server.py`'s `Install(subsystem, update_url)` /
-   `Update(subsystem, update_url)` D-Bus methods are the pattern:
-   `SubsystemService.resolveUpdateUrl()` calls `OSSupernet.getPortalUrl()`
-   once and passes the value down; the daemon does zero resolution of its
-   own for *these* calls. OS updates can't use this pattern (no session may
-   exist when the daily timer fires), which is exactly why they go through
-   Root1's own `resolve_portal_url()` instead — see the update at the top.
+3. **Extension installs resolve in Root1.** `Install(subsystem)` and
+   `Update(subsystem)` take no address: `subsystems.py` calls
+   `resolve_portal_url()` itself and accepts only a signed description
+   ([Release Engineering](release-engineering.md) §7.4.1). The session layer's
+   `SubsystemService.resolveUpdateUrl()` only lists what is available.
 4. **Host-side build/publish scripts** (`publish-release.sh`, `publish-subsystems.sh`) run outside any live
    OSPortal process and can't call `getPortalUrl()` either — they must be
    told the target URL explicitly (an env var with **no fallback default**,
@@ -138,6 +133,7 @@ nothing will tell you.**
 grep -rn "10\.0\.2\.2" --include="*.py" --include="*.sh" --include="*.js" .
 grep -rn "APPMAGE_PORTAL_URL\|APPMAGE_SUBSYSTEM_UPDATE_URL" --include="*.py" --include="*.js" .
 ```
-Review every hit for a second independent default. Android bootstrap receives its
+`scripts/check-security-denylist.mjs` (build and `just sync`) fails on a second default in shipped code; a file
+that may name the address is listed there with its reason. Review every other hit. Android bootstrap receives its
 mirror URL from Root1 after portal resolution. The offline staging script and
 guest archive verifier never select a portal origin.

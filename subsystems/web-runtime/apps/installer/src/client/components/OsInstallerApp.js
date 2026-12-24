@@ -1,4 +1,5 @@
-import { OsAppShellBase, command, state } from "@appmage/app-sdk";
+import { OsAppShellBase, command, state, escapeHtml } from "@appmage/app-sdk";
+import { displayParameter } from "@appmage/app-sdk/hosting";
 import { gb } from "./format.js";
 import { installerErrorMessage, installerErrorSentence, portableErrorMessage } from "./installerErrors.js";
 import { defaultStrategy, renderStrategyForm, attachStrategyEvents, renderReview, canConfirmStrategy, renderReinstallReview } from "./CoexistencePanel.js";
@@ -8,7 +9,7 @@ import { renderInstallerFormatsPicker, attachInstallerFormatsEvents, suggestInst
 import { FEATURE_SHOWCASE } from "./featureShowcase.js";
 import { installOptions, renderInstallOptions, attachInstallOptionEvents, optionText, driveName, eraseWarningText } from "./InstallOptions.js";
 import { renderComesWithYou, attachComesWithYouEvents, filesCarryable, signInCarryReason } from "./ComesWithYou.js";
-import { LANGUAGES, KEYBOARDS, localeFor, languageLabel, keyboardLabel, renderNetworkLine, renderBatteryWarning, regionConfirmed, rememberRegionConfirmed, regionOf, sameRegion } from "./BeforeYouStart.js";
+import { languageList, keyboardList, localeFor, languageLabel, keyboardLabel, renderNetworkLine, renderBatteryWarning, regionConfirmed, rememberRegionConfirmed, regionOf, sameRegion } from "./BeforeYouStart.js";
 import { openRecoveryKeyReveal, looksLikeRecoveryKey } from "@appmage/app-sdk/recovery-key";
 import { renderEncryptionChoice, attachEncryptionEvents, encryptionSummaryText } from "./EncryptionChoice.js";
 import { captureFocus, afterInstallerRender } from "./installerKeyboard.js";
@@ -53,7 +54,7 @@ export function isFinalExecutionStep(progress) {
 
 /** How the window was opened: "first-run" by the live boot (OSDesktopInitService), else null. */
 export function installerStartTab(search = globalThis.location?.search || "") {
-  try { return new URLSearchParams(search).get("tab"); } catch { return null; }
+  return displayParameter("tab", search);
 }
 
 /** A username suggested from a full name: the first word, lowercase letters and digits. */
@@ -168,6 +169,8 @@ export class OsInstallerApp extends OsAppShellBase {
       computerName: "",
       language: "en_US.UTF-8",
       keyboard: "us",
+      // The layout's variant ("" for the layout's own), e.g. "nodeadkeys" for German.
+      keyboardVariant: "",
       // Only a zone someone set (not UTC) is taken before the live state loads; otherwise none yet.
       timezone: setZone(Intl.DateTimeFormat().resolvedOptions().timeZone),
       // Regional formats (FormatsPicker.js): follow the language and the zone's country until picked.
@@ -175,6 +178,10 @@ export class OsInstallerApp extends OsAppShellBase {
     };
     this.formatsChosen = false;
     this.formatLocales = null;
+    // Every keyboard layout of the system (OSConfigurationRpc.getKeyboardState, the XKB registry),
+    // named in the language they were read in; the short list until it arrives.
+    this.keyboards = null;
+    this.keyboardsLanguage = null;
     // Where the computer roughly is (SystemRpc.guessLocation), only ever asked while online.
     this.geo = null;
     this.applyStyles("OsInstallerApp-style", this.constructor.styles);
@@ -236,8 +243,11 @@ export class OsInstallerApp extends OsAppShellBase {
       read("PowerRpc.getState"),
     ]);
     if (this._installerDisposed) return;
-    if (locale?.language) this.profile.language = localeFor(locale.language);
-    if (keyboard?.layout) this.profile.keyboard = String(keyboard.layout);
+    if (locale?.language) this.profile.language = localeFor(locale.language, this.languages());
+    if (keyboard?.layout) {
+      this.profile.keyboard = String(keyboard.layout);
+      this.profile.keyboardVariant = typeof keyboard.variant === "string" ? keyboard.variant : "";
+    }
     // Formats someone already chose in this live session (Settings or this installer) are kept.
     if (typeof locale?.formats === "string" && /^[a-z]{2,3}_[A-Z]{2}\.UTF-8$/u.test(locale.formats)) {
       this.profile.formats = locale.formats; this.formatsChosen = true;
@@ -246,6 +256,7 @@ export class OsInstallerApp extends OsAppShellBase {
       const list = await read("SystemRpc.listFormatLocales");
       if (Array.isArray(list?.locales) && list.locales.length) this.formatLocales = list.locales;
     }
+    await this.loadKeyboards();
     if (this._installerDisposed) return;
     // The system zone when set, else a guess from language and keyboard, until the person picks one.
     await suggestInstallerTimezone(this, timezone?.timezone ? String(timezone.timezone) : undefined);
@@ -351,14 +362,7 @@ export class OsInstallerApp extends OsAppShellBase {
     return titles[this.view] || this.t("Install AppMageOS");
   }
 
-  escape(value) {
-    return String(value ?? "")
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;")
-      .replaceAll("'", "&#39;");
-  }
+  escape(value) { return escapeHtml(value); }
 
   // Errors surface as native overlay dialogs (window.AppMageDialog, a
   // Rust-owned GTK/WebKit layer-shell window -- see subsystems/web-runtime/
@@ -1217,16 +1221,16 @@ export class OsInstallerApp extends OsAppShellBase {
       // "AppMageOS uses these now": the live session takes the language as soon as it is picked.
       this.profile.language = String(event.currentTarget.value || this.profile.language);
       this.applyLanguageAndKeyboard();
+      // The keyboards' names in the new language (xkeyboard-config's translations).
+      this.loadKeyboards().then(changed => { if (changed && this.view === "language") this.refreshKeyboardField(); });
     });
-    on("#installer-keyboard-select", "change", event => {
-      this.profile.keyboard = String(event.currentTarget.value || this.profile.keyboard);
-      this.applyLanguageAndKeyboard();
-    });
+    this.attachKeyboardEvents();
     on("#installer-language-form", "submit", event => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
       this.profile.language = String(form.get("language") || "en_US.UTF-8");
       this.profile.keyboard = String(form.get("keyboard") || "us");
+      this.profile.keyboardVariant = String(form.get("keyboardVariant") || "");
       this.applyLanguageAndKeyboard();
       suggestInstallerTimezone(this);
       rememberRegionConfirmed();
@@ -1360,6 +1364,7 @@ export class OsInstallerApp extends OsAppShellBase {
         computerName: String(data.get("computerName") || "").trim().toLowerCase(),
         language: this.profile.language,
         keyboard: this.profile.keyboard,
+        keyboardVariant: this.profile.keyboardVariant || "",
         timezone: this.profile.timezone,
         formats: this.profile.formats
       });
@@ -1459,9 +1464,11 @@ export class OsInstallerApp extends OsAppShellBase {
     return run;
   }
 
-  /** The chosen language and keyboard, applied to the live session at once (as Settings does). */
+  /** The chosen language and keyboard, applied to the live session at once (as Settings does): the
+   *  next key press, the password fields included, uses the layout (KeyboardLayout -> wayfire.ini). */
   applyLanguageAndKeyboard() {
-    this.rpc("OSConfigurationRpc.saveSettings", { name: "keyboard-layout", settings: { layout: this.profile.keyboard } })
+    const keyboard = { layout: this.profile.keyboard, ...(this.profile.keyboardVariant ? { variant: this.profile.keyboardVariant } : {}) };
+    this.rpc("OSConfigurationRpc.saveSettings", { name: "keyboard-layout", settings: keyboard })
       .catch(error => this.log.warn("installer.keyboard", { code: error?.code || "SAVE_FAILED" }));
     const code = String(this.profile.language).split(/[_.]/)[0];
     this.queueLocaleWrite("language", () => this.rpc("OSConfigurationRpc.setSetting", { group: "locale", key: "language", value: code }));
@@ -1501,9 +1508,9 @@ export class OsInstallerApp extends OsAppShellBase {
     }[this.view];
     if (!config) return "";
     const forward = config.label && config.quiet
-      ? `<button id="${config.id}" type="button" class="installer-link-button installer-quiet-forward" ${config.disabled ? "disabled" : ""}>${this.t(config.label)}</button>`
-      : config.label ? `<button ${config.id ? `id="${config.id}"` : ""} class="installer-button primary" ${config.form ? `type="submit" form="${config.form}"` : 'type="button"'} ${config.humanOnly ? "data-human-only" : ""} ${config.disabled ? "disabled" : ""}>${this.t(config.label)} <i class="bi bi-arrow-right"></i></button>` : `<span></span>`;
-    const back = config.back ? `<button class="installer-back" data-installer-view="${config.back}" ${this.busy ? "disabled" : ""}><i class="bi bi-arrow-left"></i> ${this.t("Back")}</button>` : `<span></span>`;
+      ? `<button id="${escapeHtml(config.id)}" type="button" class="installer-link-button installer-quiet-forward" ${config.disabled ? "disabled" : ""}>${escapeHtml(this.t(config.label))}</button>`
+      : config.label ? `<button ${config.id ? `id="${escapeHtml(config.id)}"` : ""} class="installer-button primary" ${config.form ? `type="submit" form="${escapeHtml(config.form)}"` : 'type="button"'} ${config.humanOnly ? "data-human-only" : ""} ${config.disabled ? "disabled" : ""}>${escapeHtml(this.t(config.label))} <i class="bi bi-arrow-right"></i></button>` : `<span></span>`;
+    const back = config.back ? `<button class="installer-back" data-installer-view="${escapeHtml(config.back)}" ${this.busy ? "disabled" : ""}><i class="bi bi-arrow-left"></i> ${this.t("Back")}</button>` : `<span></span>`;
     return `<nav class="installer-navigation" aria-label="${this.t("Installer navigation")}">${back}${forward}</nav>`;
   }
 
@@ -1575,7 +1582,8 @@ export class OsInstallerApp extends OsAppShellBase {
    *  and keyboard apply with Continue; the time zone and formats rows are the shared pickers and
    *  apply when chosen; the network line comes from the connectivity signal. */
   renderLanguageForm() {
-    const current = localeFor(this.profile.language);
+    const languages = this.languages();
+    const current = localeFor(this.profile.language, languages);
     const welcome = this.isWelcomeView();
     const eyebrow = welcome ? this.t("Welcome") : this.t("LANGUAGE, REGION & TIME");
     const heading = `<div class="${welcome ? "installer-welcome-hero " : ""}installer-heading"><p class="installer-eyebrow">${eyebrow}</p><h2>${this.t("Language, region and time")}</h2><p>${this.t("AppMageOS uses these now and after installing. You can change them later in Settings.")}</p></div>`;
@@ -1583,13 +1591,84 @@ export class OsInstallerApp extends OsAppShellBase {
       ${heading}
       <form id="installer-language-form" class="installer-profile-form installer-card installer-region-form" data-next-view="${this.firstRun && !this.returnView ? "first-network" : "back"}">
         ${this.renderNetworkLine()}
-        <label class="installer-field"><span><i class="bi bi-translate" aria-hidden="true"></i> ${this.t("Language")}</span><select name="language" id="installer-language-select">${LANGUAGES.map(entry => `<option value="${entry.locale}" ${entry.locale === current ? "selected" : ""}>${this.escape(entry.label())}</option>`).join("")}</select></label>
-        <label class="installer-field"><span><i class="bi bi-keyboard" aria-hidden="true"></i> ${this.t("Keyboard")}</span><select name="keyboard" id="installer-keyboard-select">${[...KEYBOARDS, ...(KEYBOARDS.some(k => k.code === this.profile.keyboard) ? [] : [{ code: this.profile.keyboard, label: () => this.profile.keyboard }])].map(entry => `<option value="${this.escape(entry.code)}" ${entry.code === this.profile.keyboard ? "selected" : ""}>${this.escape(entry.label())}</option>`).join("")}</select></label>
+        <label class="installer-field"><span><i class="bi bi-translate" aria-hidden="true"></i> ${this.t("Language")}</span><select name="language" id="installer-language-select">${languages.map(entry => `<option value="${escapeHtml(entry.locale)}" ${entry.locale === current ? "selected" : ""}>${this.escape(entry.label())}</option>`).join("")}</select></label>
+        <div class="installer-keyboard-fields" data-installer-region="keyboard">${this.keyboardFieldHtml()}</div>
         <div class="installer-field" data-installer-region="timezone">${this.regionFieldHtml("timezone")}</div>
         <div class="installer-field" data-installer-region="formats">${this.regionFieldHtml("formats")}</div>
         ${renderBatteryWarning(this.battery)}
       </form>
     </section>`;
+  }
+
+  /** The languages to choose from: every translated language the system has a locale for. */
+  languages() {
+    return languageList(this.appClient?.tx?.getAvailableLanguages?.() || null, this.formatLocales);
+  }
+
+  /** The keyboards to choose from: the system's full list once read, else the short list. */
+  keyboardChoices() {
+    return keyboardList(this.keyboards);
+  }
+
+  /** Every layout of the system with its variants, named in the chosen language. True when the
+   *  list changed. A failed read keeps what is there (the short list at worst). */
+  async loadKeyboards() {
+    const language = String(this.profile.language || "en").split(/[_.]/)[0];
+    if (this.keyboards && this.keyboardsLanguage === language) return false;
+    const state = await this.rpc("OSConfigurationRpc.getKeyboardState", { language }).catch(error => {
+      this.log.debug?.("installer.keyboards", { code: error?.code || "READ_FAILED" });
+      return null;
+    });
+    if (this._installerDisposed || !Array.isArray(state?.layoutsList) || !state.layoutsList.length) return false;
+    this.keyboards = state.layoutsList;
+    this.keyboardsLanguage = language;
+    return true;
+  }
+
+  /** The keyboard layout select and, when the layout has variants, the variant select (its first
+   *  entry is the layout's own). A layout the list does not know is kept as it is. */
+  keyboardFieldHtml() {
+    const list = this.keyboardChoices();
+    const known = list.find(entry => entry.code === this.profile.keyboard);
+    const layouts = known ? list : [...list, { code: this.profile.keyboard, name: this.profile.keyboard, variants: [] }];
+    const variant = this.profile.keyboardVariant || "";
+    const variants = [...(known?.variants || [])];
+    if (variant && !variants.some(entry => entry.code === variant)) variants.push({ code: variant, name: variant });
+    const option = (entry, selected) => `<option value="${this.escape(entry.code)}" ${selected ? "selected" : ""}>${this.escape(entry.name)}</option>`;
+    const icon = '<i class="bi bi-keyboard" aria-hidden="true"></i>';
+    const layoutHtml = `<label class="installer-field"><span>${icon} ${this.t("Keyboard")}</span><select name="keyboard" id="installer-keyboard-select">${layouts.map(entry => option(entry, entry.code === this.profile.keyboard)).join("")}</select></label>`;
+    const variantHtml = variants.length
+      ? `<label class="installer-field"><span>${icon} ${this.t("Keyboard variant")}</span><select name="keyboardVariant" id="installer-keyboard-variant-select">${option({ code: "", name: known?.name || this.profile.keyboard }, !variant)}${variants.map(entry => option(entry, entry.code === variant)).join("")}</select></label>`
+      : "";
+    return layoutHtml + variantHtml;
+  }
+
+  /** The keyboard selects: a pick applies at once; a new layout starts with its own variant and
+   *  shows its own variant list. */
+  attachKeyboardEvents() {
+    const row = this.workspaceHost?.querySelector?.('[data-installer-region="keyboard"]');
+    if (!row) return;
+    row.querySelector("#installer-keyboard-select")?.addEventListener("change", event => {
+      this.profile.keyboard = String(event.currentTarget.value || this.profile.keyboard);
+      this.profile.keyboardVariant = "";
+      this.applyLanguageAndKeyboard();
+      this.refreshKeyboardField({ focus: "#installer-keyboard-select" });
+    });
+    row.querySelector("#installer-keyboard-variant-select")?.addEventListener("change", event => {
+      this.profile.keyboardVariant = String(event.currentTarget.value || "");
+      this.applyLanguageAndKeyboard();
+    });
+  }
+
+  /** The keyboard fields redrawn in place (a new layout's variants, names in a new language),
+   *  keeping the rest of the page and the focus. */
+  refreshKeyboardField({ focus = null } = {}) {
+    if (this.view !== "language") return;
+    const row = this.workspaceHost?.querySelector?.('[data-installer-region="keyboard"]');
+    if (!row) return;
+    row.innerHTML = this.keyboardFieldHtml();
+    this.attachKeyboardEvents();
+    if (focus) row.querySelector(focus)?.focus?.();
   }
 
   /** The time zone or formats field: its label, with "Suggested" beside it until the person picks,
@@ -1624,8 +1703,8 @@ export class OsInstallerApp extends OsAppShellBase {
     const comes = renderComesWithYou({
       summary: this.carrySummary, choice: this.carry, keep: this.isKeepChoice(), portable: this.isPortableChoice(),
       account: this.accountLabel(), keepSignedIn: this.keepSignedIn !== false, joinsAccount: this.accountJoinsAtInstall(),
-      region: { language: languageLabel(this.profile.language), keyboard: keyboardLabel(this.profile.keyboard), timezone: zone },
-      regionRows: `${this.reviewRegionRow("language", this.t("Language and keyboard"), `${languageLabel(this.profile.language)}, ${keyboardLabel(this.profile.keyboard)}`)}
+      region: { language: languageLabel(this.profile.language, this.languages()), keyboard: keyboardLabel(this.profile.keyboard, this.profile.keyboardVariant, this.keyboardChoices()), timezone: zone },
+      regionRows: `${this.reviewRegionRow("language", this.t("Language and keyboard"), `${languageLabel(this.profile.language, this.languages())}, ${keyboardLabel(this.profile.keyboard, this.profile.keyboardVariant, this.keyboardChoices())}`)}
       ${this.reviewRegionRow("timezone", this.t("Time zone"), zone)}
       ${this.reviewRegionRow("formats", this.t("Formats"), formatsPlace(this.profile.formats))}`,
       open: this.carryOpen || noZone, busy: this.busy });
@@ -1979,6 +2058,8 @@ OsInstallerApp.styles = `${OsAppShellBase.styles}
      pickers' select-like buttons, drawn exactly like the selects; "Suggested" sits by the label. */
   .installer-region-form .installer-field > span { min-block-size: 22px; }
   .installer-region-form.installer-card { backdrop-filter: none; }
+  /* The keyboard layout and its variant sit on the form's grid like the other fields. */
+  .installer-region-form .installer-keyboard-fields { display: contents; }
   .installer-region-form .installer-suggested { padding-block: 0; line-height: 1.6; font-size: var(--os-text-2xs, 11px); font-weight: 650; }
   /* The same box as the theme's selects (themes.css "select"): field height, size, corners,
      background, border and the accent chevron 14 px from the end. */

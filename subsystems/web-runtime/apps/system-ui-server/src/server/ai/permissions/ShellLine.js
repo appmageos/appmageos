@@ -190,8 +190,13 @@ function sedWrites(argv) {
   return !scripts.every((script) => /^[\d$,!+~\s;{}pq=lA]*$/u.test(script.replace(/\/(?:[^\\/]|\\.)*\//gu, "A")));
 }
 
+/** Words of the shell's own that stand before a command: the rules are for the command after them. */
+const BEFORE_A_COMMAND = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{"]);
+
 function describe(tokens, files, notPlain) {
   let start = 0;
+  while (start < tokens.length - 1 && BEFORE_A_COMMAND.has(tokens[start])) start += 1; // then cmd
+  const words = start;
   while (start < tokens.length - 1 && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[start])) start += 1; // FOO=1 cmd
   const argv = tokens.slice(start);
   const name = path.basename(argv[0] || "");
@@ -201,7 +206,7 @@ function describe(tokens, files, notPlain) {
   else if (name === "sed" && sedWrites(argv)) why = "sed that edits files, writes or runs commands";
   else if (INTERPRETERS.test(name) && argv.slice(1).some((arg) => INLINE_CODE_FLAGS.has(arg))) why = `inline code (${name} ${argv.find((a) => INLINE_CODE_FLAGS.has(a))})`;
   // PAGER=... git log runs another program than the rule names.
-  else if (start > 0) why = "sets variables for the command";
+  else if (start > words) why = "sets variables for the command";
   else why = notPlain;
-  return { argv, text: argv.join(" "), allowable: !why, why, ...(files.length ? { files } : {}), ...(start ? { setsVariables: true } : {}) };
+  return { argv, text: argv.join(" "), allowable: !why, why, ...(files.length ? { files } : {}), ...(start > words ? { setsVariables: true } : {}) };
 }

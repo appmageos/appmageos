@@ -159,7 +159,6 @@ class AndroidBoxOperations:
     def request(self, action, box_id, display, sender):
         import dbus
         import json
-        self.service.authorize(sender, "org.appmage.android.use", session_agent=True)
         try:
             uid = self.service.sender_uid(sender)
             return json.dumps(self.transition(uid, str(action), str(box_id), str(display), sender))

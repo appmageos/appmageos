@@ -3,7 +3,7 @@
  *
  * Three pixel units meet in the shell:
  * - logical pixels: what the compositor speaks (window geometry, work area, layer-shell sizes and margins, input
- *   regions, compositor mirrors, transient anchors with coordinateSpace "screen"), output-local;
+ *   regions, compositor mirrors, transient anchors with coordinateSpace "output"), output-local;
  * - a page's CSS pixels: what getBoundingClientRect, clientX/Y and innerWidth give;
  * - buffer pixels: logical x output scale, only ever used by the compositor and by captures.
  *
@@ -116,5 +116,23 @@ export function logicalRectToCss(rect, { origin = {}, cssPerLogical = 1 } = {}) 
     y: ((Number(rect?.y) || 0) - (Number(origin?.y) || 0)) * k,
     width: (Number(rect?.width) || 0) * k,
     height: (Number(rect?.height) || 0) * k
+  };
+}
+
+/**
+ * A window-relative popup anchor in this page's CSS pixels, for an overlay that moved to the window's monitor after
+ * the server had converted it for the old one. The same conversion as the server's (TransientAnchorSpace.js).
+ * @param {{origin?:{x?:number,y?:number}, insets?:{top?:number,left?:number}, rect?:{x?:number,y?:number,width?:number,height?:number}, sourceDpr?:number, dpr?:number, cssPerLogical?:number}} input
+ *   origin and insets in logical pixels, rect in the source page's CSS pixels; dpr and cssPerLogical are this page's.
+ */
+export function windowAnchorInPage({ origin = {}, insets = {}, rect = {}, sourceDpr, dpr, cssPerLogical = 1 } = {}) {
+  const k = validCssPerLogical(cssPerLogical);
+  const ratio = Number(sourceDpr) > 0 && Number(dpr) > 0 ? Number(sourceDpr) / Number(dpr) : 1;
+  const num = value => Number(value) || 0;
+  return {
+    x: (num(origin.x) - num(insets?.left)) * k + num(rect.x) * ratio,
+    y: (num(origin.y) - num(insets?.top)) * k + num(rect.y) * ratio,
+    width: Math.max(0, num(rect.width) * ratio),
+    height: Math.max(0, num(rect.height) * ratio)
   };
 }

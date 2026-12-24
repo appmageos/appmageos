@@ -53,7 +53,8 @@ reject_grep_match -Riq 'Papirus' \
   "$ROOT_DIR/subsystems/web-runtime/apps/system-ui-server/src/server/defaults" \
   "$ROOT_DIR/subsystems/web-runtime/apps/system-ui-server/src/server/services/IconService.js"
 
-grep -Fq 'exec wayfire -c /etc/greetd/wayfire-login.ini' "$ROOT_DIR/mkosi.extra/usr/lib/appmage/start-login-shell"
+grep -Fq 'greeter_config=/etc/greetd/wayfire-login.ini' "$ROOT_DIR/mkosi.extra/usr/lib/appmage/start-login-shell"
+grep -Fq 'exec wayfire -c "$greeter_config"' "$ROOT_DIR/mkosi.extra/usr/lib/appmage/start-login-shell"
 grep -Fq 'appmage_login_shell = /usr/bin/shell --login-mode' "$ROOT_DIR/mkosi.extra/etc/greetd/wayfire-login.ini"
 grep -Fq 'm greeter network' "$ROOT_DIR/mkosi.extra/usr/lib/sysusers.d/appmage-greeter-network.conf"
 grep -Fq 'refresh_guest_runtime_namespaces()' "$ROOT_DIR/scripts/sync-all.sh"

@@ -162,7 +162,9 @@ describe("AppMage Cloud provider", () => {
 describe("AppMage Cloud backend", () => {
   it("is listed only with an account's AI models, cheapest first, with plan and pool", async () => {
     expect(appMageCloudBackend(null)).toBeNull();
-    expect(appMageCloudBackend({ models: [] })).toBeNull();
+    expect(appMageCloudBackend({ models: [] }, { signedIn: false })).toBeNull();
+    // Signed in while the portal offers no model: listed, with nothing it can do yet.
+    expect(appMageCloudBackend({ models: [] })).toMatchObject({ models: [], capabilities: [], health: "no-models" });
     const b = appMageCloudBackend(await account().aiUsage());
     expect(b).toMatchObject({ id: "appmage-cloud", providerId: "appmage-cloud", models: ["appmage-basic", "gemini-3.5-flash-lite"], health: "healthy" });
     expect(b.capabilities).toContain("chat");

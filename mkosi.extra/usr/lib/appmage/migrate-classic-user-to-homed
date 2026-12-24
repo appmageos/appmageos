@@ -16,7 +16,10 @@ fi
 IFS=: read -r _ _ uid gid real_name home shell <<<"$entry"
 [[ "$home" == "/home/$username" ]] || { echo "Unexpected home path: $home" >&2; exit 5; }
 password_hash="$(getent shadow "$username" | cut -d: -f2)"
-groups_json="$(jq -cn --arg primary "$username" --arg groups "$(id -nG "$username")" '$groups | split(" ") | map(select(length > 0 and . != $primary))')"
+# account_groups.py decides which groups a person may be in; the rest stay behind.
+read -ra old_groups <<<"$(id -nG "$username")"
+new_groups="$(python3 -I /usr/lib/appmage/appmage_dbus_server/account_groups.py "${old_groups[@]}")"
+groups_json="$(jq -cn --arg primary "$username" --arg groups "$new_groups" '$groups | split("\n") | map(select(length > 0 and . != $primary))')"
 staging="/var/home/.${username}.classic-migration"
 install -d -m 0755 /var/home
 [[ ! -e "$staging" ]] || { echo "Migration staging path already exists" >&2; exit 6; }
@@ -28,7 +31,7 @@ rollback() {
   homectl remove "$username" --no-ask-password >/dev/null 2>&1 || true
   if ! getent group "$username" >/dev/null; then groupadd -g "$gid" "$username"; fi
   useradd -u "$uid" -g "$gid" -d "$home" -s "$shell" -c "$real_name" -p "$password_hash" "$username"
-  supplementary="$(jq -r 'join(",")' <<<"$groups_json")"
+  supplementary="$(IFS=,; echo "${old_groups[*]}")"
   [[ -z "$supplementary" ]] || usermod -aG "$supplementary" "$username"
   mv "$staging" "$home"
 }

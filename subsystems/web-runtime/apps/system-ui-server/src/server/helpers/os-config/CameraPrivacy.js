@@ -5,7 +5,8 @@
 //      PipeWire's own daemons hold the device for those, so they are resolved through the graph.
 // A cheap check first: with no /dev/video* device there is nothing to scan.
 import { readdir, readFile, readlink } from "node:fs/promises";
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
+import { childEnvironment } from "../../../../../user-session-server/src/runtime-kit/ChildEnvironment.js";
 
 const POLL_MS = 4000;
 const IDLE_POLL_MS = 15000;
@@ -115,9 +116,9 @@ export default class CameraPrivacy {
     if (this.readGraph) return this.readGraph();
     const audio = this.service?.helpers?.Audio;
     const user = this.service?.identity?.getCurrentUser?.({ allowFallback: true }) || { username: process.env.USER, uid: process.getuid?.() };
-    const cmd = audio?.runCmd && user?.uid > 0 ? audio.runCmd(user, "pw-dump") : "pw-dump";
+    const [file, args] = audio?.runCmd && user?.uid > 0 ? audio.runCmd(user, ["pw-dump"]) : ["pw-dump", []];
     return new Promise((resolve) => {
-      exec(cmd, { maxBuffer: 16 * 1024 * 1024, timeout: 5000 }, (err, stdout) => {
+      execFile(file, args, { env: childEnvironment(), maxBuffer: 16 * 1024 * 1024, timeout: 5000 }, (err, stdout) => {
         if (err || !stdout) return resolve([]);
         try { resolve(JSON.parse(stdout)); } catch { resolve([]); }
       });

@@ -188,37 +188,91 @@ test("OSElevationService grants scoped app-lifetime tokens", async () => {
   assert.deepEqual(brokerRequests.at(-1), { kind: "revoke" });
 });
 
-test("a recovery-key approval never opens the administrator window and arms one grant, once", async () => {
-  // disk-encryption-and-home-storage.md §5.8/§13: the "disk.recovery-key" scope is spent on one action
-  // through a one-time grant; the session agent's administrator window stays shut.
-  const contextManager = createContextManager({
-    osUser: { userId: "unix:1004", username: "dana", uid: 1004, gid: 1004, home: "/home/dana",
-      runtimeDir: "/run/user/1004", roles: ["os:user", "os:admin"] }
-  });
+function elevationHarness({ answer, assistant } = {}) {
+  const user = { userId: "unix:1004", username: "dana", uid: 1004, gid: 1004, home: "/home/dana", runtimeDir: "/run/user/1004", roles: ["os:user", "os:admin"] };
+  const contextManager = createContextManager({ osUser: user });
   const appServer = createAppServer(contextManager);
-  const elevationService = await appServer.getService("OSElevationService");
-  const brokerRequests = [];
-  elevationService.notifySessionAgent = async request => brokerRequests.push(request);
-  const user = contextManager.get("osUser");
-  const disk = elevationService.grantElevation({ user, appId: "org.appmage.Settings", scopes: ["disk.recovery-key"], reason: "", method: "test" });
-  await elevationService.syncSessionAgentGrant(user.userId);
-  assert.deepEqual(brokerRequests.at(-1), { kind: "revoke" }, "no administrator window for a one-time scope");
+  const requests = [];
+  return appServer.getService("OSElevationService").then((service) => {
+    service.notifySessionAgent = async (request) => { requests.push(request); return request.kind === "authenticate" ? answer(request) : null; };
+    if (assistant) {
+      const real = service.appServer.getService.bind(service.appServer);
+      service.appServer.getService = async (name) => (name === "AIAgentService" ? assistant : real(name));
+    }
+    return { service, requests, user };
+  });
+}
+const openFor = (ms) => (request) => ({ expiresAt: Object.fromEntries(request.scopes.map((scope) => [scope, Date.now() + ms])) });
 
-  assert.equal(await elevationService.armOneTimeGrant(disk.elevationToken, { appId: "org.appmage.Files", scope: "disk.recovery-key" }), false);
-  assert.equal(await elevationService.armOneTimeGrant(disk.elevationToken, { appId: "org.appmage.Settings", scope: "disk.recovery-key" }), true);
-  const armed = brokerRequests.at(-1);
-  assert.equal(armed.kind, "one-time-grant");
-  assert.equal(armed.scope, "disk.recovery-key");
-  assert.ok(armed.expires_at > Date.now() && armed.expires_at <= Date.now() + 2 * 60 * 1000);
-  assert.equal(await elevationService.armOneTimeGrant(disk.elevationToken, { appId: "org.appmage.Settings", scope: "disk.recovery-key" }), false,
-    "the approval is spent");
+test("root checks the password and opens the approval; the token never outlives it", async () => {
+  const { service, requests } = await elevationHarness({ answer: openFor(60_000) });
+  const asked = await service.requestElevation({ appId: "org.appmage.Settings", scopes: ["settings.system"] });
+  assert.equal(asked.requiresPassword, true);
+  assert.deepEqual(requests, [], "nothing is opened without a password");
+  const grant = await service.requestElevation({ appId: "org.appmage.Settings", scopes: ["settings.system"], password: "pw" });
+  assert.deepEqual(requests, [{ kind: "authenticate", password: "pw", scopes: ["settings.system"] }]);
+  assert.equal(grant.granted, true);
+  assert.ok(grant.elevation.expiresAt <= Date.now() + 60_000);
+  assert.ok(service.verifyElevationToken(grant.elevationToken, { appId: "org.appmage.Settings", scopes: ["settings.system"] }));
+});
 
-  // A generic approval (the Assistant's run_privileged included) opens the window but arms nothing.
-  const generic = elevationService.grantElevation({ user, appId: "org.appmage.Settings", scopes: ["agent.run-privileged"], reason: "", method: "test" });
-  await elevationService.syncSessionAgentGrant(user.userId);
-  assert.equal(brokerRequests.at(-1).kind, "grant");
-  assert.equal(await elevationService.armOneTimeGrant(generic.elevationToken, { appId: "org.appmage.Settings", scope: "disk.recovery-key" }), false);
-  assert.equal(await elevationService.armOneTimeGrant(generic.elevationToken, { appId: "org.appmage.Settings", scope: "agent.run-privileged" }), false);
+test("a wrong password may be typed again; an agent that can't answer gives no token", async () => {
+  for (const [code, requiresPassword] of [["BadSecret", true], ["RateLimited", true], ["TooManyAttempts", true], ["OperationFailed", false], [null, false]]) {
+    const { service } = await elevationHarness({ answer: () => { throw Object.assign(new Error("x"), { code }); } });
+    const result = await service.requestElevation({ appId: "org.appmage.Settings", scopes: ["settings.system"], password: "pw" });
+    assert.deepEqual([result.granted, result.requiresPassword, result.elevationToken], [false, requiresPassword, undefined], String(code));
+    assert.equal(service.activeElevations.size, 0);
+  }
+});
+
+test("a wait after wrong passwords is told apart from a wrong password, with the time left", async () => {
+  const say = async (code, message) => {
+    const { service } = await elevationHarness({ answer: () => { throw Object.assign(new Error(message), { code }); } });
+    const { code: answer, retryAfterSeconds } = await service.requestElevation({ appId: "org.appmage.Settings", scopes: ["settings.system"], password: "pw" });
+    return [answer, retryAfterSeconds];
+  };
+  assert.deepEqual(await say("BadSecret", "Authentication failed."), ["wrong-password", undefined]);
+  assert.deepEqual(await say("RateLimited", "A password is already being checked."), ["busy", undefined]);
+  assert.deepEqual(await say("TooManyAttempts", "Too many attempts; try again in 65 seconds."), ["too-many-attempts", 65]);
+});
+
+test("the prompt says when the password covers more than the command it names", async () => {
+  for (const [digests, series] of [[null, true], [["a".repeat(64)], undefined]]) {
+    const { service } = await elevationHarness({ answer: openFor(60_000), assistant: { approvedRootJobs: async () => digests } });
+    assert.equal((await service.requestElevation({ appId: "org.appmage.Agent", scopes: ["agent.run-privileged"], approvalId: "a" })).series, series);
+    assert.equal((await service.requestElevation({ appId: "org.appmage.Settings", scopes: ["settings.system"] })).series, undefined);
+  }
+});
+
+test("the Assistant's approval names its root commands when the password is asked every time", async () => {
+  const digests = ["a".repeat(64)];
+  const { service, requests } = await elevationHarness({ answer: openFor(60_000), assistant: { approvedRootJobs: async (id) => (id === "ap1" ? digests : []) } });
+  const ask = (more) => service.requestElevation({ appId: "org.appmage.Agent", password: "pw", ...more });
+  await ask({ scopes: ["agent.run-privileged"], approvalId: "ap1" });
+  assert.deepEqual(requests.at(-1).digests, digests);
+  await ask({ scopes: ["agent.run-privileged"] });
+  assert.deepEqual(requests.at(-1).digests, [], "a request that is not waiting covers no command");
+  await ask({ scopes: ["settings.system"], approvalId: "ap1" });
+  assert.equal("digests" in requests.at(-1), false);
+});
+
+test("a recovery-key approval is spent on one action, and closing approvals names what stays", async () => {
+  // disk-encryption-and-home-storage.md §5.8/§13: Root1 uses the approval up with the action.
+  const { service, requests } = await elevationHarness({ answer: openFor(120_000) });
+  const disk = await service.requestElevation({ appId: "org.appmage.Settings", scopes: ["disk.recovery-key"], password: "pw" });
+  const need = { appId: "org.appmage.Settings", scope: "disk.recovery-key" };
+  assert.equal(await service.armOneTimeGrant(disk.elevationToken, { ...need, appId: "org.appmage.Files" }), false);
+  assert.equal(await service.armOneTimeGrant(disk.elevationToken, need), true);
+  assert.equal(await service.armOneTimeGrant(disk.elevationToken, need), false, "the approval is spent");
+  assert.deepEqual(requests.map((request) => request.kind), ["authenticate"], "this process opens nothing itself");
+
+  const first = await service.requestElevation({ appId: "org.appmage.Settings", scopes: ["settings.system"], password: "pw" });
+  const second = await service.requestElevation({ appId: "org.appmage.Agent", scopes: ["disk.manage"], password: "pw" });
+  assert.equal(await service.armOneTimeGrant(first.elevationToken, { ...need, scope: "settings.system" }), false);
+  await service.revokeElevationToken(first.elevationToken);
+  assert.deepEqual(requests.at(-1), { kind: "revoke", keep: { "disk.manage": second.elevation.expiresAt } });
+  await service.revokeAllForCurrentUser();
+  assert.deepEqual(requests.at(-1), { kind: "revoke" });
 });
 
 test("OSIdentityService prefers trusted async context user", async () => {
@@ -256,7 +310,8 @@ test("OSProcessService builds commands under the authenticated user boundary", a
   const appServer = createAppServer(contextManager);
   const processService = await appServer.getService("OSProcessService");
 
-  const { command, env } = processService.buildUserCommand("/usr/bin/appmage-terminal", { transientUnit: true });
+  const { file, args, env } = processService.buildUserCommand(["/usr/bin/appmage-terminal"], { transientUnit: true });
+  const command = [file, ...args].join(" ");
   assert.equal(env.HOME, "/home/carol");
   assert.equal(env.USER, "carol");
   assert.equal(env.XDG_RUNTIME_DIR, "/run/user/1003");
@@ -269,8 +324,9 @@ test("OSProcessService builds commands under the authenticated user boundary", a
   assert.equal(env.LANGUAGE, "en_US");
   assert.equal(env.LC_MESSAGES, "en_US.UTF-8");
   assert.equal(env.TZ, undefined, "native apps must inherit the system timezone when no user override exists");
-  assert.match(command, /systemd-run --user --no-block --collect.*-- bash -c .*\/usr\/bin\/appmage-terminal/);
+  assert.match(command, /systemd-run --user --no-block --collect.*-- bash -c .* \/usr\/bin\/appmage-terminal$/);
   // A launched app's stdout chatter stays out of the journal; its stderr still goes there.
+  assert.ok(args.includes("--expand-environment=no"), "systemd does not replace $NAME in a file's name");
   assert.match(command, /--property=StandardOutput=null --property=StandardError=journal --property=SyslogLevel=warning/);
   if (process.getuid?.() === 0) {
     assert.match(command, /^runuser -u carol --/);
@@ -367,7 +423,7 @@ test("DesktopAppRegistryService removes unresolved Flatpak file forwarding field
       "/usr/bin/flatpak run --branch=stable --command=dev.geopjr.Archives --file-forwarding dev.geopjr.Archives"
     );
 
-    let launchedCommand = "";
+    let launchedCommand = [];
     registry.refreshPromise = null;
     registry.apps = [parsed];
     registry.processService = {
@@ -377,8 +433,8 @@ test("DesktopAppRegistryService removes unresolved Flatpak file forwarding field
       }
     };
     await registry.launchApp(parsed.id);
-    assert.equal(launchedCommand, parsed.command);
-    assert.doesNotMatch(launchedCommand, /%u|@@u|@@/);
+    assert.deepEqual(launchedCommand, parsed.command.split(" "));
+    assert.doesNotMatch(launchedCommand.join(" "), /%u|@@u|@@/);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

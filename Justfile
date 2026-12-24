@@ -34,6 +34,11 @@ check-os:
 test-os-core:
     @cd subsystems/web-runtime/apps/user-session-server && bun run check && bun run test
 
+# File calls work only on the places they were allowed to use. Nothing is skipped: on a machine whose tools cannot confine a
+# program, the tests run in the pinned builder image. Part of every release (project/workflows/release.md).
+test-file-boundary *args:
+    @bash scripts/just/test-file-boundary.sh "$@"
+
 # Whole bun suite of one app (default system-ui-server), failing a run that ends without bun's
 # "Ran N tests across M files" line or with fewer files than it collected (scripts/run-bun-suite.mjs).
 test-bun-suite dir="subsystems/web-runtime/apps/system-ui-server" *flags:
@@ -62,6 +67,10 @@ test-storage:
 # check-portable-write-policy.sh in the build.
 test-cache-policy:
     @python3 -B -m unittest tests.test_storage_write_policy tests.test_cache_policy tests.test_installer_storage_layout
+
+# Desktop shell (Rust) tests in the pinned native builder; the image build runs them too.
+test-shell *args:
+    @bash ./scripts/just/test-shell.sh {{quote(args)}}
 
 # Streaming daemon regression tests in the pinned native builder (no OS rebuild).
 test-streaming *args:
@@ -264,6 +273,17 @@ check-agent-docs:
     @node scripts/check-agent-runtime-docs.mjs
     @node scripts/check-cli-single-definition.mjs
     @node scripts/check-availability-single-source.mjs
+    @node scripts/check-protected-places.mjs
+    @node scripts/check-server-fetches.mjs
+    @node scripts/check-client-html-sinks.mjs
+    @node scripts/check-page-policy.mjs
+    @node scripts/check-text-field-keys.mjs
+    @node scripts/check-desktop-entries.mjs
+    @node scripts/check-child-environment.mjs
+    @node scripts/check-shell-commands.mjs
+    @node scripts/check-shell-bridge.mjs
+    @node scripts/check-screen-lock.mjs
+    @python3 scripts/check-rust-tls.py
 
 # Put every crate's target/ on the dev-data disk (symlinked) and report sizes; --check only reports.
 cargo-targets *args:
@@ -626,6 +646,26 @@ overview-perf *args:
 test-remote-input-pointer:
     @./scripts/test/remote-input-pointer/headless.sh
 
+# A phone as the touchpad: motion, finger scroll and gestures, seen by a window in a headless Wayfire.
+test-touchpad:
+    @./scripts/test/touchpad/headless.sh
+
+# A remote desktop session with several monitors: which one is shown, rotation, unplugging.
+test-remote-desktop-monitors *args:
+    @./scripts/test/remote-desktop-monitors/headless.sh "$@"
+
+# Our Wayfire plugin with several monitors: mirroring keeps the picture's shape, windows return to a monitor plugged in again.
+test-monitor-plugin *args:
+    @./scripts/test/monitor-plugin/headless.sh "$@"
+
+# The real shell on two headless monitors: wallpaper on each, plugging, unplugging, the lock screen.
+test-multi-monitor *args:
+    @./scripts/test/multi-monitor/headless.sh "$@"
+
+# The real shell on headless monitors: `bridge` (who reaches it from a page) or `lock` (the screen lock).
+test-shell-live *args:
+    @./scripts/test/shell-live/headless.sh "$@"
+
 # Build the tiny baresip call-control and agent PCM bridge against the pinned Arch package.
 build-voip-module:
     @scripts/build-voip-module.sh
@@ -675,6 +715,10 @@ docs:
     @./scripts/docs.sh
 
 # Validate documentation metadata, publication status, and local Markdown links
+# How long the published update information is still valid; fails from 30 days before its end.
+check-update-channel channel="stable":
+    @./scripts/check-update-channel.sh "$1"
+
 # Every check CI runs: docs, agent catalogue, private names and each app's own suite (no VM or image).
 test-all:
     @./scripts/test-all.sh
@@ -696,6 +740,10 @@ check-syntax:
 # silently receives a Promise instead of the service instance.
 check-getservice-await:
     @node scripts/check-getservice-await.mjs
+
+# Every Rust module is compiled once: a program uses its library's modules, it does not declare them again
+check-rust-modules-once:
+    @node scripts/check-rust-modules-once.mjs
 
 # Boot-budget guardrail: fails if eager-start phase or shell first-paint
 # exceed budget, parsed from the Dev VM's boot-timing journal lines.
@@ -846,6 +894,11 @@ hardware-report *args:
 # via scripts/lib/instance-store.sh -- see instance/run/write/logs above).
 sync *args:
     @./scripts/sync-all.sh "$@"
+
+# Builds the native programs of a full sync on another machine with the pinned builder image, for
+# `just sync --prebuilt`: `just native-build --on <instance> [--commit <rev>] [--cpus 2]`.
+native-build *args:
+    @./scripts/native-build.sh "$@"
 
 # Full sync followed by an intentional greetd/PAM/logind session restart.
 # Use for login-shell, greeter, compositor-startup, and session-handoff changes.

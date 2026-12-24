@@ -7,7 +7,7 @@
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { readFile, access } from "node:fs/promises";
-import { Logger } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { Logger, childEnvironment } from "../../../../../user-session-server/src/runtime-kit/index.js";
 import { serverText } from "../../desktop/serverText.js";
 import { CLIPS_DIR, CLIPS_MANIFEST, I18N_DIR, clipText, textHash } from "../../ai/systemSentences.js";
 
@@ -27,7 +27,7 @@ export class SystemSentencePlayer {
     // Under a test runner nothing is played on the machine running the tests (a test injects
     // spawnPlayer to see what would be played).
     this.spawnPlayer = spawnPlayer || (UNDER_TEST ? null : (file) => {
-      const child = spawn("pw-play", ["--media-role", "Notification", file], { stdio: "ignore", detached: true, env: process.env });
+      const child = spawn("pw-play", ["--media-role", "Notification", file], { stdio: "ignore", detached: true, env: childEnvironment() });
       child.on("error", (error) => log.warn("System sentence not played", { error: error?.message }));
       child.unref();
       return child;

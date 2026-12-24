@@ -4,7 +4,7 @@ title: AppMageOS Delta Update, DownloadManager and Update UX Architecture
 description: End-to-end production architecture for AppMageOS delta OS updates, reusable system downloads, A/B staging, signed manifests, rollback, task integration and update UX.
 guide: architecture
 version: 0.2.0
-last_updated: 2026-12-17
+last_updated: 2026-12-24
 maturity: planned
 document_stage: implementation-spec
 ---
@@ -101,6 +101,11 @@ AppMageOS_0.2.1+3-0.efi
 ```
 
 The boot becomes successful only when AppMageOS reaches the existing genuine desktop-ready `boot-complete.target`.
+
+systemd starts that target only for an entry that still counts its tries. The previous release has long lost its
+counter, so `appmage-os-update-postboot.service` never runs after a way back. `appmage-os-update-went-back.service`
+covers exactly those starts and records `REVERTED`. Without it Settings went on showing the new version as being tried
+(so in 0.3.0).
 
 If the new release exhausts its allowed boot attempts:
 
@@ -402,18 +407,32 @@ to desktop applications.
 
 Destination types must be constrained.
 
-Example conceptual destination classes:
+The destination classes (`DESTINATION_CLASSES` in `download_manager.py`):
 
 ```text
-user-file
 user-cache
 system-cache
 app-artifact
 machine-image
+ai-model-artifact
+asset-artifact
 internal-update-target
 ```
 
 `internal-update-target` must only be callable by the privileged UpdateEngine path.
+
+A caller over D-Bus gets a plain web transfer into a folder of its own account
+(`<class>/u<uid>/<artifact>`): root writes there, only that account reads it, and the
+job's `path` says where the file is. Every such transfer has a size limit (the size the
+caller named, else its class's: 64 GiB for AI models and machine images, 16 GiB for the
+others), an account has at most 32 running at once, and
+a transfer stops before it takes the last free space of the cache. A finished file goes a
+day after it was last read or written, an unfinished one after 30 days, also when
+its transfer waits for the network, and never while its transfer runs; whoever wants a file for longer copies it.
+
+Such a transfer reaches the internet and the portal this computer uses, never another address of
+this computer or its network. Each host, also after a redirect, is looked up and checked by the
+worker, and the connection goes to the address that was checked.
 
 Ordinary applications must not be able to:
 
@@ -627,7 +646,9 @@ Example contents:
 }
 ```
 
-The channel document points to an immutable release manifest.
+The channel document points to an immutable release manifest. Every signed document also names its
+product, kind, profile, architecture and issue time; the full list and the checks are in
+[Release Engineering](release-engineering.md) §7.4.1.
 
 The release manifest is also signed.
 

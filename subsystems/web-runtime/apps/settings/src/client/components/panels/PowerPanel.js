@@ -5,6 +5,7 @@
 // the session server's PowerService applies it. Rows that need hardware this computer lacks (a lid,
 // a battery, a backlight) are not shown.
 // Design: project/docs/architecture/design/subsystems/power/power-management.md
+import { escapeHtml as esc } from "@appmage/app-sdk";
 const GROUP = "power";
 
 export const SCREEN_OFF_CHOICES = [0, 1, 2, 3, 5, 10, 15, 30, 60];
@@ -22,7 +23,6 @@ const DEFAULT_REASON = {
   "no-display": "Off by default: this computer has no display, so nothing could wake it.",
 };
 
-const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 /** Which rows show, from the power state: only what this computer has and allows. */
 export function visibleRows(state = {}) {
@@ -138,7 +138,7 @@ export default class PowerPanel {
         <h3 class="group-title" data-i18n="Screen">${esc(t("Screen"))}</h3>
         ${this.select("screenOffMinutes", "Turn the screen off after", minutes(SCREEN_OFF_CHOICES), screenOff, { help: "When nothing is used for this long. A full-screen video keeps it on." })}
         ${rows.dim ? this.toggle("dimWhenIdle", "bi-brightness-low", "Dim the screen before it turns off", "", { disabled: !screenOff }) : ""}
-        ${this.toggle("lockAfterScreenOff", "bi-lock", "Lock when the screen turns off", "Also locks before the computer suspends.", { disabled: !screenOff })}
+        ${this.toggle("lockAfterScreenOff", "bi-lock", "Lock when the screen turns off", "Also locks before the computer suspends.")}
 
         ${rows.suspendTimers ? `<h3 class="group-title" data-i18n="Automatic suspend">${esc(t("Automatic suspend"))}</h3>
         ${rows.suspendOnBattery ? this.select("suspendOnBatteryMinutes", "On battery, suspend after", minutes(SUSPEND_CHOICES), Number(s.suspendOnBatteryMinutes) || 0) : ""}

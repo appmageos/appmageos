@@ -20,14 +20,9 @@
 
 import path from "node:path";
 import net from "node:net";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { BaseClass } from "../../../../user-session-server/src/runtime-kit/index.js";
-import { runDownloadJob } from "../helpers/download-job.js";
+import { DownloadFailedError, failureCode, pollUntilTerminal, runDownloadJob } from "../helpers/download-job.js";
 
-const execFileAsync = promisify(execFile);
-
-const AI_MODELS_ROOT = "/var/lib/appmage/ai-models";
 const DEFAULT_POLL_INTERVAL_MS = 1000;
 
 /** Session-agent socket call, matching Root1ClientService.js's exact wire protocol
@@ -71,6 +66,22 @@ export async function createDefaultRoot1Client() {
     async cancel(jobId) {
       return callSessionAgent(["download-cancel", jobId]);
     },
+    // The stores every account uses: only root writes them, and only what is proven (shared_store.py).
+    async addSharedAsset(sha256, path) {
+      return callSessionAgent(["shared-asset-add", JSON.stringify({ sha256, path })], { timeout: 600_000 });
+    },
+    async addSharedModel(name, path) {
+      return callSessionAgent(["shared-model-add", JSON.stringify({ name, path })]);
+    },
+    async removeSharedModel(model) {
+      return callSessionAgent(["shared-model-remove", model]);
+    },
+    async getJob(jobId) {
+      return JSON.parse(await (await root1Interface()).JobGet(jobId));
+    },
+    async cancelJob(jobId) {
+      return callSessionAgent(["job-cancel", jobId]);
+    },
   };
 }
 
@@ -84,7 +95,7 @@ export async function createDefaultRoot1Client() {
  * change once it does: swap the returned URL for the osPortal-proxied one, and every caller of
  * this function picks it up with zero other changes.
  */
-export function resolveDownloadSource({ hfRepo, hfFile, downloadUrl }) {
+export function resolveDownloadSource({ hfRepo, hfFile, hfRevision = "main", downloadUrl }) {
   // TODO(§5.2, §13 item 5): replace with the osPortal resolve-endpoint URL once that contract
   // exists. Direct-to-HuggingFace is a deliberate, temporary placeholder, not the final design.
   // `downloadUrl` is an escape hatch for catalog entries whose real artifact doesn't live on
@@ -93,27 +104,18 @@ export function resolveDownloadSource({ hfRepo, hfFile, downloadUrl }) {
   // the HF repo of the same name only carries the loose, unbundled files. Caught live testing
   // 2026-09-13: the HF-derived URL 404s outright for that entry.
   if (downloadUrl) return [downloadUrl];
-  return [`https://huggingface.co/${hfRepo}/resolve/main/${hfFile}`];
-}
-
-function finalPathFor(entry, fileName) {
-  return path.join(AI_MODELS_ROOT, entry.kind, entry.id, fileName);
+  return [`https://huggingface.co/${hfRepo}/resolve/${hfRevision}/${hfFile}`];
 }
 
 export class LocalModelDownloadService extends BaseClass {
-  constructor(appServer, { root1Client = null, fs: fsOverride = null, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS, extractArchive = null, connectivity = null, stallMs, confirmDelaysMs } = {}) {
+  constructor(appServer, { root1Client = null, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS, connectivity = null, stallMs, confirmDelaysMs } = {}) {
     super(appServer);
     this._root1Client = root1Client;
     // PlatformCapabilityService (the one connectivity signal); injectable for tests.
     this._connectivity = connectivity;
     this._active = new Map(); // entry id -> AbortController of its running download
     this._jobOptions = { ...(stallMs ? { stallMs } : {}), ...(confirmDelaysMs ? { confirmDelaysMs } : {}) };
-    this.fs = fsOverride || null; // lazily import node:fs/promises in production if not injected
     this._pollIntervalMs = pollIntervalMs;
-    // Injectable so tests can assert extraction happened without shelling out to real `tar`.
-    this._extractArchive = extractArchive || (async (archivePath, destDir) => {
-      await execFileAsync("tar", ["xjf", archivePath, "-C", destDir]);
-    });
   }
 
   async _root1() {
@@ -130,20 +132,19 @@ export class LocalModelDownloadService extends BaseClass {
     }
   }
 
-  async _fs() {
-    if (!this.fs) this.fs = await import("node:fs/promises");
-    return this.fs;
-  }
-
   /** Every file a catalog entry's chosen variant needs, as { fileName, hfRepo, hfFile } tuples --
    * llm/embed variants carry a single hfFile; stt/tts variants carry hfFiles (a file set sharing
    * one hfRepo, per §4's catalog schema). Pure function, exported for tests. */
   static filesForVariant(variant) {
+    const proven = (name) => ({
+      ...(variant.hfRevision ? { hfRevision: variant.hfRevision } : {}),
+      ...(variant.sha256?.[name] ? { sha256: variant.sha256[name] } : {}),
+    });
     if (Array.isArray(variant.hfFiles)) {
-      return variant.hfFiles.map((hfFile) => ({ fileName: hfFile, hfRepo: variant.hfRepo, hfFile }));
+      return variant.hfFiles.map((hfFile) => ({ fileName: hfFile, hfRepo: variant.hfRepo, hfFile, ...proven(hfFile) }));
     }
     if (variant.hfFile) {
-      return [{ fileName: variant.hfFile, hfRepo: variant.hfRepo, hfFile: variant.hfFile, downloadUrl: variant.downloadUrl }];
+      return [{ fileName: variant.hfFile, hfRepo: variant.hfRepo, hfFile: variant.hfFile, downloadUrl: variant.downloadUrl, ...proven(variant.hfFile) }];
     }
     return [];
   }
@@ -162,6 +163,8 @@ export class LocalModelDownloadService extends BaseClass {
   async downloadEntry(entry, variant, { onProgress = () => {}, signal: outer = null } = {}) {
     const files = LocalModelDownloadService.filesForVariant(variant);
     if (files.length === 0) throw new Error(`Catalog entry '${entry.id}' variant has no downloadable files`);
+    // Everyone on the computer uses the model: a file nobody can check is never installed.
+    if (!files.every((file) => /^[0-9a-f]{64}$/u.test(file.sha256 || ""))) throw new DownloadFailedError("not-found", `${entry.id}: a file without a known hash`);
     const controller = new AbortController();
     if (outer?.aborted) controller.abort();
     outer?.addEventListener?.("abort", () => controller.abort(), { once: true });
@@ -185,16 +188,14 @@ export class LocalModelDownloadService extends BaseClass {
   async _downloadFiles(entry, variant, files, onProgress, signal) {
 
     const root1 = await this._root1();
-    const fs = await this._fs();
     const connectivity = await this._connectivitySource();
-    await fs.mkdir(path.join(AI_MODELS_ROOT, entry.kind, entry.id), { recursive: true });
 
     for (let fileIndex = 0; fileIndex < files.length; fileIndex++) {
       const file = files[fileIndex];
       const sources = resolveDownloadSource(file);
       // The same artifact path every time: a job started again after the network came back
       // resumes the worker's .part instead of starting over.
-      await runDownloadJob({
+      const done = await runDownloadJob({
         root1,
         connectivity,
         log: this.log,
@@ -207,7 +208,7 @@ export class LocalModelDownloadService extends BaseClass {
           artifact: `${entry.id}/${file.fileName}`,
           sources,
           title: `${entry.id} (${file.fileName})`,
-          ...(variant.expectedSha256 ? { expectedSha256: variant.expectedSha256 } : {}),
+          expectedSha256: file.sha256,
         },
         onUpdate: ({ phase, percent }) => onProgress({
           fileName: file.fileName,
@@ -218,63 +219,28 @@ export class LocalModelDownloadService extends BaseClass {
         }),
       });
 
-      // Move from the DownloadManager cache destination into the shared, final location.
-      // finalRecord doesn't carry the cache path directly in the public job shape (§5's
-      // `_public()` strips it) -- destinationPath is metadata-only server-side, so this service
-      // reconstructs the expected cache path from the same convention `download_manager.py`
-      // uses (CACHE_ROOT/"ai-models"/<artifact>) rather than trusting an untrusted echo.
-      const cachePath = `/var/cache/appmage/downloads/ai-models/${entry.id}/${file.fileName}`;
-      const finalPath = finalPathFor(entry, file.fileName);
-      await this._moveFile(fs, cachePath, finalPath);
-
-      // §4's TTS entries (e.g. piper) ship as one .tar.bz2 bundling the onnx model + tokens +
-      // an espeak-ng-data/ directory -- HF's /resolve/main/ can only serve single files, so the
-      // archive itself is the "file", extracted here into the same per-entry directory the
-      // orchestrator's _execCommandFor already expects individual files to live in.
-      if (variant.archive) {
-        await this._extractArchive(finalPath, path.join(AI_MODELS_ROOT, entry.kind, entry.id));
-      }
+      // From the DownloadManager's cache to the models every account uses: root copies the file there when its
+      // hash is the catalogue's, and unpacks an archive (piper: model, tokens and an espeak-ng-data/ folder).
+      // Root1 says where the download is: a folder of this account's own.
+      await this._install(root1, `${entry.kind}/${entry.id}/${file.fileName}`, done.path, signal);
     }
   }
 
-  /** fs.rename() only works within a single filesystem -- caught live (2026-09-13): on a real
-   * machine, /var/cache (the DownloadManager's cache destination) and /var/lib (where finished
-   * artifacts actually live) are separate mounts, so every single real download through this
-   * service failed with `EXDEV: cross-device link not permitted` on this exact line, silently
-   * leaving the finished file stuck in cache forever. rename() is still tried first (the common
-   * same-filesystem case, and atomic when it applies); EXDEV falls back to copy+unlink, which
-   * isn't atomic but is the only option across a mount boundary.
-   *
-   * The cleanup unlink() is best-effort, not part of the contract -- caught live (2026-09-13):
-   * the cache file is root-owned (the download-worker runs as root), and while
-   * _relax_cache_permissions (appmage-download-worker) makes the FILE and its containing
-   * directories readable/traversable (0644/0755) so copyFile() here can read it, deleting a
-   * directory entry needs WRITE on the *directory*, which 0755 deliberately does not grant to
-   * non-owners. copyFile() already succeeding means the actual goal -- the model usable at
-   * `dest` -- is achieved; failing the whole download over an orphaned cache copy the download
-   * worker itself should be the one to clean up would be strictly worse than a few stray MB in
-   * /var/cache. */
-  /** Removes every downloaded file for a catalog entry -- the Settings -> AI Models panel's
-   * Delete action (local-ai-engine-architecture.md §7.1). Just the entry's whole per-model
-   * directory, recursively -- simpler and more robust than tracking individual file names
-   * (which can include an extracted archive's directory, e.g. piper's espeak-ng-data/), and
-   * matches how LocalModelRegistry.reconcile() already checks presence (per-entry directory
-   * under AI_MODELS_ROOT/<kind>/<id>/). Idempotent: deleting an already-absent entry is a
-   * no-op, not an error (force: true), so a caller never needs to check existence first. */
-  async deleteEntry(entry) {
-    const fs = await this._fs();
-    await fs.rm(path.join(AI_MODELS_ROOT, entry.kind, entry.id), { recursive: true, force: true });
+  async _install(root1, name, cachePath, signal) {
+    const started = await root1.addSharedModel(name, cachePath);
+    const record = await pollUntilTerminal({ root1: { get: (id) => root1.getJob(id), cancel: (id) => root1.cancelJob(id) },
+      jobId: started.jobId, pollIntervalMs: this._pollIntervalMs, log: this.log, signal });
+    if (record.state !== "succeeded") throw new DownloadFailedError(failureCode(record), record.reason ?? null);
   }
 
-  async _moveFile(fs, src, dest) {
+  /** Settings -> AI Models, Delete: everyone on the computer uses a downloaded model, so root lets the account that
+   *  added it, or an administrator, take it away. An absent entry is no error. */
+  async deleteEntry(entry) {
     try {
-      await fs.rename(src, dest);
+      await (await this._root1()).removeSharedModel(`${entry.kind}/${entry.id}`);
     } catch (error) {
-      if (error.code !== "EXDEV") throw error;
-      await fs.copyFile(src, dest);
-      await fs.unlink(src).catch((unlinkError) => {
-        this.log?.warn?.("LocalModelDownloadService: couldn't remove cache copy after cross-device move (non-fatal)", { src, error: unlinkError.message });
-      });
+      if (!/another account/iu.test(String(error?.message))) throw error;
+      throw Object.assign(new Error("Another account on this computer downloaded this model, so only that account can delete it."), { code: "MODEL_OF_ANOTHER_ACCOUNT" });
     }
   }
 }

@@ -1,52 +1,13 @@
 use crate::control::protocol::DisplayTarget;
 
-/// Queries the Wayland compositor via `wlr-randr --json` for active output geometry.
-pub fn detect_wayland_output_size() -> Option<(i32, i32)> {
-    let output = std::process::Command::new("timeout")
-        .args(&["0.5s", "wlr-randr", "--json"])
-        .output()
-        .or_else(|_| {
-            std::process::Command::new("wlr-randr")
-                .arg("--json")
-                .output()
-        })
-        .ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-
-    let val: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
-    let outputs = if let Some(arr) = val.as_array() {
-        arr
-    } else if let Some(arr) = val.get("outputs").and_then(|v| v.as_array()) {
-        arr
-    } else {
-        return None;
-    };
-
-    let target_output = outputs
-        .iter()
-        .find(|o| o.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false))
-        .or_else(|| outputs.first())?;
-
-    if let Some(modes) = target_output.get("modes").and_then(|v| v.as_array()) {
-        if let Some(curr) = modes.iter().find(|m| m.get("current").and_then(|v| v.as_bool()).unwrap_or(false)) {
-            let w = curr.get("width").and_then(|v| v.as_i64())? as i32;
-            let h = curr.get("height").and_then(|v| v.as_i64())? as i32;
-            if w > 0 && h > 0 {
-                return Some((w, h));
-            }
-        }
-    }
-
-    let w = target_output.get("width").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-    let h = target_output.get("height").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-    if w > 0 && h > 0 {
-        return Some((w, h));
-    }
-
-    None
+/// The size of the picture of the monitor `name`, or of the first one when no name is given.
+pub fn picture_size(name: Option<&str>) -> Option<(i32, i32)> {
+    let monitors = super::monitors::connected();
+    let monitor = match name {
+        Some(name) => monitors.iter().find(|monitor| monitor.name == name),
+        None => monitors.first(),
+    }?;
+    Some(monitor.picture_size()).filter(|(width, height)| *width > 0 && *height > 0)
 }
 
 /// Encoded output size for a SPICE VM stream: the browser's viewport in device

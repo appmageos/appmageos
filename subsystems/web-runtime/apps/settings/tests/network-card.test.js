@@ -46,6 +46,36 @@ test("joined: the computer's link and the private network, nothing when not join
   assert.equal(off.c.host.innerHTML, "", "the AppMage Account card above says it isn't joined");
 });
 
+test("the link to the account says why in plain words and Try again works while Settings is locked", async () => {
+  const down = { ...JOINED, agentConnected: false, agentLink: { state: "unreachable", code: "interrupted", label: "Joined, can't reach the portal", reason: "Connection closed (1006)" } };
+  const { c, calls } = card(down);
+  await c.refresh();
+  assert.ok(c.host.innerHTML.includes("⟦The connection was interrupted.⟧"));
+  assert.doesNotMatch(c.host.innerHTML, /1006/);
+  assert.match(c.host.innerHTML, /data-net-act="retry-link"(?![^>]*disabled)[^>]*>[^]*?⟦Try again⟧/);
+  const rpc = c.shell.rpc;
+  c.shell.rpc = async (m, p, o) => { if (m !== "SupernetRpc.retryConnection") return rpc(m, p, o); calls.push([m]); return { result: "connected", status: JOINED }; };
+  const pressed = [c.act("retry-link"), c.act("retry-link")];
+  assert.match(c.host.innerHTML, /data-net-act="retry-link" disabled/);
+  assert.ok(c.host.innerHTML.includes("⟦Trying to connect…⟧"));
+  await Promise.all(pressed);
+  assert.equal(calls.filter(([m]) => m === "SupernetRpc.retryConnection").length, 1);
+  assert.doesNotMatch(c.host.innerHTML, /retry-link/, "connected: nothing to retry");
+});
+
+test("opening the page while the link is down tries once; repaints and a link that is up don't", async () => {
+  const down = { ...JOINED, agentConnected: false, agentLink: { state: "unreachable", code: "unreachable" } };
+  const opened = (calls) => calls.filter(([m]) => m === "SupernetRpc.retryConnection").map(([, , p]) => p);
+  const { c, calls } = card(down);
+  await c.mount({ ...c.host, isConnected: true });
+  await c.refresh();
+  assert.deepEqual(opened(calls), [{ opened: true }]);
+  c.destroy?.();
+  const up = card(JOINED);
+  await up.c.mount({ ...up.c.host, isConnected: true });
+  assert.deepEqual(opened(up.calls), []);
+});
+
 test("the mesh badge follows the §7.6 state; off or not running offers Turn on", async () => {
   for (const [mesh, words, act] of [
     [{ ok: true, enabled: true, state: "connected", addresses: ["100.83.12.7"] }, "⟦Connected⟧", "mesh-off"],

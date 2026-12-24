@@ -480,12 +480,15 @@ export default class OsWorkflowService extends BaseService {
     return { ok: true, threadId, queued: true };
   }
 
-  /** Starts a new conversation with an agenda (and data); the Assistant works on it at once. */
-  async newThread({ title, agenda, data = null }) {
+  /** Starts a new conversation with an agenda (and data); the Assistant works on it at once. One the Assistant
+   * starts has the permissions of the conversation it comes `from`. */
+  async newThread({ title, agenda, data = null, from = null, byAssistant = false }) {
     if (!title || !agenda) return fail("INVALID_ARGS", "title and agenda are required");
+    if (byAssistant && !from) return fail("CONVERSATION_UNKNOWN", "Which conversation starts this one is not known. Use the command thread new by itself.");
     const agent = await this._agent();
     const threadId = `workflow-thread-${crypto.randomUUID()}`;
     await agent._runAsOwner(() => agent._storeForCurrentUser().setTitle?.(threadId, String(title).slice(0, 120))).catch(() => null);
+    if (from) await agent._runAsOwner(() => agent.inheritPermissions(threadId, String(from)));
     const message = `[Workflow agenda] ${agenda}${data !== null && data !== undefined ? `\n\nData:\n${JSON.stringify(data, null, 1).slice(0, 8000)}` : ""}`;
     Promise.resolve(agent._runAsOwner(() => agent.converse(threadId, message, { wakeKind: "workflow", untrustedSource: "workflow" })))
       .catch((error) => this.log.warn("Workflow thread failed", { threadId, error: error.message }));

@@ -358,6 +358,7 @@ test("an update check that fails always ends, with a code and never raw text", a
   assert.equal((await service.checkNow()).checkProblem, "verify");
   connectivity.current = conn("blocked", 2);
   assert.equal((await service.checkNow()).checkProblem, "network-sign-in", "a sign-in page answering is not 'corrupt'");
+  assert.equal(checkProblem("stale", conn("available")), "stale");
   assert.equal(checkProblem("something-new", conn("available")), "failed");
 });
 

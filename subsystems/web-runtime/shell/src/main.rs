@@ -5,6 +5,7 @@ use std::env;
 #[macro_use]
 mod log_output; // first: its println!/eprintln! replace the standard ones below
 mod bridge;
+mod bridge_policy;
 mod camera_portal;
 mod browser;
 mod browser_background;
@@ -16,25 +17,35 @@ mod browser_profile;
 mod browser_process;
 mod desktop;
 mod disk_queue;
+// Answers the administrator's password dialog for approved development tooling. Not in a release build.
+#[cfg(feature = "dev-dialog-automation")]
 mod dialog_automation;
 mod experience_bridge;
 mod external_app;
 mod file_access;
 mod greetd;
-mod listener_bind;
+mod session_cookie;
+mod session_lock;
 mod lock;
+mod lock_mark;
 pub mod loader;
+mod local_pages;
 mod login;
+mod native_bridge;
+mod page_text;
 mod network_notice;
+mod outputs;
 mod overlay;
 mod responsiveness;
 mod spare_view;
 mod supervisor;
+mod tab_policy;
 mod tab_lifecycle;
 mod toplevel;
 mod app_scope;
 mod app_window_options;
 mod site_permissions;
+mod view_profile;
 mod web_app;
 mod web_process_oom;
 mod webkit_env;
@@ -94,14 +105,27 @@ fn main() {
     run();
 }
 
+/// An account without a font resolution in its GTK settings: WebKit then gives a page that moves to another monitor
+/// a zoom of 0, and the password field is gone.
+fn give_text_a_size() {
+    if let Some(settings) = gtk4::Settings::default().filter(|settings| settings.gtk_xft_dpi() <= 0) {
+        settings.set_gtk_xft_dpi(96 * 1024);
+    }
+}
+
+/// The sign-in and lock screens hold a password: no other program of the person may attach to them or read their
+/// memory, and a crash writes none of it to the disk. Not for the other modes: the desktop portals open a caller's
+/// `/proc/<pid>/root` to tell which app it is, and this closes that too (no camera, no file dialog).
+fn keep_memory_private() {
+    if unsafe { nix::libc::prctl(nix::libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        eprintln!("[Gtk Shell] Memory stays readable to the person's other programs: {}", std::io::Error::last_os_error());
+    }
+}
+
 #[tokio::main]
 async fn run() {
     std::panic::set_hook(Box::new(|info| {
         eprintln!("[SHELL CRITICAL PANIC] {}", info);
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/shell_panic.log") {
-            use std::io::Write;
-            let _ = writeln!(f, "[SHELL CRITICAL PANIC] {}", info);
-        }
     }));
 
     // Auto-detect WAYLAND_DISPLAY if empty or if the socket doesn't exist (useful for systemd service launch)
@@ -194,8 +218,10 @@ async fn run() {
         desktop::boot_mark("shell-desktop-process-start");
     }
 
-    // The proxy is a transparent reverse proxy — no session token needed.
-    let token = "";
+
+    if matches!(mode, ShellMode::Login | ShellMode::Lock) {
+        keep_memory_private();
+    }
 
     // Mock startup check for headless tests
     if env::var("WAYLAND_DISPLAY").is_err() && env::var("APPMAGE_SHELL_MOCK").is_ok() {
@@ -241,7 +267,8 @@ async fn run() {
             flags |= gtk4::gio::ApplicationFlags::IS_LAUNCHER;
         }
         flags
-    } else if matches!(mode, ShellMode::AppWindow) {
+    // A second lock screen asks the compositor itself; it must not reach the one that holds the lock.
+    } else if matches!(mode, ShellMode::AppWindow | ShellMode::Lock) {
         gtk4::gio::ApplicationFlags::NON_UNIQUE
     } else {
         gtk4::gio::ApplicationFlags::FLAGS_NONE
@@ -257,6 +284,7 @@ async fn run() {
         app.connect_startup(move |app| {
             // Before any WebView exists, so the first web process already gets it.
             bridge::bind_shader_cache_into_sandbox();
+            give_text_a_size();
             if browser_service && mode_answers_camera_portal(mode) {
                 camera_portal::grant_own_camera_access(&app_id_for_portal);
             }
@@ -264,7 +292,7 @@ async fn run() {
         });
         app.connect_command_line(move |app, cmdline| {
             let args: Vec<String> = cmdline.arguments().iter().map(|a| a.to_string_lossy().into_owned()).collect();
-            browser_process::handle(app, &args, token);
+            browser_process::handle(app, &args);
             0
         });
         let code = app.run_with_args(&args);
@@ -275,21 +303,25 @@ async fn run() {
     app.connect_activate(move |app| {
         // Before any WebView exists, so the first web process already gets it.
         bridge::bind_shader_cache_into_sandbox();
+        give_text_a_size();
         if mode_answers_camera_portal(mode) {
             camera_portal::grant_own_camera_access(&app_id_str);
         }
         match mode {
-            ShellMode::Login => login::run(app, &token),
-            ShellMode::Lock => lock::run(app, &token),
-            ShellMode::Desktop => desktop::run(app, &token),
+            ShellMode::Login => login::run(app),
+            ShellMode::Lock => lock::run(app),
+            ShellMode::Desktop => desktop::run(app),
             ShellMode::Browser => unreachable!("the Browser runs through its command line above"),
-            ShellMode::AppWindow => supervisor::run_app_window(app, &app_id, &app_url, &token, client_decorated, fullscreen),
-            ShellMode::Overlay => overlay::run(app, &overlay_title, &overlay_url, &token),
+            ShellMode::AppWindow => supervisor::run_app_window(app, &app_id, &app_url, client_decorated, fullscreen),
+            ShellMode::Overlay => overlay::run(app, &overlay_title, &overlay_url),
         }
     });
 
     app.run_with_args(&["shell"]);
     finish_saves();
+    if matches!(mode, ShellMode::Lock) {
+        std::process::exit(lock::exit_status());
+    }
 }
 
 /// A save still under way when the last window closes is finished first.
@@ -373,21 +405,5 @@ mod tests {
         assert!(matches!(mode, ShellMode::Overlay));
         assert_eq!(overlay_title, "AppMageOS quick");
         assert_eq!(overlay_url, "http://localhost:7070/desktop?overlay=quick");
-    }
-
-    #[test]
-    fn test_bridge_injection_script() {
-        let os_token = "os-token-789";
-        let elevation_token = "elevation-token-abc";
-        let script = format!(
-            "window.AIOS_OS_TOKEN = '{}'; window.AIOS_ELEVATION_TOKEN = '{}'; if (window.AIOS_OS_TOKEN) localStorage.setItem('appmage.osSessionToken', window.AIOS_OS_TOKEN); if (window.AIOS_ELEVATION_TOKEN) sessionStorage.setItem('appmage.elevationToken', window.AIOS_ELEVATION_TOKEN); console.log('AppMageOS shell tokens injected successfully.');",
-            os_token, elevation_token
-        );
-        assert!(script.contains("window.AIOS_OS_TOKEN = 'os-token-789';"));
-        assert!(script.contains("window.AIOS_ELEVATION_TOKEN = 'elevation-token-abc';"));
-        assert!(script.contains("appmage.osSessionToken"));
-        assert!(script.contains("appmage.elevationToken"));
-        // No proxy token injection needed — proxy is now a transparent reverse proxy
-        assert!(!script.contains("AIOS_TOKEN ="));
     }
 }

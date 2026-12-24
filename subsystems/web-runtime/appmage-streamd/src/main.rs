@@ -6,17 +6,9 @@ use std::path::PathBuf;
 use tracing::{error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
-mod camera;
-mod clipboard;
-mod config;
-mod record;
-mod control;
-mod daemon;
-mod input;
-mod runtime;
-mod session;
-mod source;
-mod webrtc;
+// The library's modules, never `mod` lines here: those compile a second copy with statics of its own, and a flag set in
+// one copy (runtime::STANDALONE_SESSION) is not seen in the other.
+use appmage_streamd::{camera, capture_portal, clipboard, config, control, daemon, input, record, runtime, session, source, webrtc};
 
 use control::protocol::{ControlRequest, ControlResponse, CreateSessionParams, DisplayTarget, IceServerConfig};
 use daemon::{SecurityScope, StreamDaemon, StreamDaemonConfig};
@@ -48,6 +40,14 @@ struct Cli {
     /// Path to remote session descriptor file
     #[arg(long)]
     descriptor: Option<PathBuf>,
+
+    /// Print the kinds of session this worker can serve and exit
+    #[arg(long)]
+    session_modes: bool,
+
+    /// Run the screen-share portal that asks the person first (see capture_portal.rs)
+    #[arg(long)]
+    capture_portal: bool,
 
     /// Record to this MP4 file instead of running the daemon (see record.rs)
     #[arg(long)]
@@ -131,6 +131,10 @@ fn ice_servers_from_turn(turn: Option<TurnServerDescriptor>) -> Vec<IceServerCon
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
+    if cli.session_modes {
+        println!("{}", serde_json::json!(SESSION_MODES));
+        return Ok(());
+    }
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("appmage_streamd=debug,info"));
 
@@ -139,6 +143,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with(filter)
         .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
         .init();
+
+    if cli.capture_portal {
+        std::process::exit(capture_portal::run());
+    }
 
     let _ = gstreamer::init();
 
@@ -224,14 +232,17 @@ async fn run_adapter_session(cli: Cli) -> Result<(), Box<dyn std::error::Error>>
         "spice".to_string()
     } else if is_login {
         "private".to_string()
+    } else if desc.mode.as_deref() == Some("input") {
+        "input".to_string()
     } else {
         "shadow".to_string()
     };
+    let input_only = source_type == "input";
 
     let base_url = desc.agent_manager_url.as_deref().unwrap_or("http://localhost:4036");
     let ws_base = base_url.replace("https://", "wss://").replace("http://", "ws://");
     let token = desc.signaling_token.as_deref().unwrap_or("");
-    let signaling_url = format!("{}/agent/remote-worker/{}?token={}", ws_base.trim_end_matches('/'), desc.session_id, token);
+    let signaling_url = format!("{}/agent/remote-worker/{}", ws_base.trim_end_matches('/'), desc.session_id);
 
     let streamd_cfg = config::StreamdConfig::load();
     let ice_servers = ice_servers_from_turn(desc.turn_server);
@@ -317,13 +328,18 @@ async fn run_adapter_session(cli: Cli) -> Result<(), Box<dyn std::error::Error>>
 
     // Fallback: Run session directly in-process
     info!(sessionId = %desc.session_id, "Running session in standalone in-process mode");
-    appmage_streamd::runtime::STANDALONE_SESSION.store(true, std::sync::atomic::Ordering::Relaxed);
+    runtime::STANDALONE_SESSION.store(true, std::sync::atomic::Ordering::Relaxed);
     let (bridge, _glib_handle) = GlibBridge::new();
     let manager = SessionManager::new(bridge);
     manager.create_session(params).await?;
 
     info!(sessionId = %desc.session_id, "Session active. Waiting for termination signal or client disconnect...");
     let sid = desc.session_id.clone();
+    let session_dir = descriptor_path.parent().map(PathBuf::from).unwrap_or_default();
+    let waits = session::viewer::abandoned_after(desc.mode.as_deref());
+    // A shared login screen's desktop goes when its person signs in, and the session goes on with theirs.
+    let desktop = std::env::var_os("XDG_RUNTIME_DIR").zip(desc.wayland_display.clone()).map(|(dir, display)| PathBuf::from(dir).join(display)).filter(|_| input_only);
+    let abandoned = session::viewer::abandoned(&session::viewer::VIEWER, &session_dir, desktop, waits.unwrap_or_default(), std::time::Duration::from_secs(5), session::viewer::Now::read);
     tokio::select! {
         _ = wait_for_shutdown() => {
             info!(sessionId = %sid, "Shutdown signal (SIGINT/SIGTERM) received");
@@ -331,9 +347,18 @@ async fn run_adapter_session(cli: Cli) -> Result<(), Box<dyn std::error::Error>>
         _ = manager.wait_session(&sid) => {
             info!(sessionId = %sid, "Remote session closed by client/signaling");
         }
+        why = abandoned, if waits.is_some() => {
+            info!(sessionId = %sid, "The session is over: {why}");
+            runtime::exit_with(session::viewer::SESSION_OVER);
+        }
     }
     info!(sessionId = %desc.session_id, "Shutting down session...");
+    let closing = runtime::closing(&desc.session_id);
     let _ = manager.close_session(&desc.session_id, Some("process exit".to_string())).await;
+    if let Some(deadline) = closing {
+        deadline.done();
+    }
+    if runtime::exit_status() != 0 { std::process::exit(runtime::exit_status()); }
 
     Ok(())
 }
@@ -365,10 +390,13 @@ async fn wait_for_shutdown() {
     }
 }
 
+/// The kinds of session a per-session worker serves; "vm" is the shared daemon's.
+const SESSION_MODES: [&str; 4] = ["shadow", "virtual", "vm", "input"];
+
 /// Whether a session of this source type is handed to the shared per-user daemon. Desktop
-/// captures (shadow) keep their own worker process; see run_adapter_session.
+/// captures (shadow) and input-only sessions keep their own worker process; see run_adapter_session.
 fn shares_daemon(source_type: &str) -> bool {
-    source_type != "shadow"
+    !matches!(source_type, "shadow" | "input")
 }
 
 #[cfg(test)]
@@ -406,6 +434,7 @@ mod adapter_tests {
     #[test]
     fn desktop_captures_keep_their_own_worker() {
         assert!(!shares_daemon("shadow"));
+        assert!(!shares_daemon("input"));
         assert!(shares_daemon("spice"));
         assert!(shares_daemon("private"));
     }

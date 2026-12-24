@@ -10,6 +10,7 @@ async function fileExistsSafe(targetPath) {
   }
 }
 import path from "path";
+import { bindingTakesTextKey } from "../../../client/core/TextFieldKeys.js";
 import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
 
 const SHORTCUT = (action) => `curl -s --unix-socket /run/appmage/sessions/$(id -u)/runtime.sock -X POST http://localhost/api/shortcut -d action=${action}`;
@@ -52,6 +53,11 @@ export function ensureCaptureBindings(content) {
   return lines.join("\n");
 }
 
+/** The shortcuts of the settings that may be bound: one on a text editing key is dropped (the default stays). */
+export function withoutTextKeys(settings) {
+  return Object.fromEntries(Object.entries(settings || {}).filter(([, value]) => typeof value !== "string" || !bindingTakesTextKey(value)));
+}
+
 export default class KeyboardShortcuts extends BaseClass {
   constructor(service) {
     super(service?.appServer);
@@ -77,6 +83,7 @@ export default class KeyboardShortcuts extends BaseClass {
   async onSettingsChanged(settings) {
     const wayfireConfigPath = this.service.getCurrentUserPath(".config", "wayfire.ini");
     if (!settings || !(await fileExistsSafe(wayfireConfigPath))) return;
+    settings = withoutTextKeys(settings);
 
     // Read current wayfire.ini
     let content = await readFile(wayfireConfigPath, "utf8");

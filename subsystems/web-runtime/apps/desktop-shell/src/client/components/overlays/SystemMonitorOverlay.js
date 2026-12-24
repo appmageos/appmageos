@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { monitorPreferences, monitorPreferenceRecord, changeMonitorPreference, MONITOR_WIDGETS } from "../../DesktopMonitorModel.js";
 import { createTransientTargetGuard, transientTargetSchema } from "../../DesktopTransientTarget.js";
@@ -880,10 +881,10 @@ export class SystemMonitorOverlay extends DesktopComponentBase {
           <span>${this.escapeHtml(w.label)}</span>
         </div>
         <div class="os-sys-config-actions">
-          <button class="os-sys-pill-btn pill-applet ${isAppletOn ? 'is-on' : 'is-off'}" id="btn-toggle-applet-${w.id}" title="${this.t("Toggle Top Bar Applet badge")}">
+          <button class="os-sys-pill-btn pill-applet ${isAppletOn ? 'is-on' : 'is-off'}" id="btn-toggle-applet-${escapeHtml(w.id)}" title="${this.t("Toggle Top Bar Applet badge")}">
             <i class="bi bi-window-dock"></i> ${isAppletOn ? this.t("ON") : this.t("OFF")}
           </button>
-          <button class="os-sys-pill-btn pill-graph ${isGraphOn ? 'is-on' : 'is-off'}" id="btn-toggle-graph-${w.id}" title="${this.t("Toggle Overlay Graph")}">
+          <button class="os-sys-pill-btn pill-graph ${isGraphOn ? 'is-on' : 'is-off'}" id="btn-toggle-graph-${escapeHtml(w.id)}" title="${this.t("Toggle Overlay Graph")}">
             <i class="bi bi-graph-up"></i> ${isGraphOn ? this.t("ON") : this.t("OFF")}
           </button>
           <button class="os-sys-icon-btn btn-up" ${index === 0 ? "disabled" : ""} title="${this.t("Move Up")}"><i class="bi bi-chevron-up"></i></button>

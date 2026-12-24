@@ -62,6 +62,7 @@ export const WORKFLOW_CLI = defineCliGroup({
       args: z.object({ id: z.string().min(1) }),
       positional: ["id"],
       examples: [{ cmd: "workflow approve file-invoices" }],
+      rpcs: ["WorkflowRpc.approve"],
       to: (a) => ({ rpc: "WorkflowRpc.approve", params: { id: a.id } }),
     },
     run: { allowance: asksAgain("decides or runs a set of steps, each of which can be anything"), risk: "local-write", effect: { effect: "destructive", target: (a) => `workflow:${a?.id}` },

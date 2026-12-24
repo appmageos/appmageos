@@ -3,21 +3,62 @@ use gtk4::{Application, ApplicationWindow};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::rc::Rc;
 use webkit6::UserContentManager;
 use webkit6::WebView;
+use crate::view_profile::Profile;
 use webkit6::prelude::*;
 
 thread_local! {
-    static NATIVE_DIALOGS: RefCell<HashMap<String, WebView>> = RefCell::new(HashMap::new());
+    static NATIVE_DIALOGS: RefCell<HashMap<String, OpenDialog>> = RefCell::new(HashMap::new());
     static APP_WINDOW_STYLE_PROVIDER: RefCell<Option<gtk4::CssProvider>> = RefCell::new(None);
+}
+
+/// An open native dialog, and the page that asked for it.
+struct OpenDialog {
+    view: WebView,
+    source: gtk4::glib::WeakRef<WebView>,
+}
+
+impl OpenDialog {
+    fn cancel(&self) {
+        self.view.evaluate_javascript("window.__appmageCancelDialog && window.__appmageCancelDialog();", None, None, None::<&gtk4::gio::Cancellable>, |_| {});
+    }
+}
+
+/// Who a dialog speaks for, from what the shell knows about the window; the page has no say in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Requester {
+    /// One of the system's own pages. Only these may ask for a password.
+    System,
+    /// An installed app or a web app: its name, and where it comes from.
+    App { name: String, from: String },
+}
+
+impl Requester {
+    /// The request the dialog is made from, or None for one this requester may not make.
+    fn vet(&self, mut request: Value) -> Option<Value> {
+        let Requester::App { name, from } = self else { return Some(request) };
+        let secret = ["password", "sensitive", "transactionalValidation"].iter().any(|field| !matches!(&request[*field], Value::Null | Value::Bool(false)));
+        if secret || !matches!(request["type"].as_str(), Some("alert" | "confirm" | "prompt")) {
+            return None;
+        }
+        // The title is always the app's name; what the app wanted there is the first line of its text.
+        let wanted = request["title"].as_str().unwrap_or("").trim();
+        let message = request["message"].as_str().unwrap_or("");
+        let text = if wanted.is_empty() || wanted == name { message.to_string() } else { format!("{wanted}\n\n{message}").trim_end().to_string() };
+        request["message"] = json!(text);
+        request["title"] = json!(name);
+        request["appName"] = json!(name);
+        request["purpose"] = json!(from);
+        request["scopes"] = Value::Null;
+        Some(request)
+    }
 }
 
 /// The WebView of an open native dialog (dev auth-prompt tooling, dialog_automation.rs).
 pub(crate) fn native_dialog_webview(id: &str) -> Option<WebView> {
-    NATIVE_DIALOGS.with(|dialogs| dialogs.borrow().get(id).cloned())
+    NATIVE_DIALOGS.with(|dialogs| dialogs.borrow().get(id).map(|dialog| dialog.view.clone()))
 }
 
 /// One shared class/style for every app window's native GTK frame (browser
@@ -127,9 +168,18 @@ thread_local! {
     static TRANSPARENT_SURFACE_PROVIDER: RefCell<Option<gtk4::CssProvider>> = RefCell::new(None);
 }
 
+/// The background of every transparent window: one clear pixel instead of nothing at all.
+///
+/// GTK attaches no buffer to a window that has nothing to draw, so the compositor does not show it and it enters no
+/// monitor. WebKit draws a page only once its window is on a monitor, so an empty transparent window with a WebView
+/// stays off the screen for ever. It went unnoticed because GDK guesses a monitor for a window that is not shown
+/// yet: the one at the layout's corner (0,0). When no monitor covers that corner (one stands lower beside another)
+/// there is no guess, and the panel and the system overlay never came up.
+pub const CLEAR_BACKGROUND: &str = "background-color: transparent; background-image: linear-gradient(rgba(0,0,0,0), rgba(0,0,0,0)); background-size: 1px 1px; background-repeat: no-repeat;";
+
 fn transparent_surface_css() -> String {
     format!(
-        "window.{TRANSPARENT_SURFACE_CLASS} {{ background: none; background-color: transparent; border: none; box-shadow: none; }}"
+        "window.{TRANSPARENT_SURFACE_CLASS} {{ {CLEAR_BACKGROUND} border: none; box-shadow: none; }}"
     )
 }
 
@@ -195,53 +245,12 @@ pub fn default_website_policies() -> webkit6::WebsitePolicies {
 /// Applies the interaction policy shared by trusted OS/application chrome.
 /// Browser page WebViews intentionally do not use this: webpages retain text
 /// selection and route their context-menu model through the browser adapter.
-pub fn configure_app_webview(content_manager: &UserContentManager, webview: &WebView) {
-    apply_app_webview_settings(webview);
-    configure_app_webview_content(content_manager, webview);
+pub fn configure_app_webview(content_manager: &UserContentManager, webview: &WebView, profile: Profile) {
+    crate::view_profile::apply(webview, profile);
+    configure_app_webview_content(content_manager, webview, profile);
 }
 
-/// The WebKit settings half of `configure_app_webview`: safe to apply twice, so the spare
-/// app view (spare_view.rs) applies it before its web process starts.
-pub fn apply_app_webview_settings(webview: &WebView) {
-    if let Some(settings) = webkit6::prelude::WebViewExt::settings(webview) {
-        settings.set_hardware_acceleration_policy(webkit6::HardwareAccelerationPolicy::Always);
-        settings.set_enable_webgl(true);
-        // Spike: WebGPU is compiled into this WebKitGTK build but ships
-        // off-by-default as a WebKitFeature (verified live on the test laptop
-        // -- navigator.gpu was undefined until this flip). It's filed
-        // under development_features(), NOT experimental_features() (confirmed
-        // via a live python-gi probe against the running WebKit-6.0 typelib on
-        // the test laptop), so querying all_features() is what actually finds it.
-        // Toggled generically (not a dedicated setter) per WebKit's feature API.
-        if let Some(features) = webkit6::Settings::all_features() {
-            let mut found = false;
-            for i in 0..features.length() {
-                if let Some(feature) = features.get(i) {
-                    if feature.identifier().as_deref() == Some("WebGPU") {
-                        settings.set_feature_enabled(&feature, true);
-                        found = true;
-                        eprintln!(
-                            "[bridge] WebGPU feature found, enabled -> now={}",
-                            settings.is_feature_enabled(&feature)
-                        );
-                    }
-                }
-            }
-            if !found {
-                eprintln!("[bridge] WebGPU feature NOT FOUND in all_features() ({} total)", features.length());
-            }
-        } else {
-            eprintln!("[bridge] Settings::all_features() returned None");
-        }
-        let _ = settings.set_property("media-playback-requires-user-gesture", false);
-        let _ = settings.set_property("media-playback-allows-inline", true);
-        let _ = settings.set_property("enable-webaudio", true);
-        let _ = settings.set_property("enable-webrtc", true);
-        let _ = settings.set_property("enable-media-stream", true);
-    }
-}
-
-fn configure_app_webview_content(content_manager: &UserContentManager, webview: &WebView) {
+fn configure_app_webview_content(content_manager: &UserContentManager, webview: &WebView, profile: Profile) {
     content_manager.add_style_sheet(&webkit6::UserStyleSheet::new(
         r#"
           html, body, body * { -webkit-user-select: none !important; user-select: none !important; }
@@ -258,32 +267,16 @@ fn configure_app_webview_content(content_manager: &UserContentManager, webview: 
     ));
     webview.connect_context_menu(|_, _, _| true);
 
-    // Trusted app chrome runs first-party OS apps (Camera, etc.), not
-    // arbitrary web content, so device/media access is granted directly
-    // instead of surfacing WebKit's own web-page-style permission popup.
-    webview.connect_permission_request(|_, request| {
-        request.allow();
-        true
-    });
+    // Our own apps (Camera, ...) are not asked; the sign-in and lock screens need nothing (view_profile.rs).
+    // Where the person decides, the caller gives the view its gate (site_permissions.rs); WebKit refuses without one.
+    if let Some(allow) = profile.permission() {
+        webview.connect_permission_request(move |_, request| {
+            if allow { request.allow() } else { request.deny() }
+            true
+        });
+    }
 }
 
-/// Re-disables the WebGPU WebKitFeature that `configure_app_webview` above
-/// turns on for every trusted-chrome webview (the WebGPU spike). Confirmed
-/// live on a test laptop (2026-09-15, Experience Runtime blank-window bug hunt): with
-/// WebGPU enabled, a plain WebGL2 canvas (Babylon's Engine -- WebGPU was
-/// never requested by any Experience code) still reports normal JS-level
-/// success (`first frame rendered`, no console errors) but produces NO
-/// visible output whatsoever -- the native window is correctly mapped/sized/
-/// visible (confirmed via direct GTK introspection) and plain HTML/file://
-/// content in the exact same window class renders fine, isolating the cause
-/// to WebGPU specifically. This matches this project's own earlier finding
-/// (project/docs/architecture/research/appmage-experience-runtime-research.md)
-/// that WebKitGPUProcess never actually spawns on this hardware even with
-/// the feature flag on -- WebKit's accelerated compositing appears to route
-/// ALL canvas content through that (never-spawning) process once WebGPU is
-/// enabled, silently breaking WebGL too. Scoped to the Experience webview
-/// only -- not touching the shared spike for every other trusted-chrome
-/// window, which may still have a real reason to probe WebGPU.
 /// Every WebKitWebProcess runs in WebKit's bubblewrap sandbox, which does not
 /// bind Mesa's disk shader cache (`MESA_SHADER_CACHE_DIR`, set per user by the
 /// session scripts under /var/lib/appmage/cache/mesa). Without this each web
@@ -299,88 +292,13 @@ pub fn bind_shader_cache_into_sandbox() {
     }
 }
 
-pub fn disable_webgpu_for_reliable_webgl(webview: &WebView) {
-    let Some(settings) = webkit6::prelude::WebViewExt::settings(webview) else { return };
-    let Some(features) = webkit6::Settings::all_features() else { return };
-    for i in 0..features.length() {
-        if let Some(feature) = features.get(i) {
-            if feature.identifier().as_deref() == Some("WebGPU") {
-                settings.set_feature_enabled(&feature, false);
-            }
-        }
-    }
-}
-
-/**
- * Appends log messages to /tmp/shell.log inside the VM filesystem.
- */
-#[allow(dead_code)]
+/// One line in the session's own log (AGENTS.md §11), never in a folder other accounts share.
 pub fn log_info(msg: &str) {
-    if let Ok(mut file) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("/tmp/shell.log")
-    {
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let _ = writeln!(file, "[{}] {}", timestamp, msg);
-    }
     println!("{}", msg);
 }
 
 // get_session_token removed — the runtime is now a transparent reverse proxy.
 // No proxy-level session tokens are needed. socket.io connects directly to port 7071.
-
-/**
- * Injects OS session and elevation tokens into the webview.
- *
- * The runtime proxy is now a transparent reverse proxy — no proxy-level
- * auth tokens are needed. Only AIOS_OS_TOKEN (for AppBuilder RPC context)
- * and AIOS_ELEVATION_TOKEN are injected. The window.io interception is
- * removed; socket.io connects directly to port 7071 without modification.
- */
-pub fn inject_token(content_manager: &UserContentManager, _token: &str) {
-    inject_token_scoped(content_manager, &[]);
-}
-
-/// Same token injection as `inject_token`, but restricted to the given
-/// allow-listed URI glob patterns. Browser tab content managers load
-/// arbitrary external websites, so injecting the OS session token/cookie
-/// unconditionally there (as `inject_token` does for our own trusted,
-/// localhost-only chrome/desktop webviews) would leak it to every site the
-/// user visits. Pass `&["http://localhost:7070/*"]` for those.
-pub fn inject_token_scoped(content_manager: &UserContentManager, allow_list: &[&str]) {
-    let os_token = std::env::var("APPMAGE_OS_SESSION_TOKEN").unwrap_or_default();
-    let elevation_token = std::env::var("APPMAGE_ELEVATION_TOKEN").unwrap_or_default();
-    let script = format!(
-        r#"
-        window.AIOS_OS_TOKEN = '{}';
-        window.AIOS_ELEVATION_TOKEN = '{}';
-        if (window.AIOS_OS_TOKEN) {{
-            localStorage.setItem('appmage.osSessionToken', window.AIOS_OS_TOKEN);
-            document.cookie = "appmage_session=" + encodeURIComponent(window.AIOS_OS_TOKEN) + "; path=/; max-age=7200; SameSite=Lax";
-        }}
-        if (window.AIOS_ELEVATION_TOKEN) {{
-            sessionStorage.setItem('appmage.elevationToken', window.AIOS_ELEVATION_TOKEN);
-        }}
-        console.log('AppMageOS shell tokens injected successfully.');
-        "#,
-        os_token, elevation_token
-    );
-
-    // Top frame only (audit F6): a sandboxed ext: extension frame must never see the token.
-    // Same-origin first-party subframes still read it from localStorage set by the top frame.
-    let user_script = webkit6::UserScript::new(
-        &script,
-        webkit6::UserContentInjectedFrames::TopFrame,
-        webkit6::UserScriptInjectionTime::Start,
-        allow_list,
-        &[],
-    );
-    content_manager.add_script(&user_script);
-}
 
 /// Exposes a small, native loading-surface API to framework applications.
 /// The WebView cannot decide readiness from navigation alone: components may
@@ -434,7 +352,7 @@ pub fn inject_memory_api(content_manager: &UserContentManager) {
     "#;
     content_manager.add_script(&webkit6::UserScript::new(
         script,
-        webkit6::UserContentInjectedFrames::AllFrames,
+        webkit6::UserContentInjectedFrames::TopFrame,
         webkit6::UserScriptInjectionTime::Start,
         &[],
         &[],
@@ -447,7 +365,7 @@ pub fn inject_memory_api(content_manager: &UserContentManager) {
 pub fn inject_dialog_api(content_manager: &UserContentManager) {
     let user_script = webkit6::UserScript::new(
         dialog_api_script(),
-        webkit6::UserContentInjectedFrames::AllFrames,
+        webkit6::UserContentInjectedFrames::TopFrame,
         webkit6::UserScriptInjectionTime::Start,
         &[],
         &[],
@@ -723,59 +641,58 @@ pub fn setup_dialog_bridge(
     app: &Application,
     content_manager: &UserContentManager,
     source_webview: &WebView,
+    origins: &[String],
+    requester: Requester,
 ) {
-    content_manager.register_script_message_handler("appmageDialog", None);
+    #[cfg(feature = "dev-dialog-automation")]
     crate::dialog_automation::ensure_listener();
-    let app_clone = app.clone();
+    route_script_dialogs(app, source_webview, requester.clone());
+    let app = app.clone();
     let source_weak = source_webview.downgrade();
-    content_manager.connect_script_message_received(Some("appmageDialog"), move |_, js_res| {
-        let json_str = js_res.to_string();
-        let Ok(request) = serde_json::from_str::<Value>(&json_str) else {
+    crate::native_bridge::register(content_manager, "appmageDialog", origins, move |message| {
+        let (Ok(request), Some(source)) = (serde_json::from_str::<Value>(message), source_weak.upgrade()) else {
             return;
         };
-        if matches!(request["command"].as_str(), Some("validation-result" | "cancel-dialog")) {
-            if request["command"].as_str() == Some("cancel-dialog") {
+        let id = request["id"].as_str().unwrap_or("dialog").to_string();
+        // A page answers and closes the dialogs it opened, not another window's.
+        let own = |dialog: &OpenDialog| requester == Requester::System || dialog.source.upgrade().as_ref() == Some(&source);
+        match request["command"].as_str() {
+            Some("cancel-dialog") => {
+                let only = request["id"].as_str();
                 NATIVE_DIALOGS.with(|dialogs| {
-                    if let Some(id) = request["id"].as_str() {
-                        if let Some(dialog) = dialogs.borrow().get(id) {
-                            dialog.evaluate_javascript("window.__appmageCancelDialog && window.__appmageCancelDialog();", None, None, None::<&gtk4::gio::Cancellable>, |_| {});
-                        }
-                    } else {
-                        for dialog in dialogs.borrow().values() {
-                            dialog.evaluate_javascript("window.__appmageCancelDialog && window.__appmageCancelDialog();", None, None, None::<&gtk4::gio::Cancellable>, |_| {});
-                        }
+                    dialogs.borrow().iter().filter(|(id, dialog)| only.is_none_or(|only| only == *id) && own(dialog)).for_each(|(_, dialog)| dialog.cancel());
+                });
+            }
+            Some("validation-result") => {
+                if !NATIVE_DIALOGS.with(|dialogs| dialogs.borrow().get(&id).is_some_and(own)) {
+                    return;
+                }
+                let ok = request["ok"].as_bool().unwrap_or(false);
+                #[cfg(feature = "dev-dialog-automation")]
+                crate::dialog_automation::record_validation(&id, ok, request["error"].as_str().unwrap_or(""));
+                let result = crate::page_text::js(&json!({ "ok": ok, "error": request["error"].as_str().unwrap_or("Authentication failed.") }));
+                let script = format!("window.__appmageApplyValidation && window.__appmageApplyValidation({result});");
+                NATIVE_DIALOGS.with(|dialogs| {
+                    if let Some(dialog) = dialogs.borrow().get(&id) {
+                        dialog.view.evaluate_javascript(&script, None, None, None::<&gtk4::gio::Cancellable>, |_| {});
                     }
                 });
-                return;
             }
-            let Some(id) = request["id"].as_str() else { return; };
-            crate::dialog_automation::record_validation(id, request["ok"].as_bool().unwrap_or(false), request["error"].as_str().unwrap_or(""));
-            let result = json!({
-                "ok": request["ok"].as_bool().unwrap_or(false),
-                "error": request["error"].as_str().unwrap_or("Authentication failed.")
-            });
-            let script = format!(
-                "window.__appmageApplyValidation && window.__appmageApplyValidation({});",
-                serde_json::to_string(&result).unwrap_or_else(|_| "{\"ok\":false}".to_string())
-            );
-            NATIVE_DIALOGS.with(|dialogs| {
-                if let Some(dialog) = dialogs.borrow().get(id) {
-                    dialog.evaluate_javascript(&script, None, None, None::<&gtk4::gio::Cancellable>, |_| {});
-                }
-            });
-            return;
-        }
-        if let Some(source_webview) = source_weak.upgrade() {
-            // Dismiss any active dialog before opening a new one to prevent stacking
-            NATIVE_DIALOGS.with(|dialogs| {
-                for dialog in dialogs.borrow().values() {
-                    dialog.evaluate_javascript("window.__appmageCancelDialog && window.__appmageCancelDialog();", None, None, None::<&gtk4::gio::Cancellable>, |_| {});
-                }
-            });
-            show_native_dialog(&app_clone, DialogReply::Page(source_webview), request);
+            _ => {
+                // An app never takes the place of a dialog somebody else has open.
+                let blocked = NATIVE_DIALOGS.with(|dialogs| dialogs.borrow().values().any(|dialog| !own(dialog)));
+                let request = if blocked { None } else { requester.vet(request) };
+                let Some(request) = request else {
+                    eprintln!("[dialog] a request from {requester:?} refused");
+                    resolve_dialog(&source, &id, json!({ "cancelled": true }));
+                    return;
+                };
+                // Dismiss any active dialog before opening a new one to prevent stacking
+                NATIVE_DIALOGS.with(|dialogs| dialogs.borrow().values().for_each(OpenDialog::cancel));
+                show_native_dialog(&app, DialogReply::Page(source), request, &requester);
+            }
         }
     });
-    route_script_dialogs(app, source_webview);
 }
 
 /// Who gets a native dialog's answer: the page that asked through
@@ -784,14 +701,20 @@ pub fn setup_dialog_bridge(
 /// blocked on until `ScriptDialog::close()`.
 enum DialogReply {
     Page(WebView),
-    Script(webkit6::ScriptDialog),
+    Script(WebView, webkit6::ScriptDialog),
 }
 
 impl DialogReply {
     fn answer(self, id: &str, result: Value) {
         match self {
             DialogReply::Page(webview) => resolve_dialog(&webview, id, result),
-            DialogReply::Script(dialog) => answer_script_dialog(&dialog, &result),
+            DialogReply::Script(_, dialog) => answer_script_dialog(&dialog, &result),
+        }
+    }
+
+    fn source(&self) -> &WebView {
+        match self {
+            DialogReply::Page(webview) | DialogReply::Script(webview, _) => webview,
         }
     }
 }
@@ -837,14 +760,16 @@ fn script_dialog_request(kind: &str, message: &str, default_text: &str, title: &
     }
 }
 
-/// Every first-party WebView (and every installed app's: they all get the
-/// dialog bridge above) shows `alert()`/`confirm()`/`prompt()`/`beforeunload`
+/// Every first-party WebView, installed app and web app shows `alert()`/`confirm()`/`prompt()`/`beforeunload`
 /// through the OS's own themed dialog instead of WebKitGTK's stock GTK one.
 /// Returning true and keeping a ref to the ScriptDialog is WebKit's async
 /// contract; the page stays blocked until the native dialog answers (same
 /// pattern as the Browser's content tabs in browser.rs, which route theirs to
 /// the browser chrome instead and never come through here).
-pub fn route_script_dialogs(app: &Application, webview: &WebView) {
+pub fn route_script_dialogs(app: &Application, webview: &WebView, requester: Requester) {
+    if let Requester::App { name, .. } = &requester {
+        name_file_window(webview, name);
+    }
     let app = app.clone();
     webview.connect_script_dialog(move |wv, dialog| {
         let kind = match dialog.dialog_type() {
@@ -856,16 +781,61 @@ pub fn route_script_dialogs(app: &Application, webview: &WebView) {
         };
         // prompt_get_default_text() asserts the type is PROMPT (see browser.rs).
         let default_text = if kind == "prompt" { dialog.prompt_get_default_text().unwrap_or_default().to_string() } else { String::new() };
-        let title = wv.title().map(|t| t.to_string()).unwrap_or_default();
+        let title = match &requester {
+            Requester::System => wv.title().map(|t| t.to_string()).unwrap_or_default(),
+            Requester::App { name, .. } => name.clone(),
+        };
         let id = format!("script-dialog-{}", uuid::Uuid::new_v4());
         let request = script_dialog_request(kind, &dialog.message().unwrap_or_default(), &default_text, &title, &id);
-        log_info(&format!("[dialog] {kind}() from {} shown through the OS dialog", wv.uri().unwrap_or_default()));
-        show_native_dialog(&app, DialogReply::Script(dialog.clone()), request);
+        log_info(&format!("[dialog] {kind}() of a page shown through the OS dialog"));
+        let reply = DialogReply::Script(wv.clone(), dialog.clone());
+        match requester.vet(request) {
+            Some(request) => show_native_dialog(&app, reply, request, &requester),
+            None => reply.answer(&id, json!({ "cancelled": true })),
+        }
         true
     });
 }
 
-fn show_native_dialog(app: &Application, reply: DialogReply, request: Value) {
+/// The window an app's `<input type=file>` opens has the app's name as its title. WebKitGTK's own says only
+/// "Select File", without who asks.
+fn name_file_window(webview: &WebView, name: &str) {
+    let name = name.to_string();
+    webview.connect_run_file_chooser(move |view, request| {
+        let dialog = gtk4::FileDialog::builder().title(&name).modal(true).build();
+        if let Some(filter) = request.mime_types_filter() {
+            let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
+            filters.append(&filter);
+            dialog.set_filters(Some(&filters));
+            dialog.set_default_filter(Some(&filter));
+        }
+        if let Some(before) = request.selected_files().first() {
+            dialog.set_initial_file(Some(&gtk4::gio::File::for_path(before)));
+        }
+        let parent = view.root().and_downcast::<gtk4::Window>();
+        let multiple = request.selects_multiple();
+        let request = request.clone();
+        let answer = move |files: Vec<gtk4::gio::File>| {
+            let paths: Vec<String> = files.iter().filter_map(|file| file.path()?.to_str().map(str::to_string)).collect();
+            if paths.is_empty() {
+                request.cancel();
+            } else {
+                request.select_files(&paths.iter().map(String::as_str).collect::<Vec<_>>());
+            }
+        };
+        let never = None::<&gtk4::gio::Cancellable>;
+        if multiple {
+            dialog.open_multiple(parent.as_ref(), never, move |result| {
+                answer(result.map(|files| files.iter::<gtk4::gio::File>().flatten().collect()).unwrap_or_default());
+            });
+        } else {
+            dialog.open(parent.as_ref(), never, move |result| answer(result.into_iter().collect()));
+        }
+        true
+    });
+}
+
+fn show_native_dialog(app: &Application, reply: DialogReply, request: Value, requester: &Requester) {
     use gtk4_layer_shell::LayerShell;
 
     let id = request["id"].as_str().unwrap_or("dialog").to_string();
@@ -883,6 +853,7 @@ fn show_native_dialog(app: &Application, reply: DialogReply, request: Value) {
     let purpose = request["purpose"].as_str().unwrap_or("").to_string();
     let app_name = request["appName"].as_str().unwrap_or("AppMageOS").to_string();
     let scopes = request["scopes"].as_array().map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" · ")).unwrap_or_default();
+    let show_requester = password || matches!(requester, Requester::App { .. });
     let body = DialogBody::from_request(&request);
     // Theme/labels are read from the CALLER's live page (see
     // snapshotTheme()/tx() in dialog_api_script() above) and passed
@@ -893,7 +864,9 @@ fn show_native_dialog(app: &Application, reply: DialogReply, request: Value) {
     // backward compatible with any caller that hasn't picked up the
     // updated bridge script yet.
     let theme = DialogTheme::from_request(&request["theme"]);
-    let source_uri = match &reply { DialogReply::Page(webview) => webview.uri().map(|u| u.to_string()).unwrap_or_default(), DialogReply::Script(_) => String::new() };
+    #[cfg(feature = "dev-dialog-automation")]
+    let source_uri = match &reply { DialogReply::Page(webview) => webview.uri().map(|u| u.to_string()).unwrap_or_default(), DialogReply::Script(..) => String::new() };
+    #[cfg(feature = "dev-dialog-automation")]
     crate::dialog_automation::record_opened(&request, &source_uri);
     let primary_label = request["labels"]["primary"]
         .as_str()
@@ -934,23 +907,26 @@ fn show_native_dialog(app: &Application, reply: DialogReply, request: Value) {
     window.set_exclusive_zone(-1);
 
     let content_manager = UserContentManager::new();
-    content_manager.register_script_message_handler("appmageDialogResult", None);
 
     // Transactional validation only exists for page requests.
-    let source_page = match &reply { DialogReply::Page(webview) => Some(webview.clone()), DialogReply::Script(_) => None };
+    let source_view = reply.source().downgrade();
+    let source_page = match &reply { DialogReply::Page(webview) => Some(webview.clone()), DialogReply::Script(..) => None };
     // Answered exactly once: by the dialog's result, or as cancelled when its
     // window goes away some other way (a script dialog must never leave its
     // page blocked).
+    let view_slot: Rc<RefCell<gtk4::glib::WeakRef<WebView>>> = Rc::default();
     let reply_holder: Rc<RefCell<Option<DialogReply>>> = Rc::new(RefCell::new(Some(reply)));
     {
         let reply_holder = reply_holder.clone();
         let id_on_destroy = id.clone();
+        let view_on_destroy = view_slot.clone();
         window.connect_destroy(move |_| {
             if let Some(reply) = reply_holder.borrow_mut().take() {
+                #[cfg(feature = "dev-dialog-automation")]
                 crate::dialog_automation::record_closed(&id_on_destroy, &json!({ "cancelled": true }));
                 reply.answer(&id_on_destroy, json!({ "cancelled": true }));
             }
-            NATIVE_DIALOGS.with(|dialogs| { dialogs.borrow_mut().remove(&id_on_destroy); });
+            forget_dialog(&id_on_destroy, &view_on_destroy);
         });
     }
     let id_clone = id.clone();
@@ -958,29 +934,35 @@ fn show_native_dialog(app: &Application, reply: DialogReply, request: Value) {
     let win_holder: Rc<RefCell<Option<ApplicationWindow>>> =
         Rc::new(RefCell::new(Some(window.clone())));
     let win_holder_clone = win_holder.clone();
-    content_manager.connect_script_message_received(
-        Some("appmageDialogResult"),
-        move |_, js_res| {
-            let result = serde_json::from_str::<Value>(&js_res.to_string())
+    let own_view = view_slot.clone();
+    // The dialog's own document has no address, so its origin is "null"; it is the only document here.
+    crate::native_bridge::register(
+        &content_manager,
+        "appmageDialogResult",
+        &["null".to_string()],
+        move |message| {
+            let result = serde_json::from_str::<Value>(message)
                 .unwrap_or_else(|_| json!({ "cancelled": true }));
             if transactional_clone && result["attempt"].as_bool() == Some(true) {
                 let secret = result["value"].as_str().unwrap_or("");
                 let script = format!(
                     "window.__appmageDialogValidate && window.__appmageDialogValidate({}, {});",
-                    serde_json::to_string(&id_clone).unwrap(),
-                    serde_json::to_string(secret).unwrap()
+                    crate::page_text::js(&id_clone),
+                    crate::page_text::js(secret)
                 );
                 if let Some(source) = source_page.as_ref() {
+                    #[cfg(feature = "dev-dialog-automation")]
                     crate::dialog_automation::record_attempt(&id_clone);
                     source.evaluate_javascript(&script, None, None, None::<&gtk4::gio::Cancellable>, |_| {});
                 }
                 return;
             }
+            #[cfg(feature = "dev-dialog-automation")]
             crate::dialog_automation::record_closed(&id_clone, &result);
             if let Some(reply) = reply_holder.borrow_mut().take() {
                 reply.answer(&id_clone, result);
             }
-            NATIVE_DIALOGS.with(|dialogs| { dialogs.borrow_mut().remove(&id_clone); });
+            forget_dialog(&id_clone, &own_view);
             if let Some(win) = win_holder_clone.borrow_mut().take() {
                 if win.is_layer_window() {
                     win.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
@@ -995,9 +977,10 @@ fn show_native_dialog(app: &Application, reply: DialogReply, request: Value) {
         .user_content_manager(&content_manager)
         .website_policies(&policies)
         .build();
-    NATIVE_DIALOGS.with(|dialogs| { dialogs.borrow_mut().insert(id.clone(), webview.clone()); });
+    *view_slot.borrow_mut() = webview.downgrade();
+    NATIVE_DIALOGS.with(|dialogs| { dialogs.borrow_mut().insert(id.clone(), OpenDialog { view: webview.clone(), source: source_view }); });
     crate::supervisor::install_webview_close_teardown(&window, &webview, None);
-    configure_app_webview(&content_manager, &webview);
+    configure_dialog_webview(&webview);
     // Must be transparent, not opaque -- this sets the
     // WebView's own native backing layer, which sits underneath all CSS
     // regardless of what the stylesheet says. With this at alpha=1.0,
@@ -1008,7 +991,6 @@ fn show_native_dialog(app: &Application, reply: DialogReply, request: Value) {
     // this is transparent).
     set_initial_background(&webview, true);
 
-    setup_webview_logging(&webview);
     webview.load_html(
         &dialog_html_answering(
             &title,
@@ -1017,6 +999,7 @@ fn show_native_dialog(app: &Application, reply: DialogReply, request: Value) {
             &placeholder,
             &default_value,
             password,
+            show_requester,
             &theme,
             &primary_label,
             &secondary_label,
@@ -1027,20 +1010,39 @@ fn show_native_dialog(app: &Application, reply: DialogReply, request: Value) {
             secondary_answers,
             &body,
         ),
-        Some("file:///"),
+        Some("about:blank"),
     );
     window.set_child(Some(&webview));
     window.present();
     webview.grab_focus();
 }
 
+/// Takes a closed dialog off the list, unless another one has its id by now.
+fn forget_dialog(id: &str, view: &RefCell<gtk4::glib::WeakRef<WebView>>) {
+    let view = view.borrow().upgrade();
+    NATIVE_DIALOGS.with(|dialogs| {
+        let mut dialogs = dialogs.borrow_mut();
+        if view.is_none() || dialogs.get(id).map(|dialog| &dialog.view) == view.as_ref() {
+            dialogs.remove(id);
+        }
+    });
+}
+
+/// The dialog's view shows the shell's own text and a field: no media, no permission, no page menu.
+fn configure_dialog_webview(webview: &WebView) {
+    crate::view_profile::apply(webview, Profile::Dialog);
+    webview.connect_context_menu(|_, _, _| true);
+    webview.connect_permission_request(|_, request| {
+        request.deny();
+        true
+    });
+}
+
 fn resolve_dialog(source_webview: &WebView, id: &str, result: Value) {
-    let id_json = serde_json::to_string(id).unwrap_or_else(|_| "\"dialog\"".to_string());
-    let result_json =
-        serde_json::to_string(&result).unwrap_or_else(|_| "{\"cancelled\":true}".to_string());
     let script = format!(
         "window.__appmageDialogResolve && window.__appmageDialogResolve({}, {});",
-        id_json, result_json
+        crate::page_text::js(id),
+        crate::page_text::js(&result)
     );
     source_webview.evaluate_javascript(
         &script,
@@ -1092,8 +1094,9 @@ impl DialogTheme {
         let field = |key: &str, fallback: &str| -> String {
             value[key]
                 .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| fallback.to_string())
+                .and_then(crate::page_text::style_value)
+                .unwrap_or(fallback)
+                .to_string()
         };
         let dark = value["mode"].as_str().map(|m| m != "light").unwrap_or(d.dark);
         DialogTheme {
@@ -1117,6 +1120,7 @@ struct DialogBody {
     items: Vec<String>,
     detail: String,
     rtl: bool,
+    destructive: bool,
 }
 
 impl DialogBody {
@@ -1128,6 +1132,7 @@ impl DialogBody {
                 .unwrap_or_default(),
             detail: request["detail"].as_str().unwrap_or("").trim().to_string(),
             rtl: request["dir"].as_str() == Some("rtl"),
+            destructive: request["isDestructive"].as_bool() == Some(true) || request["type"].as_str() == Some("destructive"),
         }
     }
 
@@ -1135,7 +1140,7 @@ impl DialogBody {
         if self.items.is_empty() {
             return String::new();
         }
-        let items: String = self.items.iter().map(|item| format!("<li>{}</li>", html_escape(item))).collect();
+        let items: String = self.items.iter().map(|item| format!("<li>{}</li>", crate::page_text::html(item))).collect();
         format!("<ul class=\"list\">{}</ul>", items)
     }
 
@@ -1143,7 +1148,7 @@ impl DialogBody {
         if self.detail.is_empty() {
             String::new()
         } else {
-            format!("<p class=\"detail\">{}</p>", html_escape(&self.detail))
+            format!("<p class=\"detail\">{}</p>", crate::page_text::html(&self.detail))
         }
     }
 }
@@ -1166,6 +1171,7 @@ fn dialog_html(
     placeholder: &str,
     default_value: &str,
     password: bool,
+    show_requester: bool,
     theme: &DialogTheme,
     primary_label: &str,
     secondary_label: &str,
@@ -1175,7 +1181,7 @@ fn dialog_html(
     transactional_validation: bool,
 ) -> String {
     dialog_html_answering(
-        title, message, dialog_type, placeholder, default_value, password, theme,
+        title, message, dialog_type, placeholder, default_value, password, show_requester, theme,
         primary_label, secondary_label, purpose, app_name, scopes, transactional_validation, false,
         &DialogBody::default(),
     )
@@ -1191,6 +1197,7 @@ fn dialog_html_answering(
     placeholder: &str,
     default_value: &str,
     password: bool,
+    show_requester: bool,
     theme: &DialogTheme,
     primary_label: &str,
     secondary_label: &str,
@@ -1207,17 +1214,18 @@ fn dialog_html_answering(
     } else {
         format!(
             "<button class=\"secondary\" id=\"cancel\">{}</button>",
-            html_escape(secondary_label)
+            crate::page_text::html(secondary_label)
         )
     };
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
     let color_scheme = if theme.dark { "dark" } else { "light" };
     let input_html = if show_input {
         let input_type = if password { "password" } else { "text" };
         let input_tag = format!(
             "<input id=\"dialog-input\" type=\"{}\" placeholder=\"{}\" value=\"{}\" autocomplete=\"off\" autofocus>",
             input_type,
-            html_escape(placeholder),
-            html_escape(default_value)
+            crate::page_text::html(placeholder),
+            crate::page_text::html(default_value)
         );
         if password {
             // Every trusted password prompt in AppMageOS (admin elevation,
@@ -1245,8 +1253,8 @@ fn dialog_html_answering(
     } else {
         "".to_string()
     };
-    let trust_html = if password {
-        format!("<div class=\"trust\"><span class=\"shield\">◆</span><div><strong>{}</strong><small>{}</small><small>{}</small></div></div>", html_escape(app_name), html_escape(purpose), html_escape(scopes))
+    let trust_html = if show_requester {
+        format!("<div class=\"trust\"><span class=\"shield\">◆</span><div><strong>{}</strong><small>{}</small><small>{}</small></div></div>", crate::page_text::html(app_name), crate::page_text::html(purpose), crate::page_text::html(scopes))
     } else { String::new() };
     let transactional = if transactional_validation { "true" } else { "false" };
     let secondary_answers = if secondary_answers { "true" } else { "false" };
@@ -1256,8 +1264,9 @@ fn dialog_html_answering(
 <html dir="{dir}">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <style>
+  <style nonce="{nonce}">
     :root {{
       color-scheme: {color_scheme};
       --bg: {bg};
@@ -1508,7 +1517,7 @@ fn dialog_html_answering(
       <button class="primary" id="ok">{}</button>
     </div>
   </main>
-  <script>
+  <script nonce="{nonce}">
     const input = document.getElementById('dialog-input');
     if (input && input.type === 'password') {{
       input.addEventListener('copy', event => event.preventDefault());
@@ -1573,26 +1582,31 @@ fn dialog_html_answering(
     primary.addEventListener('click', submit);
     const cancel = document.getElementById('cancel');
     const secondaryAnswers = {secondary_answers};
+    const destructive = {destructive};
     if (cancel) cancel.addEventListener('click', () => finish(secondaryAnswers ? {{ value: false, cancelled: false }} : {{ value: null, cancelled: true }}));
     document.addEventListener('keydown', e => {{
       if (e.key === 'Escape') finish({{ value: null, cancelled: true }});
-      if (e.key === 'Enter') submit();
+      // On a button, Enter presses that button; nothing destructive starts from an Enter elsewhere.
+      if (e.key === 'Enter' && document.activeElement?.tagName !== 'BUTTON' && (!destructive || document.activeElement === input)) submit();
     }});
     if (input) setTimeout(() => input.focus(), 50);
+    else if (destructive) setTimeout(() => cancel?.focus(), 50);
   </script>
 </body>
 </html>"#,
-        html_escape(title),
-        html_escape(message),
+        crate::page_text::html(title),
+        crate::page_text::html(message),
         trust_html,
         input_html,
         secondary_button,
-        html_escape(primary_label),
+        crate::page_text::html(primary_label),
+        nonce = nonce,
         list = body.list_html(),
         detail = body.detail_html(),
         dir = if body.rtl { "rtl" } else { "ltr" },
         transactional = transactional,
         secondary_answers = secondary_answers,
+        destructive = crate::page_text::js(&body.destructive),
         color_scheme = color_scheme,
         bg = theme.bg,
         panel = theme.panel,
@@ -1602,15 +1616,6 @@ fn dialog_html_answering(
         accent = theme.accent,
         border = theme.border,
     )
-}
-
-fn html_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
 }
 
 #[cfg(test)]
@@ -1634,7 +1639,7 @@ mod tests {
         assert_eq!(leave["labels"]["primary"], "Leave");
         assert_eq!(leave["isDestructive"], true);
         // Untrusted page text is still escaped by the dialog itself.
-        let html = dialog_html("t", "<img src=x onerror=alert(1)>", "confirm", "", "", false, &DialogTheme::default(), "OK", "Cancel", "", "", "", false);
+        let html = dialog_html("t", "<img src=x onerror=alert(1)>", "confirm", "", "", false, false, &DialogTheme::default(), "OK", "Cancel", "", "", "", false);
         assert!(!html.contains("<img src=x"));
     }
 
@@ -1657,7 +1662,7 @@ mod tests {
         let css = transparent_surface_css();
         assert!(css.starts_with(&format!("window.{TRANSPARENT_SURFACE_CLASS} ")));
         assert!(css.contains("background-color: transparent"));
-        assert!(css.contains("background: none"));
+        assert!(css.contains(CLEAR_BACKGROUND), "clear, but never nothing at all: GTK would not show the window");
         // Full-screen overlay processes have the same transparent WebView over a GTK window.
         let overlay = include_str!("overlay.rs");
         assert!(overlay.find("make_window_transparent(&window)").unwrap() < overlay.find("window.present()").unwrap());
@@ -1665,7 +1670,7 @@ mod tests {
 
     #[test]
     fn native_dialog_scrim_fades_in_with_its_card() {
-        let html = dialog_html("t", "m", "prompt-password", "", "", true, &DialogTheme::default(), "OK", "Cancel", "", "", "", false);
+        let html = dialog_html("t", "m", "prompt-password", "", "", true, true, &DialogTheme::default(), "OK", "Cancel", "", "", "", false);
         assert!(html.contains("animation: appmage-dialog-scrim-in 140ms ease-out both;"));
         assert!(html.contains("@keyframes appmage-dialog-scrim-in {"));
         assert!(html.contains("from { background-color: transparent;"));
@@ -1676,21 +1681,24 @@ mod tests {
         let bridge = include_str!("bridge.rs");
         let setup = &bridge[bridge.find("pub fn setup_dialog_bridge(").unwrap()..];
         let setup = &setup[..setup.find("\nenum DialogReply").unwrap()];
-        assert!(setup.contains("route_script_dialogs(app, source_webview)"), "setup_dialog_bridge must route script dialogs");
+        assert!(setup.contains("route_script_dialogs(app, source_webview, requester.clone())"), "setup_dialog_bridge must route script dialogs");
         for (name, text) in [
             ("desktop.rs", include_str!("desktop.rs")),
             ("supervisor.rs", include_str!("supervisor.rs")),
             ("overlay.rs", include_str!("overlay.rs")),
-            ("lock.rs", include_str!("lock.rs")),
             ("login.rs", include_str!("login.rs")),
             ("browser_process.rs", include_str!("browser_process.rs")),
         ] {
+            // desktop.rs: a web app's or an Experience's window has the script dialogs only, by its own branch.
+            let extra = usize::from(name == "desktop.rs");
             assert_eq!(
                 text.matches("WebView::builder()").count(),
-                text.matches("setup_dialog_bridge(").count(),
+                text.matches("setup_dialog_bridge(").count() + text.matches("bridge::route_script_dialogs(").count() - extra,
                 "{name}: a WebView without the dialog bridge would show WebKit's stock dialogs"
             );
         }
+        // No dialog can show over the session lock: a question there is answered at once.
+        assert!(include_str!("lock.rs").contains("webview.connect_script_dialog("));
         let browser = include_str!("browser.rs");
         assert!(browser.contains("content_wv.connect_script_dialog("), "content tabs keep their chrome-side dialogs");
     }
@@ -1715,7 +1723,7 @@ mod tests {
     fn transactional_password_dialog_retries_inline() {
         let theme = DialogTheme::default();
         let html = dialog_html(
-            "Administrator Privileges", "Authenticate", "prompt-password", "Password", "", true,
+            "Administrator Privileges", "Authenticate", "prompt-password", "Password", "", true, true,
             &theme, "Unlock", "Cancel", "Manage storage", "Settings", "storage.manage", true,
         );
         assert!(html.contains("const transactional = true"));
@@ -1732,7 +1740,7 @@ mod tests {
     fn ordinary_dialog_hides_elevation_only_status() {
         let theme = DialogTheme::default();
         let html = dialog_html(
-            "Log Out", "Are you sure?", "confirm", "", "", false,
+            "Log Out", "Are you sure?", "confirm", "", "", false, false,
             &theme, "Yes", "Cancel", "", "AppMageOS", "", false,
         );
         assert!(html.contains("validation-progress\" id=\"validation-progress\" role=\"status\" aria-live=\"polite\" hidden"));
@@ -1749,7 +1757,7 @@ mod tests {
             "prompt",
             "\"Password\"",
             "a&b",
-            true,
+            true, true,
             &theme,
             "Continue",
             "Cancel",
@@ -1768,9 +1776,57 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_value_is_a_style_value_or_the_default() {
+        let theme = DialogTheme::from_request(&json!({
+            "bg": "red } </style><b id=\"extra\">x</b>", "panel": "rgba(1, 2, 3, 0.5)", "text": "#fff; background: red", "panelBlur": 7,
+        }));
+        let html = dialog_html("t", "m", "confirm", "", "", false, false, &theme, "OK", "Cancel", "", "", "", false);
+        assert!(!html.contains("id=\"extra\""));
+        assert!(html.contains("--panel: rgba(1, 2, 3, 0.5);"));
+        assert_eq!((theme.bg.as_str(), theme.text.as_str()), (DialogTheme::default().bg.as_str(), DialogTheme::default().text.as_str()));
+    }
+
+    #[test]
+    fn an_app_is_named_by_the_shell_and_never_asks_for_a_secret() {
+        let app = Requester::App { name: "Notes".into(), from: "From the App Store".into() };
+        let asked = json!({ "type": "prompt", "title": "T", "message": "M", "appName": "AppMageOS", "purpose": "Settings", "scopes": ["all"] });
+        let shown = app.vet(asked.clone()).unwrap();
+        assert_eq!((shown["appName"].as_str(), shown["purpose"].as_str()), (Some("Notes"), Some("From the App Store")));
+        assert!(shown["scopes"].is_null());
+        assert_eq!((shown["title"].as_str(), shown["message"].as_str()), (Some("Notes"), Some("T\n\nM")));
+        for title in [Value::Null, json!(""), json!("Notes")] {
+            let shown = app.vet(json!({ "type": "alert", "title": title, "message": "M" })).unwrap();
+            assert_eq!((shown["title"].as_str(), shown["message"].as_str()), (Some("Notes"), Some("M")));
+        }
+        assert_eq!(app.vet(json!({ "type": "alert", "title": "AppMageOS" })).unwrap()["message"], "AppMageOS");
+        assert_eq!(Requester::System.vet(asked.clone()), Some(asked.clone()));
+        for (field, value) in [("password", json!(true)), ("password", json!("yes")), ("sensitive", json!(true)), ("transactionalValidation", json!(true)), ("type", json!("prompt-password")), ("type", Value::Null)] {
+            let mut request = asked.clone();
+            request[field] = value;
+            assert_eq!(app.vet(request.clone()), None, "{field}");
+            assert!(Requester::System.vet(request).is_some());
+        }
+        let html = dialog_html("T", "M", "prompt", "", "", false, true, &DialogTheme::default(), "OK", "Cancel", "From the App Store", "Notes", "", false);
+        assert!(html.contains("<strong>Notes</strong><small>From the App Store</small>"));
+    }
+
+    #[test]
+    fn the_dialog_document_loads_and_runs_nothing_but_its_own() {
+        let html = dialog_html("t", "m", "confirm", "", "", false, false, &DialogTheme::default(), "OK", "Cancel", "", "", "", false);
+        let nonce = html.split("script-src 'nonce-").nth(1).unwrap().split('\'').next().unwrap().to_string();
+        assert!(html.contains("default-src 'none'"));
+        assert_eq!(html.matches("<script").count(), html.matches(&format!("<script nonce=\"{nonce}\">")).count());
+        assert_eq!(html.matches("<style").count(), html.matches(&format!("<style nonce=\"{nonce}\">")).count());
+        assert!(!html.contains("style=\"") && !html.contains(" onclick="));
+        let source = include_str!("bridge.rs");
+        let show = &source[source.find("fn show_native_dialog(").unwrap()..source.find("fn resolve_dialog(").unwrap()];
+        assert!(show.contains("configure_dialog_webview(&webview)") && !show.contains("configure_app_webview("));
+    }
+
+    #[test]
     fn alert_dialog_has_no_cancel_button_or_input() {
         let theme = DialogTheme::default();
-        let html = dialog_html("Notice", "Done", "alert", "", "", false, &theme, "OK", "Cancel", "", "AppMageOS", "", false);
+        let html = dialog_html("Notice", "Done", "alert", "", "", false, false, &theme, "OK", "Cancel", "", "AppMageOS", "", false);
 
         assert!(!html.contains("id=\"cancel\""));
         assert!(!html.contains("<input id=\"dialog-input\""));
@@ -1781,15 +1837,27 @@ mod tests {
     fn secondary_button_answers_false_only_when_the_caller_opts_in() {
         let theme = DialogTheme::default();
         let cancel_js = "finish(secondaryAnswers ? { value: false, cancelled: false } : { value: null, cancelled: true })";
-        let plain = dialog_html("Delete?", "Sure?", "confirm", "", "", false, &theme, "Delete", "Cancel", "", "AppMageOS", "", false);
+        let plain = dialog_html("Delete?", "Sure?", "confirm", "", "", false, false, &theme, "Delete", "Cancel", "", "AppMageOS", "", false);
         assert!(plain.contains("const secondaryAnswers = false;"));
         assert!(plain.contains(cancel_js));
-        let asked = dialog_html_answering("Continue?", "a\n• b", "confirm", "", "", false, &theme, "Sign in", "Continue without", "", "AppMageOS", "", false, true, &DialogBody::default());
+        let asked = dialog_html_answering("Continue?", "a\n• b", "confirm", "", "", false, false, &theme, "Sign in", "Continue without", "", "AppMageOS", "", false, true, &DialogBody::default());
         assert!(asked.contains("const secondaryAnswers = true;"));
         assert!(asked.contains(">Continue without</button>"));
         // Escape stays a dismissal either way.
         assert!(asked.contains("if (e.key === 'Escape') finish({ value: null, cancelled: true });"));
         assert!(asked.contains("white-space: pre-wrap;"), "a message's lines are kept");
+    }
+
+    /// Enter on Cancel cancels, and a destructive question opens on Cancel.
+    #[test]
+    fn native_dialog_never_starts_a_destructive_action_by_accident() {
+        let theme = DialogTheme::default();
+        let html = |request: Value| dialog_html_answering("Delete?", "x", "confirm", "", "", false, false, &theme, "Delete", "Cancel", "", "", "", false, false, &DialogBody::from_request(&request));
+        let risky = html(json!({ "isDestructive": true }));
+        assert!(risky.contains("const destructive = true;"));
+        assert!(risky.contains("else if (destructive) setTimeout(() => cancel?.focus(), 50);"));
+        assert!(risky.contains("document.activeElement?.tagName !== 'BUTTON'"));
+        assert!(html(json!({})).contains("const destructive = false;"));
     }
 
     /// The fallback page matches the session
@@ -1805,7 +1873,7 @@ mod tests {
         });
         let body = DialogBody::from_request(&request);
         assert_eq!(body.items, vec!["One <b>bold</b> thing".to_string(), "Two & more".to_string()], "only non-empty strings");
-        let html = dialog_html_answering("Continue?", "If you continue:", "confirm", "", "", false, &theme, "Sign <in>", "Continue without", "", "AppMageOS", "", false, true, &body);
+        let html = dialog_html_answering("Continue?", "If you continue:", "confirm", "", "", false, false, &theme, "Sign <in>", "Continue without", "", "AppMageOS", "", false, true, &body);
         assert!(html.contains("<ul class=\"list\"><li>One &lt;b&gt;bold&lt;/b&gt; thing</li><li>Two &amp; more</li></ul>"));
         assert!(html.contains("<p class=\"detail\">You can sign in &lt;later&gt;.</p>"));
         assert!(html.find("If you continue:").unwrap() < html.find("<ul class=\"list\">").unwrap());
@@ -1820,11 +1888,20 @@ mod tests {
         assert!(!html.contains("56px"));
 
         // A message-only dialog is unchanged in content and has no list or note.
-        let plain = dialog_html("Log Out", "Are you sure?", "confirm", "", "", false, &theme, "Yes", "Cancel", "", "AppMageOS", "", false);
+        let plain = dialog_html("Log Out", "Are you sure?", "confirm", "", "", false, false, &theme, "Yes", "Cancel", "", "AppMageOS", "", false);
         assert!(plain.contains("<p>Are you sure?</p>"));
         assert!(!plain.contains("<ul class=\"list\">"));
         assert!(!plain.contains("<p class=\"detail\">"));
         assert!(plain.contains("<html dir=\"ltr\">"));
+    }
+
+    #[test]
+    fn a_page_that_did_not_load_is_logged_without_what_was_opened() {
+        assert_eq!(super::own_page("http://localhost:7070/browser?initialUrl=https://private.example/#x").as_deref(), Some("/browser"));
+        assert_eq!(super::own_page("http://127.0.0.1:7070/desktop#a").as_deref(), Some("/desktop"));
+        for site in ["https://private.example/path?q=1", "http://localhost.example/x", "http://notes.localhost:7070/x", "file:///mnt/usb/letter.html"] {
+            assert_eq!(super::own_page(site), None, "{site}");
+        }
     }
 
     #[test]
@@ -1844,20 +1921,21 @@ mod tests {
     }
 }
 
-/**
- * Configures event logging for WebView console and failure notifications.
- */
-pub fn setup_webview_logging(webview: &WebView) {
-    if let Some(settings) = webkit6::prelude::WebViewExt::settings(webview) {
-        let _ = settings.set_property("enable-write-console-messages-to-stdout", true);
-        let _ = settings.set_property("enable-developer-extras", true);
-    }
+/// Which of our own pages an address is: its path, without the query, which can hold what the person opened. None for a site.
+fn own_page(address: &str) -> Option<String> {
+    let rest = address.strip_prefix("http://")?;
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let name = host.split(':').next().unwrap_or_default();
+    (name == "localhost" || name == "127.0.0.1").then(|| format!("/{}", path.split(['?', '#']).next().unwrap_or_default()))
+}
 
-    webview.connect_load_failed(|_, event, uri, error| {
-        eprintln!(
-            "[WebView Error] Load failed for URI: {} (Event: {:?}, Error: {})",
-            uri, event, error
-        );
+/// Logs a page that did not load: one of ours by its path, any other only as that. The console and the developer tools are the profile's (view_profile.rs).
+pub fn setup_webview_logging(webview: &WebView) {
+    webview.connect_load_failed(|_, event, failed, error| {
+        match own_page(failed) {
+            Some(page) => eprintln!("[WebView Error] {page} did not load ({event:?}): {error}"),
+            None => eprintln!("[WebView Error] a site's page did not load ({event:?})"),
+        }
         false
     });
 }

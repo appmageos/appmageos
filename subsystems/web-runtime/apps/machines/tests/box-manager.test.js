@@ -958,7 +958,7 @@ test("only provisioned, eligible Boxes expose desktops and launch with a verifie
     expect(entry.nativeAppIds).toEqual(["Waydroid"]);
     expect((await boxes.list())[0].desktop).toBe(true);
     expect((await boxes.action("desktop", { name: box.id })).windowObserved).toBe(true);
-    expect(calls).toEqual([{ desktopsOnly: true }, "start", "verify", "waydroid show-full-ui"]);
+    expect(calls).toEqual([{ desktopsOnly: true }, "start", "verify", ["waydroid", "show-full-ui"]]);
     const submissions = [];
     boxes.machines.taskRunner = {
       createTask: (type, title, metadata) => {

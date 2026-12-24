@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { OsCalendarPanel } from "./OsCalendarPanel.js";
 import { transientTargetSchema, createTransientTargetGuard } from "../../DesktopTransientTarget.js";
@@ -301,20 +302,18 @@ export class OsNotificationCenter extends DesktopComponentBase {
     }
 
     const cardHtml = (raw) => {
-      // Escaped presentation copy only; stored semantic identities remain raw.
-      const n = { ...raw, id: this.escapeHtml(raw.id), actions: Array.isArray(raw.actions)
-        ? raw.actions.map(action => ({ ...action, id: this.escapeHtml(action.id) })) : [] };
+      const n = { ...raw, actions: Array.isArray(raw.actions) ? raw.actions : [] };
       return `
-      <article class="notif-card" data-id="${n.id}" tabindex="0">
+      <article class="notif-card" data-id="${this.escapeHtml(n.id)}" tabindex="0">
         <div class="notif-card-header">
           <strong>${this.escapeHtml(n.title || "")}</strong>
           <span>${this.escapeHtml(n.time || "")}</span>
-          ${n.category === "incoming-call" ? "" : `<button class="notif-dismiss" data-id="${n.id}" aria-label="${this.t("Dismiss")}"><svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg></button>`}
+          ${n.category === "incoming-call" ? "" : `<button class="notif-dismiss" data-id="${this.escapeHtml(n.id)}" aria-label="${this.t("Dismiss")}"><svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg></button>`}
         </div>
         <p>${this.escapeHtml(n.text || "")}</p>
-        ${n.actions.some(action => action.id !== "default") ? `<div class="notif-actions">${n.actions.filter(action => action.id !== "default").map(action => `<button data-notification-action="${action.id}" data-notification-id="${n.id}">${this.escapeHtml(action.label || "")}</button>`).join("")}</div>` : ""}
+        ${n.actions.some(action => action.id !== "default") ? `<div class="notif-actions">${n.actions.filter(action => action.id !== "default").map(action => `<button data-human-only data-notification-action="${this.escapeHtml(action.id)}" data-notification-id="${this.escapeHtml(n.id)}">${this.escapeHtml(action.label || "")}</button>`).join("")}</div>` : ""}
         ${n.replyTarget ? `
-          <form class="notif-reply" data-notification-id="${n.id}">
+          <form class="notif-reply" data-notification-id="${this.escapeHtml(n.id)}">
             <input type="text" class="notif-reply-input" placeholder="${this.t("Reply")}…" autocomplete="off" maxlength="4000" />
             <button type="submit" class="notif-reply-send" aria-label="${this.t("Send")}">
               <svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M2 21l21-9L2 3v7l15 2-15 2z"/></svg>
@@ -421,6 +420,7 @@ export class OsNotificationCenter extends DesktopComponentBase {
         if (event.target.closest("button, form, input, a")) return;
         void open();
       });
+      // not-a-text-field: acts on the card itself only, never on a reply field in it
       card.addEventListener("keydown", event => {
         if (event.target !== card || (event.key !== "Enter" && event.key !== " ")) return;
         event.preventDefault();
@@ -428,7 +428,7 @@ export class OsNotificationCenter extends DesktopComponentBase {
       });
     });
 
-    // Invoke action
+    // Invoke action. The buttons are the person's own (data-human-only): one may answer the Assistant's approval.
     cardsContainer.querySelectorAll("[data-notification-action]").forEach(button => {
       button.addEventListener("click", async event => {
         event.stopPropagation();

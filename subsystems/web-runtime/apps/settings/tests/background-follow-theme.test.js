@@ -28,7 +28,7 @@ test("Follow theme is the first provider and selected for someone who never chos
   assert.match(html, /<button class="bg-type-tab active" data-type="dynamic"/u, "the Dynamic tab is open");
   const select = html.match(/<select[^>]*id="dyn-source-desktop"[\s\S]*?<\/select>/u)[0];
   assert.match(select, /^<select[^>]*>\s*<option value="theme" data-i18n="Follow theme" selected>Follow theme<\/option>/u, "first and selected");
-  assert.match(html, /Cycles 11 of the theme's wallpapers for dark mode\./u);
+  assert.match(html, /Cycles 11 of the theme&#39;s wallpapers for dark mode\./u);
   const interval = html.match(/<select[^>]*id="dyn-interval-desktop"[\s\S]*?<\/select>/u)[0];
   assert.match(interval, /<option value="" data-i18n-skip selected>From theme: 30 min<\/option>/u);
   assert.match(interval, /<option value="900000"[^>]*>15 min<\/option>/u, "shorter choices for the theme's own pictures");
@@ -69,11 +69,11 @@ test("leaving Follow theme for another provider, and coming back to it", async (
 test("a provider theme says it downloads; offline it says the theme's own pictures show", () => {
   const online = fakeContainer();
   new BackgroundSelector({ target: "desktop" }).render(shellWith(), online, null, { follow: { ...follow, provider: { source: "bing" }, showing: "provider", interval: { ms: 86_400_000, from: "theme" } } });
-  assert.match(online.innerHTML, /This theme's pictures come from Bing Image of the Day: one download a day, about 1 MB\./u);
+  assert.match(online.innerHTML, /This theme&#39;s pictures come from Bing Image of the Day: one download a day, about 1 MB\./u);
   assert.doesNotMatch(online.innerHTML.match(/<select[^>]*id="dyn-interval-desktop"[\s\S]*?<\/select>/u)[0], /value="900000"/u, "no shorter interval for an online provider");
   const offline = fakeContainer();
   new BackgroundSelector({ target: "desktop" }).render(shellWith(), offline, null, { follow: { ...follow, provider: { source: "bing" }, showing: "fallback", offline: true } });
-  assert.match(offline.innerHTML, /Offline: showing the theme's own pictures until the connection is back\./u);
+  assert.match(offline.innerHTML, /Offline: showing the theme&#39;s own pictures until the connection is back\./u);
 });
 
 test("the login screen has no Follow theme", () => {

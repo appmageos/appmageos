@@ -1,3 +1,4 @@
+import { protectedStore } from "../helpers/user-data-paths.js";
 import { BaseService, writeAtomic, writeJsonAtomic, readJsonSafe, withFileLock } from "../../../../user-session-server/src/runtime-kit/index.js";
 import crypto from "crypto";
 import fs from "fs/promises";
@@ -90,7 +91,7 @@ export default class KeyringService extends BaseService {
         configHome = path.join(os.homedir(), ".config");
       }
 
-      this.keyringDir = path.join(configHome, "appmage", "keyring");
+      this.keyringDir = protectedStore("keyring", [], { XDG_CONFIG_HOME: configHome });
       await fs.mkdir(this.keyringDir, { recursive: true, mode: 0o700 });
       if (user && this.identity?.chownToUser) {
         try { this.identity.chownToUser(this.keyringDir, user); } catch {}
@@ -177,7 +178,7 @@ export default class KeyringService extends BaseService {
         await fs.mkdir(directory, { recursive: true, mode: 0o700 });
         const file = path.join(directory, "default.db");
         service.registeredKeyrings = [{ name: "Box", path: file, isDefault: true }];
-        await service.initializeDefault(file, path.join(directory, "default.key"));
+        await service.initializeDefault(file, path.join(service.keyringDir, "default.key"));
         if (!service.unlockedDatabases.has(file)) throw new Error("Box keyring unavailable");
         this.boxKeyrings.set(id, service);
       }
@@ -582,7 +583,11 @@ export default class KeyringService extends BaseService {
     this.watchSessionLock();   // before PAM, so a session lock during the check is seen
     const epoch = this.revealEpoch || 0;
     const check = this.passwordCheck || ((pw) => verifyOwnPassword(this.appServer, pw));
-    const passed = await check(password);
+    let passed;
+    try { passed = await check(password); } catch (error) {
+      if (!["TOO_MANY_ATTEMPTS", "PASSWORD_CHECK_UNAVAILABLE"].includes(error?.code)) throw error;
+      return { ok: false, code: error.code };
+    }
     if ((this.revealEpoch || 0) !== epoch) {
       this.log.info("Show/copy password check voided by a lock during the check");
       return { ok: false, code: "LOCKED_DURING_CHECK" };

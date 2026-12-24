@@ -3,7 +3,6 @@ export default {
   description: "Authenticated Unix desktop user.",
   permissions: {
     rpc: [
-      "AppRpc.*",
       "AuthRpc.*",
       "ThemeRpc.*",
       "OSConfigurationRpc.*",
@@ -33,7 +32,9 @@ export default {
       "TaskRunnerRpc.*",
       "PlatformRpc.*",
       "MachinePolicyRpc.*",
+      "RemoteSignRpc.*",
       "AvailabilityRpc.*",
+      "HelpRpc.*",
       "DiskRpc.*",
       "AppCenterRpc.*",
       "SubsystemRpc.*",

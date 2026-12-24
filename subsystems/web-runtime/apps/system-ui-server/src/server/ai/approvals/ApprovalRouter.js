@@ -22,6 +22,7 @@
 // longer run, so `restore()` marks it "interrupted" (nothing ran) and every channel shows that.
 // A request with expiresAt (a timed request) becomes "expired" at that time and the
 // router calls onExpire(request) so the caller can resume the turn with a refusal.
+import { clip, showsAll } from "../tools/ActionDescription.js";
 import path from "node:path";
 import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
 
@@ -29,12 +30,24 @@ const KEEP_RESOLVED_MS = 7 * 24 * 3600 * 1000;
 const MAX_RECORDS = 200;
 const FINAL = new Set(["approved", "denied", "expired", "interrupted"]);
 
+/** Where a request is answered with everything it does in view: its card in the conversation, and the sub-agents' panel once opened up. */
+const SHOWS_EVERYTHING = new Set(["thread", "panel"]);
+
+/** Why a request can't be approved from a channel that shows only its sentence, or null: "files", "unchecked" or "cut". */
+export function notShownWhole(request) {
+  return request?.filesChanged ? "files" : request?.descriptionUnchecked ? "unchecked" : request?.cut ? "cut" : null;
+}
+
+/** An approval covers what the person saw: a channel nobody listed above counts as one that shows only the sentence. */
+export const needsWindow = (request, channel) => !SHOWS_EVERYTHING.has(channel) && Boolean(notShownWhole(request));
+
 export class ApprovalRouter extends BaseClass {
   /**
    * @param {{ userConfigDir?: string, file?: string, channels?: object[], onExpire?: Function, now?: Function }} options
    */
   constructor({ userConfigDir, file, channels = [], onExpire = null, now = Date.now } = {}, appServer = null) {
     super(appServer);
+    // protected-place: the registered "assistant-store" of the settings folder it is given
     this.file = file || path.join(userConfigDir, "ai-agent", "approval-requests.json");
     this.channels = [...channels];
     this.onExpire = onExpire;
@@ -115,6 +128,7 @@ export class ApprovalRouter extends BaseClass {
       this.log.info("ApprovalRouter: request closed before it was stored; not shown", { approvalId: String(input.id), threadId: String(input.threadId) });
       return null;
     }
+    const description = clip(String(input.description || input.toolName || ""), 1000); // root work's text is shown whole (600, more when escaped)
     const request = {
       id: String(input.id),
       threadId: String(input.threadId),
@@ -123,7 +137,8 @@ export class ApprovalRouter extends BaseClass {
       rootThreadId: input.rootThreadId ? String(input.rootThreadId) : null,
       subAgentId: input.subAgentId ? String(input.subAgentId) : null,
       toolName: String(input.toolName || ""),
-      description: String(input.description || input.toolName || "").slice(0, 1000), // root work's text is shown whole (600, more when escaped)
+      description,
+      ...(showsAll(input.toolName, description) ? {} : { cut: true }),
       risk: input.risk || null,
       sensitive: Boolean(input.sensitive),
       // Approving needs the system password dialog (only the Assistant shows it).
@@ -172,6 +187,7 @@ export class ApprovalRouter extends BaseClass {
   async _finish(id, status, channel, reason = null) {
     const result = await this._update(id, (request) => {
       if (request.status !== "pending") return { ok: false, code: "ALREADY_ANSWERED", request };
+      if (status === "approved" && needsWindow(request, channel)) return { ok: false, code: "NEEDS_ASSISTANT_WINDOW", request };
       return { ok: true, request: { ...request, status, answeredAt: this.now(), channel, reason } };
     });
     if (result.code === "NOT_FOUND") return result;
@@ -184,9 +200,10 @@ export class ApprovalRouter extends BaseClass {
 
   /**
    * The first authenticated answer wins.
-   * @returns {Promise<{ok:true, request}|{ok:false, code:"ALREADY_ANSWERED"|"NOT_FOUND", request?}>}
+   * A yes to something the channel did not show whole is refused (needsWindow).
+   * @returns {Promise<{ok:true, request}|{ok:false, code:"ALREADY_ANSWERED"|"NOT_FOUND"|"NEEDS_ASSISTANT_WINDOW", request?}>}
    */
-  async answer(id, approved, { channel = "thread" } = {}) {
+  async answer(id, approved, { channel = "unknown" } = {}) {
     return this._finish(String(id), approved ? "approved" : "denied", String(channel));
   }
 

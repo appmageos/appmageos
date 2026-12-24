@@ -37,6 +37,14 @@ The deliberately small UI state summary omits message content and contact names.
 These rules are the expected behaviour that Chat and its providers implement.
 Tests cite them by heading.
 
+## What you are writing
+
+Text and attached files belong to the conversation they were added in. Opening
+another conversation leaves them there, and they are back when you return. A
+file chosen while you change to another conversation goes to the one where you
+pressed Attach. Text is stored on this computer and is still there after Chat
+closes; attached files wait only while the Chat window is open.
+
 ## Deletes and edits made elsewhere
 
 - **Delete for everyone.** When a message is deleted for everyone on another

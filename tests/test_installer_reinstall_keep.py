@@ -167,13 +167,15 @@ class ReinstallPlanTest(unittest.TestCase):
         ]
         return {"stableId": "S", "path": "/dev/vdb", "size": 200 * g, "model": "m", "serial": "s", "estimatedFreeBytes": 0, "children": children}
 
-    def plan(self, mode, password, check, *, encrypted=False, key=None):
+    def plan(self, mode, password, check, *, encrypted=False, key=None, encrypt=False):
         svc = INSTALLER.InstallerService.__new__(INSTALLER.InstallerService)
         svc.plans = {}
         svc.sender_uid = lambda sender: 999
         svc._tpm_status = {"available": True, "reason": None}
         fields = {**PROFILE, "carryFiles": {"folders": ["Documents"]},
                   "appmageAccount": {"email": "a@example.org", "name": "A"}}
+        if encrypt:
+            fields["encrypt"] = True  # encryption is off unless the person asks for it
         if password is not None:
             fields["password"] = password
         if key is not None:
@@ -242,12 +244,19 @@ class ReinstallPlanTest(unittest.TestCase):
         self.assertNotIn(typed, str(refused.exception))
 
     def test_a_reset_over_an_encrypted_drive_says_the_old_key_stops_working(self):
-        reply, private, _checked, _carried = self.plan("reset", "a new long password", lambda *a, **k: self.fail("checked"),
-                                                       encrypted=True)
+        new = "a new long password"
+        reply, private, _checked, _carried = self.plan("reset", new, lambda *a, **k: self.fail("checked"),
+                                                       encrypted=True, encrypt=True)
         self.assertTrue(reply["replacesEncryptedDrive"])
         self.assertEqual(reply["encryption"], {"available": True, "enabled": True, "reason": None})
         self.assertTrue(reply["recoveryKey"])
         self.assertTrue(INSTALLER.recovery_key.normalize(private["_recoveryKey"]))
+        # Encryption is off unless the person turns it on, also where the drive was encrypted before.
+        reply, private, _checked, _carried = self.plan("reset", new, lambda *a, **k: self.fail("checked"), encrypted=True)
+        self.assertTrue(reply["replacesEncryptedDrive"])
+        self.assertEqual(reply["encryption"], {"available": True, "enabled": False, "reason": "declined"})
+        self.assertNotIn("recoveryKey", reply)
+        self.assertIsNone(private["_recoveryKey"])
 
     def test_a_reset_without_a_tpm_is_not_encrypted_and_makes_no_key(self):
         svc_status = {"available": False, "reason": "no-tpm"}

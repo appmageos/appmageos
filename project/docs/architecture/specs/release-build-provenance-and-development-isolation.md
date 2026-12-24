@@ -3,7 +3,7 @@ title: Release Build Provenance and Development Isolation
 description: Defines hermetic release inputs, artifact provenance, dependency isolation, and gates preventing development state from entering AppMageOS images.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-14
+last_updated: 2026-12-24
 maturity: concept
 ---
 
@@ -86,18 +86,65 @@ operator intent, but it is not the source-isolation mechanism.
 - Package-manager caches may accelerate downloads but are untrusted inputs;
   normal package signature and database verification remain mandatory.
 
+### Bun
+
+The version is pinned in `scripts/fetch-bun.sh` (1.4.5), with a SHA-256 for each
+variant. The image gets both variants from there, and the packages of its
+session server are installed with that Bun.
+
+The build also runs the `bun` found first on the workstation's `PATH`: for the
+tools it installs, for `scripts/transpile-rpcs.mjs` and for one test. That one
+must be the pinned version too, also when the workstation has a newer one.
+**Limit:** `scripts/build-os.sh` doesn't check it; the
+image build workflow (`project/workflows/image-build.md`) does.
+
+### Libraries built into our programs
+
+The speech programs contain the ready-built sherpa-onnx libraries.
+`scripts/fetch-sherpa-onnx.sh` compares the package with the SHA-256 in
+`provenance.json` before cargo sees it, and cargo can't fetch another one.
+`provenance.json` also lists every project inside it with its licence text and
+source; `scripts/check-static-library-notices.py` keeps the two in step and
+fails on a build of these programs without `--locked`.
+
+### Known faults in packages
+
+A dated snapshot brings no fixes by itself. Before a release,
+`scripts/check-package-advisories.py <image>.packages.tsv` compares the packages
+of the finished image with Arch's published advisories. A high or critical one
+needs a decision with a reason and a source in
+`scripts/package-advisory-decisions.json`, or the check fails. No usable answer
+from Arch fails too. Arch's list isn't complete, so a clean result doesn't prove
+that nothing is known. It is a step of the release workflow; `build-os.sh`
+doesn't run it.
+
 ## Arch Linux Archive snapshot pinning
 
-The OS image's own Arch package set (`mkosi.pacman/etc/pacman.d/mirrorlist`)
-and the shell builder container
-(`subsystems/web-runtime/shell/Dockerfile.build`) are both pinned to the same
-dated Arch Linux Archive snapshot (`archive.archlinux.org/repos/YYYY/MM/DD`),
-never a live/rolling mirror. `scripts/check-build-provenance.sh` asserts both are pinned
-and that they match.
+The OS image's own Arch package set (`Mirror=` in `mkosi.conf`, for every
+profile and the boot image), the shell builder container
+(`subsystems/web-runtime/shell/Dockerfile.build`) and mkosi's tools tree
+(`ToolsTreeMirror=`) are each pinned to a dated Arch Linux Archive snapshot
+(`archive.archlinux.org/repos/YYYY/MM/DD`), never a live/rolling mirror. The
+builder and the tools tree share one date. The image's date may be newer when
+no library that our programs link to changed its soname in between, never older.
+`scripts/check-build-provenance.sh` asserts this.
+
+A pin counts only when mkosi reads it. `scripts/check-image-packages.py` asks
+mkosi which mirror it uses and whether it checks signatures, and stops the build
+otherwise. The boot image's packages are noted while it is made
+(`scripts/record-boot-packages.sh`). After the build it compares every package of the image and the boot
+image with the snapshot and writes `<image>.packages.tsv` next to the image. The
+source code of a release is published from that list. When a package doesn't
+match, the image stays, `<image>.not-releasable.txt` names the reasons, and the
+scripts that package an image or its updates refuse it.
+
+The 0.3.0 image was not pinned: the date stood in a file that mkosi did not
+read, so it has the newest packages of its build day, 2026-12-18. Their
+signatures were checked.
 
 Move the pin with `scripts/bump-archlinux-pin.sh` (`just bump-archlinux-pin
 <date> "<reason>"`) only -- never hand-edit either file directly. That script
-verifies the target snapshot exists, updates both files together, and
+verifies the target snapshot exists, updates all of them together, and
 appends an entry to both `CHANGELOG.md` and the pin history below.
 
 Individual packages needing a targeted deviation from the pinned snapshot
@@ -106,11 +153,14 @@ Individual packages needing a targeted deviation from the pinned snapshot
 `scripts/pin-package-version.sh` respectively -- see
 `mkosi.custom-packages/README.md`. Every such override needs its own linked
 tracking task recording why it exists and what removes the need for it.
+Only a file listed in `image-allowlist.json` may be used
+([Image size and partition layout](image-size-and-partition-layout.md) §7).
 
 ### Pin history
 
 | Date pinned | Bumped on | Reason |
 |---|---|---|
+| 2026/12/20 (image only) | 2026-12-23 | 0.3.1: the first pin that mkosi reads. Newest snapshot before libdisplay-info changed its soname and systemd 262.3 and QEMU 11.2 arrived. The builder and the tools tree stay at 2026/11/30, as for 0.3.0 |
 | 2026/11/30 | 2026-11-30 | 0.2.0 release: newest snapshot, published after the 2026/11/29 pin; the mkosi tools tree now moves with it |
 | 2026/11/29 | 2026-11-30 | 0.2.0 release refresh to the newest available snapshot (2026/11/30 not yet published). Notable moves: linux 7.1.10 -> 7.3.6 (stock Arch kernel; the `mkosi.custom-packages/linux` classic-binder override remains opt-in and unbuilt), systemd 261.2 -> 262.2, webkitgtk-6.0 2.52.6 -> 2.54.3, gtk4 4.22.4 -> 4.24.2, mesa 26.2.1 -> 26.3.1. Gated on the full release-image installer + delta-upgrade e2e runs and a manual real-hardware pass before tagging. |
 | 2026/08/28 | 2026-08-29 | Scheduled 0.2 milestone package refresh -- moving from the 2026-08-21 pin (kernel binder/Wayfire CPU regression baseline) forward to the most recent available snapshot ahead of the 0.2 dev-VM rebuild and release push. |
@@ -197,6 +247,22 @@ Before compilation or image assembly, fail closed on:
 - unpinned external payloads or builder images;
 - forbidden ambient configuration;
 - any build input not represented by the exported-source manifest.
+
+### Source gates
+
+`scripts/build-os.sh` runs these before it compiles anything, and `just sync`
+runs most of them. Each keeps one rule that its own document explains.
+
+| Check (`scripts/`) | Rule | Document |
+|---|---|---|
+| `check-root1-authorization.py`, `check-child-environment.mjs`, `check-shell-commands.mjs` | who may ask root; what a started program gets; no command line is built from a value | [Privilege Elevation](privilege-elevation-and-root-execution.md) |
+| `check-security-denylist.mjs` | TLS is always verified; no file, folder or socket for everybody; nothing is loaded from a temporary folder; one portal address | the text of each rule in the script |
+| `check-network-listeners.py` | every network listener is listed with how it decides | [Firewall](firewall-and-supernet-routing-policy.md) |
+| `check-account-groups.py` | which groups an account may be in | [User Home](../design/subsystems/storage/user-home-persistence.md) |
+| `check-sandbox-reach.mjs`, `check-page-policy.mjs`, `check-client-html-sinks.mjs`, `check-shell-bridge.mjs` | what an app, a page and a web view may reach | [App specification](../design/subsystems/web-runtime/app-spec.md) |
+| `check-screen-lock.mjs` | the compositor holds the lock | [Lock Screen](../design/subsystems/web-runtime/apps/lock-screen-app.md) |
+| `check-rust-tls.py` | a Rust program that opens web addresses is built with TLS | this row |
+| `check-rust-modules-once.mjs` | a program uses its library's modules, so both share one state | this row |
 
 ### Pre-image staged-root gate
 

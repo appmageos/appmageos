@@ -5,7 +5,7 @@ status: active
 date: 2026-06-25
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-19
+last_updated: 2026-12-24
 maturity: preview
 document_stage: implemented-partial
 ---
@@ -374,6 +374,9 @@ nothing is published) and surfaces `chmod`/`utimes` and staging-cleanup failures
 Before any source removal it also verifies there are no extra, missing or changed entries, so a kept source is fully
 intact; an error after removal started is `copied-source-partially-removed` with the number removed. A destination that
 is a symlinked alias of a folder inside the source is recognised through realpath (`MOVE_INTO_SELF`).
+FAT, exFAT and FUSE file systems don't keep inode numbers. There the number is left out, and device, size and mtime
+decide (`inodeNumbers()` in `helpers/open-places.js`). A new folder is private (0700) while it is filled and gets its
+final mode when the worker leaves it.
 A flush (`fsync`) failure fails the copy and cleans its staging. A same-device move is never reported as moved from the
 syscall acknowledgement alone: a source and target that are hard links of one inode are refused (`SAME_FILE`) and the
 source must be gone after publication (`SOURCE_NOT_REMOVED` otherwise).

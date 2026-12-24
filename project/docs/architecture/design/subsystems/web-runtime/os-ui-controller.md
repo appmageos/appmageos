@@ -5,7 +5,7 @@ status: active
 date: 2026-06-30
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-19
+last_updated: 2026-12-23
 maturity: concept
 ---
 
@@ -109,6 +109,10 @@ An approval RPC (listed in `HUMAN_GATES`) called from a file that marks no
 control fails the test; a newly hidden RPC called from client code must be
 classified either way (`NOT_A_PERSONS_CONTROL` takes a reason). The check is
 per file, so a reviewer still confirms the mark sits on the right control.
+Controls that answer an Assistant approval are checked one by one: the card, the
+voice pill, a sub-agent's row, and every button of a notification, in the toast
+and the notification centre. A client file that answers an approval names its
+controls in `APPROVAL_CONTROLS` there, and each must carry the mark.
 Dismissing a dialog stays available (it answers "no"), and RPCs the Assistant
 may call directly are governed by their own risk and approval, not by this mark.
 
@@ -151,16 +155,25 @@ human-only controls.
    mark (above). The mark only narrows: a request without it is checked as
    before, so a person's own terminal and a dev agent's `just run` are unchanged.
 
-**Rejected: deriving the actor from peer credentials or the cgroup.** The
-transport is a Node/Bun unix socket server, which exposes no `SO_PEERCRED`;
-mapping a connection to a PID needs `sock_diag` (`ss -xp`) per connection, and
-a same-UID process can still open the socket from a fresh process tree (a
-`systemd-run --user` unit leaves the PTY's cgroup). It would cost a spawn per
-connection for a mark a hostile command can still escape, so the person's
-per-command approval (layer 1) stays the boundary. A follow-up worth doing if
-the Assistant ever gets unattended terminal access: run Assistant-started
-terminals inside the Assistant sandbox (`AgentSandbox`, which has no
-`/run/appmage` and reaches os-cfg only through `AgentOsCfgBroker`).
+4. **The kernel says who opened the socket** (`user-session-server/src/session/peer.js`).
+   Every connection on `transport.sock` is asked for its peer (`SO_PEERCRED`). Only
+   the gateway, which runs as its own account, carries pages: such a connection has
+   `identity.page: true`. Any other peer is a program. A program that the Assistant or
+   an automation started gets that `actor`, also when a command cleared the mark for
+   what it runs, because the programs that started it are looked at too.
+   - An RPC method that is an answer of the person declares `pageOnly: true`
+     (`AiAgentRpc.answerApproval`, `resumeToolApproval`). The router refuses it for
+     every program (`PAGE_ONLY`). A notification button that answers the Assistant
+     needs the same. A paired phone answers through its own signed channel.
+   - The Assistant's own controls (`core/agent-self-services.js`) are closed to every
+     program with an actor, except the few methods behind os-cfg commands that it may
+     run (`BEHIND_COMMANDS`). A new method is closed until it is named there.
+   - A program counts as an automation for human-only controls.
+   - On a development image a program without an actor counts as the person, so that
+     test tools can answer approvals.
+
+A same-account program that the person let run outside the sandbox is still a program
+of the person. The question before it runs (layer 1) stays the boundary for it.
 
 **The Assistant's own sandboxed shell** cannot reach the session socket: the
 sandbox mounts a fresh tmpfs on `/run` (so neither `/run/appmage/sessions` nor

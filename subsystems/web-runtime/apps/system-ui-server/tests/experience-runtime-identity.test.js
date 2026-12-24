@@ -127,17 +127,11 @@ test("client rewrites the URL project param to projectUrlBase when present, fall
   assert.match(client, /const projectForUrl = message\.projectUrlBase \|\| message\.project;/);
 });
 
-test("GatewayServer serves an editable Experience project tree under /experience-project/", () => {
-  const gateway = fs.readFileSync(path.resolve(appRoot, "../user-session-server/src/gateway/GatewayServer.js"), "utf8");
-  // One asset server per session UID, rooted in that user's own data tree.
-  assert.match(gateway, /this\.experienceProjectsAssetsByUid = new Map\(\)/);
-  // The data tree comes from the per-user resolver (it moves into the home at the first 0.3
-  // login), never a fixed /var path.
-  assert.match(gateway, /const dataHome = await this\.userDataHomes\.dataHome\(uid\);\s*const root = path\.join\(dataHome, "appmage", "experience", "projects"\);/);
-  assert.doesNotMatch(gateway, /\/var\/lib\/appmage\/users\/\$\{uid\}\/data\/appmage\/experience/);
-  // Live-edited project files are never cached (no-store), unlike OS assets (no-cache + ETag).
-  assert.match(gateway, /new AssetServer\(\{ root, cacheControl: NO_STORE, ownerUid: uid \}\)/);
-  assert.match(gateway, /url\.pathname\.startsWith\("\/experience-project\/"\)/);
+test("the gateway serves an editable Experience project tree from the calling account's session", () => {
+  const read = (name) => fs.readFileSync(path.resolve(appRoot, "../user-session-server/src", name), "utf8");
+  assert.match(read("gateway/GatewayServer.js"), /this\.accountFiles\.serve\(uid, "experience-projects", url\.pathname\.slice\("\/experience-project"\.length\), request\)/);
+  // The session's own data home; live-edited project files are never cached (no-store).
+  assert.match(read("session/OwnFiles.js"), /root: path\.join\(dataHome, "appmage", "experience", "projects"\), cacheControl: NO_STORE, ownerUid: uid/);
 });
 
 // Regression coverage for the real gap found live (Phase 5 item 5): a

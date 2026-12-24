@@ -106,7 +106,7 @@ test("image-over-fallback cards mark their fallback, so it never shows through a
   assert.match(media, /z-index: 3; \/\* above a station's artwork/u, "Tune In stays above station art");
   assert.match(media, /\.media-radio-img\.os-img-small \{/u, "small favicons are a centred icon");
   const ac = await readFile(path.join(apps, "app-center/src/client/components/OsAppCenterApp.js"), "utf8");
-  assert.equal((ac.match(/onerror="this\.remove\(\)" \/>`[^\n]*\n\s*<span class="os-img-fallback"/gu) || []).length, 2, "both App Center icon tiles");
+  assert.equal((ac.match(/data-img-fallback="remove" \/>`[^\n]*\n\s*<span class="os-img-fallback"/gu) || []).length, 2, "both App Center icon tiles");
 });
 
 test("no shipped icon SVG contains an SVG filter", async () => {

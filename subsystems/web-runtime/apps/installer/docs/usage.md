@@ -3,7 +3,7 @@ title: Installer workflows and safety
 description: Non-mutating planning, exact-target execution and secret-safe setup discovery.
 guide: user
 version: 0.2.0
-last_updated: 2026-12-17
+last_updated: 2026-12-22
 maturity: preview
 ---
 
@@ -103,6 +103,15 @@ install steps show only the logo and the steps above them. **Review** lists the
 language and keyboard, time zone and formats, each with **Change**, which opens
 the page; **Done** (or Back) returns to Review. When a setting changed there,
 the plan is made again (an encrypted drive keeps the same recovery key).
+
+**Language and keyboard.** The languages are every language AppMageOS is
+translated into. The keyboard list has every layout the system knows, named in
+your language where a translation exists; when a layout has variants (German
+without dead keys, Tamil on the Indian layout), a second list, **Keyboard
+variant**, offers them, with the layout's own first. A layout or variant you
+pick is used at once, also for the password you type later in the installer.
+After installing, the login screen and your desktop use the same keyboard and
+language (you can change them in Settings › Language & Region).
 
 **Time zone.** Shown as the city and its local time ("Kolkata 5:32 PM").
 Until you choose one, the installer uses the live system's time zone when it is

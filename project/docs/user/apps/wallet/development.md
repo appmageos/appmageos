@@ -27,7 +27,7 @@ from `KeyringRpc.revealSecret`, which needs a grant from
 password with `helpers/own-password.js`, the check the lock screen uses. A grant
 lasts 2 minutes from the check and does not extend with use. It is held by one
 window and ends on any keyring lock, on a session lock (the lock screen unit,
-logind `LockedHint`, `SystemRpc.lockSession`, the desktop "lock" action) or
+logind `LockedHint` when that is unknown, `SystemRpc.lockSession`, the desktop "lock" action) or
 through `KeyringRpc.endRevealGrant` when the window closes. All three methods
 are `agent: false` and refuse an Assistant or automation actor (`HUMAN_ONLY`). A grant is bound to the RPC connection (socket id) and
 the window's own random `windowId`. Another connection or window is refused, and

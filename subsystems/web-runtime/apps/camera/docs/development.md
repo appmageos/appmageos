@@ -3,7 +3,7 @@ title: Camera development and tests
 description: Component-owned camera commands, resource lifecycle, the WebKit capture path and validation.
 guide: developer
 version: 0.2.0
-last_updated: 2026-12-08
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -42,8 +42,16 @@ sandbox. Rules learned on a test laptop (2026-12-08):
 - **A screen cast is a `Video/Source` too.** The remote-desktop service keeps
   an `xdg-desktop-portal-wlr` node open; WebKit lists it as a camera, on a
   test laptop with the label `unknown`. `isCameraInput()` filters it out. The MageLink
-  phone camera (`Phone camera (MageLink)`) is a real camera node and
-  stays.
+  phone camera (`<phone name> camera`, or `Phone camera`) is a real camera node
+  and stays.
+- **Every wait has a deadline.** `getUserMedia` gets 10 seconds, the first frame
+  8 seconds. While the preview runs, `watchPicture()` looks at the number of
+  pictures shown: a track can say `live` while nothing arrives. After 5 seconds
+  without a new one the recording is saved and the camera reopened, or reported
+  as disconnected when it is no longer listed.
+- **Camera choices and settings carry `overlaps: true`**, so they run while another
+  command is still waiting for a camera. The newest camera choice wins
+  (`startToken`).
 
 ## Recording to disk
 
@@ -75,6 +83,13 @@ On open, the model lists devices first and opens the remembered camera (by ID,
 then by name) or the first real one, so the first `getUserMedia` goes straight
 to the right device. `devicechange` refreshes the list and opens a camera that
 appears while there is none.
+
+`CameraCloser` turns cameras off. WebKit closes a camera on the page's main
+thread, and a PipeWire camera that has not started yet makes it wait up to
+30 seconds: the whole window stands still. So a camera is never stopped before
+its first picture. If the person switches or closes earlier, it runs out of
+sight until that picture comes (at most 31 seconds) and is stopped then. Use
+`model.turnOff(stream)`, never `track.stop()` directly.
 
 ## Tests
 

@@ -3,7 +3,7 @@ title: Browser development
 description: App ownership, native bridge, helper composition and validation.
 guide: developer
 version: 0.2.0
-last_updated: 2026-12-16
+last_updated: 2026-12-22
 maturity: preview
 ---
 
@@ -207,6 +207,19 @@ Run `just test-app org.appmage.Browser`, generated-contract drift checks and the
 owned migration runner. Migration/host evidence does not qualify all external
 sites, cookies, passwords, native approvals, downloads, media or security flows.
 Keep native/human/account gaps explicit and test owned fixtures, not user history.
+
+## What a tab may load
+
+`shell/src/tab_policy.rs` decides it, for every frame, redirect, new window, download and history
+step, before any other rule. A tab shows websites and the Browser's own New Tab page; the other
+pages of the system belong to the shell's views, and a tab asked for one shows a short notice
+(cause `reserved`). Developer pages on localhost with another port are ordinary websites.
+
+- Whether an address is one of ours is decided by parsing it and comparing origin, path and
+  parameters exactly, in the one helper (`isNewTabUrl` in `BrowserTabLifecycle.js`, `is_new_tab`
+  and `is_gateway_address` in the shell). Never compare a prefix or search in the text.
+- Open an address in a tab with `open_in_tab`, never `load_uri`.
+- A tab's content manager holds page helpers only, never the session token.
 
 ## Load errors and offline
 

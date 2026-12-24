@@ -94,6 +94,8 @@ export async function changeDesktopAsset({ packages, kind, id, marker, source },
         staging = dir;
         const file = path.join(staging, "payload");
         await writeFile(file, data, { mode: 0o600, flag: "wx" });
+        // Root1 verifies the package's signature itself before it keeps the content for the device.
+        await writeFile(path.join(staging, "package.json"), JSON.stringify(source.envelope), { mode: 0o600, flag: "wx" });
         try {
           const verityDigest = await packages.verity().enable(file);
           next = { assetKind: kind, id, generation, size: data.length, sha256, verityDigest };

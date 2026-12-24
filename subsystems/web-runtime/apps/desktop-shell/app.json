@@ -80,6 +80,15 @@
     },
     {
       "kind": "component",
+      "id": "remote-session-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/RemoteSessionApplet.js",
+        "export": "RemoteSessionApplet"
+      }
+    },
+    {
+      "kind": "component",
       "id": "call-surface-overlay",
       "host": "shell:system_overlay",
       "entry": {
@@ -211,6 +220,15 @@
       "entry": {
         "module": "src/client/components/overlays/OsDialogOverlay.js",
         "export": "OsDialogOverlay"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "remote-session-sign",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/RemoteSessionSign.js",
+        "export": "RemoteSessionSign"
       }
     },
     {

@@ -18,7 +18,8 @@ const MAX_REQUEST_BYTES: u64 = 128 * 1024;
 /// each needs its own one-time approval for this scope; the administrator window (which the
 /// Assistant's agent.run-privileged also opens) never runs them.
 const DISK_KEY_SCOPE: &str = "disk.recovery-key";
-const ONE_TIME_GRANT_MAX_MS: u64 = 2 * 60 * 1000;
+/// Longest password Root1 reads (password_check.py MAX_BYTES); far below a pipe's buffer.
+const MAX_PASSWORD_BYTES: usize = 4096;
 
 /// The scope whose one-time approval VERB needs, if it needs one.
 fn one_time_scope(args: &[String]) -> Option<&'static str> {
@@ -50,11 +51,14 @@ fn run_allowed(
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 enum Request {
-    Grant { expires_at: u64 },
-    /// One approval for one action of `scope` (ONE_TIME_SCOPES), armed by the session server
-    /// right before it runs that action and consumed by it.
-    OneTimeGrant { scope: String, expires_at: u64 },
-    Revoke,
+    /// The person's password for `scopes`. Root1 checks it and opens the approval; `digests`
+    /// names the root jobs it covers.
+    Authenticate { password: String, scopes: Vec<String>, digests: Option<Vec<String>> },
+    /// Closes every approval but `keep` (scope -> expiry), which can only be shortened.
+    Revoke {
+        #[serde(default)]
+        keep: std::collections::BTreeMap<String, u64>,
+    },
     Run { args: Vec<String> },
     ReadAppImage { payload: String },
 }
@@ -64,6 +68,14 @@ struct Response {
     ok: bool,
     result: Option<String>,
     error: Option<String>,
+    /// The last part of Root1's error name (Authenticate), so the caller need not read the text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+}
+
+impl Response {
+    fn done(result: String) -> Self { Response { ok: true, result: Some(result), error: None, code: None } }
+    fn failed(error: impl Into<String>) -> Self { Response { ok: false, result: None, error: Some(error.into()), code: None } }
 }
 
 fn now_ms() -> u64 {
@@ -75,8 +87,8 @@ fn now_ms() -> u64 {
 
 /// Only the session server's own main process may call. Its cgroup alone is not
 /// enough: every Terminal tab and every unsandboxed Assistant command is a child process in
-/// that same cgroup, and the session agent trusts its caller to have checked the password
-/// (a `grant` opens the administrator window). The caller must be the service's MainPID.
+/// that same cgroup, and an open approval is used on this caller's word. The caller must be the
+/// service's MainPID.
 fn caller_is_session_server(stream: &UnixStream) -> Result<(), String> {
     let credentials = getsockopt(&stream.as_fd(), PeerCredentials).map_err(|e| e.to_string())?;
     let uid = unsafe { nix::libc::geteuid() };
@@ -251,6 +263,56 @@ fn valid_sign_in_scale(value: &str) -> bool {
         })
 }
 
+/// Light or dark for the login screen, and nothing else: it follows the person at this computer without
+/// an approval. Root1 checks it again (authorization.is_login_theme).
+fn login_theme_only(value: &str) -> bool {
+    let Ok(serde_json::Value::Object(object)) = serde_json::from_str(value) else {
+        return false;
+    };
+    object.len() == 1
+        && object.get("settings").and_then(|v| v.as_object()).is_some_and(|settings| {
+            settings.len() == 1 && settings.get("theme").and_then(|v| v.as_str()).is_some_and(|theme| matches!(theme, "dark" | "light"))
+        })
+}
+
+/// The login screen's settings and background: the two known parts, bounded. Root1 checks every value
+/// (appmage_dbus_server/login_screen.py).
+fn valid_login_screen(value: &str) -> bool {
+    value.len() <= 16 * 1024
+        && matches!(serde_json::from_str(value), Ok(serde_json::Value::Object(object))
+            if !object.is_empty() && object.iter().all(|(part, values)| {
+                matches!(part.as_str(), "settings" | "background") && values.as_object().is_some_and(|v| !v.is_empty())
+            }))
+}
+
+/// The picture at `path`, read as this person into a sealed memory file: Root1 opens no path a person
+/// names, and what it gets can no longer change.
+fn sealed_picture(path: &str) -> Result<dbus::arg::OwnedFd, String> {
+    use nix::libc;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::fs::OpenOptionsExt;
+    const MAX_PICTURE: u64 = 40 * 1024 * 1024;
+    let failed = |e: std::io::Error| format!("the picture could not be read: {e}");
+    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).map_err(failed)?;
+    if !file.metadata().map_err(failed)?.is_file() {
+        return Err("the picture is not a file".into());
+    }
+    let raw = unsafe { libc::memfd_create(c"login-picture".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
+    if raw < 0 {
+        return Err(failed(std::io::Error::last_os_error()));
+    }
+    let mut memory = unsafe { fs::File::from_raw_fd(raw) };
+    let size = std::io::copy(&mut file.take(MAX_PICTURE + 1), &mut memory).map_err(failed)?;
+    if size == 0 || size > MAX_PICTURE {
+        return Err("the picture is empty or too large".into());
+    }
+    let seals = libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE;
+    if unsafe { libc::fcntl(memory.as_raw_fd(), libc::F_ADD_SEALS, seals) } != 0 {
+        return Err(failed(std::io::Error::last_os_error()));
+    }
+    Ok(dbus::arg::OwnedFd::from(std::os::fd::OwnedFd::from(memory)))
+}
+
 fn valid_job_id(value: &str) -> bool {
     value.len() == 36
         && value.chars().enumerate().all(|(index, c)| {
@@ -296,6 +358,7 @@ fn get_session_username() -> Option<String> {
 
 fn is_user_first_operation(args: &[String]) -> bool {
     if android_lease(args) { return true; }
+    if args.len() == 2 && args[0] == "login-screen-set" { return login_theme_only(&args[1]); }
     if matches!(
         args.first().map(String::as_str),
         Some(
@@ -307,12 +370,21 @@ fn is_user_first_operation(args: &[String]) -> bool {
             // only), so callers poll it via direct D-Bus, not through this agent.
             "download-create"
                 | "download-cancel"
+                // A task of the person's own; Root1 compares the owner.
+                | "job-cancel"
+                // Files every account uses. Root1 takes a file only under its own hash, or with a hash its
+                // catalogue lists, and lets only who added a model (or an administrator) delete it.
+                | "shared-asset-add"
+                | "shared-model-add"
+                | "shared-model-remove"
                 // The installed system's first join (appmage-account-sign-in.md, "Join the computer
                 // you install"): no administrator window exists at first login. Root1 accepts this
                 // verb only with the installer's one-time approval for this uid, account and portal
                 // (machine_agent.enroll_install), spent on the first attempt; never for a join an
                 // administrator makes (remote-agent-enroll keeps the window).
                 | "remote-agent-enroll-install"
+                // Restart into the prepared update. Root1 looks who is signed in, or needs its own approval.
+                | "system-update-apply"
                 // Mount/unmount the person's own installed app image. Root1 derives
                 // the path from the UID, measures fs-verity against the signed digest, polkit org.appmage.apps.mount.
                 | "app-image-content"
@@ -321,6 +393,8 @@ fn is_user_first_operation(args: &[String]) -> bool {
                 // The display scale the person kept, for the sign-in screen. Root1 also
                 // requires their desktop to be active on this computer's own screen.
                 | "sign-in-scale-set"
+                // Looks which printers are there and changes nothing. Changing one is an administrator's.
+                | "printer-discover"
                 // What removed accounts left here: names, dates and sizes, read-only (Settings storage).
                 | "removed-accounts"
                 | "app-image-mount"
@@ -382,26 +456,51 @@ fn is_user_first_operation(args: &[String]) -> bool {
     false
 }
 
-/// Mirror the session's elevation grant window into Root1 so its
-/// `enforce_authorization` can tell whether the user has recently
-/// authenticated (the polkit rule alone trusts the agent's process identity
-/// unconditionally). Best-effort for Revoke, required for Grant.
-fn notify_root_one_time_grant(scope: &str, expires_at: u64) -> Result<(), String> {
+/// Asks Root1 to check the password and open the approval. The password goes over a pipe: never a
+/// D-Bus string, an argument or a log line. Root1's answer: {"expiresAt": {scope: ms}}.
+fn authenticate(password: &str, scopes: &[String], digests: Option<&[String]>) -> Result<String, Response> {
+    if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
+        return Err(Response { code: Some("BadSecret".into()), ..Response::failed("Authentication failed.") });
+    }
+    let mut request = serde_json::json!({ "scopes": scopes });
+    if let Some(digests) = digests {
+        request["digests"] = serde_json::json!(digests);
+    }
+    let failed = |e: String| Response::failed(e);
+    let connection = Connection::new_system().map_err(|e| failed(e.to_string()))?;
+    // PAM takes about 15 seconds over a wrong password; Root1 gives up at 25.
+    let proxy = connection.with_proxy(ROOT_BUS, ROOT_PATH, Duration::from_secs(35));
+    let (reader, mut writer) = std::io::pipe().map_err(|e| failed(e.to_string()))?;
+    writer.write_all(password.as_bytes()).map_err(|e| failed(e.to_string()))?;
+    drop(writer);
+    let fd = dbus::arg::OwnedFd::from(std::os::fd::OwnedFd::from(reader));
+    let (answer,): (String,) = proxy
+        .method_call(ROOT_IFACE, "SessionElevationAuthenticate", (fd, request.to_string()))
+        .map_err(|e: dbus::Error| Response {
+            code: e.name().and_then(|name| name.rsplit('.').next()).map(str::to_string),
+            ..Response::failed(e.message().unwrap_or("The password could not be checked.").to_string())
+        })?;
+    Ok(answer)
+}
+
+fn revoke_at_root(keep: &std::collections::BTreeMap<String, u64>) -> Result<(), String> {
+    let keep = serde_json::to_string(keep).map_err(|e| e.to_string())?;
     let connection = Connection::new_system().map_err(|e| e.to_string())?;
     let proxy = connection.with_proxy(ROOT_BUS, ROOT_PATH, Duration::from_secs(15));
     let _: (String,) = proxy
-        .method_call(ROOT_IFACE, "SessionOneTimeGrantNotify", (scope, expires_at))
+        .method_call(ROOT_IFACE, "SessionElevationRevoke", (keep,))
         .map_err(|e| e.to_string())?;
     Ok(())
 }
 
-fn notify_root_elevation(expires_at: u64) -> Result<(), String> {
-    let connection = Connection::new_system().map_err(|e| e.to_string())?;
-    let proxy = connection.with_proxy(ROOT_BUS, ROOT_PATH, Duration::from_secs(15));
-    let _: (String,) = proxy
-        .method_call(ROOT_IFACE, "SessionElevationNotify", (expires_at,))
-        .map_err(|e| e.to_string())?;
-    Ok(())
+/// What Root1 opened, as this agent's own first filter: (window expiry, one-time approvals).
+fn opened(answer: &str) -> (u64, Vec<(String, u64)>) {
+    let expiries: std::collections::BTreeMap<String, u64> = serde_json::from_str::<serde_json::Value>(answer)
+        .ok()
+        .and_then(|mut value| serde_json::from_value(value["expiresAt"].take()).ok())
+        .unwrap_or_default();
+    let window = expiries.iter().filter(|(scope, _)| scope.as_str() != DISK_KEY_SCOPE).map(|(_, at)| *at).max().unwrap_or(0);
+    (window, expiries.into_iter().filter(|(scope, _)| scope == DISK_KEY_SCOPE).collect())
 }
 
 fn valid_account_state_payload(value: &str) -> bool {
@@ -445,6 +544,15 @@ fn valid_download_spec(value: &str) -> bool {
             Some("ai-model-artifact") | Some("asset-artifact")
         )
         && object.get("sources").map(|v| v.is_array()).unwrap_or(false)
+}
+
+/// {"path": an absolute path, `key`: a name}, and nothing else.
+fn valid_shared_file(value: &str, key: &str) -> bool {
+    if value.len() > 8192 { return false; }
+    let Ok(serde_json::Value::Object(fields)) = serde_json::from_str(value) else { return false };
+    fields.len() == 2
+        && fields.get(key).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty() && v.len() <= 256)
+        && fields.get("path").and_then(|v| v.as_str()).is_some_and(|v| v.starts_with('/') && !v.contains('\0'))
 }
 
 fn valid_content_payload(value: &str) -> bool {
@@ -834,11 +942,11 @@ fn call_root(args: &[String]) -> Result<String, String> {
         "android-box" if android_lease(args) => {
             proxy.method_call(ROOT_IFACE, "AndroidBox", (id, args[2].as_str(), args[3].as_str()))
         }
-        "install" if valid_id(id) && args.len() == 3 => {
-            proxy.method_call(ROOT_IFACE, "Install", (id, args[2].as_str()))
+        "install" if valid_id(id) && args.len() == 2 => {
+            proxy.method_call(ROOT_IFACE, "Install", (id,))
         }
-        "update" if valid_id(id) && args.len() == 3 => {
-            proxy.method_call(ROOT_IFACE, "Update", (id, args[2].as_str()))
+        "update" if valid_id(id) && args.len() == 2 => {
+            proxy.method_call(ROOT_IFACE, "Update", (id,))
         }
         "uninstall" if valid_id(id) && args.len() == 2 => {
             proxy.method_call(ROOT_IFACE, "Uninstall", (id,))
@@ -849,6 +957,7 @@ fn call_root(args: &[String]) -> Result<String, String> {
         "disable" if valid_id(id) && args.len() == 2 => {
             proxy.method_call(ROOT_IFACE, "SetEnabled", (id, false))
         }
+        "start" | "stop" if valid_id(id) && args.len() == 2 => proxy.method_call(ROOT_IFACE, "Control", (id, command)),
         "reset" if valid_id(id) && args.len() == 2 => proxy.method_call(ROOT_IFACE, "Reset", (id,)),
         "job-cancel" if valid_job_id(id) && args.len() == 2 => {
             proxy.method_call(ROOT_IFACE, "JobCancel", (id,))
@@ -862,6 +971,15 @@ fn call_root(args: &[String]) -> Result<String, String> {
         }
         "download-cancel" if valid_job_id(id) && args.len() == 2 => {
             proxy.method_call(ROOT_IFACE, "DownloadCancel", (id,))
+        }
+        "shared-asset-add" if args.len() == 2 && valid_shared_file(id, "sha256") => {
+            proxy.method_call(ROOT_IFACE, "SharedAssetAdd", (id,))
+        }
+        "shared-model-add" if args.len() == 2 && valid_shared_file(id, "name") => {
+            proxy.method_call(ROOT_IFACE, "SharedModelAdd", (id,))
+        }
+        "shared-model-remove" if args.len() == 2 && id.len() <= 128 => {
+            proxy.method_call(ROOT_IFACE, "SharedModelRemove", (id,))
         }
         "app-image-content" if args.len() == 2 && valid_content_payload(id) => {
             proxy.method_call(ROOT_IFACE, "AppImageContent", (id,))
@@ -1028,24 +1146,35 @@ fn call_root(args: &[String]) -> Result<String, String> {
             proxy.method_call(ROOT_IFACE, "FirewallConfigure", (id,))
         }
         "firewall-apply" if args.len() == 1 => proxy.method_call(ROOT_IFACE, "FirewallApply", ()),
-        // Isolated-egress networks: administrator window; Root1 authorize_admin checks it again.
+        // Isolated-egress networks: administrator window; Root1's authorization table checks it again.
         "machines-network-isolate" if args.len() == 2 && valid_machines_network_payload(id) => {
             proxy.method_call(ROOT_IFACE, "MachinesNetworkIsolate", (id,))
         }
         "remote-login-set" if args.len() == 2 && matches!(id, "on" | "off") => {
             proxy.method_call(ROOT_IFACE, "RemoteLoginSet", (id == "on",))
         }
+        "printer-discover" if args.len() == 1 => proxy.method_call(ROOT_IFACE, "PrinterDiscover", ()),
+        // An administrator's; Root1 checks each field.
+        "printer-manage" if args.len() == 2 && id.len() <= 4096 => {
+            proxy.method_call(ROOT_IFACE, "PrinterManage", (id,))
+        }
         "sign-in-scale-set" if args.len() == 2 && valid_sign_in_scale(id) => {
             proxy.method_call(ROOT_IFACE, "SignInScaleSet", (id,))
         }
+        "login-screen-set" if args.len() == 2 && valid_login_screen(id) => {
+            proxy.method_call(ROOT_IFACE, "LoginScreenSet", (id,))
+        }
+        "login-screen-picture-set" if args.len() == 2 && id.starts_with('/') => {
+            proxy.method_call(ROOT_IFACE, "LoginScreenPictureSet", (sealed_picture(id)?,))
+        }
         // Turning the mesh on/off and leaving it are administrator actions (never
-        // user-first); Root1 authorize_admin checks org.appmage.mesh.manage and the window again.
+        // user-first); Root1's authorization table checks org.appmage.mesh.manage and the window again.
         "mesh-set-enabled" if args.len() == 2 && matches!(id, "on" | "off") => {
             proxy.method_call(ROOT_IFACE, "MeshSetEnabled", (id == "on",))
         }
         "mesh-leave" if args.len() == 1 => proxy.method_call(ROOT_IFACE, "MeshLeave", ()),
         // Machine-level account changes and machine-wide portal/update policy: never user-first,
-        // so they need the administrator window; Root1 authorize_admin checks it again.
+        // so they need the administrator window; Root1's authorization table checks it again.
         "machine-account-authorize" if args.len() == 1 => {
             proxy.method_call(ROOT_IFACE, "MachineAccountAuthorize", ())
         }
@@ -1057,7 +1186,7 @@ fn call_root(args: &[String]) -> Result<String, String> {
         }
         "remote-agent-clear" if args.len() == 1 => proxy.method_call(ROOT_IFACE, "RemoteAgentClear", ()),
         // This computer's recovery key and automatic unlock (disk-encryption-and-home-storage.md
-        // §5.8) need their own one-time approval (run_allowed; Root1 authorize_one_time checks
+        // §5.8) need their own one-time approval (run_allowed; Root1 checks
         // and spends its copy too); home folder limits (§5.7) need the administrator window.
         // A shown or new key is only passed back to the session server, never logged here.
         "disk-recovery-key-show" if args.len() == 1 => proxy.method_call(ROOT_IFACE, "DiskRecoveryKeyShow", ()),
@@ -1069,16 +1198,21 @@ fn call_root(args: &[String]) -> Result<String, String> {
         "system-portal-set" if args.len() == 2 && valid_portal_url(id) => {
             proxy.method_call(ROOT_IFACE, "SetPortalUrl", (id,))
         }
+        // The system everyone here uses: administrator window (org.appmage.system.update.apply). Restarting
+        // into a prepared update is also open to the person who is alone at this computer: Root1 decides.
+        "system-update-start" if args.len() == 1 => proxy.method_call(ROOT_IFACE, "StartUpdate", ()),
+        "system-update-cancel" if args.len() == 1 => proxy.method_call(ROOT_IFACE, "CancelUpdate", ()),
+        "system-update-apply" if args.len() == 1 => proxy.method_call(ROOT_IFACE, "ApplyPendingUpdate", ()),
         "system-update-set-preferences" if args.len() == 2 && valid_update_preferences(id) => {
             proxy.method_call(ROOT_IFACE, "SetUpdatePreferences", (id,))
         }
         // The Assistant's device-wide policy (ai_policy.py; user-home-persistence.md section 1b):
-        // administrator only, Root1 authorize_admin checks the window again.
+        // administrator only, Root1's authorization table checks the window again.
         "ai-device-policy-set" if args.len() == 3 && valid_ai_device_policy(id, &args[2]) => {
             proxy.method_call(ROOT_IFACE, "SetAiDevicePolicy", (id, args[2].as_str()))
         }
         // Every account's cache size (read-only), and an idle
-        // account's whole cache cleared, administrator window; Root1 authorize_admin checks
+        // account's whole cache cleared, administrator window; Root1's authorization table checks
         // org.appmage.disk.manage again and refuses an account that is signed in.
         "cache-accounts" if args.len() == 1 => proxy.method_call(ROOT_IFACE, "CacheAccounts", ()),
         "cache-clear" if args.len() == 2 && valid_cache_uid(id) => {
@@ -1199,11 +1333,7 @@ fn handle(stream: UnixStream, grant: &std::sync::Mutex<u64>, one_time: &OneTimeG
     if let Err(error) = caller_is_session_server(&stream) {
         return respond(
             stream,
-            Response {
-                ok: false,
-                result: None,
-                error: Some(error),
-            },
+            Response::failed(error),
         );
     }
     let request = {
@@ -1215,11 +1345,7 @@ fn handle(stream: UnixStream, grant: &std::sync::Mutex<u64>, one_time: &OneTimeG
             Err(error) => {
                 return respond(
                     stream,
-                    Response {
-                        ok: false,
-                        result: None,
-                        error: Some(error.to_string()),
-                    },
+                    Response::failed(error.to_string()),
                 );
             }
         }
@@ -1231,86 +1357,38 @@ fn handle(stream: UnixStream, grant: &std::sync::Mutex<u64>, one_time: &OneTimeG
             let _ = read_app_image(stream, &payload);
             return;
         }
-        Ok(Request::Grant { expires_at })
-            if expires_at > now_ms() && expires_at <= now_ms() + 20 * 60 * 1000 =>
-        {
-            match notify_root_elevation(expires_at) {
-                Ok(()) => {
-                    *grant.lock().unwrap_or_else(|e| e.into_inner()) = expires_at;
-                    Response {
-                        ok: true,
-                        result: Some("null".into()),
-                        error: None,
-                    }
+        Ok(Request::Authenticate { password, scopes, digests }) => {
+            match authenticate(&password, &scopes, digests.as_deref()) {
+                Ok(answer) => {
+                    let (window, once) = opened(&answer);
+                    let mut current = grant.lock().unwrap_or_else(|e| e.into_inner());
+                    *current = (*current).max(window);
+                    one_time.lock().unwrap_or_else(|e| e.into_inner()).extend(once);
+                    Response::done(answer)
                 }
-                Err(error) => Response {
-                    ok: false,
-                    result: None,
-                    error: Some(format!("could not record elevation grant: {error}")),
-                },
+                Err(refused) => refused,
             }
         }
-        Ok(Request::Grant { .. }) => Response {
-            ok: false,
-            result: None,
-            error: Some("invalid elevation expiry".into()),
-        },
-        Ok(Request::OneTimeGrant { scope, expires_at })
-            if scope == DISK_KEY_SCOPE && expires_at > now_ms() && expires_at <= now_ms() + ONE_TIME_GRANT_MAX_MS =>
-        {
-            match notify_root_one_time_grant(&scope, expires_at) {
-                Ok(()) => {
-                    one_time.lock().unwrap_or_else(|e| e.into_inner()).insert(scope, expires_at);
-                    Response { ok: true, result: Some("null".into()), error: None }
-                }
-                Err(error) => Response {
-                    ok: false,
-                    result: None,
-                    error: Some(format!("could not record the one-time approval: {error}")),
-                },
-            }
-        }
-        Ok(Request::OneTimeGrant { .. }) => Response {
-            ok: false,
-            result: None,
-            error: Some("invalid one-time approval".into()),
-        },
-        Ok(Request::Revoke) => {
-            *grant.lock().unwrap_or_else(|e| e.into_inner()) = 0;
-            one_time.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            let _ = notify_root_elevation(0);
-            Response {
-                ok: true,
-                result: Some("null".into()),
-                error: None,
-            }
+        Ok(Request::Revoke { keep }) => {
+            let window = keep.iter().filter(|(scope, _)| scope.as_str() != DISK_KEY_SCOPE).map(|(_, at)| *at).max().unwrap_or(0);
+            let mut current = grant.lock().unwrap_or_else(|e| e.into_inner());
+            *current = (*current).min(window);
+            drop(current);
+            one_time.lock().unwrap_or_else(|e| e.into_inner()).retain(|scope, _| keep.contains_key(scope));
+            let _ = revoke_at_root(&keep);
+            Response::done("null".into())
         }
         Ok(Request::Run { args })
             if run_allowed(&args, *grant.lock().unwrap_or_else(|e| e.into_inner()), one_time) =>
         {
             match call_root(&args) {
-            Ok(result) => Response {
-                ok: true,
-                result: Some(result),
-                error: None,
-            },
-            Err(error) => Response {
-                ok: false,
-                result: None,
-                error: Some(error),
-            },
+            Ok(result) => Response::done(result),
+            Err(error) => Response::failed(error),
             }
         }
-        Ok(Request::Run { .. }) => Response {
-            ok: false,
-            result: None,
-            error: Some("administrator elevation is required".into()),
-        },
-        Err(error) => Response {
-            ok: false,
-            result: None,
-            error: Some(format!("invalid request: {error}")),
-        },
+        Ok(Request::Run { .. }) => Response::failed("administrator elevation is required"),
+        // Without the parser's message: it can quote the request, which may hold a password.
+        Err(_) => Response::failed("invalid request"),
     };
     respond(stream, response);
 }
@@ -1360,6 +1438,7 @@ mod caller_tests {
 #[cfg(test)]
 mod tests {
     use super::{
+        authenticate, opened, Request, DISK_KEY_SCOPE, MAX_PASSWORD_BYTES,
         parse_agent_argv, safe_absolute_path, valid_agent_terminal_payload, valid_app_image_payload, valid_account_name, valid_account_ref, valid_backup_payload, valid_drive_payload,
         valid_firewall_payload, valid_home_sync_payload, valid_id, valid_job_id, valid_machines_network_payload,
         valid_storage_payload, valid_sync_payload, valid_agent_enrollment, valid_portal_url,
@@ -1370,6 +1449,7 @@ mod tests {
     #[test]
     fn cache_verbs_read_freely_but_clear_only_a_typed_uid_with_the_window() {
         assert!(is_user_first_operation(&["cache-accounts".to_string()]), "sizes need no window");
+        assert!(is_user_first_operation(&["system-update-apply".to_string()]), "Root1 looks who is signed in");
         assert!(!is_user_first_operation(&["cache-clear".to_string(), "1001".to_string()]), "clearing needs the window");
         assert!(valid_cache_uid("1001") && valid_cache_uid("59999"));
         assert!(valid_cache_uid("60001") && valid_cache_uid("60513"), "accounts homed numbers itself");
@@ -1412,7 +1492,7 @@ mod tests {
         assert!(valid_update_preferences(r#"{"checkAutomatically":true}"#) && !valid_update_preferences("[1]"));
         assert!(valid_ai_device_policy("settings", r#"{"enabled":true}"#) && valid_ai_device_policy("permission-policy", "{}"));
         assert!(!valid_ai_device_policy("tts-cache", "{}") && !valid_ai_device_policy("settings", "[1]"));
-        for verb in ["machine-account-authorize", "remote-agent-enroll", "remote-agent-clear", "system-portal-set", "system-update-set-preferences", "ai-device-policy-set", "mesh-set-enabled", "mesh-leave",
+        for verb in ["machine-account-authorize", "remote-agent-enroll", "remote-agent-clear", "system-portal-set", "system-update-set-preferences", "system-update-start", "system-update-cancel", "start", "stop", "ai-device-policy-set", "mesh-set-enabled", "mesh-leave",
                      "disk-recovery-key-show", "disk-recovery-key-rotate", "disk-tpm-reseal", "user-home-limit"] {
             assert!(!is_user_first_operation(&[verb.to_string()]), "{verb} must need the administrator window");
         }
@@ -1428,6 +1508,28 @@ mod tests {
         assert!(run_allowed(&install, 0, &grants));
         assert!(!run_allowed(&admin, 0, &grants), "an ordinary join still needs the window");
         assert!(run_allowed(&admin, now_ms() + 60_000, &grants));
+    }
+
+    #[test]
+    fn an_approval_is_what_root_opened_and_never_the_callers_word() {
+        for old in [r#"{"kind":"grant","expires_at":99999999999999}"#, r#"{"kind":"one-time-grant","scope":"disk.recovery-key","expires_at":1}"#] {
+            assert!(serde_json::from_str::<Request>(old).is_err(), "{old}");
+        }
+        assert!(matches!(serde_json::from_str::<Request>(r#"{"kind":"revoke"}"#), Ok(Request::Revoke { keep }) if keep.is_empty()));
+        let (window, once) = opened(r#"{"expiresAt":{"settings.system":50,"disk.manage":70,"disk.recovery-key":90}}"#);
+        assert_eq!((window, once), (70, vec![(DISK_KEY_SCOPE.to_string(), 90)]));
+        for nothing in [r#"{"expiresAt":{}}"#, "{}", "null", "not json"] {
+            assert_eq!(opened(nothing), (0, vec![]), "{nothing}");
+        }
+    }
+
+    #[test]
+    fn a_password_that_cannot_be_one_never_reaches_root() {
+        for password in [String::new(), "x".repeat(MAX_PASSWORD_BYTES + 1)] {
+            let refused = authenticate(&password, &["settings.system".into()], None).unwrap_err();
+            assert_eq!(refused.code.as_deref(), Some("BadSecret"));
+            assert_eq!(refused.error.as_deref(), Some("Authentication failed."));
+        }
     }
 
     #[test]
@@ -1520,6 +1622,16 @@ mod tests {
             invalid[key] = bad.into();
             assert!(!super::valid_content_payload(&invalid.to_string()));
         }
+    }
+
+    #[test]
+    fn a_shared_file_is_a_path_and_a_name() {
+        assert!(super::valid_shared_file(r#"{"path":"/home/me/x","sha256":"ab"}"#, "sha256"));
+        for bad in [r#"{"path":"x","sha256":"ab"}"#, r#"{"path":"/x"}"#, r#"{"path":"/x","sha256":"ab","uid":"0"}"#, r#"{"path":"/x","name":"ab"}"#, "[]"] {
+            assert!(!super::valid_shared_file(bad, "sha256"), "{bad}");
+        }
+        assert!(is_user_first_operation(&["shared-model-add".to_string()]));
+        assert!(is_user_first_operation(&["job-cancel".to_string()]), "the person who adds a model can stop it");
     }
 
     #[test]
@@ -1702,6 +1814,8 @@ mod android_box_tests {
     fn sign_in_scale_takes_only_connectors_and_offered_steps() {
         use super::valid_sign_in_scale;
         assert!(is_user_first_operation(&["sign-in-scale-set".to_string()]), "no password for the sign-in screen's size");
+        assert!(is_user_first_operation(&["printer-discover".to_string()]));
+        assert!(!is_user_first_operation(&["printer-manage".to_string(), "{}".to_string()]), "printers are everyone's");
         assert!(valid_sign_in_scale(r#"{"screens":[{"output":"eDP-1","scale":1.5},{"output":"HDMI-A-1","scale":1}]}"#));
         for bad in [
             "", "[]", "{}", r#"{"screens":[]}"#,
@@ -1717,6 +1831,36 @@ mod android_box_tests {
         }
         let many = vec![r#"{"output":"DP-1","scale":1.5}"#; 9].join(",");
         assert!(!valid_sign_in_scale(&format!(r#"{{"screens":[{many}]}}"#)));
+    }
+
+    #[test]
+    fn the_login_screen_follows_a_theme_and_everything_else_needs_the_window() {
+        let verb = |payload: &str| ["login-screen-set".to_string(), payload.to_string()];
+        assert!(is_user_first_operation(&verb(r#"{"settings":{"theme":"light"}}"#)));
+        for approved in [
+            r#"{"settings":{"theme":"light","defaultUser":"a"}}"#,
+            r#"{"settings":{"theme":"light"},"background":{"resolved":"x"}}"#,
+            r#"{"background":{"resolved":"x"}}"#,
+        ] {
+            assert!(!is_user_first_operation(&verb(approved)), "{approved}");
+            assert!(super::valid_login_screen(approved), "{approved}");
+        }
+        assert!(!is_user_first_operation(&["login-screen-picture-set".to_string(), "/a.jpg".to_string()]));
+        for bad in ["", "[]", "{}", r#"{"settings":{}}"#, r#"{"settings":{"theme":"light"},"path":{"a":1}}"#, r#"{"settings":"x"}"#] {
+            assert!(!super::valid_login_screen(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_login_picture_is_handed_over_sealed() {
+        use std::os::fd::AsRawFd;
+        let path = std::env::temp_dir().join(format!("login-picture-{}", std::process::id()));
+        std::fs::write(&path, b"picture").unwrap();
+        let fd = super::sealed_picture(path.to_str().unwrap()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let wanted = nix::libc::F_SEAL_SEAL | nix::libc::F_SEAL_SHRINK | nix::libc::F_SEAL_GROW | nix::libc::F_SEAL_WRITE;
+        assert_eq!(unsafe { nix::libc::fcntl(fd.as_raw_fd(), nix::libc::F_GET_SEALS) }, wanted);
+        assert!(super::sealed_picture("/dev/zero").is_err() && super::sealed_picture("/").is_err());
     }
 
     #[test]

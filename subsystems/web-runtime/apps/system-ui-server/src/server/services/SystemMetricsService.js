@@ -121,6 +121,9 @@ export function graphicsFill(cards = []) {
 export default class SystemMetricsService extends BaseService {
   constructor(appServer, config = {}) {
     super(appServer, config);
+    // The machine agent (no session) only reads the summary and the data pool when it is asked:
+    // no timers, no udev monitor, no sensors, no other volumes.
+    this.summaryOnly = config.summaryOnly === true;
     this.procRoot = config.procRoot || "/proc";
     this.sysRoot = config.sysRoot || "/sys";
     this.clockTicks = Number(config.clockTicks) || 100;
@@ -153,12 +156,13 @@ export default class SystemMetricsService extends BaseService {
     this._lastPowerStateKey = null;
     // The one storage model (helpers/storage-space.js): always running, every 30 s, so the
     // low-space notice does not depend on someone watching the panel.
-    this.storage = new StorageMonitor({ procRoot: this.procRoot, statfs: config.statfs, log: this.log });
+    this.storage = new StorageMonitor({ procRoot: this.procRoot, statfs: config.statfs, dataOnly: this.summaryOnly, log: this.log });
     this.blockDevices = null;
     this.blockDevicesAt = 0;
   }
 
   async initialize() {
+    if (this.summaryOnly) return;
     this.storage.onChange(model => {
       this.appServer?.io?.emit?.("system-storage-changed", model);
     });
@@ -493,6 +497,7 @@ export default class SystemMetricsService extends BaseService {
   }
 
   refreshSlowMetrics(timestamp) {
+    if (this.summaryOnly) return;
     if (!this.gpuSampling && timestamp - this.lastGpuSampleAt >= GPU_INTERVAL) {
       this.gpuSampling = true;
       this.collectGpu().then(snapshot => { this.gpuSnapshot = snapshot; })
@@ -711,6 +716,7 @@ export default class SystemMetricsService extends BaseService {
   }
 
   async groupApplications(processes) {
+    if (!processes.length) return [];
     const catalog = await this.loadAppCatalog();
     const groups = new Map();
     for (const process of processes) {

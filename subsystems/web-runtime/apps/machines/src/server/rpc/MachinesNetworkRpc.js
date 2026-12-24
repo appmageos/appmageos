@@ -19,7 +19,7 @@ export default class MachinesNetworkRpc extends BaseRpc {
     this.appId = "org.appmage.Machines";
   }
 
-  @rpcMethod({ permission: "system-only", description: "Whether a network isolates its guests exactly as its recorded policy says, and why not",
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Whether a network isolates its guests exactly as its recorded policy says, and why not",
     schema: z.object({ network: networkName }) })
   async status(params) {
     const incus = (await this.appServer.getService("MachinesService")).incusProvider;

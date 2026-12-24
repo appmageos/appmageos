@@ -131,7 +131,10 @@ class Accounts(unittest.TestCase):
         big = self.cache_of(1001, 256 * 1024)
         small = self.cache_of(1002, 16 * 1024)
         answers = iter([statvfs(64 * 1024 ** 3, 1 * 1024 ** 3), statvfs(64 * 1024 ** 3, 3 * 1024 ** 3)])
-        with mock.patch.object(POLICY.os, "statvfs", side_effect=lambda _p: next(answers)):
+        # The policy counts blocks; some file systems give a new file its blocks only seconds later.
+        written = lambda path: sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file())
+        with mock.patch.object(POLICY.os, "statvfs", side_effect=lambda _p: next(answers)), \
+                mock.patch.object(POLICY, "cache_size", side_effect=written):
             result = POLICY.low_space(self.env)
         self.assertFalse(big.exists())
         self.assertTrue(small.exists())

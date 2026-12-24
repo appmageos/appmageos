@@ -1,4 +1,5 @@
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { approvedPlace, forAnApp } from "../permissions/ApprovedPlaces.js";
 
 /**
  * The file name index behind launcher search and "files named": its state, a rebuild,
@@ -9,7 +10,7 @@ export default class FileIndexRpc extends BaseRpc {
   static agentScope = "global";
   static ownerApps = ["org.appmage.Settings"];
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "The file name index: on or off, files and folders indexed, last change, whether it is still reading or missing live updates (degraded), and the folders it covers.",
     schema: z.object({}).optional(),
     intents: ["is file search working", "how many files are indexed", "file index status"]
@@ -31,7 +32,7 @@ export default class FileIndexRpc extends BaseRpc {
     return service.rebuild();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { path: "read" }, permission: "system-only",
     check: "FileIndexRpc.getStatus",
     description: "Add a folder to the file index's included folders (default: the whole home folder) or to its excluded folders (never indexed). Path absolute or ~/...; it must exist. Returns the saved settings.",
     schema: z.object({ list: z.enum(["included", "excluded"]), path: z.string().min(1).max(4096) }),
@@ -43,7 +44,7 @@ export default class FileIndexRpc extends BaseRpc {
     return service.addFolder(list, path);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { path: "none" }, permission: "system-only",
     risk: "local-write",
     check: "FileIndexRpc.getStatus",
     description: "Remove a folder from the file index's included or excluded folders. Returns the saved settings.",
@@ -55,7 +56,7 @@ export default class FileIndexRpc extends BaseRpc {
     return service.removeFolder(list, path);
   }
 
-  @rpcMethod({ permission: "files.read",
+  @rpcMethod({ risk: "read", paths: { under: "read" }, permission: "files.read",
     description: "Files and folders by name from the file index (every word must appear in the name; * and ? are wildcards), best match first. under: only inside this folder. Null when the index is off or not running.",
     schema: z.object({
       query: z.string().min(1).max(256),
@@ -66,6 +67,6 @@ export default class FileIndexRpc extends BaseRpc {
   })
   async search({ query, limit = 20, under = null, kind = null }) {
     const service = await this.appServer.getService("FileIndexService");
-    return service.search({ q: query, limit, under, kind });
+    return service.search({ q: query, limit, under: under && forAnApp() ? await approvedPlace(under, "target") : under, kind });
   }
 }

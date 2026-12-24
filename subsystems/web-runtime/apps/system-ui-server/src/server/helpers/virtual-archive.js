@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { chmod, lstat, mkdir, opendir, realpath, rename, rm, stat, unlink, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { forChild } from "./open-places.js";
 
 /**
  * Virtual archive layer for Files (browse, metadata, preview and open of a member without extracting the archive).
@@ -94,6 +95,9 @@ export async function closeDirectory(directory) {
   try { await directory.close(); } catch (error) { if (error?.code !== "ERR_DIR_CLOSED") throw error; }
 }
 
+/** An archive is a path, or { path, at }: `at` leads to the opened file (open-places.js), whatever has its name now. */
+const namedArchive = (archive) => (typeof archive === "string" ? { path: archive, at: archive } : archive);
+
 const identityKey = identity => `${identity.dev}:${identity.ino}:${identity.size}:${identity.mtimeNs}:${identity.ctimeNs}`;
 const decimal = /^\d{1,30}$/u;
 const KINDS = new Set(["file", "dir", "symlink", "hardlink", "other"]);
@@ -178,7 +182,8 @@ export class VirtualArchiveStore {
       return await new Promise((resolve, reject) => {
         let exitedResolve;
         const exited = new Promise(done => { exitedResolve = done; });
-        const child = spawn("python3", ["-I", this.helperPath, ...args], { stdio: ["ignore", "pipe", "ignore"], env: { PATH: process.env.PATH || "/usr/bin:/bin", LC_ALL: "C.UTF-8" } });
+        const given = forChild(args);
+        const child = spawn("python3", ["-I", this.helperPath, ...given.args], { stdio: ["ignore", "pipe", "ignore", ...given.stdio], env: { PATH: process.env.PATH || "/usr/bin:/bin", LC_ALL: "C.UTF-8" } });
         const chunks = [];
         let size = 0;
         let stopReason = null;
@@ -270,9 +275,9 @@ export class VirtualArchiveStore {
     return expectedSize === null || info.size === expectedSize;
   }
 
-  async #currentKey(archivePath) {
+  async #currentKey({ path: archivePath, at }) {
     // stat follows a symlinked archive exactly as the helper's descriptor does; identity is that of the real file
-    const info = await stat(archivePath, { bigint: true }).catch(error => {
+    const info = await stat(at, { bigint: true }).catch(error => {
       if (error?.code === "ENOENT") throw archiveError("ARCHIVE_NOT_FOUND", `Archive not found: ${archivePath}`);
       throw error;
     });
@@ -293,14 +298,15 @@ export class VirtualArchiveStore {
   }
 
   /** Bounded structured listing, normalised, with synthesised folders and explicit counts of what cannot be represented. */
-  async listing(archivePath, { force = false } = {}) {
+  async listing(archive, { force = false } = {}) {
+    const { path: archivePath, at } = namedArchive(archive);
     if (!isArchiveName(archivePath)) throw archiveError("ARCHIVE_UNSUPPORTED", `Unsupported archive format: ${archivePath}`);
-    return this.#singleFlight(`list:${archivePath}`, async () => {
+    const current = await this.#currentKey({ path: archivePath, at });
+    return this.#singleFlight(`list:${archivePath}\0${current}`, async () => {
       const cached = this.listings.get(archivePath);
-      const current = await this.#currentKey(archivePath);
       if (!force && cached && cached.key === current) { this.#rememberListing(archivePath, cached); return cached.listing; }
       this.listings.delete(archivePath);
-      const raw = await this.#runHelper(["list", archivePath, "--max-entries", String(this.limits.maxEntries)], { deadlineMs: this.limits.listDeadlineMs, stdoutCap: this.limits.listStdoutCap });
+      const raw = await this.#runHelper(["list", at, "--max-entries", String(this.limits.maxEntries)], { deadlineMs: this.limits.listDeadlineMs, stdoutCap: this.limits.listStdoutCap });
       if (!raw.success) throw archiveError(raw.code || "ARCHIVE_FAILED", `Failed to read archive: ${raw.code || "unknown error"}`);
       validateListing(raw, this.limits.maxEntries);
       // an incomplete membership is never cached or served: a partial listing would silently hide entries
@@ -365,10 +371,11 @@ export class VirtualArchiveStore {
   }
 
   /** Direct children of one virtual folder as { name, path, size, mtime, isDir, type }. */
-  async listDirectory(archivePath, virtualDir = "") {
+  async listDirectory(archive, virtualDir = "") {
+    const { path: archivePath } = namedArchive(archive);
     const dir = normalizeVirtualPath(virtualDir);
     if (dir === null) throw archiveError("INVALID_PATH", "The archive path is not valid");
-    const { entries, unsupportedEntries, collisions } = await this.listing(archivePath);
+    const { entries, unsupportedEntries, collisions } = await this.listing(archive);
     if (dir) {
       const folder = entries.get(dir);
       if (!folder) throw archiveError("ENTRY_NOT_FOUND", `Folder not found in archive: ${virtualDir}`);
@@ -387,10 +394,10 @@ export class VirtualArchiveStore {
     return { children, truncated: false, unsupportedEntries, collisions };
   }
 
-  async statEntry(archivePath, virtualPath) {
+  async statEntry(archive, virtualPath) {
     const name = normalizeVirtualPath(virtualPath);
     if (name === null) throw archiveError("INVALID_PATH", "The archive path is not valid");
-    const { entries } = await this.listing(archivePath);
+    const { entries } = await this.listing(archive);
     if (name === "") return { name: "", isDir: true, size: 0, mtime: 0, type: "dir" };
     const entry = entries.get(name);
     if (!entry) throw archiveError("ENTRY_NOT_FOUND", `File not found in archive: ${virtualPath}`);
@@ -410,11 +417,12 @@ export class VirtualArchiveStore {
   }
 
   /** A private cached copy of one regular member; the returned path is inside the verified cache root only. */
-  async extract(archivePath, virtualPath) {
+  async extract(archive, virtualPath) {
+    const named = namedArchive(archive);
     const name = normalizeVirtualPath(virtualPath);
     if (name === null || name === "") throw archiveError("INVALID_PATH", "The archive path is not valid");
     for (let attempt = 0; attempt < 2; attempt++) {
-      const listing = await this.listing(archivePath, { force: attempt > 0 });
+      const listing = await this.listing(named, { force: attempt > 0 });
       const entry = listing.entries.get(name);
       if (!entry) throw archiveError("ENTRY_NOT_FOUND", `File not found in archive: ${virtualPath}`);
       if (entry.isDir) throw archiveError("ENTRY_NOT_REGULAR", "The archive entry is a folder");
@@ -424,9 +432,9 @@ export class VirtualArchiveStore {
       if (entry.encrypted) throw archiveError("ENTRY_ENCRYPTED", "The archive entry is encrypted");
       if (entry.size !== null && entry.size > this.limits.maxMemberBytes) throw archiveError("TOO_LARGE", "The archive entry is too large to open");
       await this.ensureRoot();
-      const { directory, file } = this.cachePathFor(archivePath, listing, entry);
+      const { directory, file } = this.cachePathFor(named.path, listing, entry);
       try {
-        return await this.#singleFlight(`read:${file}`, () => this.#materialise(archivePath, listing, entry, directory, file));
+        return await this.#singleFlight(`read:${file}`, () => this.#materialise(named, listing, entry, directory, file));
       } catch (error) {
         if ((error?.code === "ARCHIVE_CHANGED" || error?.code === "ENTRY_CHANGED") && attempt === 0) continue;
         throw error;
@@ -435,14 +443,14 @@ export class VirtualArchiveStore {
     throw archiveError("ARCHIVE_CHANGED", "The archive changed while it was being read");
   }
 
-  async #materialise(archivePath, listing, entry, directory, file) {
+  async #materialise(archive, listing, entry, directory, file) {
     const expected = entry.size;
     // 1. an existing cache folder must be trusted before anything inside it is
     const folderExists = await lstat(directory).then(() => true, error => { if (error?.code === "ENOENT") return false; throw error; });
     if (folderExists) {
       await this.#verifyFolder(directory);
       if (await this.#cachedFileOk(file, expected)) {
-        if (await this.#currentKey(archivePath) !== listing.key) throw archiveError("ARCHIVE_CHANGED", "The archive changed while it was being read");
+        if (await this.#currentKey(archive) !== listing.key) throw archiveError("ARCHIVE_CHANGED", "The archive changed while it was being read");
         await utimes(directory, new Date(), new Date()).catch(() => {});
         return file;
       }
@@ -463,7 +471,7 @@ export class VirtualArchiveStore {
       staging = path.join(directory, `.stage-${crypto.randomUUID()}`);
       let result;
       try {
-        result = await this.#runHelper(["read", archivePath, "--index", String(entry.index), "--name-b64", entry.nameB64, "--out", staging, "--max-bytes", String(this.limits.maxMemberBytes), "--expect", listing.key], { deadlineMs: this.limits.readDeadlineMs, stdoutCap: this.limits.readStdoutCap });
+        result = await this.#runHelper(["read", archive.at, "--index", String(entry.index), "--name-b64", entry.nameB64, "--out", staging, "--max-bytes", String(this.limits.maxMemberBytes), "--expect", listing.key], { deadlineMs: this.limits.readDeadlineMs, stdoutCap: this.limits.readStdoutCap });
       } catch (error) {
         // a writer that could not be confirmed stopped may still be writing: its staging file, byte reservation and active
         // folder stay protected (never pruned, never counted free) until the process really exits
@@ -487,7 +495,7 @@ export class VirtualArchiveStore {
       if (!produced.isFile() || produced.isSymbolicLink() || (this.uid !== null && produced.uid !== this.uid) || (produced.mode & 0o177) !== 0 || produced.size !== result.bytes || produced.nlink !== 1) {
         throw archiveError("ARCHIVE_CORRUPT", "The extracted file is not a private regular file of the reported size");
       }
-      if (await this.#currentKey(archivePath) !== listing.key) throw archiveError("ARCHIVE_CHANGED", "The archive changed while it was being read");
+      if (await this.#currentKey(archive) !== listing.key) throw archiveError("ARCHIVE_CHANGED", "The archive changed while it was being read");
       await rename(staging, file);
       staging = null;
       return file;

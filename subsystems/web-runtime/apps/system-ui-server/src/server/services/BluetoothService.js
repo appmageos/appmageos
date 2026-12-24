@@ -1,8 +1,8 @@
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import dbus from "../helpers/dbus.js";
+import { holdBus, systemBus } from "../helpers/system-bus.js";
 import { open, readdir, readFile } from "node:fs/promises";
 
-let adapterUnavailableUntil = 0;
 const RFKILL_TYPE_BLUETOOTH = 2;
 const RFKILL_OP_CHANGE_ALL = 3;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -61,20 +61,35 @@ export default class BluetoothService extends BaseService {
     this.agentExported = false;
     this.agentRegistered = false;
     this.pendingPairings = new Set();
+    this.held = null;
+    this._adapterUnavailableUntil = 0; // org.bluez is not asked again before this time
+    this.retryMs = config.retryMs;
   }
 
   async initialize() {
     this.log.info("BluetoothService: Initializing...");
     try {
-      this.bus = dbus.systemBus();
-      await this.initBluetoothAdapter();
-      await this.subscribeStateSignals();
-      // Surfaces that read while this service was still starting (right
-      // after a session-server restart) saw Bluetooth as off; tell them.
-      this.announceState(await this.getBluetoothStatus());
+      this.held = holdBus(systemBus, async (bus) => {
+        this.bus = bus;
+        await this.initBluetoothAdapter();
+        await this.subscribeStateSignals();
+        // Surfaces that read while this service was still starting (right
+        // after a session-server restart) saw Bluetooth as off; tell them.
+        this.announceState(await this.getBluetoothStatus());
+      }, { name: "bluetooth", retryMs: this.retryMs, onLost: () => this._busLost() });
+      await this.held.ready;
     } catch (err) {
       this.log.warn("BluetoothService: D-Bus connection failed, falling back to mock or CLI mode.", err.message);
     }
+  }
+
+  /** Everything tied to the lost connection; the next one finds the adapter and registers the agent again. */
+  _busLost() {
+    this.bus = null;
+    this.adapterPath = null;
+    this._adapterUnavailableUntil = 0; // what failed was the bus, not the adapter
+    this.agentExported = this.agentRegistered = false;
+    this._stateSignalHandler = null;
   }
 
   /** True when the kernel has a Bluetooth controller (hciN), even one rfkill blocks. Asking org.bluez on a
@@ -92,21 +107,22 @@ export default class BluetoothService extends BaseService {
   }
 
   async initBluetoothAdapter() {
-    if (!this.adapterPath && Date.now() < adapterUnavailableUntil) return;
+    if (!this.adapterPath && Date.now() < this._adapterUnavailableUntil) return;
     if (!this.adapterPath && !(await this.hasBluetoothHardware())) {
-      adapterUnavailableUntil = Date.now() + 60_000;
+      this._adapterUnavailableUntil = Date.now() + 60_000;
       this.noteAdapterUnavailable("no Bluetooth controller on this machine.");
       return;
     }
+    const { bus } = this;
     try {
-      const obj = await this.bus.getProxyObject("org.bluez", "/");
+      const obj = await bus.getProxyObject("org.bluez", "/");
       const objManager = obj.getInterface("org.freedesktop.DBus.ObjectManager");
       const objects = await objManager.GetManagedObjects();
 
       for (const [objPath, interfaces] of Object.entries(objects)) {
         if (interfaces["org.bluez.Adapter1"]) {
           this.adapterPath = objPath;
-          adapterUnavailableUntil = 0;
+          this._adapterUnavailableUntil = 0;
           this._adapterUnavailableReason = null;
           this.log.info(`BluetoothService: Found Adapter at ${objPath}`);
           break;
@@ -114,8 +130,9 @@ export default class BluetoothService extends BaseService {
       }
       if (this.adapterPath) await this.registerPairingAgent();
     } catch (err) {
+      if (this.bus !== bus) return; // that connection is gone; the next one looks again
       this.adapterPath = null;
-      adapterUnavailableUntil = Date.now() + 60_000;
+      this._adapterUnavailableUntil = Date.now() + 60_000;
       this.noteAdapterUnavailable(`org.bluez service not reachable on D-Bus. ${err.message}`);
     }
   }
@@ -158,7 +175,7 @@ export default class BluetoothService extends BaseService {
         await manager.UnregisterAgent(this.agentPath);
       } catch {}
     }
-    try { this.bus?.disconnect?.(); } catch {}
+    this.held?.close();
     await super.destroy?.();
   }
 
@@ -278,7 +295,7 @@ export default class BluetoothService extends BaseService {
   static async readBluetoothRfkill(root = "/sys/class/rfkill") {
     const radios = [];
     let entries = [];
-    try { entries = await readdir(root); } catch { return radios; }
+    try { entries = (await readdir(root)).sort(); } catch { return radios; }
     for (const entry of entries) {
       try {
         const read = name => readFile(`${root}/${entry}/${name}`, "utf8").then(value => value.trim());
@@ -318,7 +335,7 @@ export default class BluetoothService extends BaseService {
       }
     }
     if (!this.adapterPath) {
-      adapterUnavailableUntil = 0;
+      this._adapterUnavailableUntil = 0;
       await this.initBluetoothAdapter();
     }
     if (!this.adapterPath) {

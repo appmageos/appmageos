@@ -39,7 +39,7 @@ function fakeNetwork({ known = [], visible = [], connected = false } = {}) {
   const n = { known: structuredClone(known), joins: [] };
   n.api = {
     getKnownNetworks: async () => structuredClone(n.known),
-    getOrderedNetworks: async () => visible.map((ssid) => ({ ssid })),
+    getOrderedNetworks: async () => visible.map((n) => typeof n === "string" ? { ssid: n, type: "psk" } : n),
     getWifiStatus: async () => ({ enabled: true, connected }),
     connectWifi: async ({ ssid, password }) => { n.joins.push({ ssid, password, hidden: false }); n.known.push({ ssid, type: password ? "psk" : "open" }); return { success: true }; },
     connectHiddenWifi: async ({ ssid, password }) => { n.joins.push({ ssid, password, hidden: true }); return { success: true }; },
@@ -182,4 +182,11 @@ test("joining a network with a typed passphrase keeps it for sync; a failed join
   await assert.rejects(svc.connectWifi({ ssid: "Other", password: "nope-nope" }));
   assert.deepEqual(kept, [{ ssid: "Home", password: "hunter22", hidden: false }]);
   svc.reconnect.stop();
+});
+
+test("a synced network is joined by its name and its kind of security, never an open one with the same name", async () => {
+  const net = fakeNetwork({ visible: [{ ssid: "Home", type: "open" }] });
+  const adapter = wifiAdapter({ network: net.api, secrets: { load: async () => ({ Home: { type: "psk", secret: "hunter2-home", hidden: false } }), save: async () => {} } });
+  assert.equal(await adapter.joinVisible([{ ssid: "Home", type: "psk", hidden: false }]), null);
+  assert.equal(net.joins.length, 0);
 });

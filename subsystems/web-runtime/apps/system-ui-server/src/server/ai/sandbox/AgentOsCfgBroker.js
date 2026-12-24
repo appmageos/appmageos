@@ -10,7 +10,7 @@
 import net from "node:net";
 import { spawn } from "node:child_process";
 import { rm } from "node:fs/promises";
-import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseClass, childEnvironment } from "../../../../../user-session-server/src/runtime-kit/index.js";
 
 const REQUEST_LIMIT = 64 * 1024;
 const RUN_TIMEOUT_MS = 10 * 60 * 1000;
@@ -85,7 +85,8 @@ export class AgentOsCfgBroker extends BaseClass {
     if (!verdict.ok) return this._finish(client, 77, `os-cfg: refused by the Assistant's permissions: ${verdict.reason}\n`);
     // APPMAGE_ACTOR: what this os-cfg does is the Assistant's, so UI calls refuse human-only
     // controls (helpers/agent-actor.js). Set here, outside the sandbox, so it cannot be dropped.
-    const child = spawn(this.osCfgPath, argv, { cwd, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, APPMAGE_ACTOR: "assistant" } });
+    // APPMAGE_THREAD: the conversation it runs for, whose permissions a new conversation gets.
+    const child = spawn(this.osCfgPath, argv, { cwd, stdio: ["ignore", "pipe", "pipe"], env: childEnvironment({ APPMAGE_ACTOR: "assistant", APPMAGE_THREAD: String(this.threadId || "") }) });
     this.children.add(child);
     const timer = setTimeout(() => child.kill("SIGTERM"), RUN_TIMEOUT_MS);
     child.stdout.on("data", (d) => this._send(client, { o: d.toString("base64") }));

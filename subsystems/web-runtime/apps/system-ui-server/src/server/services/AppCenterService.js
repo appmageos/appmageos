@@ -1,7 +1,7 @@
 import { catalogHints, CatalogHints } from "./app-center/CatalogHints.js";
 import { assertMachineFeature } from "../helpers/machine-policy.js";
 import { ProviderRegistry } from "./app-center/ProviderRegistry.js";
-import { BaseService, withFileLock, writeJsonAtomic } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, withFileLock, writeJsonAtomic, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { execFile } from "node:child_process";
 import { promisify } from "util";
 import fs from "node:fs";
@@ -93,8 +93,7 @@ export default class AppCenterService extends BaseService {
       username = parts[0] || username;
       home = parts[5] && parts[5] !== "/" ? parts[5] : `/home/${username}`;
     } catch { home = home && home !== "/" ? home : `/home/${username}`; }
-    return {
-      ...process.env,
+    return childEnvironment({
       HOME: home,
       USER: username,
       LOGNAME: username,
@@ -102,7 +101,7 @@ export default class AppCenterService extends BaseService {
       XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME || path.join(home, ".config"),
       XDG_STATE_HOME: process.env.XDG_STATE_HOME || path.join(home, ".local/state"),
       XDG_CACHE_HOME: process.env.XDG_CACHE_HOME || path.join(home, ".cache")
-    };
+    });
   }
 
   async run(command, args, options = {}) {

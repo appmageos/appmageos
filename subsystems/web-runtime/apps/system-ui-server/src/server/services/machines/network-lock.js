@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { IsolationError } from "./network-isolation.js";
+import { childEnvironment } from "../../../../../user-session-server/src/runtime-kit/ChildEnvironment.js";
 
 export const NETWORK_LOCK_DIR = "/run/appmage/machines";
 const NETWORK_NAME_RE = /^[a-z][a-z0-9-]{0,14}$/u;
@@ -16,7 +17,7 @@ export async function withNetworkFileLock(network, fn, { dir = NETWORK_LOCK_DIR,
   if (!NETWORK_NAME_RE.test(String(network || ""))) throw new IsolationError(`"${network}" is not a valid network name.`, "NETWORK_INVALID");
   await mkdir(dir, { recursive: true, mode: 0o770 }).catch(() => {});
   const path = `${dir}/net-${network}.lock`;
-  const holder = spawn(flock, ["-x", "-w", String(Math.max(1, Math.ceil(timeoutMs / 1000))), path, "sh", "-c", "echo locked; exec cat"], { stdio: ["pipe", "pipe", "ignore"] });
+  const holder = spawn(flock, ["-x", "-w", String(Math.max(1, Math.ceil(timeoutMs / 1000))), path, "sh", "-c", "echo locked; exec cat"], { env: childEnvironment(), stdio: ["pipe", "pipe", "ignore"] });
   const exited = new Promise((resolve) => holder.once("close", resolve));
   await new Promise((resolve, reject) => {
     let out = "";

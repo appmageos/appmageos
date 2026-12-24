@@ -32,7 +32,7 @@ export class OsWalletApp extends OsAppShellBase {
   }, () => this.model.requestSnapshot());
 
   requestUnlock = command({
-    id: "wallet.database.unlock.request", risk: "local-write",
+    id: "wallet.database.unlock.request", risk: "local-write", paths: { path: "none" },
     description: "Open the unlock prompt for one registered, locked keyring. The USER types the passphrase in the window; this command never accepts it. Verified only that the prompt is rendered and waiting; read wallet.request for the outcome.",
     inputSchema: { type: "object", properties: { path: pathProp }, required: ["path"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -41,7 +41,7 @@ export class OsWalletApp extends OsAppShellBase {
   }, input => this.model.requestUnlock(input));
 
   requestCreate = command({
-    id: "wallet.database.create.request", risk: "local-write",
+    id: "wallet.database.create.request", risk: "local-write", paths: { path: "none" },
     description: "Open the create-keyring dialog with the name and path prefilled. The USER types and confirms the passphrase in the window; this command never accepts it. Verified only that the dialog is rendered and waiting; read wallet.request for the outcome.",
     inputSchema: { type: "object", properties: { name: { type: "string", maxLength: 128 }, path: pathProp }, required: ["name", "path"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -50,7 +50,7 @@ export class OsWalletApp extends OsAppShellBase {
   }, input => this.model.requestCreate(input));
 
   requestCompose = command({
-    id: "wallet.credential.compose.request", risk: "local-write",
+    id: "wallet.credential.compose.request", risk: "local-write", destinations: { url: "none" },
     description: "Open the add-credential dialog (no id) or the edit dialog (existing id) in the selected, unlocked keyring with label, username and URL prefilled. The USER types the secret in the window; this command never accepts it. Verified only that the dialog is rendered and waiting; read wallet.request for the outcome.",
     inputSchema: { type: "object", properties: { id: idProp, label: { type: "string", maxLength: 128 }, username: { type: "string", maxLength: 256 }, url: { type: "string", maxLength: 512 } }, additionalProperties: false },
     enabled: () => this.model.ready,
@@ -86,7 +86,7 @@ export class OsWalletApp extends OsAppShellBase {
   }, input => this.model.requestApproval("open-url", input));
 
   selectDatabase = command({
-    id: "wallet.database.select", risk: "local-write",
+    id: "wallet.database.select", risk: "local-write", paths: { path: "none" },
     description: "Select one registered keyring database by exact path. Verified against the rendered selection and the owning service's lock state.",
     inputSchema: { type: "object", properties: { path: pathProp }, required: ["path"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -98,7 +98,7 @@ export class OsWalletApp extends OsAppShellBase {
   }, input => this.model.selectDatabase(input));
 
   lockDatabase = command({
-    id: "wallet.database.lock", risk: "local-write",
+    id: "wallet.database.lock", risk: "local-write", paths: { path: "none" },
     description: "Lock an unlocked keyring database (the selected one when no path is given). Verified by the owning service reporting it locked. Unlocking needs the passphrase and is human-only.",
     inputSchema: { type: "object", properties: { path: pathProp }, additionalProperties: false },
     enabled: () => this.model.ready,
@@ -128,7 +128,7 @@ export class OsWalletApp extends OsAppShellBase {
   }, input => this.model.deleteCredential(input));
 
   addDatabase = command({
-    id: "wallet.database.add", risk: "local-write",
+    id: "wallet.database.add", risk: "local-write", paths: { path: "read" },
     description: "Register an existing keyring database file by name and path (no passphrase involved; the file stays where it is). Needs confirm:true. Verified by the owning service listing the path.",
     inputSchema: { type: "object", properties: { name: { type: "string", maxLength: 128 }, path: pathProp, confirm: { type: "boolean" } }, required: ["name", "path", "confirm"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -137,7 +137,7 @@ export class OsWalletApp extends OsAppShellBase {
   }, input => this.model.addDatabase(input));
 
   removeDatabase = command({
-    id: "wallet.database.remove", risk: "destructive",
+    id: "wallet.database.remove", risk: "destructive", paths: { path: "none" },
     description: "DESTRUCTIVE to the configured list: remove a non-default keyring database reference by exact path (the file on disk is not deleted). Needs confirm:true. Verified by the owning service no longer listing it.",
     inputSchema: { type: "object", properties: { path: pathProp, confirm: { type: "boolean" } }, required: ["path", "confirm"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -1228,7 +1228,7 @@ export class OsWalletApp extends OsAppShellBase {
     const response = await this.rpc("KeyringRpc.confirmOwnPassword", { password, windowId: this.revealWindowId }).catch(() => null);
     if (this.reauthPrompt !== prompt) return false;
     if (!response?.ok || !response.grant) {
-      prompt.error = this.t("That password isn't right.");
+      prompt.error = response?.code === "TOO_MANY_ATTEMPTS" ? this.t("Too many attempts. Wait a few minutes, then try again.") : this.t("That password isn't right.");
       this.renderModals();
       return false;
     }

@@ -1,5 +1,5 @@
 import { spawn as nodeSpawn } from "node:child_process";
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { AI_CAPABILITIES } from "../ai/AICapabilities.js";
 
 /**
@@ -96,6 +96,7 @@ export default class LiveCaptionService extends BaseService {
 
   _emit(event, payload) {
     try {
+      // events: live-captions:state, live-captions:text
       this.appServer?.io?.emit?.(event, payload);
     } catch (error) {
       this.log.warn("LiveCaptionService: event not sent", { event, error: error?.message });
@@ -166,7 +167,7 @@ export default class LiveCaptionService extends BaseService {
       return;
     }
     if (generation !== this._generation) return;
-    const capture = this.spawn("pw-cat", captureArgs(this.source), { stdio: ["ignore", "pipe", "pipe"] });
+    const capture = this.spawn("pw-cat", captureArgs(this.source), { env: childEnvironment(), stdio: ["ignore", "pipe", "pipe"] });
     this.capture = capture;
     this.listening = true;
     this._emitState();

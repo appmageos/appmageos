@@ -135,7 +135,7 @@ pub fn runtime_unavailable_html(mode: &str, retry_url: &str) -> String {
 </script>
 </body>
 </html>"#,
-        context = context,
-        retry_url_js = serde_json::to_string(retry_url).unwrap_or_else(|_| format!("\"{}\"", retry_url)),
+        context = crate::page_text::html(context),
+        retry_url_js = crate::page_text::js(retry_url),
     )
 }

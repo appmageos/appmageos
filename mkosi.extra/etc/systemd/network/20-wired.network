@@ -3,6 +3,7 @@ Name=en* eth*
 
 [Network]
 DHCP=yes
+LLMNR=no
 
 [DHCPv4]
 RouteMetric=100

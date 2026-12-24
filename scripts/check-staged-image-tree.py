@@ -12,15 +12,21 @@ fails on:
 * any node_modules that is itself a symlink (dependencies are installed from
   the committed lockfiles inside the tree, never linked in);
 * a group- or world-writable file or directory. Found 2026-12-16: a build under
-  umask 0002 sealed /etc/subuid as 0664 and account setup refused it as unsafe.
+  umask 0002 sealed /etc/subuid as 0664 and account setup refused it as unsafe;
+* a file under /etc or /var named like a secret that every account can read.
 """
 import os
+import re
 import stat
 import sys
 
 # Absolute link targets that name a path of the installed system itself.
 IMAGE_PREFIXES = ("/usr/", "/etc/", "/var/", "/run/", "/opt/", "/dev/", "/proc/", "/sys/", "/bin/", "/sbin/", "/lib/", "/lib64/")
 IMAGE_ROOTS = {"/", "/usr", "/etc", "/var", "/run", "/opt", "/dev", "/proc", "/sys", "/bin", "/sbin", "/lib", "/lib64", "/dev/null"}
+
+# Names of files that hold a secret. A public file with such a name goes in PUBLIC with its reason.
+SECRET = re.compile(r"secret|token|password|credential|private|\.env$|\.key$|_key$", re.I)
+PUBLIC = {"/etc/appmage/endpoints.env": "the portal's address, which every account uses"}
 
 
 def inside(path, root):
@@ -50,6 +56,10 @@ def check(tree):
                 continue
             if info.st_mode & 0o022 and not (stat.S_ISDIR(info.st_mode) and info.st_mode & stat.S_ISVTX):
                 problems.append(f"{relative}: group/world-writable mode {stat.S_IMODE(info.st_mode):04o}")
+            if (stat.S_ISREG(info.st_mode) and info.st_mode & 0o004 and SECRET.search(name)
+                    and relative.startswith(("/etc/", "/var/", "/usr/share/factory/etc/")) and relative not in PUBLIC):
+                problems.append(f"{relative}: named like a secret and readable by every account ({stat.S_IMODE(info.st_mode):04o}); "
+                                "use 0600 or 0640, or name it in PUBLIC with its reason")
     return problems
 
 

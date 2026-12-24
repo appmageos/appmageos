@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 export default class DisksPanel {
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("DisksPanel") : (window.Logger ? new window.Logger("DisksPanel") : console));
@@ -172,14 +173,14 @@ export default class DisksPanel {
                         </span>
                       </div>
                       <span style="font-size:var(--os-text-xs, 11px); color:var(--os-text-secondary, var(--bs-secondary-color));">
-                        ${this.formatBytes(drive.sizeBytes)} · <code>${shell.escapeHtml(drive.path)}</code> · <span data-i18n="Bus">${shell.t("Bus")}</span>: ${(drive.transport || "internal").toUpperCase()}
+                        ${this.formatBytes(drive.sizeBytes)} · <code>${shell.escapeHtml(drive.path)}</code> · <span data-i18n="Bus">${shell.t("Bus")}</span>: ${escapeHtml((drive.transport || "internal").toUpperCase())}
                       </span>
                     </div>
                   </div>
 
                   <div>
                     ${!isPrimary ? `
-                      <button type="button" class="settings-btn text-danger btn-detach-pool-drive" data-id="${drive.deviceId}" data-name="${drive.name}" style="font-size:var(--os-text-xs, 11px); height:28px; padding:0 10px;">
+                      <button type="button" class="settings-btn text-danger btn-detach-pool-drive" data-id="${escapeHtml(drive.deviceId)}" data-name="${escapeHtml(drive.name)}" style="font-size:var(--os-text-xs, 11px); height:28px; padding:0 10px;">
                         <i class="bi bi-dash-circle"></i> <span data-i18n="Safely Detach Drive">${shell.t("Safely Detach Drive")}</span>
                       </button>
                     ` : `
@@ -290,11 +291,11 @@ export default class DisksPanel {
           <div style="display:flex; align-items:center; gap:10px;">
             ${smart.available ? `
               <span class="badge ${smart.passed ? "bg-success" : "bg-danger"}" style="font-size:var(--os-text-xs, 12px); padding:6px 10px;" title="${smart.passed ? "SMART Health Passed" : "SMART Health Failing"}">
-                <i class="bi bi-activity"></i> SMART ${smart.passed ? shell.t("Healthy") : shell.t("Failing")} (${smart.temperatureCelsius || 35}°C)
+                <i class="bi bi-activity"></i> SMART ${smart.passed ? shell.t("Healthy") : shell.t("Failing")} (${escapeHtml(smart.temperatureCelsius || 35)}°C)
               </span>
             ` : ""}
             ${isRemovable ? `
-              <button class="settings-btn btn-removable-action" data-id="${disk.deviceId}" data-action="eject" title="${shell.t("Safe Eject")}" style="font-size:var(--os-text-xs, 12px); height:32px; padding:0 12px;">
+              <button class="settings-btn btn-removable-action" data-id="${escapeHtml(disk.deviceId)}" data-action="eject" title="${shell.t("Safe Eject")}" style="font-size:var(--os-text-xs, 12px); height:32px; padding:0 12px;">
                 <i class="bi bi-eject-fill"></i> <span data-i18n="Eject">${shell.t("Eject")}</span>
               </button>
             ` : ""}
@@ -303,7 +304,7 @@ export default class DisksPanel {
                 <i class="bi bi-lock-fill"></i> ${shell.t("Pool / System Protected")}
               </span>
             ` : `
-              <button class="settings-btn text-danger btn-format-disk" data-id="${disk.deviceId}" data-name="${disk.name}" title="${shell.t("Erase & Format...")}" style="font-size:var(--os-text-xs, 12px); height:32px; padding:0 12px;">
+              <button class="settings-btn text-danger btn-format-disk" data-id="${escapeHtml(disk.deviceId)}" data-name="${escapeHtml(disk.name)}" title="${shell.t("Erase & Format...")}" style="font-size:var(--os-text-xs, 12px); height:32px; padding:0 12px;">
                 <i class="bi bi-trash3"></i> <span data-i18n="Format...">${shell.t("Format...")}</span>
               </button>
             `}
@@ -335,7 +336,7 @@ export default class DisksPanel {
                 }
 
                 return `
-                  <div class="partition-strip-part ${partClass}" style="width:${partPct}%;" title="${shell.escapeHtml(part.name)}: ${this.formatBytes(part.sizeBytes)} (${part.filesystem?.type || "unformatted"})">
+                  <div class="partition-strip-part ${partClass}" style="width:${partPct}%;" title="${shell.escapeHtml(part.name)}: ${this.formatBytes(part.sizeBytes)} (${escapeHtml(part.filesystem?.type || "unformatted")})">
                     ${shell.escapeHtml(partLabel)}
                   </div>
                 `;
@@ -374,7 +375,7 @@ export default class DisksPanel {
                     ` : ""}
 
                     ${!isPartSystem && isRemovable ? `
-                      <button type="button" class="settings-btn btn-part-mount-toggle" data-id="${part.deviceId}" data-action="${isMounted ? "unmount" : "mount"}" style="padding:3px 8px; font-size:var(--os-text-2xs); height:26px;">
+                      <button type="button" class="settings-btn btn-part-mount-toggle" data-id="${escapeHtml(part.deviceId)}" data-action="${isMounted ? "unmount" : "mount"}" style="padding:3px 8px; font-size:var(--os-text-2xs); height:26px;">
                         ${isMounted ? shell.t("Unmount") : shell.t("Mount")}
                       </button>
                     ` : ""}
@@ -514,7 +515,7 @@ export default class DisksPanel {
             <label style="font-size:var(--os-text-sm, 13px); font-weight:600; display:block; margin-bottom:6px; color:var(--os-text-primary, var(--bs-heading-color));" data-i18n="Select Hard Drive">${this.t("Select Hard Drive")}</label>
             <select name="deviceId" class="settings-select" style="width:100%;" required>
               ${eligibleDrives.map(d => `
-                <option value="${d.deviceId}">
+                <option value="${escapeHtml(d.deviceId)}">
                   ${shell.escapeHtml(d.model || d.name)} (${this.formatBytes(d.sizeBytes)}) - ${shell.escapeHtml(d.path)}
                 </option>
               `).join("")}

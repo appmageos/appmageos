@@ -8,6 +8,7 @@ down, or a pre-login private worker (whose replacement is part of the login desi
 import importlib.util
 import json
 import logging
+import os
 import pathlib
 import sys
 import tempfile
@@ -40,12 +41,16 @@ class RejoinTest(unittest.TestCase):
         self.root = pathlib.Path(self.tmp.name)
         patcher = mock.patch.object(MODULE, "REMOTE_ROOT", self.root)
         patcher.start()
+        owner = mock.patch.object(MODULE.remote_state, "OWNER", os.getuid())
+        owner.start()
+        self.addCleanup(owner.stop)
         self.addCleanup(patcher.stop)
         self.addCleanup(self.tmp.cleanup)
 
     def session(self, sid, **descriptor):
         (self.root / sid).mkdir()
         (self.root / sid / "descriptor.json").write_text(json.dumps({"sessionId": sid, "mode": "shadow", **descriptor}))
+        (self.root / sid / "descriptor.json").chmod(0o640)
 
     def reconnect(self, sid, active, **payload):
         service = Service()
@@ -61,6 +66,13 @@ class RejoinTest(unittest.TestCase):
         result, restarted = self.reconnect("s1", active=True, rejoin=True)
         self.assertEqual(restarted, [])
         self.assertEqual(result["state"], "media-rejoined")
+
+    def test_coming_back_starts_the_time_without_a_viewer_anew(self):
+        self.session("s5")
+        descriptor = self.root / "s5" / "descriptor.json"
+        os.utime(descriptor, (1, 1))
+        self.reconnect("s5", active=True, rejoin=True)
+        self.assertGreater(descriptor.stat().st_mtime, 1000, "also when the request brings no new token")
 
     def test_a_stopped_worker_is_restarted(self):
         self.session("s2")

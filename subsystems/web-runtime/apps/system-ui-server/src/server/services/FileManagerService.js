@@ -1,4 +1,4 @@
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import fs from "fs";
 import fsPromises from "node:fs/promises";
 import path from "path";
@@ -28,7 +28,7 @@ export default class FileManagerService extends BaseService {
     const fileServer = this.appServer.getFileServer();
     if (fileServer && typeof fileServer.registerHandler === "function") {
       this.log.info("FileManagerService: Registering local HTTP range-request file streaming endpoint at /api/files/stream");
-      fileServer.registerHandler("/api/files/stream", async (req, res) => {
+      fileServer.registerHandler("/api/files/stream", { access: "session", bytes: "user" }, async (req, res) => {
         try {
           const filePath = req.query.path;
           if (!filePath) {
@@ -117,8 +117,9 @@ export default class FileManagerService extends BaseService {
 
   // --- Directory Watcher Management ---
 
-  async watchDirectory(socketId, directoryPath) {
+  async watchDirectory(socketId, directoryPath, { pinned = null } = {}) {
     const resolvedPath = path.resolve(directoryPath);
+    if (pinned) return this.#watchPinned(socketId, resolvedPath, pinned);
     // async existence check (no sync I/O on the RPC path); the map is consulted only after it, so two racing calls
     // still share one watcher
     if (!(await fsPromises.stat(resolvedPath).catch(() => null))) return;
@@ -163,8 +164,33 @@ export default class FileManagerService extends BaseService {
     }
   }
 
+  /**
+   * Watches an open folder (open-places.js) and never lists it by its name again: for an installed app, which may not learn
+   * the names in a folder that took this one's place. Closes the places when it ends.
+   */
+  #watchPinned(socketId, resolvedPath, { places, at }) {
+    const key = `${resolvedPath}\0${socketId}`;
+    const before = this.activeWatches.get(key);
+    if (before) return places.close();
+    const pending = new Map();
+    const watcher = fs.watch(`${at}/.`, (kind, name) => {
+      if (!name) return;
+      clearTimeout(pending.get(name));
+      pending.set(name, setTimeout(async () => {
+        pending.delete(name);
+        const there = await fsPromises.lstat(`${at}/${name}`).catch(() => null);
+        if (!this.activeWatches.has(key)) return;
+        const event = !there ? "unlink" : kind === "change" ? "change" : there.isDirectory() ? "addDir" : "add";
+        this.appServer?.io?.to(socketId).emit("directory-changed", { directoryPath: resolvedPath, event, itemPath: path.join(resolvedPath, String(name)) });
+      }, 300));
+    });
+    watcher.on("error", (error) => this.log.error(`FileManagerService watcher error: ${error.message}`));
+    this.activeWatches.set(key, { clients: new Set([socketId]), watcher: { close: () => { for (const timer of pending.values()) clearTimeout(timer); watcher.close(); places.close().catch(() => {}); } } });
+  }
+
   unwatchDirectory(socketId, directoryPath) {
-    const resolvedPath = path.resolve(directoryPath);
+    const pinned = `${path.resolve(directoryPath)}\0${socketId}`;
+    const resolvedPath = this.activeWatches.has(pinned) ? pinned : path.resolve(directoryPath);
     if (!this.activeWatches.has(resolvedPath)) return;
 
     const entry = this.activeWatches.get(resolvedPath);
@@ -180,7 +206,7 @@ export default class FileManagerService extends BaseService {
   unwatchAllForClient(socketId) {
     for (const [dirPath, entry] of this.activeWatches.entries()) {
       if (entry.clients.has(socketId)) {
-        this.unwatchDirectory(socketId, dirPath);
+        this.unwatchDirectory(socketId, dirPath.split("\0")[0]);
       }
     }
   }
@@ -201,18 +227,18 @@ export default class FileManagerService extends BaseService {
   }
 
   // Direct children of one virtual folder, honest about what could not be represented.
-  async listArchiveDirectory(archivePath, virtualDirPath) {
-    const { children } = await this.virtualArchives.listDirectory(archivePath, virtualDirPath);
+  async listArchiveDirectory(archive, virtualDirPath) {
+    const { children } = await this.virtualArchives.listDirectory(archive, virtualDirPath);
     return children;
   }
 
-  async statArchiveEntry(archivePath, virtualPath) {
-    return this.virtualArchives.statEntry(archivePath, virtualPath);
+  async statArchiveEntry(archive, virtualPath) {
+    return this.virtualArchives.statEntry(archive, virtualPath);
   }
 
   // A private cached copy of one regular member.
-  async extractVirtualFile(archivePath, virtualFilePath) {
-    return this.virtualArchives.extract(archivePath, virtualFilePath);
+  async extractVirtualFile(archive, virtualFilePath) {
+    return this.virtualArchives.extract(archive, virtualFilePath);
   }
 }
 
@@ -283,7 +309,14 @@ export async function moveEntry(source, destination, { onConflict = "refuse", re
     const temporary = path.join(path.dirname(destination), `.${path.basename(destination)}.${crypto.randomUUID()}.part`);
     try {
       if (sourceInfo.isSymbolicLink()) await fsp.symlink(await fsp.readlink(source), temporary);
-      else await fsp.copyFile(source, temporary, fs.constants.COPYFILE_EXCL);
+      else {
+        const { openFile } = await import("../helpers/open-places.js");
+        const input = await openFile(source); // the file that was looked at, not what has its name by now
+        try {
+          if (!sameFileIdentity(sourceInfo, await input.stat())) throw moveError("SOURCE_CHANGED", "The source changed while it was being moved", { source });
+          await fsp.copyFile(`/proc/self/fd/${input.fd}`, temporary, fs.constants.COPYFILE_EXCL);
+        } finally { await input.close(); }
+      }
       if (onConflict === "replace") {
         await fsp.rename(temporary, destination);
       } else {
@@ -345,13 +378,13 @@ export async function moveEntry(source, destination, { onConflict = "refuse", re
  * `monitor` runs single-flight, one pass after another, and fails CLOSED: a monitor error stops the tool with the reason
  * MONITOR_FAILED, and a named limit stops it with that limit. Callers also run a final check after the exit.
  */
-export function runOwnedTool({ command, args, expectedUid = null, deadlineMs = 10 * 60_000, stderrCap = 64 * 1024, monitor = null, monitorMs = 500, termWaitMs = 5000, killWaitMs = 2000 }) {
+export function runOwnedTool({ command, args, stdio = [], expectedUid = null, deadlineMs = 10 * 60_000, stderrCap = 64 * 1024, monitor = null, monitorMs = 500, termWaitMs = 5000, killWaitMs = 2000 }) {
   if (typeof process.getuid === "function") {
     const uid = process.getuid();
     if (uid === 0) throw Object.assign(new Error("Archive tools do not run as root"), { code: "ROOT_NOT_ALLOWED" });
     if (expectedUid !== null && Number(expectedUid) !== uid) throw Object.assign(new Error("The session user does not match the requested user"), { code: "IDENTITY_MISMATCH" });
   }
-  const child = spawnProcess(command, args, { stdio: ["ignore", "ignore", "pipe"], shell: false, env: process.env });
+  const child = spawnProcess(command, args, { stdio: ["ignore", "ignore", "pipe", ...stdio], shell: false, env: childEnvironment() });
   let stderr = "";
   let exited = false;
   let exitInfo = null;

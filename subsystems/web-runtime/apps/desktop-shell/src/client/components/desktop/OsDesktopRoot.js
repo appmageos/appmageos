@@ -1,10 +1,12 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { wallpaperBackground } from "../../DesktopWallpaperBackground.js";
 import { WallpaperCrossfade, screenSizedUrl } from "../../WallpaperCrossfade.js";
+import { OutputBackdrops } from "../../OutputBackdrops.js";
+import { RemoteSignSurfaces } from "../../RemoteSignSurfaces.js";
 import { OsWindowManager, overlayBus, savePageCopy } from "@appmage/app-sdk/hosting";
-import { installUiController } from "@appmage/app-sdk/hosting";
+import { installUiController, isDeclaredComponent } from "@appmage/app-sdk/hosting";
 import { getEffectivePanelSettings, getEffectiveDockSettings } from "@appmage/app-sdk/presets";
-import { placeEdgeMenu } from "@appmage/app-sdk/hosting";
 import { assertMenuBuilderTarget } from "../../DesktopMenuTarget.js";
 import { contractError } from "@appmage/app-sdk/component";
 import { WindowResponsivenessBridge } from "./WindowResponsivenessBridge.js";
@@ -12,6 +14,8 @@ import { SessionEndPrompt } from "./SessionEndPrompt.js";
 import { SitePermissionBridge } from "./SitePermissionBridge.js";
 import { AppDownloadBridge } from "./AppDownloadBridge.js";
 import { AppWindowOptionsBridge } from "./AppWindowOptionsBridge.js";
+import { shellSurfaceId } from "../../ShellSurface.js";
+import { cssRectToLogical, edgeSurfaceCssPerLogical } from "../../CoordinateSpace.js";
 
 const DEFAULT_SHORTCUTS = {
   toggleLauncher: ["Meta", "Meta+A", "Meta+Space"],
@@ -69,13 +73,10 @@ export class OsDesktopRoot extends DesktopComponentBase {
   // Added all three here alongside the pre-existing refreshes.
   async onReconnect() {
     this.log.info("Socket connected/reconnected — refreshing session and desktop state.");
-    const existingToken = window.AIOS_OS_TOKEN || localStorage.getItem("appmage.osSessionToken");
-    if (existingToken) {
-      try {
-        await this._refreshSessionToken();
-      } catch (e) {
-        this.log.warn("Could not refresh session on reconnect:", e);
-      }
+    try {
+      await this._refreshSessionToken();
+    } catch (e) {
+      this.log.warn("Could not refresh session on reconnect:", e);
     }
     try {
       const wallpapers = await this.rpc("WallpaperRpc.getWallpapers");
@@ -126,7 +127,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
       if (win.element) {
         const titleEl = win.element.querySelector(".os-window-title");
         if (titleEl) {
-          titleEl.innerHTML = `<i class="bi bi-${win.icon || 'app-indicator'}"></i> ${this.escapeHtml(this.t(win.title))}`;
+          titleEl.innerHTML = `<i class="bi bi-${escapeHtml(win.icon || 'app-indicator')}"></i> ${this.escapeHtml(this.t(win.title))}`;
         }
         const minBtn = win.element.querySelector(".win-minimize");
         if (minBtn) minBtn.title = this.t("Minimize");
@@ -453,7 +454,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
     window.addEventListener("appmage-open-url", (e) => {
       const url = String(e.detail?.url || "");
       if (!url) return;
-      this.rpc("DesktopAppRegistryRpc.openUrl", { url }).catch((error) => this.log.warn(`Could not open ${url}:`, error));
+      this.rpc("DesktopAppRegistryRpc.openUrl", { url }).catch((error) => this.log.warn("Could not open an address from an app window", { error: error?.message }));
     });
     // Camera, location, notifications, ... for the pages in app windows (shell/src/site_permissions.rs).
     this._sitePermissions?.stop();
@@ -641,6 +642,11 @@ export class OsDesktopRoot extends DesktopComponentBase {
           if (desktop?.dataset) desktop.dataset.wallpaperTone = tone;
         },
       });
+      // The same on every other monitor; the server puts back their remembered arrangement.
+      this.outputBackdrops ||= new OutputBackdrops({
+        onChange: () => this.rpc("OSConfigurationRpc.displaysChanged").catch((error) => this.log.warn("Display change not reported:", error)),
+      });
+      this.outputBackdrops.show(backgroundStyle, this.wallpapers?.desktopConfig?.layout || "cover");
       this.wallpaperFade.show(backgroundStyle).catch((error) => this.log.warn("Showing the wallpaper failed:", error));
       // Follow theme's next picture, fetched ahead so the next change reads from the cache.
       const next = this.wallpapers?.desktopFollow?.next;
@@ -760,6 +766,10 @@ export class OsDesktopRoot extends DesktopComponentBase {
 
     this.applyPanelSettings();
     OsWindowManager.destroyWindow("dock");
+
+    // A panel that is hidden, covered or has no status area does not show an open remote session: this does.
+    this.remoteSign = new RemoteSignSurfaces({ rpc: (method) => this.rpc(method), panels: () => this.panelSettings?.panels });
+    void this.remoteSign.start(this.socket);
   }
 
   loadShortcuts() {
@@ -840,6 +850,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
   }
 
   recreatePanel() {
+    this.remoteSign?.update();
     const nextSignature = this.panelGeometrySignature();
     if (nextSignature === this._panelGeometrySignature) return;
     if (this._recreatePanelTimeout) {
@@ -992,7 +1003,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
     const sourceRegion = (key === "quick" || key === "calendar") ? "right" : "left";
     this.rpc("DesktopWindowRpc.openTransientSurface", {
       component: key, lane: key === "screenshot" ? "modal" : "interactive",
-      source: { coordinateSpace: "screen" }, anchor: { x: 0, y: 0, width: 0, height: 0 },
+      source: { coordinateSpace: "screen", surface: shellSurfaceId() }, anchor: { x: 0, y: 0, width: 0, height: 0 },
       placement: "center",
       behavior: { keyboard: "exclusive", dismissOnEscape: true, dismissOnOutsideClick: true, dismissOnFocusLoss: true, toggle: true },
       props: { sourceEdge: "top", sourceRegion }
@@ -1014,9 +1025,14 @@ export class OsDesktopRoot extends DesktopComponentBase {
       context_menu: "OsContextMenu",
       system_overlay: "OsSystemOverlay",
       dialog_overlay: "OsDialogOverlay",
+      remote_sign: "RemoteSessionSign",
       OsBrowserNewTab: "OsBrowserNewTab"
     };
-    const type = typeMap[overlayName] || overlayName;
+    const type = Object.hasOwn(typeMap, overlayName) ? typeMap[overlayName] : overlayName;
+    if (type === overlayName && !Object.values(typeMap).includes(type) && !isDeclaredComponent(type)) {
+      this.log.warn("The address names no shell surface");
+      return;
+    }
     const host = root.querySelector("#os-overlays");
     await this.createManagedComponent(type, host, { name: `overlay-${type}`, type });
     host.firstElementChild?.focus?.();
@@ -1339,7 +1355,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
       { type: "divider" },
       { type: "action", label: "Lock Screen", icon: "lock", action: "desktop_lock" }
     ];
-    this.spawnNativeContextMenu(x, y, "desktop", items);
+    this.spawnNativeContextMenu(x, y, "desktop", items, "", { surface: shellSurfaceId() });
   }
 
   showPanelContextMenu(x, y, source = {}) {
@@ -1420,7 +1436,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
       { type: "divider" },
       { type: "action", label: "Close Window", action: "win_close", winId: winObj.id }
     ];
-    this.spawnNativeContextMenu(x, y, "window", items);
+    this.spawnNativeContextMenu(x, y, "window", items, "", { surface: shellSurfaceId() });
   }
 
   showRequestedWindowContextMenu(data) {
@@ -1432,7 +1448,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
       { type: "divider" },
       { type: "action", label: "Close Window", action: "win_close", winId: data.winId }
     ];
-    this.spawnNativeContextMenu(data.x, data.y, "window", items, data.appId || "");
+    this.spawnNativeContextMenu(data.x, data.y, "window", items, data.appId || "", data);
   }
 
   spawnNativeContextMenu(x, y, type, items, appId = "", source = {}) {
@@ -1440,52 +1456,9 @@ export class OsDesktopRoot extends DesktopComponentBase {
     catch (error) { this.log.warn("Rejected stale context-menu publication", { code: error.code }); return Promise.resolve({ success: false, code: error.code }); }
     this.log.info(`spawnNativeContextMenu via RPC: ${type} at (${x}, ${y})`);
 
-    let finalX = x;
-    let finalY = y;
-
-    // Calculate dimensions & fit within screen boundary
-    const width = 220;
-    let calculatedHeight = 12;
-    items.forEach(item => {
-      if (item.type === "divider" || item.type === "separator") {
-        calculatedHeight += 9;
-      } else if (item.type === "header") {
-        calculatedHeight += 24;
-      } else {
-        calculatedHeight += 34;
-      }
-    });
-
-    const isPanelMenu = ["panel", "dock", "tray", "workspaces_switcher"].includes(type);
-    if (isPanelMenu) {
-      const sourcePanel = this.panelSettings?.panels?.find(panel => panel.id === source.sourcePanelId);
-      const position = source.sourceEdge
-        || sourcePanel?.position
-        || this.panelSettings?.panels?.[0]?.position
-        || "top";
-      const panelH = Number(source.sourceThickness || sourcePanel?.height
-        || this.panelSettings?.panels?.[0]?.height) || 48;
-      const margin = 10;
-      this.log.info(`spawnNativeContextMenu: isPanelMenu=true, position=${position}, panelH=${panelH}, y=${y}, x=${x}`);
-
-      const placed = placeEdgeMenu({
-        x: finalX, y: finalY, width, height: calculatedHeight,
-        viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
-        edge: position, gap: margin
-      });
-      finalX = placed.x;
-      finalY = placed.y;
-      this.log.info(`spawnNativeContextMenu adjusted to finalX=${finalX}, finalY=${finalY}`);
-    }
-
-    if (finalX + width > window.innerWidth) {
-      finalX = window.innerWidth - width - 10;
-    }
-    if (finalY + calculatedHeight > window.innerHeight) {
-      finalY = window.innerHeight - calculatedHeight - 10;
-    }
-    if (finalX < 0) finalX = 10;
-    if (finalY < 0) finalY = 10;
+    // Only where the menu was asked for; the overlay places it, knowing its real size and its monitor's.
+    // A panel's page sends its own anchor; anything else is a point of this page, which covers its monitor.
+    const anchor = source.anchor || cssRectToLogical({ x, y }, { cssPerLogical: edgeSurfaceCssPerLogical() });
 
     // The overlay covers the logical output so it can capture outside clicks.
     OsWindowManager.configureWindow("system_overlay", {
@@ -1497,8 +1470,8 @@ export class OsDesktopRoot extends DesktopComponentBase {
       ...(source.requestId ? { requestId: source.requestId } : {}),
       ...(source.desktopTarget ? { requireIdle: true, expectedController: source.overlayTarget, notAfter: source.expiresAt, deadlineMs: 10000 } : {}),
       component: "context_menu", lane: "interactive",
-      source: { appId, coordinateSpace: "screen" },
-      anchor: { x: finalX, y: finalY, width: 0, height: 0 }, placement: "bottom-start",
+      source: { appId, coordinateSpace: "output", ...(source.surface ? { surface: source.surface } : {}) },
+      anchor: { ...anchor, ...(source.anchor ? {} : { width: 0, height: 0 }) }, placement: "bottom-start",
       behavior: { keyboard: "navigation", dismissOnEscape: true, dismissOnOutsideClick: true, dismissOnFocusLoss: true, toggle: false },
       props: { type, items, appId, sourcePanelId: source.sourcePanelId, sourceEdge: source.sourceEdge }
     }).catch(err => { this.log.warn("Failed to send context menu config over RPC:", err); return { success: false, code: err.code || "MENU_OPEN_FAILED" }; });
@@ -1589,15 +1562,15 @@ export class OsDesktopRoot extends DesktopComponentBase {
 
         popup.innerHTML = `
           <div class="os-task-popup-header">
-            <div class="os-task-popup-title">${task.description || task.title || "Background Task"}</div>
+            <div class="os-task-popup-title">${escapeHtml(task.description || task.title || "Background Task")}</div>
             <button class="os-task-popup-close-btn" title="${this.t("Background task")}"><i class="bi bi-dash-lg"></i></button>
           </div>
-          <div class="os-task-popup-message">${task.message || "Starting..."}</div>
+          <div class="os-task-popup-message">${escapeHtml(task.message || "Starting...")}</div>
           <div class="os-task-popup-progress-container">
             <div class="os-task-popup-progress-bar">
-              <div class="os-task-popup-progress-fill" style="width: ${task.progress || 0}%"></div>
+              <div class="os-task-popup-progress-fill" style="width: ${escapeHtml(task.progress || 0)}%"></div>
             </div>
-            <div class="os-task-popup-progress-percent">${task.progress || 0}%</div>
+            <div class="os-task-popup-progress-percent">${escapeHtml(task.progress || 0)}%</div>
           </div>
           <div class="os-task-popup-footer">
             <label class="os-task-popup-pref">
@@ -1678,12 +1651,11 @@ export class OsDesktopRoot extends DesktopComponentBase {
    * the page loads. The app's page never gets the desktop's session or bridges.
    */
   async openExternalApp(id, windowInstanceId = null, width = null, height = null, iconPath = null, scope = null, appOptions = null, visible = undefined, scene = null) {
-    const token = window.AIOS_OS_TOKEN || localStorage.getItem("appmage.osSessionToken");
     let app;
     try {
       const response = await fetch("/api/session/app-token", {
         method: "POST", credentials: "same-origin", cache: "no-store",
-        headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        headers: { "content-type": "application/json" },
         body: JSON.stringify({ appId: id }),
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -1732,7 +1704,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
       const routeUrl = url || `http://localhost:${port}/desktop?overlay=${component}&windowInstanceId=${winInstanceId}`;
 
       const { OsWindowManager } = await import("@appmage/app-sdk/hosting");
-      this.log.info(`Launching component app ${id} as native window inside main shell. Instance: ${winInstanceId}, URL: ${routeUrl}`);
+      this.log.info(`Launching component app ${id} as native window inside main shell. Instance: ${winInstanceId}`);
 
       OsWindowManager.createWindow({
         id: winInstanceId,
@@ -1827,7 +1799,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
     winEl.innerHTML = `
       <div class="os-window-header">
         <span class="os-window-title">
-          <i class="bi bi-${icon || 'app-indicator'}"></i> ${this.escapeHtml(this.t(title))}
+          <i class="bi bi-${escapeHtml(icon || 'app-indicator')}"></i> ${this.escapeHtml(this.t(title))}
         </span>
         <div class="os-window-controls">
           <button class="win-btn win-minimize" title="${this.t("Minimize")}"><i class="bi bi-dash"></i></button>

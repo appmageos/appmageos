@@ -83,7 +83,9 @@ test("status says joined-but-unreachable with the reason, and carries the mesh s
   assert.equal(status.agentConnected, false);
   assert.equal(status.remoteAccessEnabled, false);
   assert.equal(status.agentLink.label, "Joined, can't reach the portal");
-  assert.match(status.agentLink.reason, /ECONNREFUSED/);
+  // The person reads plain words; the raw error is only in the log.
+  assert.equal(status.agentLink.code, "unreachable");
+  assert.equal(status.agentLink.reason, "The portal can't be reached right now.");
   assert.deepEqual(status.supernet, mesh, "the §7.6 object as it is");
   for (const gone of ["connected", "needsLogin", "pendingSetup", "serviceEnabled", "serviceActive", "managementUrl"]) {
     assert.ok(!(gone in status.supernet), `no baseline VPN field ${gone}`);

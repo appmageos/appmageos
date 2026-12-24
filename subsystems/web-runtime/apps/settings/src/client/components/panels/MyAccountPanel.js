@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 const AVATAR_PRESETS = [
   { id: "preset-blue", name: "Astronaut Blue", gradient: "linear-gradient(135deg, #3b82f6, #1d4ed8)", icon: "bi bi-person-fill" },
   { id: "preset-purple", name: "Cosmic Purple", gradient: "linear-gradient(135deg, #8b5cf6, #6d28d9)", icon: "bi bi-stars" },
@@ -34,15 +35,7 @@ export default class MyAccountPanel {
     return key;
   }
 
-  esc(text) {
-    if (!text) return "";
-    return String(text)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
+  esc(text) { return escapeHtml(text); }
 
   async load() {
     try {
@@ -73,14 +66,14 @@ export default class MyAccountPanel {
     if (acc.hasAvatar && acc.avatarPath) {
       return `
         <div class="my-account-avatar-img-wrap" style="width: 88px; height: 88px; border-radius: 50%; overflow: hidden; border: 3px solid var(--os-accent, #3b82f6); box-shadow: 0 4px 16px color-mix(in srgb, var(--os-shadow-color) 25%, transparent); background: var(--os-surface-3, #1e293b); flex-shrink: 0; position: relative;">
-          <img src="/api/fs/read?path=${encodeURIComponent(acc.avatarPath)}&t=${avatarTimestamp}" alt="${this.esc(displayName)}" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.parentElement.innerHTML='<div class=\\'my-account-avatar-fallback\\'>${initial}</div>'">
+          <img src="/api/fs/read?path=${encodeURIComponent(acc.avatarPath)}&t=${avatarTimestamp}" alt="${this.esc(displayName)}" style="width: 100%; height: 100%; object-fit: cover;" data-img-fallback="next"><div class="my-account-avatar-fallback" style="display: none;">${escapeHtml(initial)}</div>
         </div>
       `;
     }
 
     return `
       <div class="my-account-avatar-fallback" style="width: 88px; height: 88px; border-radius: 50%; background: linear-gradient(135deg, var(--os-accent, #3b82f6), #1d4ed8); color: var(--os-on-color); display: grid; place-items: center; font-size: calc(var(--os-text-base) * 2.571); font-weight: 700; flex-shrink: 0; box-shadow: 0 4px 16px color-mix(in srgb, var(--os-accent) 35%, transparent); border: 3px solid color-mix(in srgb, var(--os-text-primary) 15%, transparent);">
-        ${initial}
+        ${escapeHtml(initial)}
       </div>
     `;
   }
@@ -328,11 +321,11 @@ export default class MyAccountPanel {
           <div class="my-account-meta-table">
             <div class="my-account-meta-item">
               <span class="my-account-meta-label" data-i18n="User ID (UID)">User ID (UID)</span>
-              <span class="my-account-meta-val">${acc.uid ?? 1000}</span>
+              <span class="my-account-meta-val">${escapeHtml(acc.uid ?? 1000)}</span>
             </div>
             <div class="my-account-meta-item">
               <span class="my-account-meta-label" data-i18n="Primary Group (GID)">Primary Group (GID)</span>
-              <span class="my-account-meta-val">${acc.gid ?? 1000}</span>
+              <span class="my-account-meta-val">${escapeHtml(acc.gid ?? 1000)}</span>
             </div>
             <div class="my-account-meta-item">
               <span class="my-account-meta-label" data-i18n="Home Directory">Home Directory</span>
@@ -374,6 +367,7 @@ export default class MyAccountPanel {
         const realName = container.querySelector("#input-my-realname")?.value.trim();
         const shellPath = container.querySelector("#select-my-shell")?.value;
 
+        if (/[<>"\p{Cc}]/u.test(realName || "")) { shell.showStatus?.(shell.t("A name can't contain <, >, \" or line breaks."), "error"); return; }
         if (btnSave) btnSave.disabled = true;
         try {
           await shell.rpc("SystemRpc.updateMyProfile", { realName, shell: shellPath });

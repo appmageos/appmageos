@@ -276900,5 +276900,12 @@ export {
   locale as UniverDesignEnUS,
   Univer,
   Tools,
-  LocaleType
+  LocaleType,
+  ICommandService,
+  SheetInterceptorService,
+  INTERCEPTOR_POINT,
+  InterceptorEffectEnum,
+  CustomCommandExecutionError,
+  SheetsSelectionsService,
+  IEditorBridgeService
 };

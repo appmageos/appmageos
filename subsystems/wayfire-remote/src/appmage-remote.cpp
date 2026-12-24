@@ -16,6 +16,10 @@
 #include "switcher/appmage-switcher.hpp"
 #include "mirror/mirror-manager.hpp"
 #include "events/event-stream.hpp"
+#include "input/touchpad-gestures.hpp"
+#include "outputs/mirror-shape.hpp"
+#include "outputs/sign-layer.hpp"
+#include "outputs/window-return.hpp"
 #include "common/overview-windows.hpp"
 #include "common/renderer-lost.hpp"
 #include "common/client-queue.hpp"
@@ -50,6 +54,8 @@ constexpr const char *SET_VIEW_GEOMETRY = "appmage/set-view-geometry";
 // Where an app's next window goes, applied as it is mapped (before its first frame), so a mini
 // window does not appear centred and then glide to its corner (wake word, 2026-12-05).
 constexpr const char *PLACE_NEXT = "appmage/place-next";
+// As if somebody moved the mouse: screens that sleep come on. A lock stays.
+constexpr const char *WAKE_SCREENS = "appmage/wake-screens";
 constexpr const char *LAUNCHER_COMMAND =
     "curl -s --unix-socket /run/appmage/sessions/$(id -u)/runtime.sock "
     "-X POST http://localhost/api/shortcut -d action=launcher";
@@ -209,7 +215,11 @@ class appmage_remote_plugin_t : public wf::plugin_interface_t
         }
     }
 
-    wf::signal::connection_t<wf::view_mapped_signal> on_view_mapped = [this] (wf::view_mapped_signal*) { windows_changed(); };
+    wf::signal::connection_t<wf::view_mapped_signal> on_view_mapped = [this] (wf::view_mapped_signal *ev)
+    {
+        wf::sign_layer::keep_on_top(ev->view);
+        windows_changed();
+    };
     wf::signal::connection_t<wf::view_unmapped_signal> on_view_unmapped = [this] (wf::view_unmapped_signal*) { windows_changed(); };
     wf::signal::connection_t<wf::view_geometry_changed_signal> on_view_geometry =
         [this] (wf::view_geometry_changed_signal*) { windows_changed(); };
@@ -619,6 +629,8 @@ class appmage_remote_plugin_t : public wf::plugin_interface_t
     }
 
     wf::renderer_lost::listener_t renderer_lost;
+    wf::mirror_shape::mirror_shape_t mirror_shape;
+    wf::window_return::window_return_t window_return;
 
   public:
     void init() override
@@ -709,17 +721,32 @@ class appmage_remote_plugin_t : public wf::plugin_interface_t
         {
             return place_next(request);
         });
+        ipc->register_method(WAKE_SCREENS, [] (wf::json_t)
+        {
+            // Wayfire's idle plugin only lights the screens at the first sign of somebody; the next one starts
+            // the timer that lets them sleep again. A mouse gives many.
+            wf::get_core().seat->notify_activity();
+            wf::get_core().seat->notify_activity();
+            return wf::ipc::json_ok();
+        });
         wf::get_core().tx_manager->connect(&on_new_tx);
         wf::surface_host::surface_host_manager_t::instance().init(ipc.get());
         wf::switcher::appmage_switcher_manager_t::instance().init();
         wf::mirror::mirror_manager_t::instance().init(ipc.get());
         wf::events::event_stream_t::instance().init(ipc.get());
+        wf::touchpad::gestures_t::instance().init(ipc.get());
+        mirror_shape.init();
+        window_return.init();
     }
 
     void fini() override
     {
         renderer_lost.disconnect();
+        window_return.fini();
+        wf::under_lock::fini();
+        mirror_shape.fini();
         windows_timer.disconnect();
+        wf::touchpad::gestures_t::instance().fini();
         wf::events::event_stream_t::instance().fini();
         wf::mirror::mirror_manager_t::instance().fini();
         wf::switcher::appmage_switcher_manager_t::instance().fini();
@@ -735,6 +762,7 @@ class appmage_remote_plugin_t : public wf::plugin_interface_t
         ipc->unregister_method(TOGGLE_EXPO);
         ipc->unregister_method(FOCUS_VIEW);
         ipc->unregister_method(PLACE_NEXT);
+        ipc->unregister_method(WAKE_SCREENS);
         on_new_tx.disconnect();
         ipc->unregister_method(SET_VIEW_GEOMETRY);
         subscribers.clear();

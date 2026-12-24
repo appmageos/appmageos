@@ -1,3 +1,4 @@
+import { vettedFetch } from "../../../../../system-ui-server/src/server/helpers/vetted-fetch.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -95,7 +96,7 @@ export class MediaResourceService {
   async parsePlaylist(playlistPathOrUrl) {
     let content = "";
     if (playlistPathOrUrl.startsWith("http://") || playlistPathOrUrl.startsWith("https://")) {
-      const res = await fetch(playlistPathOrUrl);
+      const res = await vettedFetch(playlistPathOrUrl, { signal: AbortSignal.timeout(20_000) }, { reach: "network" });
       if (!res.ok) throw new Error(`Failed to fetch playlist: HTTP ${res.status}`);
       content = await res.text();
     } else {

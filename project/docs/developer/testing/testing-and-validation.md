@@ -13,7 +13,9 @@ Validation should match the boundary changed. Syntax checks alone do not establi
 
 Every change: run `just test-all` before a pull request. It is the one entry point CI runs
 (`.github/workflows/check.yml`): documentation checks, `just agent-catalogue --check`, the
-private-names check and every app's own suite. It needs only Node.js and Bun and finishes in a few
+private-names check, every test in `tests/` and `scripts/` and every app's own suite. A new test
+file there runs by itself; one that can't run on every computer is listed with its reason in
+`scripts/run-loose-tests.mjs`. It needs only Node.js and Bun and finishes in a few
 minutes; Terminal's suite also needs `just pty-helper build` and Studio's needs `ffmpeg`.
 
 | Change | Minimum useful validation |

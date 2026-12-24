@@ -1,6 +1,7 @@
 import { command } from "@appmage/app-sdk/component";
 import { contractError } from "@appmage/app-sdk/component";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
+import { shellSurfaceId } from "../../ShellSurface.js";
 
 function nativeWindow(windows, args) {
   if (!Array.isArray(windows)) throw contractError("STATE_UNAVAILABLE", "Native window inventory unavailable");
@@ -104,8 +105,11 @@ export class WindowControlsApplet extends DesktopComponentBase {
         this.panel.rpc("DesktopWindowRpc.requestContextMenu", {
           type: "window",
           winId: this.panel.activeWindowId,
+          surface: shellSurfaceId(),
           x: e.clientX,
-          y: e.clientY
+          y: e.clientY,
+          anchor: this.panel.anchorFor?.({ x: e.clientX, y: e.clientY }),
+          sourceEdge: this.panelContext?.position || this.panel.panelContext?.position
         }).catch(() => {});
       }
     });

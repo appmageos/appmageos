@@ -609,7 +609,7 @@ test("getFileDigest refuses a member with an undeclared size before any extracti
     await writeFile(wrapper, `import json, subprocess, sys, os
 REAL = ${JSON.stringify(HELPER)}
 if sys.argv[1] == "list":
-    out = subprocess.run([sys.executable, "-I", REAL] + sys.argv[1:], capture_output=True, text=True).stdout
+    out = subprocess.run([sys.executable, "-I", REAL] + sys.argv[1:], capture_output=True, text=True, close_fds=False).stdout
     data = json.loads(out)
     for entry in data["entries"]: entry["size"] = None
     sys.stdout.write(json.dumps(data) + "\\n")

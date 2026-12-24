@@ -33,10 +33,11 @@ BASE_CONFIG = pathlib.Path("/etc/greetd/wayfire-login.ini")
 STEPS = (1.0, 1.25, 1.5, 1.75, 2.0)
 MAX_SCREENS = 16
 MAX_FILE_BYTES = 16 * 1024
-# The sign-in page with its error line and the recovery-key link is 664 px high (measured 2026-12-17 from
-# OsLoginShell's own styles). Below that the network and power buttons leave the screen.
+# The sign-in page with its longest error line and the recovery-key link needs 505 px of height in its
+# short-screen layout (Tamil, the longest of the five languages; English needs 469). Measured 2026-12-22 in
+# WebKit by desktop-shell/tests/browser/sign-in-height/run.sh, which fails when this number is too small.
 MIN_LOGICAL_WIDTH = 800
-MIN_LOGICAL_HEIGHT = 664
+MIN_LOGICAL_HEIGHT = 505
 # At a cold boot the graphics driver may still be finding its screens.
 SCREEN_WAIT_S = 1.5
 # The recommended scale for a screen nobody chose one for (so people see a
@@ -218,7 +219,8 @@ def remember(scales, state=STATE, drm=DRM):
         return saved
     record = {"schemaVersion": 1,
               "screens": [{"id": name, "scale": step} for name, step in list(screens.items())[-MAX_SCREENS:]]}
-    state.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    state.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(state.parent, 0o755)  # whatever Root1's umask is: the greeter passes through
     descriptor, temporary = tempfile.mkstemp(prefix=".sign-in-scale.", dir=state.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as output:
@@ -272,15 +274,20 @@ def main(argv):
     if argv == ["--recommend"]:
         # For the desktop session (Display.js): {connector: scale}; {} when anything goes wrong.
         try:
-            sys.stdout.write(json.dumps(recommendations()) + "\n")
+            sys.stdout.write(json.dumps(recommendations(DRM)) + "\n")
         except Exception as error:  # noqa: BLE001 - a recommendation never stops anything
             sys.stderr.write(f"recommended scale not read: {type(error).__name__}\n")
             sys.stdout.write("{}\n")
         return 0
+    # --base: the configuration to add the scales to (start-login-shell passes the one with the
+    # system keyboard, appmage_keyboard.py); the shipped one by default.
+    base = BASE_CONFIG
+    if len(argv) == 4 and argv[2] == "--base":
+        base, argv = pathlib.Path(argv[3]), argv[:2]
     if len(argv) != 2 or argv[0] != "--greeter-config":
         return 2
     try:
-        if write_greeter_config(pathlib.Path(argv[1])):
+        if write_greeter_config(pathlib.Path(argv[1]), base=base):
             sys.stdout.write(f"{argv[1]}\n")
     except Exception as error:  # noqa: BLE001 - the sign-in screen must start whatever happens here
         sys.stderr.write(f"sign-in scale not applied: {type(error).__name__}\n")

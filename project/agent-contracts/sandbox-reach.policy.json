@@ -1,0 +1,312 @@
+{
+  "schemaVersion": 1,
+  "about": "What an installed app can reach, each entry with its reason. Checked by scripts/check-sandbox-reach.mjs against app-runtime/AppSandbox.js and permissions/AppPermissions.js. Add an entry only for something every app needs.",
+  "unit": {
+    "--user": "Runs in the person's own service manager, never as root.",
+    "--quiet": "Only keeps systemd-run from printing.",
+    "--expand-environment=no": "Values are passed on as they are; nothing in them is expanded.",
+    "--socket-property=ListenStream={socket}": "The app's own socket, which only the session server connects to.",
+    "--socket-property=SocketMode=0600": "Only the person's account can connect to the app's socket.",
+    "--socket-property=RemoveOnStop=yes": "The socket goes away with the unit.",
+    "TemporaryFileSystem=/:ro": "The root starts empty and read-only: what is not listed here does not exist for the app.",
+    "TemporaryFileSystem=/run:ro": "Empty: no session bus, display, transport or system socket.",
+    "BindReadOnlyPaths=/usr/lib": "The system libraries the runtime and an app's own native modules load; the public OS files, read-only.",
+    "BindReadOnlyPaths=/lib": "The system libraries the runtime and an app's own native modules load; the public OS files, read-only.",
+    "BindReadOnlyPaths=-/lib64": "The system libraries the runtime and an app's own native modules load; the public OS files, read-only.",
+    "BindReadOnlyPaths=-/usr/lib64": "The system libraries the runtime and an app's own native modules load; the public OS files, read-only.",
+    "BindReadOnlyPaths=-/usr/share/zoneinfo": "Time zone data, for dates in the person's zone.",
+    "BindReadOnlyPaths=-/etc/ld.so.cache": "The library index the loader reads.",
+    "BindReadOnlyPaths=-/etc/localtime": "The computer's time zone.",
+    "BindReadOnlyPaths=/usr/bin/env": "Starts the runtime with only the listed environment.",
+    "BindReadOnlyPaths={runtime}": "The JavaScript runtime the backend runs on.",
+    "BindReadOnlyPaths={package}:/srv/app": "The app's own package, read-only.",
+    "BindReadOnlyPaths={sdk}:/srv/node_modules/@appmage/app-sdk": "The backend SDK, read-only.",
+    "BindPaths={data}:/srv/data": "The app's own data folder: the only place it keeps anything.",
+    "InaccessiblePaths=-/sys": "Hardware and kernel details are not for apps.",
+    "NoExecPaths=/srv/data": "What an app writes or downloads cannot be run.",
+    "NoExecPaths=/tmp": "What an app writes cannot be run.",
+    "NoExecPaths=/var/tmp": "What an app writes cannot be run.",
+    "NoExecPaths=/dev": "Nothing under /dev, shared memory included, can be run.",
+    "PrivateTmp=yes": "Its own temporary folders, removed with the unit.",
+    "PrivateDevices=yes": "Only null, zero, random and the like; no hardware.",
+    "DevicePolicy=closed": "The same rule in the unit's device list.",
+    "WorkingDirectory=/srv/app": "Starts in its own package.",
+    "UMask=0077": "Files it makes are the person's alone.",
+    "PrivatePIDs=yes": "It sees and signals only its own processes.",
+    "ProtectProc=invisible": "Other accounts' processes stay hidden in /proc.",
+    "ProcSubset=pid": "/proc holds only its own processes, no system details.",
+    "PrivateIPC=yes": "No shared memory or message queues with other programs.",
+    "KeyringMode=private": "No access to the session's kernel keys.",
+    "PrivateNetwork=yes": "No network, this computer's own addresses included; the host fetches for it.",
+    "RestrictAddressFamilies=AF_UNIX": "No socket type but the one its connection to the host uses.",
+    "NoNewPrivileges=yes": "Nothing it starts can gain privileges.",
+    "CapabilityBoundingSet=": "No privileges.",
+    "AmbientCapabilities=": "No privileges passed on.",
+    "RestrictNamespaces=yes": "It cannot build a namespace of its own.",
+    "RestrictSUIDSGID=yes": "It cannot make files that run as someone else.",
+    "LockPersonality=yes": "The execution domain is fixed.",
+    "RestrictRealtime=yes": "It cannot take the processor from the desktop.",
+    "SystemCallArchitectures=native": "Only the computer's own system call table.",
+    "SystemCallFilter=@system-service": "The list of system calls ordinary services need.",
+    "SystemCallFilter=~@privileged @resources": "Without the privileged and resource-limit calls in that list.",
+    "ProtectKernelTunables=yes": "Kernel settings are read-only.",
+    "ProtectKernelModules=yes": "No kernel modules.",
+    "ProtectKernelLogs=yes": "No kernel log.",
+    "ProtectControlGroups=yes": "Control groups are read-only.",
+    "ProtectClock=yes": "It cannot set the clock.",
+    "ProtectHostname=yes": "It cannot change the host name.",
+    "MemoryMax=256M": "Bounded memory, so an app cannot slow the desktop.",
+    "MemoryHigh=192M": "Reclaims before the limit is reached.",
+    "TasksMax=64": "Bounded number of processes and threads.",
+    "CPUWeight=50": "Below the desktop when the processor is busy.",
+    "IOWeight=50": "Below the desktop when the disk is busy.",
+    "OOMScoreAdjust=700": "Ends before the desktop when memory runs out.",
+    "KillMode=control-group": "Everything it started ends with it.",
+    "TimeoutStopSec=5": "Two seconds to save, then it is ended.",
+    "command=/usr/bin/env -i {runtime} /srv/app/src/server/main.js": "Starts the app's entry file with an empty environment plus the listed variables."
+  },
+  "environment": {
+    "HOME": {
+      "values": [
+        "/srv/data"
+      ],
+      "why": "Its data folder, where runtimes keep their files."
+    },
+    "TMPDIR": {
+      "values": [
+        "/tmp"
+      ],
+      "why": "Its own temporary folder."
+    },
+    "LANG": {
+      "values": [
+        "C.UTF-8"
+      ],
+      "why": "UTF-8 text; the person's language comes from the SDK."
+    },
+    "LISTEN_FDS": {
+      "values": [
+        "1"
+      ],
+      "why": "Says that its socket is already open."
+    },
+    "APPMAGE_APP_DATA": {
+      "values": [
+        "/srv/data"
+      ],
+      "why": "Where its data folder is."
+    },
+    "APPMAGE_APP_ID": {
+      "values": [
+        "{id}"
+      ],
+      "why": "Its own id."
+    },
+    "APPMAGE_APP_VERSION": {
+      "values": [
+        "{version}"
+      ],
+      "why": "Its own version."
+    },
+    "APPMAGE_IDLE_MS": {
+      "values": [
+        "60000"
+      ],
+      "why": "When to stop itself after the last call."
+    },
+    "APPMAGE_NETWORK": {
+      "values": [
+        "none",
+        "broker"
+      ],
+      "why": "Whether fetch() goes to the host (the manifest names a site) or nowhere."
+    }
+  },
+  "silentPermissions": {
+    "own-data": {
+      "why": "The app's own state, commands and data folder; checked to be its own on every call.",
+      "methods": [
+        "AppBackendRpc.runCommand",
+        "AppBackendRpc.waitForChanges",
+        "AppStateRpc.clearAppState",
+        "AppStateRpc.getAppState",
+        "AppStateRpc.setAppState",
+        "FileManagerRpc.getAppDataFolder"
+      ]
+    },
+    "system-basics": {
+      "why": "The theme to draw itself in, light or dark, and whether the computer is online. Nothing about the person's data, and nothing it can change.",
+      "methods": [
+        "OSConfigurationRpc.getAppearanceTheme",
+        "OSConfigurationRpc.getThemeTokens",
+        "PlatformRpc.getConnectivity",
+        "PlatformRpc.waitForConnectivity"
+      ]
+    },
+    "file-picker": {
+      "why": "Opens the system's own picker; the app gets only what the person picks there, and can check again only what it was given.",
+      "methods": [
+        "FileManagerRpc.pickFiles",
+        "FileManagerRpc.validatePickerSelection"
+      ]
+    },
+    "clipboard.write": {
+      "why": "Puts text the person can see on the clipboard; reading it is a separate question.",
+      "methods": [
+        "ClipboardRpc.write"
+      ]
+    },
+    "notifications": {
+      "why": "Shows a notification under the app's own name; turned off per app in Settings.",
+      "methods": [
+        "NotificationRpc.receiveNotification"
+      ]
+    }
+  },
+  "unitStarters": {
+    "mkosi.extra/usr/lib/appmage/appmage-installerd.py": {
+      "calls": 2,
+      "why": "The installer's own helper programs during an installation; no app exists then."
+    },
+    "mkosi.extra/usr/lib/appmage/appmage-remote-session-cleanup": {
+      "calls": 1,
+      "why": "Runs only itself again, with 'close' and a checked session id, to have Root1 close a shared screen that nobody watches; no app's code."
+    },
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/agent_commands.py": {
+      "calls": 4,
+      "why": "The administrator command the person approved, in its own unit; also names systemd-run among the commands it refuses."
+    },
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/android_box.py": {
+      "calls": 1,
+      "why": "The first setup of the Android Box, a program of the OS."
+    },
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/system_update.py": {
+      "calls": 1,
+      "why": "The check of a downloaded system update, a program of the OS without device access."
+    },
+    "mkosi.extra/usr/lib/appmage/appmage_storage_server/db_export.py": {
+      "calls": 4,
+      "why": "The export of a database for a backup, as the person's account; a program of the OS."
+    },
+    "mkosi.extra/usr/lib/appmage/appmage_storage_server/tool_unit.py": {
+      "calls": 2,
+      "why": "The OS's own rclone and restic, for sync and backup: as the person whose files they are, or as root in a view that holds only the folders of that run, with the reason logged. The program and its options come from worker_handlers.py; no installed app's code runs through it."
+    },
+    "mkosi.extra/usr/lib/appmage/box_camera.py": {
+      "calls": 1,
+      "why": "The camera link of an Android Box, a program of the OS."
+    },
+    "scripts/just/assistant-task-corpus.sh": {
+      "calls": 1,
+      "why": "Development tool: starts the Assistant test run on a test machine."
+    },
+    "scripts/just/desktop-latency.sh": {
+      "calls": 1,
+      "why": "Development tool: measures the desktop on a test machine."
+    },
+    "scripts/just/engine-survey.sh": {
+      "calls": 1,
+      "why": "Development tool: surveys the web engine on a test machine."
+    },
+    "scripts/just/mesh-accept.sh": {
+      "calls": 2,
+      "why": "Development tool: switches a test machine's network off and on again for a relay test."
+    },
+    "scripts/just/mesh-dev-portal.sh": {
+      "calls": 2,
+      "why": "Development tool: runs the relay and its signer on the developer's computer."
+    },
+    "scripts/just/test-webkit-live.sh": {
+      "calls": 1,
+      "why": "Development tool: runs the web engine benchmark on a test machine."
+    },
+    "scripts/just/test-webkit-parity.sh": {
+      "calls": 1,
+      "why": "Development tool: runs the web engine comparison on a test machine."
+    },
+    "scripts/just/test-webkit-phases.sh": {
+      "calls": 4,
+      "why": "Development tool: runs the web engine timing test on a test machine."
+    },
+    "scripts/lib/installer-e2e.sh": {
+      "calls": 3,
+      "why": "Development tool: timers and helpers of the installer test on a test machine."
+    },
+    "scripts/showcase/fixtures.mjs": {
+      "calls": 2,
+      "why": "Development tool: serves the demo pages of a recording on a test machine."
+    },
+    "subsystems/web-runtime/apps/studio/src/server/render/OfflineRenderer.js": {
+      "calls": 2,
+      "why": "Studio's own encoder and page renderer, with a memory limit; Studio is part of the OS."
+    },
+    "subsystems/web-runtime/apps/system-ui-server/src/server/ai/LocalAiOrchestrator.js": {
+      "calls": 1,
+      "why": "The local AI model servers of the OS, with a memory limit."
+    },
+    "subsystems/web-runtime/apps/system-ui-server/src/server/ai/permissions/PermissionProfiles.js": {
+      "calls": 1,
+      "why": "Only names systemd-run, to judge a command the Assistant wants to run."
+    },
+    "subsystems/web-runtime/apps/system-ui-server/src/server/ai/privileged/PrivilegedCommand.js": {
+      "calls": 2,
+      "why": "Only names systemd-run among the administrator commands it refuses."
+    },
+    "subsystems/web-runtime/apps/system-ui-server/src/server/ai/sandbox/AgentSandbox.js": {
+      "calls": 1,
+      "why": "The Assistant's commands in the Assistant's own sandbox."
+    },
+    "subsystems/web-runtime/apps/system-ui-server/src/server/app-runtime/AppBackendHost.js": {
+      "calls": 2,
+      "why": "The one place an installed app's backend starts, with the options app-runtime/AppSandbox.js makes."
+    },
+    "subsystems/web-runtime/apps/system-ui-server/src/server/creations/CreationRender.js": {
+      "calls": 1,
+      "why": "The run check of a creation: the web engine shows its pages inside the engine's own sandbox, with a memory limit."
+    },
+    "subsystems/web-runtime/apps/system-ui-server/src/server/helpers/os-config/Accessibility.js": {
+      "calls": 1,
+      "why": "The screen reader, a program of the OS."
+    },
+    "subsystems/web-runtime/apps/system-ui-server/src/server/services/OSProcessService.js": {
+      "calls": 2,
+      "why": "Programs the person opens from the desktop (Linux, Flatpak and Box programs); an installed .appmage app opens as a window of the shell, not through here."
+    },
+    "subsystems/web-runtime/apps/system-ui-server/src/server/services/PowerService.js": {
+      "calls": 2,
+      "why": "The idle watcher and the hold that keeps the computer awake; programs of the OS."
+    }
+  },
+  "userUnits": {
+    "mkosi.extra/etc/systemd/user/wayland-wm@.service.d/log-redirect-fix.conf": "Setting for the compositor: where its log goes.",
+    "mkosi.extra/etc/systemd/user/wireplumber.service.d/appmage-home-fix.conf": "Setting for the sound service: which home folder it uses.",
+    "mkosi.extra/usr/lib/systemd/user/app-@autostart.service.d/order-after-desktop.conf": "Setting for programs the person starts at login: they wait for the desktop.",
+    "mkosi.extra/usr/lib/systemd/user/app.slice.d/10-oomd-defaults.conf": "Setting: what happens to programs when memory runs out.",
+    "mkosi.extra/usr/lib/systemd/user/appmage-box-audio@.service": "Sound and microphone of an Android Box.",
+    "mkosi.extra/usr/lib/systemd/user/appmage-box-session@.service": "Desktop services of a Box.",
+    "mkosi.extra/usr/lib/systemd/user/appmage-capture-portal.service": "The question before another program gets the screen.",
+    "mkosi.extra/usr/lib/systemd/user/appmage-clipboard-history.service": "The clipboard history of the desktop.",
+    "mkosi.extra/usr/lib/systemd/user/appmage-clipboard-sync.service": "Keeps the clipboard of X11 and Wayland programs the same.",
+    "mkosi.extra/usr/lib/systemd/user/appmage-io-monitor.service": "Diagnostic monitor of disk and memory stalls.",
+    "mkosi.extra/usr/lib/systemd/user/appmage-log-keeper.service": "Copies the session logs from memory to the disk.",
+    "mkosi.extra/usr/lib/systemd/user/appmage-streamd.service": "Remote desktop streaming.",
+    "mkosi.extra/usr/lib/systemd/user/appmage-whatsapp@.service": "The WhatsApp bridge of Unified Chat, a program of the OS in its own sandbox.",
+    "mkosi.extra/usr/lib/systemd/user/dbus-broker.service.d/oom-protect.conf": "Setting: the message bus is kept when memory runs out.",
+    "mkosi.extra/usr/lib/systemd/user/os-shell-lock.service": "The lock screen.",
+    "mkosi.extra/usr/lib/systemd/user/service.d/10-appmage-journal-level.conf": "Setting for every service: how much it logs.",
+    "mkosi.extra/usr/lib/systemd/user/spice-vdagent.service.d/appmage-vdagent.conf": "Setting for the clipboard and display helper of a virtual machine.",
+    "mkosi.extra/usr/lib/systemd/user/wayland-session-bindpid@.service.d/oom-protect.conf": "Setting: the session is kept when memory runs out.",
+    "mkosi.extra/usr/lib/systemd/user/wayland-wm@.service.d/log-redirect.conf": "Setting for the compositor: its log goes to memory first.",
+    "mkosi.extra/usr/lib/systemd/user/wayland-wm@.service.d/oom-protect.conf": "Setting: the compositor is kept when memory runs out.",
+    "mkosi.extra/usr/lib/systemd/user/wlsunset.service": "Night light.",
+    "subsystems/web-runtime/apps/user-session-server/systemd/appmage-browser.service": "The Browser in its own process.",
+    "subsystems/web-runtime/apps/user-session-server/systemd/appmage-desktop-shell.service": "The desktop shell, which also shows the windows of installed apps.",
+    "subsystems/web-runtime/apps/user-session-server/systemd/appmage-file-index.service": "The file name index for search.",
+    "subsystems/web-runtime/apps/user-session-server/systemd/appmage-session-agent.service": "The session's agent for administrator requests.",
+    "subsystems/web-runtime/apps/user-session-server/systemd/appmage-session-services.service": "The session's D-Bus services.",
+    "subsystems/web-runtime/apps/user-session-server/systemd/appmage-voip.service": "The engine for calls.",
+    "subsystems/web-runtime/apps/user-session-server/systemd/appmage-wakeword.service": "Listens for the wake word on this computer.",
+    "subsystems/web-runtime/apps/user-session-server/systemd/appmage-web-shell.conf": "Setting shared by the shell and the Browser.",
+    "subsystems/web-runtime/apps/whatsapp-bridge/systemd/appmage-whatsapp@.service": "The WhatsApp bridge of Unified Chat, a program of the OS in its own sandbox."
+  }
+}

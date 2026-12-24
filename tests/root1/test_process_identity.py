@@ -1,32 +1,24 @@
 """Only owned synthetic child processes are signalled by these tests."""
 import pathlib
-import importlib.util
 import subprocess
 import sys
 import unittest
-import types
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "mkosi.extra/usr/lib/appmage"))
 from appmage_process_identity import signal_verified, ProcessIdentityError
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from root1_call import refused_callers  # noqa: E402
 
 
 class ProcessIdentityTests(unittest.TestCase):
     def test_privileged_signal_cannot_bypass_authorization(self):
-        fake_dbus = types.SimpleNamespace(exceptions=types.SimpleNamespace(DBusException=RuntimeError))
-        with patch.dict(sys.modules, {"dbus": fake_dbus}):
-            spec = importlib.util.spec_from_file_location("process_control_under_test", ROOT / "mkosi.extra/usr/lib/appmage/appmage_dbus_server/system_control.py")
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-        def denied(sender, action, **options):
-            self.assertEqual((sender, action, options), (":1.42", "org.appmage.system-monitor.control", {"session_agent": True}))
-            raise PermissionError("authorization denied")
-        service = types.SimpleNamespace(authorize=denied)
-        with patch.object(module, "signal_verified") as helper:
-            with self.assertRaises(PermissionError):
-                module.SystemControlOperations(service).kill_process_verified(123, 15, "123:456", ":1.42")
-            helper.assert_not_called()
+        for name in ("KillProcess", "KillProcessVerified"):
+            for why, root in refused_callers().items():
+                with self.subTest(name, why=why), self.assertRaises(Exception) as refused:
+                    root.call(name, self.fail, 123, 15)
+                self.assertNotIsInstance(refused.exception, AssertionError)
 
     def test_stale_key_never_signals_owned_child(self):
         child = subprocess.Popen(["sleep", "60"])

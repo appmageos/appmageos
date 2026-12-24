@@ -83,7 +83,7 @@ def sign_record(key_dir, record):
     key_dir = pathlib.Path(key_dir)
     with tempfile.TemporaryDirectory() as scratch:
         text = pathlib.Path(scratch) / "text"
-        text.write_bytes(INSTALLER.signable_record_text(record).encode())
+        text.write_bytes(INSTALLER.homed_record.canonical(record))
         signature = REAL_RUN(["openssl", "pkeyutl", "-sign", "-inkey", str(key_dir / "local.private"), "-rawin", "-in", str(text)],
                              capture_output=True, check=True).stdout
     return {**record, "signature": [{"data": base64.b64encode(signature).decode(), "key": (key_dir / "local.public").read_text()}]}
@@ -319,9 +319,9 @@ class InstallTimeHomeTest(InstallTimeHomeBase):
         self.assertFalse(INSTALLER.verify_target_home(self.var, STAGED))
 
     def test_signable_text_keeps_utf8_sorts_keys_and_drops_unsigned_sections(self):
-        text = INSTALLER.signable_record_text({"realName": "Mīra", "b": 1, "a": [1, True],
+        text = INSTALLER.homed_record.canonical({"realName": "Mīra", "b": 1, "a": [1, True],
                                                "binding": {"x": 1}, "status": {}, "secret": {}, "signature": []})
-        self.assertEqual(text, '{"a":[1,true],"b":1,"realName":"Mīra"}')
+        self.assertEqual(text, '{"a":[1,true],"b":1,"realName":"Mīra"}'.encode())
 
     def test_a_failed_attempt_is_cleaned_and_retried(self):
         fake = FakeTarget(self.var, attempts=("fail", "ok"))

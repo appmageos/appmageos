@@ -1,5 +1,5 @@
 import { withBoxLaunch } from "./BoxLaunch.js";
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import crypto from "crypto";
 import fs, { constants } from "node:fs";
 import { access, readFile, readdir, readlink, stat } from "node:fs/promises";
@@ -16,6 +16,7 @@ import path from "path";
 import { spawn } from "child_process";
 import { StringDecoder } from "node:string_decoder";
 import { currentActor } from "../helpers/agent-actor.js";
+import { protectedStore } from "../helpers/user-data-paths.js";
 
 const APP_ID = "org.appmage.Terminal";
 const PTY_HELPER = process.env.APPMAGE_PTY_HELPER || "/usr/bin/appmage-pty-helper";
@@ -105,8 +106,8 @@ export default class PtySessionService extends BaseService {
         const machines = await this.appServer.getService("org.appmage.Machines::MachinesService");
         label = (await machines.boxManager.find(box.id))?.name;
       }
-      const spawn = () => this._spawnSession(user, box ? { ...options, title: label || "Box", titleLocked: true } : options, request?.source);
-      const session = box && !request ? await withBoxLaunch(this.appServer, label || "Box", spawn) : await spawn();
+      const start = () => this._spawnSession(user, box ? { ...options, title: label || "Box", titleLocked: true } : options, request?.source);
+      const session = box && !request ? await withBoxLaunch(this.appServer, label || "Box", start) : await start();
       const attachment = this.attachSocket(session, socketId);
       await this.persistState(session.user);
       const result = { ...this.serializeSession(session), ...attachment, backlog: session.backlog };
@@ -530,7 +531,7 @@ export default class PtySessionService extends BaseService {
       "--cols", String(cols),
       "--rows", String(rows),
       ...(argv ? ["--argv-json", JSON.stringify(argv)] : [])
-    ], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...env } });
+    ], { stdio: ["pipe", "pipe", "pipe"], env: childEnvironment(env) });
     const dataListeners = new Set();
     const exitListeners = new Set();
     // close() bookkeeping: what the helper itself observed about ITS shell child, never inferred
@@ -895,7 +896,7 @@ export default class PtySessionService extends BaseService {
   }
 
   statePath(user) {
-    return path.join(user.home, ".local", "state", "appmage", "apps", APP_ID, "profiles", "default", "session.json");
+    return protectedStore("app-state", ["apps", APP_ID, "profiles", "default", "session.json"], { HOME: user.home });
   }
 
   settingsPath(user) {

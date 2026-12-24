@@ -12,6 +12,7 @@ import pwd
 import dbus
 
 from . import owner_identity
+from .authorization import STORAGE_ADMIN
 
 # Resource built for a new record: no stored UUID binding to compare.
 UNBOUND = object()
@@ -184,30 +185,15 @@ def enforce_authorization(service, sender: str, result: AuthResult):
         return True
 
     if result.decision == Decision.REQUIRE_ELEVATION:
-        if service is None or not hasattr(service, "authorize"):
+        require = getattr(service, "require", None)
+        if require is None:
             raise dbus.exceptions.DBusException(
                 "Authorization authority unavailable for elevation.",
                 name="org.appmage.Root1.Error.OperationFailed"
             )
-        # The polkit rule for org.appmage.*.manage trusts the session agent's
-        # process identity unconditionally, so it cannot itself tell "user just
-        # authenticated" from "user never authenticated". When Root1 exposes the
-        # mirrored session elevation grant, gate on it: without an active grant
-        # this cross-user / all-users / device operation is refused so the
-        # desktop can prompt for the administrator password and retry.
-        checker = getattr(service, "session_elevation_active", None)
-        get_uid = getattr(service, "sender_uid", None)
-        if callable(checker) and callable(get_uid):
-            try:
-                elevated = bool(checker(get_uid(sender)))
-            except Exception:
-                elevated = False
-            if not elevated:
-                raise dbus.exceptions.DBusException(
-                    result.reason or "Administrator authentication is required.",
-                    name="org.appmage.Root1.Error.NotAuthorized"
-                )
-        service.authorize(sender, result.polkit_action, session_agent=True)
+        # Root checks that the account is an administrator with an open approval; without one the
+        # desktop asks for the password and tries again.
+        require(sender, STORAGE_ADMIN)
         return True
 
     raise dbus.exceptions.DBusException(
@@ -217,7 +203,10 @@ def enforce_authorization(service, sender: str, result: AuthResult):
 
 
 def validate_path_containment(relative_path: str, allowed_root: pathlib.Path | str, must_exist: bool = True) -> pathlib.Path:
-    """Validate relative path to ensure it remains strictly contained inside allowed_root."""
+    """The path below allowed_root, or ValueError for a plainly wrong one: an early, clear refusal.
+
+    Not a boundary. The folder can change right after this answer, so whatever opens the path must not be
+    able to leave: it runs as the person, or sees only that folder (appmage_storage_server/tool_unit.py)."""
     root = pathlib.Path(allowed_root).resolve(strict=True)
     if root.is_symlink():
         raise ValueError("Root boundary cannot be a symlink")

@@ -4,10 +4,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { collectTestFiles, incompleteReason, parseSummary } from "../run-bun-suite.mjs";
+import { BUN_ONLY, collectTestFiles, incompleteReason, parseSummary } from "../run-bun-suite.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../run-bun-suite.mjs", import.meta.url));
 
@@ -53,5 +54,14 @@ test("end to end: a file that exits 0 mid-run fails the guard although bun exits
     assert.equal(full.status, 0, full.stderr);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("every test file named as passing with bun only is there and has a reason", () => {
+  const root = path.resolve(path.dirname(SCRIPT), "..");
+  for (const [file, reason] of Object.entries(BUN_ONLY)) {
+    // The public tree has only a part of the files: an entry is out of date only where its folder is there.
+    if (existsSync(path.join(root, path.dirname(file)))) assert.ok(existsSync(path.join(root, file)), `${file} is gone: take it out of BUN_ONLY`);
+    assert.ok(reason.length > 20, file);
   }
 });

@@ -96,6 +96,8 @@ class SyncPolicyStore:
     def references(self,account_id):return [x for x in self.list() if x["accountId"]==account_id]
 
 
+from .accounts import use_account
+from .store import shown
 from appmage_dbus_server.auth import Subject, Resource, Context, authorize, enforce_authorization, validate_path_containment
 
 def resolve_source(policy):
@@ -129,7 +131,7 @@ class SyncOperations:
         for item in self.store.list():
             decision = authorize(subject, "read", self._resource(item))
             if decision.is_allowed():
-                result.append(item)
+                result.append(shown(self.service.storage_accounts.store, item))
         return json.dumps(result)
 
     def get(self,policy_id,sender):
@@ -138,7 +140,7 @@ class SyncOperations:
         decision = authorize(subject, "read", self._resource(record))
         if not decision.is_allowed():
             raise dbus.exceptions.DBusException("Sync policy not found.", name="org.appmage.Root1.Error.InvalidArgument")
-        return json.dumps(record)
+        return json.dumps(shown(self.service.storage_accounts.store, record))
 
     def create(self,payload_json,sender):
         subject = Subject(self.service.sender_uid(sender), sender)
@@ -147,7 +149,7 @@ class SyncOperations:
             raw.pop("ownerUid", None)
             raw.pop("ownerId", None)
             data=sync_policy_request(raw)
-            account=self.service.storage_accounts.store.get(data["accountId"])
+            account=use_account(self.service.storage_accounts.store, data["accountId"], subject)
             if data["sourceKind"]=="user-home": pwd.getpwuid(data["assignedUid"])
         except (ValueError,OSError,KeyError,json.JSONDecodeError,TypeError):
             raise dbus.exceptions.DBusException("Invalid Sync policy.",name="org.appmage.Root1.Error.InvalidArgument")
@@ -180,7 +182,7 @@ class SyncOperations:
                 item.pop("ownerId", None)
                 items.append(sync_policy_request(item))
             for data in items:
-                account=self.service.storage_accounts.store.get(data["accountId"])
+                account=use_account(self.service.storage_accounts.store, data["accountId"], subject)
                 if account.get("health") not in {"usable","degraded","validating"}:raise ValueError("storage account unavailable")
                 if data["sourceKind"]=="user-home":pwd.getpwuid(data["assignedUid"])
         except (ValueError,OSError,KeyError,json.JSONDecodeError,TypeError):

@@ -1,4 +1,7 @@
-"""Give homed accounts made before 0.3 their persistent UUID.
+"""Bring the accounts of an earlier release up to date before homed loads them.
+
+Two changes, each signed again with homed's own local key: the groups people are no longer in
+(account_groups.RETIRED_GROUPS), and a persistent UUID for accounts made before 0.3.
 
 Accounts created by 0.2 have no `uuid` in their homed record. Account removal,
 device content and record ownership (owner_identity) require one. This boot
@@ -18,18 +21,16 @@ reproduce is left untouched, so homed never sees a record it would reject.
 """
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import os
 import pathlib
 import re
-import subprocess
-import tempfile
 import time
 import uuid
 
-from . import owner_identity
+from . import account_groups, owner_identity
+from .homed_record import canonical, sign, signed, verify, write_private  # noqa: F401 - sign: for the tests
 
 LOG = logging.getLogger("appmage-dbus-server.account-identity-upgrade")
 
@@ -37,61 +38,6 @@ HOME_STATE = pathlib.Path("/var/lib/systemd/home")
 MARKERS = pathlib.Path("/var/lib/appmage/storage/identity-upgrade")
 MACHINE_ID = pathlib.Path("/etc/machine-id")
 USER_NAME = re.compile(r"[a-z_][a-z0-9_-]{0,30}")
-# Sections systemd excludes from a user record's signature.
-UNSIGNED = ("signature", "binding", "status", "secret")
-
-
-def canonical(record):
-    """systemd's signed form: unsigned sections removed, keys sorted, compact, UTF-8."""
-    clean = {key: value for key, value in record.items() if key not in UNSIGNED}
-    return json.dumps(clean, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-
-
-def _openssl(args, payload):
-    with tempfile.TemporaryDirectory() as scratch:
-        data = pathlib.Path(scratch) / "data"
-        data.write_bytes(payload)
-        return subprocess.run(["openssl", "pkeyutl", *args, "-rawin", "-in", str(data)],
-                              capture_output=True, timeout=15)
-
-
-def sign(payload, private_key):
-    result = _openssl(["-sign", "-inkey", str(private_key)], payload)
-    if result.returncode != 0:
-        raise RuntimeError("signing failed")
-    return base64.b64encode(result.stdout).decode()
-
-
-def verify(payload, signature_b64, public_key):
-    with tempfile.TemporaryDirectory() as scratch:
-        signature = pathlib.Path(scratch) / "sig"
-        try:
-            signature.write_bytes(base64.b64decode(signature_b64, validate=True))
-        except ValueError:
-            return False
-        result = _openssl(["-verify", "-pubin", "-inkey", str(public_key), "-sigfile", str(signature)], payload)
-    return result.returncode == 0
-
-
-def _write_private(path, data):
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, "wb") as output:
-            descriptor = -1
-            output.write(data)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, path)
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-    finally:
-        if descriptor >= 0:
-            os.close(descriptor)
-        pathlib.Path(temporary).unlink(missing_ok=True)
 
 
 def _marker(markers, uid):
@@ -104,7 +50,7 @@ def _marker(markers, uid):
 def _save_marker(markers, uid, value):
     markers.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(markers, 0o700)
-    _write_private(markers / f"{uid}.json", json.dumps(value, sort_keys=True).encode())
+    write_private(markers / f"{uid}.json", json.dumps(value, sort_keys=True).encode())
 
 
 def record_uid(record, machine_id):
@@ -169,6 +115,45 @@ class AccountIdentityUpgrade:
         if (record.get("userName") != name or record.get("disposition", "regular") != "regular"
                 or type(uid) is not int or not 1000 <= uid < 65534 or record.get("realm")):
             return "skipped"
+        regrouped = self.retire_groups(path, record, private_key, public_key)
+        if regrouped:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        outcome = self.identify(path, name, uid, record, private_key, public_key)
+        return "regrouped" if regrouped and outcome == "unchanged" else outcome
+
+    def retire_groups(self, path, record, private_key, public_key):
+        """Take the account out of the groups people are no longer in. True when the record changed."""
+        before = record.get("memberOf") or []
+        groups = account_groups.without_retired(before)
+        if groups == before:
+            return False
+        if not self.rewrite(path, record, {"memberOf": groups}, private_key, public_key):
+            return False
+        LOG.info("Account %s left the groups %s", record["userName"], ", ".join(g for g in before if g not in groups))
+        return True
+
+    def rewrite(self, path, record, changes, private_key, public_key):
+        """Write RECORD with CHANGES, signed again. False when its signature is not one this code can reproduce."""
+        if not self.own_signature(record, public_key):
+            return False
+        updated = {**record, **changes}
+        updated["lastChangeUSec"] = max(int(self.clock() * 1_000_000), int(record.get("lastChangeUSec", 0)) + 1)
+        updated = signed(updated, private_key, public_key)
+        write_private(path, (json.dumps(updated, indent=8, ensure_ascii=False) + "\n").encode())
+        return True
+
+    @staticmethod
+    def own_signature(record, public_key):
+        trusted = public_key.read_text()
+        own = [item for item in record.get("signature") or []
+               if isinstance(item, dict) and item.get("key", "").strip() == trusted.strip()]
+        if len(own) == 1 and verify(canonical(record), own[0].get("data", ""), public_key):
+            return own[0]
+        # Never hand homed a record it might reject.
+        LOG.error("Account %s: record signature not reproducible; left unchanged", record.get("userName"))
+        return None
+
+    def identify(self, path, name, uid, record, private_key, public_key):
         marker = _marker(self.markers, uid)
         current = owner_identity.normalize(record.get("uuid"))
         if current:
@@ -180,32 +165,19 @@ class AccountIdentityUpgrade:
             # Accounts created with a UUID before records carried one.
             return "bound" if owner_identity.bind_unbound(uid, current, root=self.records_root) else "unchanged"
 
-        signatures = record.get("signature") or []
-        trusted = public_key.read_text()
-        own = [item for item in signatures if isinstance(item, dict) and item.get("key", "").strip() == trusted.strip()]
-        if len(own) != 1 or not verify(canonical(record), own[0].get("data", ""), public_key):
-            # Never hand homed a record it might reject.
-            LOG.error("Account %s: record signature not reproducible; left unchanged", name)
+        if not self.own_signature(record, public_key):
             return "unverifiable"
-
         if marker and marker.get("userName") == name and owner_identity.normalize(marker.get("uuid")):
             identity = uuid.UUID(hex=owner_identity.normalize(marker["uuid"]))
         else:
             identity = uuid.uuid4()
             _save_marker(self.markers, uid, {"uid": uid, "userName": name, "uuid": identity.hex, "state": "pending"})
 
-        updated = dict(record)
-        updated["uuid"] = str(identity)
-        updated["lastChangeUSec"] = max(int(self.clock() * 1_000_000), int(record.get("lastChangeUSec", 0)) + 1)
-        payload = canonical(updated)
-        updated["signature"] = [{"data": sign(payload, private_key), "key": own[0]["key"]}]
-        if not verify(payload, updated["signature"][0]["data"], public_key):
-            raise RuntimeError("new signature did not verify")
-
         backup = path.with_name(path.name + ".pre-uuid")
+        original = path.read_bytes()
+        self.rewrite(path, record, {"uuid": str(identity)}, private_key, public_key)
         if not backup.exists():
-            _write_private(backup, path.read_bytes())
-        _write_private(path, (json.dumps(updated, indent=8, ensure_ascii=False) + "\n").encode())
+            write_private(backup, original)
         count = self.stamp(uid, identity.hex)
         _save_marker(self.markers, uid, {"uid": uid, "userName": name, "uuid": identity.hex, "state": "done"})
         LOG.info("Account %s received its persistent identity; %d records bound", name, count)

@@ -1,4 +1,6 @@
+import { stat } from "node:fs/promises";
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { withDeadline } from "../helpers/online-gate.js";
 import RemoteDisplayTarget from "./remote-session/RemoteDisplayTarget.js";
 import RemoteRootClient from "./remote-session/RemoteRootClient.js";
 import RemoteSessionRegistry from "./remote-session/RemoteSessionRegistry.js";
@@ -18,12 +20,38 @@ export function iceServersFromTurn(turnServer) {
   ];
 }
 
+/** The kinds of remote session this computer can open. */
+export const SESSION_MODES = ["shadow", "virtual", "vm", "spice", "input"];
+
+/**
+ * The kind of session a request asks for; a request that names none gets a private desktop.
+ * A kind this version doesn't know is refused: opening some other session instead would show
+ * (or start) a desktop nobody asked for.
+ */
+export function sessionMode(request = {}) {
+  const mode = request?.mode ?? "virtual";
+  if (SESSION_MODES.includes(mode)) return mode;
+  throw Object.assign(new Error("This computer does not support that kind of remote session."), { code: "REMOTE_SESSION_MODE_UNSUPPORTED" });
+}
+
 /**
  * RemoteSessionService
  *
  * Unprivileged Bun control plane for AppMage-native remote desktop sessions.
  * It owns policy/state/signaling and delegates privileged lifecycle to rootd.
  */
+/** Why Root1 refused a shared screen (appmage_dbus_server/remote_state.py): its error name -> the code viewers get. */
+const SCREEN_REFUSALS = Object.freeze({
+  SomeoneElseAtScreen: "SOMEONE_ELSE_AT_SCREEN",
+  NotAtScreen: "NOT_AT_SCREEN",
+  NoScreen: "NO_SCREEN",
+  ScreenUserRequired: "SCREEN_USER_REQUIRED",
+  ScreenUnknown: "SCREEN_UNKNOWN",
+});
+
+/** The portal hears from this computer every 10 s; who is signed in must not hold that up. */
+const WHO_DEADLINE_MS = 3000;
+
 export default class RemoteSessionService extends BaseService {
   constructor(appServer, config = {}) {
     super(appServer, config);
@@ -34,6 +62,7 @@ export default class RemoteSessionService extends BaseService {
       : `/run/user/${this.uid}/appmage/remote-session-registry`);
     this.registry = config.registry || new RemoteSessionRegistry({ rootDir: registryDir });
     this.root = config.rootClient || new RemoteRootClient(config);
+    this.whoDeadlineMs = config.whoDeadlineMs || WHO_DEADLINE_MS;
     this.signaling = config.signalingBridge || new RemoteSignalingBridge(config);
   }
 
@@ -51,20 +80,25 @@ export default class RemoteSessionService extends BaseService {
     this._assertEnabled();
     const sessionId = String(request.sessionId || "").trim();
     if (!sessionId) throw new Error("sessionId is required");
+    // The id names folders and units: a plain name, as Root1 takes it (remote_state.py).
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(sessionId)) throw new Error("Invalid remote session id");
+    const mode = sessionMode(request);
 
     const existing = this.registry.get(sessionId);
     if (existing && existing.state !== "closed") return existing.rootResult || existing;
 
     const displayTarget = RemoteDisplayTarget.normalize(request.displayTarget || request.display || {});
 
-    if (request.mode === "vm" || request.mode === "spice") {
+    if (mode === "vm" || mode === "spice") {
       return this._requestVmSession(request, displayTarget);
     }
 
     const descriptor = {
       sessionId,
-      mode: request.mode === "shadow" ? "shadow" : "virtual",
+      mode,
       username: request.username || request.targetUsername || null,
+      // Root1 reads who is at the screen itself; this only says that the login screen may be shown.
+      ...(request.mode === "shadow" && request.allowLoginScreen === true ? { allowLoginScreen: true } : {}),
       displayTarget,
       policy: {
         audioOutput: request.policy?.audioOutput ?? request.audio?.output ?? true,
@@ -83,12 +117,22 @@ export default class RemoteSessionService extends BaseService {
       state: "rootd-creating",
       mode: descriptor.mode,
       username: descriptor.username,
+      allowLoginScreen: descriptor.allowLoginScreen === true,
       displayTarget,
       policy: descriptor.policy,
       createdAt: descriptor.createdAt
     });
 
-    const rootResult = await this.root.create(descriptor);
+    let rootResult;
+    try {
+      rootResult = await this.root.create(descriptor);
+    } catch (error) {
+      // Refused: there is no such session to list or to ask for again.
+      await this.registry.patch(sessionId, { state: "closed" });
+      // The reason as a code: the viewer has the words for it, in its person's language.
+      const code = SCREEN_REFUSALS[String(error?.type || error?.name || "").replace(/^org\.appmage\.Root1\.Error\./u, "")];
+      throw code ? Object.assign(new Error(error.text || error.message), { code }) : error;
+    }
     const session = await this.registry.patch(sessionId, {
       state: rootResult?.state || "session-starting",
       rootResult,
@@ -117,7 +161,8 @@ export default class RemoteSessionService extends BaseService {
     }
     const spiceSocket = `/run/incus/${vmName}/qemu.spice`;
 
-    const signalingBase = request.agentManagerUrl ? request.agentManagerUrl.replace(/^http/, "ws") : "ws://10.0.2.2:4036";
+    if (!request.agentManagerUrl) throw new Error("A remote session needs the address of its relay");
+    const signalingBase = request.agentManagerUrl.replace(/^http/, "ws");
     const signalingUrl = `${signalingBase}/agent/remote-worker/${sessionId}`;
     const signalingToken = request.signalingToken || "";
 
@@ -237,7 +282,12 @@ export default class RemoteSessionService extends BaseService {
     return { ok: true, sessionId, displayTarget, resizeClassChanged };
   }
 
-  async reconnectSession(payload) {
+  /**
+   * @param {object|string} payload  the portal's command, or the session's id
+   * @param {boolean} [options.desktopAllowed]  this computer's own yes to a viewer of a session that may show the login
+   *   screen (DeviceDesktopGate); never taken from the command
+   */
+  async reconnectSession(payload, { desktopAllowed = false } = {}) {
     this._assertEnabled();
     const sessionId = typeof payload === "object" ? payload?.sessionId : payload;
     let session = this.registry.get(sessionId);
@@ -251,6 +301,7 @@ export default class RemoteSessionService extends BaseService {
       }
       if (payload.rejoin === true) request.rejoin = true;
     }
+    if (desktopAllowed === true) request.desktopAllowed = true;
     if (session?.mode === "vm" || session?.mode === "spice") return this._reconnectVmSession(session, request);
     const started = Date.now();
     const rootResult = await this.root.reconnect(Object.keys(request).length > 1 ? request : sessionId);
@@ -262,7 +313,7 @@ export default class RemoteSessionService extends BaseService {
         mode: rootResult?.mode || "virtual",
         state: rootResult?.state || "media-restarting"
       };
-      await this.registry.register(session);
+      await this.registry.upsert(session);
     } else {
       await this.registry.patch(sessionId, { rootResult, state: rootResult?.state || "media-restarting" });
     }
@@ -331,7 +382,12 @@ export default class RemoteSessionService extends BaseService {
     return { ok: true };
   }
 
-  async closeSession(sessionId) {
+  /**
+   * A session that shows this computer and could not be ended stays listed, and the failure is thrown: somebody may
+   * still be watching, so nobody is told that it is closed, and the caller can try again. A console of a virtual
+   * machine is forgotten either way (its viewer has gone), except with `keepOnFailure`.
+   */
+  async closeSession(sessionId, { keepOnFailure = false } = {}) {
     if (this.disabled) return { ok: true, message: "Remote sessions disabled for system user" };
     const session = this.registry.get(sessionId);
     if (!session) return { ok: true, message: "Session not found" };
@@ -340,17 +396,28 @@ export default class RemoteSessionService extends BaseService {
         await this._sendStreamdControl("StreamControl:CloseSession", { sessionId, reason: "Session closed by user" });
       } catch (err) {
         this.log.warn(`StreamControl:CloseSession failed sid=${sessionId}: ${err.message}`);
+        if (keepOnFailure) throw err;
       }
     } else {
       try {
         await this.root.close(sessionId);
       } catch (err) {
         this.log.warn(`RemoteSessionService: root close failed sid=${sessionId}: ${err.message}`);
+        throw err;
       }
     }
     await this.registry.patch(sessionId, { state: "closed", closedAt: new Date().toISOString() });
     await this.registry.remove(sessionId);
     return { ok: true };
+  }
+
+  /** Root1 is done with a session that ended by itself (input-only) or was ended at the computer. */
+  async forgetEnded() {
+    for (const s of this.disabled ? [] : this.registry.list()) {
+      if (!s.descriptorPath) continue;
+      const gone = await stat(s.descriptorPath).then(() => false, (error) => error.code === "ENOENT");
+      if (gone) await this.registry.remove(s.sessionId);
+    }
   }
 
   listActive() {
@@ -365,6 +432,54 @@ export default class RemoteSessionService extends BaseService {
         displayTarget: s.displayTarget,
         startedAt: s.createdAt || s.updatedAt
       }));
+  }
+
+  /**
+   * One remote session as Root1 knows it, or null when there is none: {mode, username, allowLoginScreen, desktop},
+   * for a virtual machine's screen {mode, vmName, desktop}.
+   * `username` is whose desktop it shows: for a shared screen the one asked for, for a private desktop whoever is
+   * signed in there (null at its login screen). `desktop` is what DeviceDesktopGate keeps. Throws when Root1 can't say.
+   */
+  async about(sessionId) {
+    const own = this.registry.get(sessionId);
+    if (own && (own.mode === "vm" || own.mode === "spice")) return own.state === "closed" ? null : { mode: own.mode, vmName: own.username || null, desktop: own.desktop || null };
+    const answer = await withDeadline(this.root.list(), this.whoDeadlineMs, "remote session list");
+    if (!Array.isArray(answer?.sessions)) throw new Error("The list of remote sessions could not be read.");
+    const session = answer.sessions.find((s) => s.sessionId === sessionId);
+    if (!session) return null;
+    return { mode: session.mode, username: (session.mode === "virtual" ? session.username : own?.username || session.username) || null,
+      allowLoginScreen: own?.allowLoginScreen === true, desktop: own?.desktop || null };
+  }
+
+  /** The person who signed in at the shared login screen said yes: Root1 lets the session go on to their desktop. */
+  async showDesktop(sessionId) { await this.root.reconnect({ sessionId, rejoin: true, desktopAllowed: true }); }
+
+  /** Kept across a restart of this process, with the session's own record. */
+  async remember(sessionId, desktop) { await this.registry.patch(sessionId, { desktop }); }
+
+  /**
+   * The live sessions as the portal gets them (heartbeat, get-status), with what Root1 knows of them. A private
+   * desktop's `username` is the person signed in there: the request may have named nobody (its login screen asks); it
+   * is absent while nobody is signed in, and when Root1 can't say. `viewer` ("yes" | "no") says whether somebody
+   * watches now; absent when that is not known.
+   */
+  async listForPortal() {
+    const sessions = this.listActive();
+    if (!sessions.length) return sessions;
+    const answer = await withDeadline(this.root.list(), this.whoDeadlineMs, "remote session list").catch((err) => {
+      this.log.warn(`RemoteSessionService: what the remote sessions do now is unknown: ${err.message}`);
+      return null;
+    });
+    const known = new Map((answer?.sessions || []).map((s) => [s.sessionId, s]));
+    return sessions.map(({ username, ...session }) => {
+      const root = known.get(session.sessionId);
+      const who = session.mode === "virtual" ? root?.username : username;
+      return {
+        ...session,
+        ...(session.mode !== "virtual" || who ? { username: who } : {}),
+        ...(root?.viewer ? { viewer: root.viewer } : {}),
+      };
+    });
   }
 
   async _agentConnectionService() {

@@ -1,7 +1,7 @@
 import { confirmResubmission } from "../BrowserResubmission.js";
 import { BrowserLoginUI } from "../BrowserLoginUI.js";
 import { BrowserLoginKey } from "../BrowserLoginKey.js";
-import { OsAppShellBase, command, state, contractError } from "@appmage/app-sdk";
+import { OsAppShellBase, command, state, contractError, escapeHtml } from "@appmage/app-sdk";
 import { OsBrowserBus } from "../OsBrowserBus.js";
 import { OsBrowserToolbar } from "./OsBrowserToolbar.js";
 import { OsBrowserOmnibox } from "./OsBrowserOmnibox.js";
@@ -14,12 +14,13 @@ import { OsBrowserSettingsStore } from "../OsBrowserSettingsStore.js";
 import { OsBrowserHistoryStore } from "../OsBrowserHistoryStore.js";
 import { BrowserFaviconCache } from "../BrowserFaviconCache.js";
 import { OsBrowserPasswordManager } from "../OsBrowserPasswordManager.js";
-import { BrowserNewTabSpare, BrowserTabLifecycle, recentTabIds, DEFAULT_IDLE_DISCARD_MINUTES } from "../BrowserTabLifecycle.js";
+import { BrowserNewTabSpare, BrowserTabLifecycle, isNewTabUrl, recentTabIds, startAddress, DEFAULT_IDLE_DISCARD_MINUTES } from "../BrowserTabLifecycle.js";
 import { empty, newTabSchema, tabIdSchema, optionalTabIdSchema, navigateSchema, reloadSchema, paginationSchema,
   pageReadSchema, pageTargetSchema, pageTypeSchema, pageScrollSchema, bookmarkSchema, pageSubmitSchema, pageConsentSchema, pageFillSchema } from "../BrowserSchemas.js";
 import { BrowserPageControl } from "../BrowserPageControl.js";
 import { BrowserProcessBridge, inBrowserProcess } from "../BrowserProcessBridge.js";
 import { BrowserNetworkNotice, pageEnded } from "../BrowserNetworkNotice.js";
+import { restorePlan } from "../BrowserSessionRestore.js";
 
 /** A filled field shows what was asked: the same text (or containing it), option, or tick. */
 function filledAsAsked(field) {
@@ -35,7 +36,7 @@ function filledAsAsked(field) {
  */
 export class OsBrowserApp extends OsAppShellBase {
   newBrowserTab = command({
-    id: "browser.tab.new", risk: "local-write", description: "Open a new browser tab with an optional target URL (background: true opens it behind the tab in front).", inputSchema: newTabSchema,
+    id: "browser.tab.new", risk: "local-write", destinations: { url: "fetch" }, description: "Open a new browser tab with an optional target URL (background: true opens it behind the tab in front).", inputSchema: newTabSchema,
     verify(_input, result) { return { passed: Boolean(result?.id && this.tabs.some(tab => tab.id === result.id)), tabId: result?.id, scope: "browser-chrome" }; }
   }, function ({ url, background }) {
     const tab = this.newTab({ url: url?.trim() || "about:newtab", active: background !== true });
@@ -53,7 +54,7 @@ export class OsBrowserApp extends OsAppShellBase {
   }, function ({ tabId }) { this.requireBrowserTab(tabId); this.selectTab(tabId); return { tabId, active: true }; });
 
   navigateBrowser = command({
-    id: "browser.navigate", risk: "local-write", description: "Open a website: go to a URL in the active or specified tab (opens the Browser if needed) and verify the page's real URL. A site the user names needs its address (youtube -> https://www.youtube.com).", inputSchema: navigateSchema,
+    id: "browser.navigate", risk: "local-write", destinations: { url: "fetch" }, description: "Open a website: go to a URL in the active or specified tab (opens the Browser if needed) and verify the page's real URL. A site the user names needs its address (youtube -> https://www.youtube.com).", inputSchema: navigateSchema,
     intents: ["open youtube", "go to a website", "take me to the site", "pull up wikipedia", "open a web page", "go to github", "visit the website"],
     async verify({ url }, result, { signal }) { return this.verifyNativeBrowserUrl(result.tabId, url.trim(), signal); }
   }, function ({ tabId, url }) {
@@ -354,7 +355,7 @@ export class OsBrowserApp extends OsAppShellBase {
         let matches = response.result === expected;
         try {
           const actual = new URL(response.result);
-          if (["about:blank", "about:newtab"].includes(expected)) matches = actual.origin === window.location.origin && actual.searchParams.get("overlay") === "OsBrowserNewTab";
+          if (["about:blank", "about:newtab"].includes(expected)) matches = isNewTabUrl(actual.href);
           else matches = actual.href === new URL(expected).href;
         } catch { /* A malformed URI cannot verify navigation. */ }
         if (matches) return { passed: true, tabId, scope: "native-page-url" };
@@ -900,14 +901,11 @@ export class OsBrowserApp extends OsAppShellBase {
     try {
       const raw = this.profileStorage.getItem("appmage.browser.session");
       if (!raw) return false;
-      const state = JSON.parse(raw);
-      if (Array.isArray(state?.tabs) && state.tabs.length > 0) {
-        state.tabs.forEach(t => {
-          this.newTab({ id: t.id, title: t.title, url: t.url, favicon: t.favicon, icon: t.icon, pinned: t.pinned, keepActive: t.keepActive, isMuted: t.isMuted });
-        });
-        if (state.activeTabId) {
-          this.selectTab(state.activeTabId);
-        }
+      // Only the tab that was showing loads; the others start discarded (BrowserSessionRestore.js).
+      const plan = restorePlan(JSON.parse(raw));
+      if (plan.tabs.length > 0) {
+        for (const options of plan.tabs) this.newTab(options);
+        if (plan.activeTabId) this.selectTab(plan.activeTabId);
         return true;
       }
     } catch {}
@@ -944,7 +942,7 @@ export class OsBrowserApp extends OsAppShellBase {
     await this._buildModularUI();
 
     const urlParams = new URLSearchParams(window.location.search);
-    const initialUrl = urlParams.get("initialUrl") || urlParams.get("url");
+    const initialUrl = startAddress(urlParams.get("initialUrl"));
 
     if (initialUrl === "about:restore-window" && this._restorePendingWindow()) {
       // The pending record creates and activates every tab itself.
@@ -1608,9 +1606,10 @@ export class OsBrowserApp extends OsAppShellBase {
     }).catch(() => this.bus.respondFileChooser(requestId, []));
   }
 
-  _openPermissionPanel({ requestId, kind, origin }) {
+  _openPermissionPanel({ requestId, kind, origin, hosts = [] }) {
     const remembered = this._getOriginPermission(origin, kind);
-    if (remembered !== null) {
+    // An "allow" kept for the screen by an earlier version is not used any more.
+    if (remembered !== null && !(remembered && kind === "screen-share")) {
       this.bus.respondPermission(requestId, remembered);
       return Promise.resolve(null);
     }
@@ -1632,7 +1631,7 @@ export class OsBrowserApp extends OsAppShellBase {
     return this._openBrowserPanel("permission", {
       anchorEl: this.omniboxComponent.securityBadge, placement: "bottom-start",
       dismissOnOutsideClick: false,
-      props: { permKind: kind, origin }
+      props: { permKind: kind, origin, ...(hosts.length ? { hosts } : {}) }
     }).then(handle => {
       handle?.closed.then(result => {
         const allow = result?.reason === "action" && result.action === "allow";
@@ -1640,7 +1639,9 @@ export class OsBrowserApp extends OsAppShellBase {
         // OsBrowserTransientPanel.activate()) for a broken/empty render --
         // not a real user decision, so it must never be persisted as one.
         const remember = result?.reason === "action" && (result.action === "allow" || result.action === "deny");
-        if (remember) this._setOriginPermission(origin, kind, allow);
+        // Allowing the screen holds for this one time; the next share asks again.
+        // A file's page is asked about each time, whatever the answer was.
+        if (remember && kind !== "web-content" && !(allow && kind === "screen-share")) this._setOriginPermission(origin, kind, allow);
         this.bus.respondPermission(requestId, allow);
       });
       return handle;
@@ -1688,11 +1689,18 @@ export class OsBrowserApp extends OsAppShellBase {
     const ack = await this.bus.clearBrowsingData({ timeRange, types });
     if (!this.isIncognito && types.includes("history")) {
       this._flushTabSelection();
-      this.profileStorage.removeItem("appmage.browser.recentlyClosed");
       this.profileStorage.removeItem("appmage.browser.pendingWindowRestore");
-      this.profileStorage.removeItem("appmage.browser.session");
-      this.historyStore.clear();
-      this.faviconCache.clear();
+      const since = OsBrowserHistoryStore.rangeStart(timeRange);
+      if (since === null) {
+        this.profileStorage.removeItem("appmage.browser.recentlyClosed");
+        this.profileStorage.removeItem("appmage.browser.session");
+        this.historyStore.clear();
+        this.faviconCache.clear();
+      } else {
+        // Older visits and closed tabs, and the open tabs' session, are outside the range.
+        this.profileStorage.setItem("appmage.browser.recentlyClosed", JSON.stringify(this._recentlyClosed().filter(record => !(record.closedAt >= since))));
+        this.faviconCache.forget(this.historyStore.clearSince(since), this.historyStore.get().map(entry => entry.url));
+      }
     }
     return ack;
   }
@@ -1861,7 +1869,7 @@ export class OsBrowserApp extends OsAppShellBase {
       // being terminated. Browser-owned restore state must win that race.
       if (tab?.discarded || tab?.sourceUrl) return;
       if (tab) {
-        const isNewTab = !tab.url || tab.url === "about:newtab" || tab.url === "about:blank" || tab.url.includes("OsBrowserNewTab");
+        const isNewTab = isNewTabUrl(tab.url);
         tab.title = isNewTab ? this.t("New Tab") : (title || this.t("Untitled"));
         // An error page's title ("You're offline") is not the address's title.
         if (!this.isIncognito && !isNewTab && tab.loadError !== tab.url) this.historyStore.updateTitle(tab.url, tab.title);
@@ -1887,7 +1895,7 @@ export class OsBrowserApp extends OsAppShellBase {
         tab.zoom = this._zoomForTab(tab);
         this.bus.setZoom(tabId, tab.zoom);
         if (tabId === this.activeTabId) this._updatePermissionBadge();
-        const isNewTab = url === "about:newtab" || url === "about:blank" || url.includes("OsBrowserNewTab");
+        const isNewTab = isNewTabUrl(url);
         if (isNewTab) {
           tab.title = this.t("New Tab");
           tab.icon = this.isIncognito ? "incognito" : "compass";
@@ -1937,7 +1945,7 @@ export class OsBrowserApp extends OsAppShellBase {
       tab.loadError = null;
       tab.loadErrorCause = null;
       this._syncPageProblem(tab);
-      const isNewTab = !url || url === "about:newtab" || url === "about:blank" || url.includes("OsBrowserNewTab");
+      const isNewTab = isNewTabUrl(url);
       if (this.isIncognito || isNewTab || tab.discarded || visited) return;
       // The tab still has the error page's title; the page's own arrives with tab:title.
       tab.lastVisit = { url, undo: this.historyStore.addVisit(url, null, tab.favicon) };
@@ -2261,7 +2269,7 @@ export class OsBrowserApp extends OsAppShellBase {
     const spareId = activate && url === "about:newtab" && !options.id && !options.skipNativeCreate
       ? this.newTabSpare.take() : null;
     const tabId = options.id || spareId || "tab_" + Math.random().toString(36).slice(2, 9);
-    const isNewTab = url === "about:newtab" || url === "about:blank" || !url || url.includes("OsBrowserNewTab");
+    const isNewTab = isNewTabUrl(url);
     const title = isNewTab ? this.t("New Tab") : (options.title || url);
 
     const favicon = isNewTab ? null : (options.favicon || this._getDomainFavicon(url));
@@ -2283,7 +2291,9 @@ export class OsBrowserApp extends OsAppShellBase {
       microphoneCaptureState: "none",
       displayCaptureState: "none",
       captureActive: false,
-      discarded: false,
+      // A restored background tab starts discarded: no page process until it is selected.
+      discarded: Boolean(options.discarded) && !activate,
+      ...(options.discarded && !activate ? { discardReason: "restored" } : {}),
       lastActivatedAt: Date.now(),
       isIncognito: this.isIncognito
     };
@@ -2308,7 +2318,7 @@ export class OsBrowserApp extends OsAppShellBase {
     // "browser:popup-opened", carrying the exact tabId it already used.
     // Sending another "new_tab" here would build a *second*, unrelated
     // WebView under the same id.
-    if (!options.skipNativeCreate && !spareId) {
+    if (!options.skipNativeCreate && !spareId && !tab.discarded) {
       this.bus.send("new_tab", {
         tabId,
         url: tab.url,
@@ -2380,7 +2390,7 @@ export class OsBrowserApp extends OsAppShellBase {
     this._visibleTabId = tabId;
     const tab = this.tabs.find(t => t.id === tabId);
     if (tab) tab.lastActivatedAt = Date.now();
-    const isNewTab = !tab || tab.url === "about:newtab" || tab.url === "about:blank" || tab.url?.includes("OsBrowserNewTab");
+    const isNewTab = !tab || isNewTabUrl(tab.url);
 
     if (tab) {
       this.omniboxComponent?.setPageProblem?.(tab.loadError ? { url: tab.loadError, cause: tab.loadErrorCause } : null);
@@ -2508,7 +2518,6 @@ export class OsBrowserApp extends OsAppShellBase {
     if (!original || original.discarded) return;
     const response = await this.bus.getPageSource(tabId);
     if (!response?.ok || typeof response.source !== "string") return;
-    const escapeHtml = value => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
     const highlighted = this._highlightHtmlSource(escapeHtml(response.source));
     const sourceTab = this.newTab({ url: "about:blank", title: `Source: ${original.title || original.url}` });
     sourceTab.sourceUrl = original.url;

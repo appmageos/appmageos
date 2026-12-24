@@ -302,7 +302,7 @@ export class MailMessageList {
                 <span class="mail-date">${new Date(item.created_at || Date.now()).toLocaleTimeString()}</span>
               </div>
               <div class="mail-subject">${esc(item.draft?.subject || tr("(No Subject)"))}</div>
-              <div class="mail-snippet outbox-error" style="color: var(--os-warning);">⚠️ ${esc(item.last_error || tr("Queued for retry"))}</div>
+              <div class="mail-snippet outbox-error" style="color: var(--os-warning);">⚠️ ${esc(item.last_error ? tr(item.last_error) : tr("Queued for retry"))}</div>
             </div>
           </div>
         `).join("")}
@@ -464,7 +464,7 @@ export class MailMessageList {
                     <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
                   </svg>
                 ` : ""}
-                <span class="mail-date">${this._formatDate(msg.date)}</span>
+                <span class="mail-date">${esc(this._formatDate(msg.date))}</span>
               </div>
             </div>
 

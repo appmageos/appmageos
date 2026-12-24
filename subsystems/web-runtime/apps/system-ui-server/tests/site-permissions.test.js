@@ -49,7 +49,7 @@ test("nothing is allowed without the person", async () => {
     assert.equal((await decideSitePermission({ store, prompt: async () => "yes", ...OMNIX, kind: "camera" })).decision, "deny", "no real answer");
     assert.equal((await decideSitePermission({ store, prompt: async () => "always", ...OMNIX, kind: "midi" })).decision, "deny", "unknown kind");
     assert.equal((await decideSitePermission({ store, prompt: async () => "always", ...OMNIX, origin: "file:///etc", kind: "camera" })).decision, "deny", "not a website");
-    assert.equal(await createSitePermissionPrompter(null)({ ...OMNIX, kind: "camera" }), "deny");
+    assert.deepEqual(await decideSitePermission({ store, prompt: createSitePermissionPrompter(null), ...OMNIX, kind: "camera" }), { decision: "not-asked", remembered: false }, "no screen to ask on");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -135,10 +135,9 @@ test("the desktop carries requests to the server and the answer back to the shel
 
 test("the shell takes answers only from the desktop page", async () => {
   const { readFile } = await import("node:fs/promises");
-  const desktop = await readFile(new URL("../../../shell/src/desktop.rs", import.meta.url), "utf8");
-  const arm = desktop.slice(desktop.indexOf("\"site_permission_response\" | \"location_response\" =>"));
-  assert.ok(arm.length > 0);
-  assert.match(arm.slice(0, 400), /sender\.kind != crate::external_app::SenderKind::Desktop/);
+  // Every action is looked up in this list before it runs (check-shell-bridge.mjs and bridge_policy.rs hold that).
+  const policy = await readFile(new URL("../../../shell/src/bridge_policy.rs", import.meta.url), "utf8");
+  for (const action of ["site_permission_response", "location_response"]) assert.match(policy, new RegExp(`action\\("${action}", &\\[Desktop\\], false\\)`, "u"));
 });
 
 test("Settings lists the Browser's saved answers and takes one back", () => {

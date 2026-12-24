@@ -16,11 +16,11 @@
       "approval": "Admitted (job 38de53eb4224) on 2026-12-16 after the approved 1.9 rebuild passed ice-edge on a test laptop"
     },
     {
-      "file": "webkitgtk-6.0-2.54.5-1.1-x86_64.pkg.tar.zst",
+      "file": "webkitgtk-6.0-2.54.5-1.4-x86_64.pkg.tar.zst",
       "name": "webkitgtk-6.0",
-      "version": "2.54.5-1.1",
-      "sha256": "19e5c34cec420309483732c50d968b14c3928fb701b5aa491e1364eb7297083a",
-      "approval": "Admitted (job 94dac77169e6) on 2026-12-18 after a manual check on a test laptop (full-screen video, four heavy sites, signing out and in); filters no longer use 8x antialiasing (0015), 0018 stays off"
+      "version": "2.54.5-1.4",
+      "sha256": "e11eed98b8c6cb1ac6d5c37e93f5f51e0d6b102121d40de286596304222aef51",
+      "approval": "Admitted (job e0b23644018d) for 0.3.1 on 2026-12-24 by the release coordinator after a review and live tests. 1.1 with four more patches: the longer wait for the desktop portal (0019), the picture of a muted live video (0020), the portal identity of every page process (0021), a portal error ends as a refusal (0022). Virtual machine, stand-in camera: live video muted and not muted (canvas 20 of 20, camera 21 of 21), camera under load 5 of 5, window reopened 3 of 3, portal refusal and stopped portal give an error within about 2 s, a question open for 40 s and then allowed works, a second page asks after the first was closed, remembered Allow and Block hold, 32 first page loads without a crash. Laptop, real camera: 640x360, 98 changing pictures, camera list after two reopened windows, Block, 26 of 26 fresh starts. Known: website screen shares are unreliable with the stock capture program, with older engines too; see webkit-webrtc.md"
     },
     {
       "file": "python-pyclip-0.7.0-6.2-any.pkg.tar.zst",

@@ -67,7 +67,7 @@ test("transcripts skip harness notes and keep the end of a long call", () => {
 test("a voice call sees the memory block and this call only; with memory off, no block", async () => {
   const svc = Object.create(AIAgentService.prototype);
   svc.log = quiet;
-  svc.voiceMemory = { block: async () => "[Voice memory: earlier calls]\n- today 09:00: The user asked about lunch." };
+  svc.voiceMemory = { kept: async () => ({ block: "[Voice memory: earlier calls]\n- today 09:00: The user asked about lunch.", own: true }) };
   const history = [
     { role: "user", content: "last week's question", voiceSessionId: "vs_old" },
     { role: "assistant", content: "old answer", voiceSessionId: "vs_old" },
@@ -96,4 +96,14 @@ test("ending a call remembers the thread's last voice session, only for the Voic
   svc._memoryAllowed = async () => false;
   assert.equal(await svc.endVoiceCall("avatar-live"), null, "memory off: nothing is summarised");
   assert.equal(ended.length, 1);
+});
+
+test("notes kept from a call that held somebody else's text say so by missing the mark", async () => {
+  for (const [mark, own] of [[{ readNothing: true }, true], [{ outsideFrom: [] }, true], [{ outsideFrom: ["your mail"] }, false], [{}, false]]) {
+    const dir = tmpDir();
+    const memory = new VoiceMemory({ dir: () => dir, summarize: async () => '{"summary":"A call.","facts":["Likes tea"]}', log: quiet });
+    assert.equal((await memory.kept()).own, true, "nothing kept yet");
+    await memory.endCall("vs_1", call("vs_1", [["hi", "hello"]]).map((row) => (row.role === "assistant" ? { ...row, ...mark } : row)));
+    assert.equal((await memory.kept()).own, own, JSON.stringify(mark));
+  }
 });

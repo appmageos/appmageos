@@ -17,6 +17,7 @@ from dbus_isolation import FakeDBusException, fake_dbus_module, isolate, restore
 
 sys.modules.setdefault("dbus", fake_dbus_module())
 from appmage_dbus_server import home_quota, users  # noqa: E402
+from root1_call import Root, administrator  # noqa: E402
 
 _patches = []
 GIB = 1024 ** 3
@@ -117,8 +118,11 @@ class SetHomeLimitTests(unittest.TestCase):
 
     def test_admin_action_and_rounded_down_to_whole_gb(self):
         ops, service = self._ops()
-        self.assertEqual(self.limit(ops, 20 * GIB + 12345), {"diskSize": 20 * GIB})
-        service.authorize_admin.assert_called_once_with(":1.5", "org.appmage.users.home-limit")
+        root = administrator()
+        payload = json.dumps({"bytes": 20 * GIB + 12345})
+        self.assertEqual(root.call("UsersSetHomeLimit", lambda *a: ops.set_home_limit(*a, quota=self.quota), "meera", payload),
+                         {"diskSize": 20 * GIB})
+        self.assertEqual(root.asked, [("org.appmage.users.home-limit", True)])
         self.quota.ensure_simple.assert_called_once_with("/var")
         self.assertEqual(self.homectl(), [["homectl", "update", "meera", "--no-ask-password", f"--disk-size={20 * GIB}"]])
         self.assertTrue(all(inp is None for _args, inp in self.calls), "no password, nothing on stdin")
@@ -130,10 +134,11 @@ class SetHomeLimitTests(unittest.TestCase):
         self.quota.ensure_simple.assert_not_called()
 
     def test_refused_without_authorization(self):
-        ops, service = self._ops()
-        service.authorize_admin.side_effect = FakeDBusException("denied")
+        ops, _ = self._ops()
         with self.assertRaises(FakeDBusException):
-            self.limit(ops, 20 * GIB)
+            Root(admin=False, window=True).call("UsersSetHomeLimit", ops.set_home_limit, "meera", json.dumps({"bytes": 20 * GIB}))
+        with self.assertRaises(FakeDBusException):
+            Root().call("UsersSetHomeLimit", ops.set_home_limit, "meera", json.dumps({"bytes": 20 * GIB}))
         self.assertEqual(self.calls, [])
 
     def test_bounds(self):

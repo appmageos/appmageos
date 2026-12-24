@@ -1,4 +1,4 @@
-import { OsAppShellBase, command, state, contractError } from "@appmage/app-sdk";
+import { OsAppShellBase, command, state, contractError, textFieldOf } from "@appmage/app-sdk";
 import { MailStateStore } from "../MailStateStore.js";
 import { MailSidebar } from "./MailSidebar.js";
 import { MailMessageList } from "./MailMessageList.js";
@@ -34,7 +34,7 @@ export class OsMailApp extends OsAppShellBase {
   // was open but not what it said, so it asked which mail was meant. It reads and writes the open draft like the
   // person typing in it; saving is the composer's own autosave, sending stays the person's.
   composerRead = command({
-    id: "mail.composer.read", risk: "read",
+    id: "mail.composer.read", risk: "read", private: "mail",
     description: "Read the open composer's draft as the person sees it: recipients, subject and the text written so far (up to 8000 characters). Use it to finish or rewrite a draft that is open on screen.",
     inputSchema: { type: "object", additionalProperties: false },
     enabled() { return Boolean(this._mailLoaded && this.store?.getState().composer?.isOpen); },
@@ -45,7 +45,7 @@ export class OsMailApp extends OsAppShellBase {
   });
 
   composerWrite = command({
-    id: "mail.composer.write", risk: "local-write",
+    id: "mail.composer.write", destinations: { body: "none", subject: "none" }, risk: "local-write",
     description: "Replace the open composer's text (and its subject when given) with the finished draft, as typing would; the draft is saved, never sent. Blank lines separate paragraphs. Read it first with mail.composer.read and keep what the person wrote.",
     inputSchema: { type: "object", properties: { body: { type: "string", maxLength: 20000 }, subject: { type: "string", maxLength: 300 } }, required: ["body"], additionalProperties: false },
     enabled() { return Boolean(this._mailLoaded && this.store?.getState().composer?.isOpen); },
@@ -1887,6 +1887,7 @@ export class OsMailApp extends OsAppShellBase {
       align-items: center;
       gap: 4px;
     }
+    .recipient-pill-list { display: contents; }
     .recipient-pill {
       display: flex;
       align-items: center;
@@ -2017,6 +2018,8 @@ export class OsMailApp extends OsAppShellBase {
       padding: 4px 0;
       border-top: 1px solid color-mix(in srgb, var(--os-text-primary) 6%, transparent);
     }
+    .composer-attachments-row { display: flex; flex-wrap: wrap; gap: 6px; max-block-size: 96px; overflow-y: auto; flex-shrink: 0; }
+    .composer-attachments-row:empty { display: none; }
     .att-chip {
       display: inline-flex;
       align-items: center;
@@ -2025,7 +2028,7 @@ export class OsMailApp extends OsAppShellBase {
       border-radius: var(--os-radius-xs);
       background: color-mix(in srgb, var(--os-text-primary) 8%, transparent);
       font-size: var(--os-text-2xs);
-      color: #cbd5e1;
+      color: var(--os-text-primary);
     }
     .att-chip-remove {
       background: none;
@@ -2382,9 +2385,8 @@ export class OsMailApp extends OsAppShellBase {
       socket.on("app:open-tab", this._openMailTab);
     }
 
-    const urlParams = new URLSearchParams(window.location.search);
-    const toParam = urlParams.get("to");
-    const messageParam = urlParams.get("messageId");
+    const toParam = this.launchIntent.to;
+    const messageParam = this.launchParameter("messageId");
 
     await this.store.loadInitialData();
     this._mailLoaded = true;
@@ -2541,8 +2543,7 @@ export class OsMailApp extends OsAppShellBase {
 
   _bindGlobalKeybindings() {
     this._mailKeydown = (e) => {
-      const target = e.target;
-      const isInput = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+      const isInput = Boolean(textFieldOf(e));
       const state = this.store?.getState() || {};
       const messages = state.messages || [];
       const currentIdx = messages.findIndex(m => m.id === state.selectedMessageId);

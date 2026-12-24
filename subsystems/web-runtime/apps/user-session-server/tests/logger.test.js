@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { Logger } from "../src/runtime-kit/Logger.js";
 
 test("structured logger preserves compatibility and redacts named secrets", () => {
@@ -49,4 +50,22 @@ test("on the journal stream each line carries its syslog priority, so warnings s
   // A child that inherited JOURNAL_STREAM but writes to a pipe gets plain JSON lines.
   assert.equal(journalPrefixFor(1, 4, { JOURNAL_STREAM: "25:9999" }, stat), "");
   assert.equal(journalPrefixFor(1, 4, {}, stat), "");
+});
+
+test("a secret inside a message, a field, a list or an error is redacted; plain text is not", () => {
+  const written = (call) => {
+    const { stdout, stderr } = process;
+    const kept = [stdout.write, stderr.write];
+    let output = "";
+    stdout.write = stderr.write = (chunk) => { output += String(chunk); return true; };
+    try { call(Logger.getLogger("os-core", "Canary")); } finally { [stdout.write, stderr.write] = kept; }
+    return output;
+  };
+  for (const text of JSON.parse(readFileSync(new URL("./logger-canaries.json", import.meta.url), "utf8"))) {
+    for (const call of [(log) => log.info(text), (log) => log.event("info", "x", "y", { url: text }), (log) => log.event("info", "x", "y", { list: [text] }), (log) => log.error("failed", new Error(text))]) {
+      assert.doesNotMatch(written(call), /CANARY|eyJDQU5B/u, text);
+    }
+  }
+  const plain = "Opened https://example.org/a?page=2&sort=name for 3 tokens in 12:30";
+  assert.ok(written((log) => log.info(plain)).includes(plain));
 });

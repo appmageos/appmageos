@@ -3,7 +3,7 @@ title: App Scope and Navigation in App Windows
 description: Which pages stay in an app window and which open in the browser. Covers the manifest fields, the AppBuilder defaults, the navigation rule shared by AppMageOS and Electron, and sign-in flows.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-08
+last_updated: 2026-12-22
 maturity: preview
 status: approved
 ---
@@ -90,6 +90,22 @@ Electron's `will-navigate` can't tell a click from a script, so Electron counts 
 site's page with no click leaves in Electron, and stays in AppMageOS with the frame naming that
 site.
 
+### 3.1 Installed apps are stricter
+
+An installed app's pages reach the network only through the app's backend and the sites the person
+allowed. So in its window (`AppScope.installed`, set by `desktop.rs`; never for a web app) these
+come before the rules above:
+
+- A script never loads a page outside the app's own origin into the window: not by `location`, a
+  form, `link.click()` or a refresh, sign-in pages and `data:` included.
+- Such a page is decided by the rules above only when the person really clicks a link: a link click
+  with a user gesture. A sign-in page then stays, and other pages open in the Browser.
+- A new window opens only with a user gesture. One for another site, sign-in pages included, opens
+  in the Browser.
+- Once the window is on a sign-in page the person opened, that page's own steps and the way back
+  stay. "On a page" means the page shown, not one that is still loading.
+- The window has no WebRTC. Camera and microphone (`getUserMedia`) work with the app's permission.
+
 ## 4. Where the scope comes from
 
 `DesktopAppRegistryService.launchApp` → `webAppScope(app)`:
@@ -132,10 +148,11 @@ their manifest scope the same way, against their own `*.app.localhost` origin.
   main window and every pop-up it allows: `will-navigate` stays or opens `shell.openExternal`, and
   `setWindowOpenHandler` gives a 520×680 pop-up for sign-in or denies and opens externally. The
   old rule, which sent only `/docs` outside and let the website and every other site in, is gone.
-- **Sign-in:** AppBuilder's `Login.js` keeps its two paths. Inside a plain window (AppMageOS) it
-  redirects to `/auth/<provider>` and the window follows it to the provider and back. In Electron
-  it still uses the external-browser session (`createExternalOAuthLoginSession` and polling)
-  through `electronAPI.openExternalUrl`.
+- **Sign-in:** inside a plain window (AppMageOS) `Login.js` redirects to `/auth/<provider>` and the
+  window follows it to the provider and back. The window is the browser that started the sign-in, so
+  it alone gets the session. The older external-browser session with polling has been removed.
+  Provider sign-in is therefore not available in Electron builds, which are being retired. Tauri
+  builds use the system browser with PKCE.
 
 ## 6. The shell
 
@@ -159,15 +176,14 @@ default (Safari-style) user agent, the same as GNOME Web. On the VM (2026-12-08)
 window.
 
 Google has at times fingerprinted WebKitGTK itself, not by user agent (WebKit bug 240041). If it
-blocks a later step, the fallback is the external-browser flow AppBuilder already has for Electron:
-sign in in the person's browser while the app polls for its session. Inside AppMageOS that needs a
-narrow, origin-bound shell capability (open this sign-in URL externally), which Login.js would treat
-like `electronAPI.openExternalUrl`. This is not built yet; it is an open item.
+blocks a later step, the fallback is OAuth with PKCE in the person's default browser, returning to a
+loopback address that belongs to the window that started it. An app must never poll for a session
+or receive one from another window. This fallback is not built; it is an open item.
 
 ## 8. Tests
 
 - Shell: `cargo test` covers `app_scope::tests` (prefixes, excludes, query and hash, trailing
-  slash, dot segments, sign-in patterns, the OAuth redirect flow, pop-ups, schemes, `deny`) and
+  slash, dot segments, sign-in patterns, the OAuth redirect flow, pop-ups, schemes, `deny`, installed apps) and
   `web_app::tests`.
 - System UI server: `tests/app-scope.test.js` covers the install check, normalisation and the
   start page, web-manifest discovery (same origin only, malformed ignored), and the scope sent at
@@ -178,7 +194,7 @@ like `electronAPI.openExternalUrl`. This is not built yet; it is an open item.
 
 ## 9. Open items
 
-- The external-browser sign-in fallback for app windows (§7), if Google blocks.
+- The default-browser PKCE fallback for app windows (§7), if Google blocks.
 - An in-scope `window.open` opens a pop-up, not a second full app window.
 - An out-of-scope click inside an unnamed iframe opens the browser instead of loading in the frame
   (the frame limitation in rule 6).

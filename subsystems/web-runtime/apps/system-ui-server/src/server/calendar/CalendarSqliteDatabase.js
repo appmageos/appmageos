@@ -270,5 +270,8 @@ export class CalendarSqliteDatabase {
         tokenize='porter unicode61'
       );
     `);
+    // Whether the person wrote the entry: 1 yes, 0 no, NULL not known (every entry from before this column).
+    const eventColumns = await this.all("PRAGMA table_info(events)");
+    if (!eventColumns.some((column) => column.name === "own")) await this.exec("ALTER TABLE events ADD COLUMN own INTEGER");
   }
 }

@@ -7,7 +7,7 @@ import { DeepSeekProvider } from "./providers/DeepSeekProvider.js";
 import { GeminiProvider } from "./providers/GeminiProvider.js";
 import { DeepgramProvider } from "./providers/DeepgramProvider.js";
 import { ElevenLabsProvider } from "./providers/ElevenLabsProvider.js";
-import { Logger } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { Logger, serverSecret } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { CallPacer, estimateTokens } from "./CallPacer.js";
 import MODELS_CONFIG from "./models.config.js";
 
@@ -61,11 +61,11 @@ export class AIInferenceManager {
 
   async _getApiKey(providerName) {
     const envKeyMap = {
-      deepgram: process.env.DEEPGRAM_API_KEY,
-      openai: process.env.OPENAI_API_KEY,
-      gemini: process.env.GEMINI_API_KEY,
-      deepseek: process.env.DEEPSEEK_API_KEY,
-      anthropic: process.env.ANTHROPIC_API_KEY,
+      deepgram: serverSecret("DEEPGRAM_API_KEY"),
+      openai: serverSecret("OPENAI_API_KEY"),
+      gemini: serverSecret("GEMINI_API_KEY"),
+      deepseek: serverSecret("DEEPSEEK_API_KEY"),
+      anthropic: serverSecret("ANTHROPIC_API_KEY"),
     };
     if (envKeyMap[providerName]) return envKeyMap[providerName];
 

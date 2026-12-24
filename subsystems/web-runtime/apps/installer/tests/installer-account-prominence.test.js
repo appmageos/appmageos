@@ -67,7 +67,7 @@ test("signed out, Sign in is the large primary button and Not now a quiet text b
   assert.equal((html.match(/<li><i class="bi [^"]+" aria-hidden="true"><\/i>/g) || []).length, 3);
   assert.ok(html.indexOf("installer-account-benefits") < html.indexOf('id="installer-account-signin"'));
   // No long paragraph under the step: what Not now means is said in its one question.
-  assert.doesNotMatch(html, /installer-account-not-now|can't talk or listen/);
+  assert.doesNotMatch(html, /installer-account-not-now|can(?:'|&#39;)t talk or listen/);
   const nav = app.renderNavigation();
   const notNow = nav.match(/<button[^>]*id="installer-account-continue"[^>]*>[^<]*<\/button>/)?.[0] || "";
   assert.match(notNow, /class="installer-link-button installer-quiet-forward"/);

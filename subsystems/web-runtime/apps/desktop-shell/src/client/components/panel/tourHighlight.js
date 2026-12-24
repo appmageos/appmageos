@@ -1,4 +1,5 @@
 import { cssRectToLogical, edgeSurfaceCssPerLogical, edgeSurfaceOrigin } from "../../CoordinateSpace.js";
+import { panelCssPerLogical } from "../../PanelGeometry.js";
 // The panel's part of "show me how" and the welcome tour. The caption card lives in the
 // system overlay, which covers only the workarea, so the panel outlines its own control: the
 // first of the payload's targets that is on this panel and visible, plus every one of its "also"
@@ -29,14 +30,14 @@ export const TOUR_CLOSED_KEY = "os-tour-closed";
 
 /**
  * Where an element of this panel is on its output, in logical pixels, for the overlay's arrow. The panel spans the
- * edge it is docked to and hugs it otherwise; on a fractionally scaled output its CSS pixel is not a logical pixel
+ * edge it is docked to and hugs it otherwise, unless its place is given (`panel`, PanelGeometry); on a fractionally scaled output its CSS pixel is not a logical pixel
  * (the same reading as OsDesktopDock.surfaceOriginOnOutput and PanelMenuBar).
  */
-export function tourTargetScreenRect(el, { edge = "top", view = globalThis.window } = {}) {
+export function tourTargetScreenRect(el, { edge = "top", panel = null, view = globalThis.window } = {}) {
   const r = el?.getBoundingClientRect?.();
   if (!r || !(r.width > 0) || !(r.height > 0)) return null;
-  const cssPerLogical = edgeSurfaceCssPerLogical({ edge, view });
-  const origin = edgeSurfaceOrigin({ edge, view, cssPerLogical, round: value => value });
+  const cssPerLogical = panel ? panelCssPerLogical(panel, view) : edgeSurfaceCssPerLogical({ edge, view });
+  const origin = panel || edgeSurfaceOrigin({ edge, view, cssPerLogical, round: value => value });
   return cssRectToLogical(r, { origin, cssPerLogical, round: "nearest" });
 }
 
@@ -91,10 +92,11 @@ export function findTourTargets(applets, payload = {}) {
  * (TOUR_CLICKED_KEY: a tour step goes on by itself), and clears when the overlay's card closes (TOUR_CLOSED_KEY).
  */
 export class TourHighlighter {
-  constructor({ getApplets, getEdge = () => "top", getPanelWindow = () => null, document: doc = globalThis.document, view = globalThis.window, storage = globalThis.localStorage, timeoutMs = 45000 }) {
+  constructor({ getApplets, getEdge = () => "top", getPanelWindow = () => null, getPanelRect = () => null, document: doc = globalThis.document, view = globalThis.window, storage = globalThis.localStorage, timeoutMs = 45000 }) {
     this.getApplets = getApplets;
     this.getEdge = getEdge;
     this.getPanelWindow = getPanelWindow;
+    this.getPanelRect = getPanelRect;
     this.doc = doc;
     this.view = view;
     this.storage = storage;
@@ -131,7 +133,7 @@ export class TourHighlighter {
 
   _publish(payload, el) {
     const edge = this.getEdge() || "top";
-    const rect = tourTargetScreenRect(el, { edge, view: this.view });
+    const rect = tourTargetScreenRect(el, { edge, panel: this.getPanelRect(), view: this.view });
     // panelWindow: the overlay pins itself to this panel's output for the step, two outputs or one.
     if (rect) this._write(TOUR_TARGET_KEY, { id: payload.id || null, edge, rect, panelWindow: this.getPanelWindow?.() || null, at: Date.now() });
   }

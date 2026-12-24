@@ -300,14 +300,12 @@ test("shared icon resolver deduplicates concurrent Android and Windows downloads
   resolver.log = { info() {}, warn() {}, debug() {} };
   resolver.iconThemes = [];
   resolver.iconPaths = [];
-  const originalFetch = globalThis.fetch;
   let requests = 0;
-  globalThis.fetch = async () => {
+  resolver.fetchImage = async () => {
     requests += 1;
     await new Promise(resolve => setTimeout(resolve, 5));
-    return { ok: true, arrayBuffer: async () => Buffer.from("icon") };
+    return { bytes: Buffer.from("GIF89a"), type: "image/gif" };
   };
-  t.after(() => { globalThis.fetch = originalFetch; });
 
   const android = "https://portal.example/icons/android.png";
   const windows = "https://portal.example/icons/windows.ico";
@@ -351,7 +349,7 @@ test("Android mutation verification uses the active unfreezing user-command path
   const registered = await configured.pollForAndroidPackageState("org.example.App", true, 1, 0, processService);
   assert.equal(registered, true);
   assert.equal(attempts, 2);
-  assert.ok(commands.every(({ command }) => command === "waydroid app list"));
+  assert.ok(commands.every(({ command }) => command.join(" ") === "waydroid app list"));
   assert.ok(commands.every(({ options }) => options.timeout === 15_000));
 });
 
@@ -446,7 +444,9 @@ test("launcher excludes non-app content and resolves provider icons locally", ()
   assert.match(registry, /managed\.capabilities\?\.launch === false/);
   assert.match(launcher, /`\/assets\/icons\?name=\$\{encodeURIComponent\(icon\)\}`/);
   assert.doesNotMatch(launcher, /\? icon : `\/assets\/icons/);
-  assert.match(launcher, /application-x-executable/);
+  assert.match(launcher, /data-img-fallback="icon"/);
+  const fallback = fs.readFileSync(path.join(import.meta.dirname, "../src/client/core/RemoteImages.js"), "utf8");
+  assert.match(fallback, /\/assets\/icons\?name=application-x-executable/);
 });
 
 test("Orion Material is the immutable default appearance preset", () => {
@@ -1101,7 +1101,7 @@ test("native application lifecycle uses runtime identities and the active Waylan
   const dock = fs.readFileSync(path.join(import.meta.dirname, "../../desktop-shell/src/client/components/panel/OsDesktopDock.js"), "utf8");
 
   assert.doesNotMatch(appCenter, /getprop", "waydroid\.wayland_display/);
-  assert.match(androidMethod("launch"), /runUserCommand\([\s\S]*waydroid app launch[\s\S]*if \(!result\.success\) throw/);
+  assert.match(androidMethod("launch"), /runUserCommand\([\s\S]*"waydroid", "app", "launch", appId[\s\S]*if \(!result\.success\) throw/);
   assert.match(appCenter, /icon: installed\.get\(app\.id\)\?\.icon \|\| app\.icon/);
   assert.deepEqual(service.providers.get("windows").windowIds({ executablePath: "Apps/Editor.exe" }), ["Editor.exe"]);
   assert.match(registry, /managed\.nativeAppIds/);
@@ -1176,7 +1176,7 @@ test("Android balanced lifecycle keeps open windows and always-on Boxes awake", 
   configured.androidLastActivityAt = 1;
   await configured.autoFreezeIdleAndroid();
   assert.deepEqual(requests, ["freeze", "paused", "verify", "paused"]);
-  assert.match(androidMethod("ensureSession"), /persist.waydroid.suspend false/);
+  assert.match(androidMethod("ensureSession"), /"persist\.waydroid\.suspend", "false"/);
 });
 
 test("only a registered source contributes formats and curation cannot change its permissions or identity", () => {
@@ -1546,7 +1546,7 @@ test("capacity checks use existing storage without creating a deployment on deni
 test("Flatpak fallback launches only user installations and rejects option-shaped IDs", async () => {
   const center = Object.create(AppCenterService.prototype);
   const commands = [];
-  const processService = { shellQuote: id => "'" + id + "'", launchUserCommand: async command => {
+  const processService = { launchUserCommand: async command => {
     commands.push(command);
     return { success: true };
   } };
@@ -1555,8 +1555,8 @@ test("Flatpak fallback launches only user installations and rejects option-shape
   await assert.rejects(center.launch("flatpak", "--system"), /Invalid Flatpak/);
   await assert.rejects(center.launch("flatpak", "org.example.Editor", { filePath: "relative" }), /absolute/);
   await center.launch("flatpak", "org.example.Editor", { filePath: "/tmp/My file" });
-  assert.deepEqual(commands, ["flatpak run --user 'org.example.Editor'",
-    "flatpak run --user --file-forwarding 'org.example.Editor' @@ '/tmp/My file' @@"]);
+  assert.deepEqual(commands, [["flatpak", "run", "--user", "org.example.Editor"],
+    ["flatpak", "run", "--user", "--file-forwarding", "org.example.Editor", "@@", "/tmp/My file", "@@"]]);
 });
 
 test("a new provider completes discovery through removal with the shared queue and inventory", async () => {

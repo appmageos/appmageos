@@ -9,6 +9,7 @@
 // Personal sign-in is never locked. The server and Root1 check the same approval again
 // (helpers/machine-account-admin.js, org.appmage.account.manage-machine).
 
+import { escapeHtml } from "@appmage/app-sdk";
 export const MACHINE_ACCOUNT_SCOPE = "account.machine";
 
 const t = (shell, text, vars) => (typeof shell?.t === "function" ? shell.t(text, vars)
@@ -31,7 +32,7 @@ export function machineLock(shell, status = null) {
 }
 
 /** The usual lock affordance beside a locked control: the lock and, for an administrator, Unlock. */
-export function machineLockHtml(shell, lock, esc = (v) => String(v)) {
+export function machineLockHtml(shell, lock, esc = escapeHtml) {
   if (!lock?.locked) return "";
   return ` <span class="oa-chip" data-testid="appmage-machine-locked"><i class="bi bi-lock-fill" aria-hidden="true"></i> ${esc(lock.text)}</span>`
     + (lock.canUnlock ? ` <button class="settings-btn" data-act="unlock-settings"><i class="bi bi-unlock-fill" aria-hidden="true"></i> ${esc(t(shell, "Unlock"))}</button>` : "");

@@ -1,6 +1,5 @@
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, serverSecret } from "../../../../user-session-server/src/runtime-kit/index.js";
 import crypto from "crypto";
-import { execFile, spawn } from "child_process";
 import net from "net";
 import { loadOrCreatePersistentSecret } from "../helpers/persistent-secret.js";
 import { noteElevationNeed } from "../helpers/elevation-needs.js";
@@ -43,16 +42,23 @@ const ALLOWED_SCOPES = new Set([
   "disk.recovery-key"
 ]);
 const SCOPE_TTL_MS = { "agent.run-privileged": 5 * 60 * 1000, "disk.recovery-key": 2 * 60 * 1000 };
-// Scopes that never open the session agent's administrator window: an approval for one of them is
-// turned into a one-time grant for one action (armOneTimeGrant), which the session agent and Root1
-// each spend once (disk-encryption-and-home-storage.md §5.8, §13).
+// Scopes whose approval covers one action: Root1 uses it up, and the token here is spent with it
+// (armOneTimeGrant; disk-encryption-and-home-storage.md §5.8, §13).
 const ONE_TIME_SCOPES = new Set(["disk.recovery-key"]);
-const ONE_TIME_GRANT_MS = 60 * 1000;
+const ROOT_JOB_SCOPE = "agent.run-privileged";
 
-const PAM_AUTH_HELPER = process.env.APPMAGE_PAM_AUTH_HELPER || "/usr/bin/appmage-pam-auth";
-const POLKIT_ACTION_ID = "org.appmage.os.elevate";
+// A wrong password takes PAM about 15 seconds; Root1 gives up at 25 and the session agent at 35.
+const PASSWORD_CHECK_MS = 40_000;
 const SESSION_AGENT_SOCKET = process.env.APPMAGE_SESSION_AGENT_SOCKET
   || `${process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 0}`}/appmage/session-agent.sock`;
+
+// Answers of Root1 after which the person may type the password again, by its error name. The code is
+// for the dialog, which has the person's own words (DesktopComponentBase).
+const TRY_AGAIN = {
+  BadSecret: { code: "wrong-password", reason: "Authentication failed." },
+  RateLimited: { code: "busy", reason: "A password is already being checked." },
+  TooManyAttempts: { code: "too-many-attempts", reason: "Too many attempts." }
+};
 
 export default class OSElevationService extends BaseService {
   async initialize() {
@@ -61,15 +67,16 @@ export default class OSElevationService extends BaseService {
     // See OSSessionService's identical comment -- a random in-memory secret
     // here invalidates every already-granted elevation token on each
     // backend restart, same failure mode, same fix.
-    this.secret = process.env.APPMAGE_OS_ELEVATION_SECRET
+    this.secret = serverSecret("APPMAGE_OS_ELEVATION_SECRET")
       || loadOrCreatePersistentSecret(this.identity.getDaemonUser().uid, "elevation-secret.key");
   }
 
-  notifySessionAgent(request) {
+  /** One request to the session agent; resolves with its result. */
+  notifySessionAgent(request, timeoutMs = 3000) {
     return new Promise((resolve, reject) => {
       const socket = net.createConnection(SESSION_AGENT_SOCKET);
       let response = "";
-      const timer = setTimeout(() => socket.destroy(new Error("session agent timed out")), 3000);
+      const timer = setTimeout(() => socket.destroy(new Error("session agent timed out")), timeoutMs);
       socket.setEncoding("utf8");
       socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`));
       socket.on("data", chunk => { response += chunk; });
@@ -77,22 +84,23 @@ export default class OSElevationService extends BaseService {
         clearTimeout(timer);
         try {
           const result = JSON.parse(response.trim());
-          if (!result.ok) throw new Error(result.error || "session agent rejected elevation");
-          resolve();
+          if (!result.ok) throw Object.assign(new Error(result.error || "session agent rejected elevation"), { code: result.code || null });
+          resolve(result.result ? JSON.parse(result.result) : null);
         } catch (error) { reject(error); }
       });
       socket.on("error", error => { clearTimeout(timer); reject(error); });
     });
   }
 
+  /** Tell the session agent and Root1 which approvals are still wanted: the rest are closed. This
+   * can only close or shorten; an approval is opened by Root1 alone, with the password. */
   async syncSessionAgentGrant(userId) {
-    const expiresAt = Math.max(0, ...[...this.activeElevations.values()]
-      .filter(item => item.subjectUserId === userId && item.expiresAt > Date.now())
-      .filter(item => !item.scopes?.length || item.scopes.some(scope => !ONE_TIME_SCOPES.has(scope)))
-      .map(item => item.expiresAt));
-    await this.notifySessionAgent(expiresAt
-      ? { kind: "grant", expires_at: expiresAt }
-      : { kind: "revoke" });
+    const keep = {};
+    for (const item of this.activeElevations.values()) {
+      if (item.subjectUserId !== userId || item.expiresAt <= Date.now()) continue;
+      for (const scope of item.scopes || []) keep[scope] = Math.max(keep[scope] || 0, item.expiresAt);
+    }
+    await this.notifySessionAgent(Object.keys(keep).length ? { kind: "revoke", keep } : { kind: "revoke" });
   }
 
   async getStatus() {
@@ -108,7 +116,7 @@ export default class OSElevationService extends BaseService {
     };
   }
 
-  async requestElevation({ appId, windowId = null, scopes = [], reason = "", password = null }) {
+  async requestElevation({ appId, windowId = null, scopes = [], reason = "", password = null, approvalId = null }) {
     const user = this.identity.requireCurrentUser();
     const normalizedScopes = this.normalizeScopes(scopes);
     if (!this.canAttemptElevation(user)) {
@@ -120,9 +128,7 @@ export default class OSElevationService extends BaseService {
     }
 
     if (await this.hasPasswordlessSudo(user)) {
-      const grant = this.grantElevation({ user, appId, windowId, scopes: normalizedScopes, reason, method: "polkit-nopasswd" });
-      await this.syncSessionAgentGrant(user.userId);
-      return grant;
+      return this.grantElevation({ user, appId, windowId, scopes: normalizedScopes, reason, method: "polkit-nopasswd" });
     }
 
     if (!password) {
@@ -134,28 +140,49 @@ export default class OSElevationService extends BaseService {
         user: { username: user.username, userId: user.userId },
         scopes: normalizedScopes,
         reason: "Authentication required.",
-        ...(livePassword ? { livePassword } : {})
+        ...(livePassword ? { livePassword } : {}),
+        ...(await this.opensSeries(normalizedScopes, approvalId) ? { series: true } : {})
       };
     }
 
-    const authenticated = await this.validatePassword(user, password);
-    if (!authenticated) {
-      return {
-        granted: false,
-        requiresPassword: true,
-        reason: "Authentication failed."
-      };
-    }
-
-    const grant = this.grantElevation({ user, appId, windowId, scopes: normalizedScopes, reason, method: "polkit-password" });
+    let approval;
     try {
-      await this.syncSessionAgentGrant(user.userId);
+      const digests = normalizedScopes.includes(ROOT_JOB_SCOPE) ? await this.rootJobDigests(approvalId) : null;
+      approval = await this.authenticate(password, normalizedScopes, digests);
     } catch (error) {
-      this.activeElevations.delete(grant.elevation.elevationId);
-      this.log.error("OSElevationService: session privilege agent unavailable:", error.message);
+      const again = TRY_AGAIN[error.code];
+      if (again) {
+        // Root1 (elevation.py) says how long: "... try again in N seconds."
+        const wait = again.code === "too-many-attempts" ? Number(/(\d+) seconds/.exec(error.message)?.[1]) || 0 : 0;
+        return { granted: false, requiresPassword: true, ...again, ...(wait ? { retryAfterSeconds: wait } : {}) };
+      }
+      this.log.error("OSElevationService: administrator approval unavailable:", error.message);
       return { granted: false, requiresPassword: false, reason: "The session privilege agent is unavailable." };
     }
-    return grant;
+    return this.grantElevation({
+      user, appId, windowId, scopes: normalizedScopes, reason, method: "polkit-password",
+      until: Math.min(...Object.values(approval?.expiresAt || {}), Infinity)
+    });
+  }
+
+  /** Root1 checks the password (PAM service "polkit-1") and opens the approval itself; this
+   * process only passes both on, and learns until when each scope is open. The password travels in
+   * the session agent's socket and a pipe: never an argument, a log line or a D-Bus string. */
+  authenticate(password, scopes, digests = null) {
+    return this.notifySessionAgent({ kind: "authenticate", password: String(password), scopes, ...(digests ? { digests } : {}) }, PASSWORD_CHECK_MS);
+  }
+
+  /** The root jobs an approval covers when the Assistant asks for the password every time, by
+   * digest; null when the approval is the short series the person allowed in Settings. */
+  async rootJobDigests(approvalId) {
+    const assistant = await this.appServer.getService("AIAgentService");
+    return assistant.approvedRootJobs(approvalId);
+  }
+
+  /** Whether the password opens root commands beyond the one that is asked about: the dialog says so. */
+  async opensSeries(scopes, approvalId) {
+    if (!scopes.includes(ROOT_JOB_SCOPE)) return false;
+    return (await this.rootJobDigests(approvalId).catch(() => null)) === null;
   }
 
   verifyElevationToken(token, requirement = {}) {
@@ -171,7 +198,8 @@ export default class OSElevationService extends BaseService {
     return this._verifyElevationToken(token, requirement);
   }
 
-  _verifyElevationToken(token, { appId = null, windowId = null, scopes = [] } = {}) {
+  /** The live approval a genuine TOKEN stands for, whatever it covers, or null. */
+  _activeElevation(token) {
     if (!token || typeof token !== "string") return null;
     const parts = token.split(".");
     if (parts.length !== 3 || parts[0] !== TOKEN_VERSION) return null;
@@ -190,7 +218,12 @@ export default class OSElevationService extends BaseService {
       this.activeElevations.delete(elevation.elevationId);
       return null;
     }
+    return active;
+  }
 
+  _verifyElevationToken(token, { appId = null, windowId = null, scopes = [] } = {}) {
+    const active = this._activeElevation(token);
+    if (!active) return null;
     if (appId && active.appId !== appId) return null;
     if (windowId && active.windowId && active.windowId !== windowId) return null;
     const requiredScopes = this.normalizeScopes(scopes);
@@ -198,15 +231,14 @@ export default class OSElevationService extends BaseService {
     return active;
   }
 
-  /** Spend an approval for a one-time SCOPE on one action: the token stops working here, and the
-   * session agent (and through it Root1) gets one grant for SCOPE, used by the next matching
-   * action only. False when TOKEN is not a live approval of SCOPE for APPID. */
+  /** Spend an approval for a one-time SCOPE on one action: the token stops working here. Root1
+   * opened the approval with the password and uses it up with the next matching action.
+   * False when TOKEN is not a live approval of SCOPE for APPID. */
   async armOneTimeGrant(token, { appId, scope }) {
     if (!ONE_TIME_SCOPES.has(scope)) return false;
     const elevation = this.checkElevationToken(token, { appId, scopes: [scope] });
     if (!elevation) return false;
     this.activeElevations.delete(elevation.elevationId);
-    await this.notifySessionAgent({ kind: "one-time-grant", scope, expires_at: Date.now() + ONE_TIME_GRANT_MS });
     return true;
   }
 
@@ -220,7 +252,7 @@ export default class OSElevationService extends BaseService {
   }
 
   async revokeElevationToken(token) {
-    const elevation = this.verifyElevationToken(token);
+    const elevation = this._activeElevation(token);
     return elevation ? this.revokeElevation(elevation.elevationId) : false;
   }
 
@@ -233,7 +265,7 @@ export default class OSElevationService extends BaseService {
     return true;
   }
 
-  grantElevation({ user, appId, windowId, scopes, reason, method }) {
+  grantElevation({ user, appId, windowId, scopes, reason, method, until = Infinity }) {
     const now = Date.now();
     const elevation = {
       version: TOKEN_VERSION,
@@ -247,7 +279,7 @@ export default class OSElevationService extends BaseService {
       reason,
       method,
       issuedAt: now,
-      expiresAt: now + Math.min(DEFAULT_TTL_MS, ...scopes.map((scope) => SCOPE_TTL_MS[scope] || DEFAULT_TTL_MS))
+      expiresAt: Math.min(until, now + Math.min(DEFAULT_TTL_MS, ...scopes.map((scope) => SCOPE_TTL_MS[scope] || DEFAULT_TTL_MS)))
     };
     const token = this.sign(elevation);
     this.activeElevations.set(elevation.elevationId, elevation);
@@ -266,47 +298,6 @@ export default class OSElevationService extends BaseService {
   // from another app. Only an actual uid-0 session is passwordless.
   async hasPasswordlessSudo(user) {
     return user.username === "root" || user.uid === 0;
-  }
-
-  // Verifies the given password against the user's account via the
-  // "polkit-1" PAM service (see mkosi.extra/etc/pam.d/polkit-1), using the
-  // appmage-pam-auth helper (subsystems/web-runtime/pam-auth-helper).
-  //
-  // This replaces a previous `sudo -S -p '' -v` password relay, which
-  // authenticated against "sudo"'s PAM service (system-auth). That stack
-  // lets a pam_systemd_home failure fall through to pam_unix, which can
-  // never succeed for a systemd-homed account -- so a transient homed
-  // unlock failure under I/O pressure got punished identically to a
-  // genuine wrong password, and pam_faillock could hard-lock the account
-  // even though the password was always correct. polkit-1's PAM stack is
-  // designed specifically to avoid that trap; see its own comments for the
-  // full explanation.
-  validatePassword(user, password) {
-    return new Promise((resolve) => {
-      const child = spawn(PAM_AUTH_HELPER, [user.username], { stdio: ["pipe", "ignore", "ignore"] });
-      let settled = false;
-      const finish = (ok) => {
-        if (settled) return;
-        settled = true;
-        resolve(ok);
-      };
-      child.on("error", () => finish(false));
-      child.on("exit", code => finish(code === 0));
-      child.stdin.write(password);
-      child.stdin.end();
-      // A wrong password legitimately takes ~14-15s: PAM's own built-in
-      // retry/fail-delay behavior on the polkit-1 stack, not something we
-      // control or should shorten (it's deliberate anti-brute-force
-      // slowdown). A correct password always resolves near-instantly.
-      // This just needs to comfortably outlast that worst case rather than
-      // race it.
-      setTimeout(() => {
-        try {
-          child.kill("SIGTERM");
-        } catch {}
-        finish(false);
-      }, 25000);
-    });
   }
 
   normalizeScopes(scopes) {

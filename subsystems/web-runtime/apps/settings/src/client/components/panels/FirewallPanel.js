@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 export default class FirewallPanel {
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("FirewallPanel") : (window.Logger ? new window.Logger("FirewallPanel") : console));
@@ -156,8 +157,8 @@ export default class FirewallPanel {
               <h3 style="margin:0; font-size:var(--os-text-lg, 16px); font-weight:600; display:flex; align-items:center; gap:8px; color:var(--os-text-primary, var(--bs-heading-color));">
                 <i class="bi bi-filter-circle-fill text-warning"></i> <span data-i18n="Custom Port & Application Rules">${shell.t("Custom Port & Application Rules")}</span>
               </h3>
-              <span data-i18n="Manage access for specific network ports and restrict individual applications from connecting to the Internet." style="font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color)); display:block; margin-top:4px;">
-                ${shell.t("Manage access for specific network ports and restrict individual applications from connecting to the Internet.")}
+              <span data-i18n="Other devices on the network can't connect to a port unless a rule here allows it. You can also stop an app from using the Internet." style="font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color)); display:block; margin-top:4px;">
+                ${shell.t("Other devices on the network can't connect to a port unless a rule here allows it. You can also stop an app from using the Internet.")}
               </span>
             </div>
 
@@ -325,7 +326,7 @@ export default class FirewallPanel {
             <strong style="font-size:var(--os-text-base, 14px); color:var(--os-text-primary, var(--bs-heading-color));">${shell.escapeHtml(rule.name)}</strong>
             <div style="font-size:var(--os-text-xs, 12px); color:var(--os-text-secondary, var(--bs-secondary-color)); margin-top:2px;">
               ${rule.type === "port" ? `
-                <span>${rule.direction === "inbound" ? shell.t("Inbound") : shell.t("Outbound")} ${shell.t("Port")}: <strong>${rule.port}</strong> (${(rule.protocol || "tcp").toUpperCase()})</span>
+                <span>${rule.direction === "inbound" ? shell.t("Inbound") : shell.t("Outbound")} ${shell.t("Port")}: <strong>${escapeHtml(rule.port)}</strong> (${escapeHtml((rule.protocol || "tcp").toUpperCase())})</span>
               ` : `
                 <span>${shell.t("Application / Process")}: <strong>${shell.escapeHtml(rule.process)}</strong> (${shell.t("Internet Block")})</span>
               `}

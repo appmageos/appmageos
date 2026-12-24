@@ -1,4 +1,4 @@
-import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { execFile } from "child_process";
 import crypto from "crypto";
 import fs from "node:fs/promises";
@@ -400,11 +400,10 @@ export default class VoipService extends BaseService {
     const runtimeDir = process.env.XDG_RUNTIME_DIR || `/run/user/${uid}`;
     await execFileAsync("systemctl", ["--user", action, "appmage-voip.service"], {
       timeout: 15_000,
-      env: {
-        ...process.env,
+      env: childEnvironment({
         XDG_RUNTIME_DIR: runtimeDir,
         DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS || `unix:path=${runtimeDir}/bus`
-      }
+      })
     });
   }
 
@@ -418,7 +417,10 @@ export default class VoipService extends BaseService {
     for (let attempt = 0; attempt < retries; attempt++) {
       const _t = performance.now();
       try {
-        await this.control.connect(event => this._handleBaresipEvent(event));
+        await this.control.connect(event => this._handleBaresipEvent(event), () => {
+          this.connected = false;
+          this.scheduleReconcile().catch(error => this.log?.warn?.(`VoipService: the session bus was lost; reconnecting failed: ${error.message}`));
+        });
         this.connected = true;
         this.lastError = null;
         return;
@@ -836,6 +838,7 @@ export default class VoipService extends BaseService {
     this.appServer?.io?.emit("voip-state-changed", { ...this.getUiState(), reason, callId });
   }
   _emit(name, payload) {
+    // events: voip-agent-progress, voip-agent-state-changed, voip-call-added, voip-call-ended, voip-call-updated, voip-incoming-call, voip-network-recovery-changed, voip-registration-changed, voip-service-state-changed, voip-voicemail-changed
     this.appServer?.io?.emit(name, payload);
     if (name !== "voip-state-changed") this._publishState(name, payload?.callId || null);
   }

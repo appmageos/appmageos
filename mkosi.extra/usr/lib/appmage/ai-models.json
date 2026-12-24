@@ -1,0 +1,89 @@
+{
+  "llm/qwen3-0.6b": {
+    "files": {
+      "Qwen3-0.6B-Q4_K_M.gguf": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"
+    },
+    "archive": null
+  },
+  "llm/lfm2.5-1.2b-instruct": {
+    "files": {
+      "LFM2.5-1.2B-Instruct-Q4_K_M.gguf": "b1b3de114215d9507409a662a501a631095a479a419584e8a2ded6304b19b4f5"
+    },
+    "archive": null
+  },
+  "llm/qwen3-1.7b": {
+    "files": {
+      "Qwen3-1.7B-Q8_0.gguf": "061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a"
+    },
+    "archive": null
+  },
+  "llm/qwen3-4b": {
+    "files": {
+      "Qwen3-4B-Q4_K_M.gguf": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
+    },
+    "archive": null
+  },
+  "llm/qwen3-8b": {
+    "files": {
+      "Qwen3-8B-Q4_K_M.gguf": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
+      "Qwen3-8B-Q5_K_M.gguf": "068bae163faa96ad48032daf4e071a6a28fe67d8dcc95367609c2ff165e52738"
+    },
+    "archive": null
+  },
+  "llm/qwen3-14b": {
+    "files": {
+      "Qwen3-14B-Q4_K_M.gguf": "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0"
+    },
+    "archive": null
+  },
+  "llm/qwen3-32b": {
+    "files": {
+      "Qwen3-32B-Q4_K_M.gguf": "efd971561896866f0e910cce52761ca77b1b138090c7f15fe284676d57d1f689"
+    },
+    "archive": null
+  },
+  "embed/all-minilm-l6-v2": {
+    "files": {
+      "all-MiniLM-L6-v2.F16.gguf": "797b70c4edf85907fe0a49eb85811256f65fa0f7bf52166b147fd16be2be4662"
+    },
+    "archive": null
+  },
+  "embed/bge-small-en-v1.5": {
+    "files": {
+      "bge-small-en-v1.5-f16.gguf": "f0b2fef971e8366438bfd2d9aefea1b0115919389448806d290237f638bae999"
+    },
+    "archive": null
+  },
+  "embed/mxbai-embed-large": {
+    "files": {
+      "mxbai-embed-large-v1.Q8_0.gguf": "bcdebca12aa16c0e51d166d97e4776efd46f905952b0c9acb968976eba2619f3"
+    },
+    "archive": null
+  },
+  "stt/moonshine-tiny": {
+    "files": {
+      "preprocess.onnx": "f33addce61a143460fe753b5ee5b7db255e5140b5b779c065b94f6c83ff0bf4e",
+      "encode.int8.onnx": "8774dfba578de027ec6595c2c654a0836434489bc963a0db124a7f181f571acb",
+      "uncached_decode.int8.onnx": "216737000dd5881a17aa043f6bbd286add33e4c3b0ae257153e2ec15438bdc41",
+      "cached_decode.int8.onnx": "2aff28bba6a03d8dcf5c9feac45462629bae37317442299f28115ad09da773f6",
+      "tokens.txt": "1165c2aeb9f72f457a83be2d459a09054f27490acd9b41bd43794dfd25e296ea"
+    },
+    "archive": null
+  },
+  "stt/moonshine-base": {
+    "files": {
+      "preprocess.onnx": "ffa630d395c5ccf76f5d4954be5b882df76aaf6491519ec01fd82ea7a3819fb2",
+      "encode.int8.onnx": "7e38770f776f2e5583a53b052936005df2ba5c833d7e09c2a5fd796b94bf73e2",
+      "uncached_decode.int8.onnx": "c01f4b35093bcac20d352d23a75a539e772964579f9d024a90e5e6f09cae9987",
+      "cached_decode.int8.onnx": "2db74e51cedf64a8b1be3c8192e0bb5e4923af0e90bd9e87f8e8771873f8ea03",
+      "tokens.txt": "1165c2aeb9f72f457a83be2d459a09054f27490acd9b41bd43794dfd25e296ea"
+    },
+    "archive": null
+  },
+  "tts/piper-en-single": {
+    "files": {
+      "vits-piper-en_US-lessac-medium.tar.bz2": "9e3febfacf0abf4270172d2958bcec246032b7e88efc2720840cc80c93de334e"
+    },
+    "archive": "vits-piper-en_US-lessac-medium"
+  }
+}

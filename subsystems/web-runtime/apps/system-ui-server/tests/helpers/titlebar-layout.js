@@ -55,8 +55,9 @@ async function page({ spec, appName, width, height, dir }) {
   const theme = await readFile(join(ROOT, "assets/theme-ux.css"), "utf8");
   const shell = await readFile(join(ROOT, "components/app-shell/OsAppShellBase.js"), "utf8");
   const shellCss = shell.slice(shell.indexOf("static styles = `") + 17, shell.indexOf("`;", shell.indexOf("static styles = `")));
-  const adaptive = (await readFile(join(ROOT, "components/app-shell/AdaptiveLayout.js"), "utf8")).replace(/^export /gmu, "");
-  const slots = (await readFile(join(ROOT, "components/app-shell/TitlebarSlots.js"), "utf8")).replace(/^export /gmu, "");
+  const security = (await readFile(join(ROOT, "core/Security.js"), "utf8")).replace(/^export default .*$/gmu, "").replace(/^export /gmu, "");
+  const adaptive = (await readFile(join(ROOT, "components/app-shell/AdaptiveLayout.js"), "utf8")).replace(/^import .*$/gmu, "").replace(/^export /gmu, "");
+  const slots = (await readFile(join(ROOT, "components/app-shell/TitlebarSlots.js"), "utf8")).replace(/^import .*$/gmu, "").replace(/^export /gmu, "");
   const frozen = freezeSpec(spec);
   const link = (file) => `<link rel="stylesheet" href="file://${join(ROOT, "assets", file)}">`;
   return `<!doctype html><html data-bs-theme="dark" data-theme="dark"><head><meta charset="utf-8">${link("framework-tokens.css")}${link("themes.css")}${link("bootstrap-icons.css")}<style>${css}</style><style>${theme}</style><style>${shellCss}</style><style id="tb"></style><style>
@@ -81,6 +82,7 @@ async function page({ spec, appName, width, height, dir }) {
     window.addEventListener("error", (e) => { document.getElementById("out").textContent = JSON.stringify({ error: String(e.message) }); });
     window.Logger = class { info() {} warn() {} debug() {} error() {} };
     window.AppMageWindow = { control() {}, isMaximized: () => false };
+    ${security}
     ${adaptive}
     ${slots}
     const spec = ${JSON.stringify(frozen)};

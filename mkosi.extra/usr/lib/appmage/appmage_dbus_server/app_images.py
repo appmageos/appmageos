@@ -3,9 +3,13 @@
 A private installation keeps its EROFS image in the
 person's own store (``$XDG_DATA_HOME/appmage/apps/<id>/versions/<slot>/image.erofs``)
 with fs-verity enabled at install: the file is immutable and every read of it
-is checked against its Merkle tree by the kernel. The session took the expected
-fs-verity digest from the verified package signature; this daemon trusts nothing
-else. Callers pass only ``{id, slot, verityDigest}``:
+is checked against its Merkle tree by the kernel. Callers pass only
+``{id, slot, verityDigest}``:
+
+* the package's signed description, kept beside the image, is verified here
+  (``signed_artifacts.verify_package``) and must name this app and this digest. A
+  description without a signature (a developer's own setting) mounts for the person
+  who has it and never becomes device content;
 
 * the image path is derived from the caller's UID (never passed in) and opened
   once, walking from ``/`` without following any symbolic link; it must be a
@@ -41,23 +45,32 @@ import threading
 from uuid import UUID, uuid5
 
 from appmage_storage_server import app_content
-from appmage_storage_server.account_identity import active_account
+from appmage_storage_server import account_identity
 import appmage_user_dirs
 
-from . import shared_app_storage
+from . import shared_app_storage, signed_artifacts
+from .lanes import on_main
+
+
+def active_account(uid, bus):
+    """The signed-in account of UID. The bus belongs to the main loop (lanes.py); the store's own worker
+    brings a private one."""
+    return on_main(lambda: account_identity.active_account(uid, bus))
+
 
 ID_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9][A-Za-z0-9_-]*){2,}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 MAX_ID = 120
 MAX_SLOT = 1_000_000
 MAX_IMAGE = 2 * 1024 * 1024 * 1024
+MAX_DESCRIPTION = 17 * 1024 * 1024  # creations/AppImage.js MAX_ENVELOPE and this computer's own two fields
+DESCRIPTION = "package.json"
 ASSET_ID = re.compile(r"[a-z0-9][a-z0-9-]{1,47}")
 THEME_ID = re.compile(r"[a-z0-9][a-z0-9.-]{1,63}")
 MAX_ASSET = 256 * 1024
 EROFS_MAGIC = 0xE0F5E1E2
 RUN = "/run/appmage/apps"
 UMOUNT = "/usr/bin/umount"
-ACTION = "org.appmage.apps.mount"
 OPTIONS = "ro,nodev,nosuid"
 ROOT_UID = 0  # tests run unprivileged and set their own UID
 
@@ -226,13 +239,53 @@ def _device_image(stack, uid, app_id, slot, digest, bus):
         raise Refused("NOT_FOUND", "No authorized image for this account.") from None
 
 
+def _description(fd, uid, what, **expected):
+    """The verified description read from FD, a file of UID. The caller keeps FD open."""
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or not 0 < info.st_size <= MAX_DESCRIPTION:
+        raise Refused("NOT_ALLOWED", "Unexpected package description.")
+    data = os.pread(fd, MAX_DESCRIPTION, 0)
+    try:
+        return signed_artifacts.verify_package(data, **expected)
+    except signed_artifacts.SignedArtifactError as error:
+        raise Refused("BAD_SIGNATURE", f"The {what} is not the signed one: {error}.") from None
+
+
+def _signed_image(path, uid, app_id, digest, **expected):
+    """What the description beside an app's image says, when it names this app and this digest."""
+    fd = open_no_follow(os.path.join(os.path.dirname(path), DESCRIPTION))
+    try:
+        body = _description(fd, uid, "app", id=app_id, **expected)
+    finally:
+        os.close(fd)
+    image = body.get("image")
+    if not isinstance(image, dict) or image.get("verityDigest") != digest:
+        raise Refused("DIGEST_MISMATCH", "The image differs from its signed fs-verity digest.")
+    return body
+
+
+def _signed_asset(path, uid, grant):
+    """Desktop content is one file of a package: its signed description lists that file's hash and size."""
+    fd = open_no_follow(os.path.join(os.path.dirname(path), DESCRIPTION))
+    try:
+        _, kind, content_id, _ = grant.app_id.split(":")
+        body = _description(fd, uid, "desktop content", id=content_id, kind=kind)
+    finally:
+        os.close(fd)
+    files = body.get("files")
+    if not isinstance(files, list) or not any(
+            isinstance(item, list) and item[1:] == [grant.obj.sha256, grant.obj.size] for item in files):
+        raise Refused("DIGEST_MISMATCH", "The content is not a file of its signed package.")
+
+
 def open_image(uid, app_id, slot, *, staging=False):
-    """The caller's image as an open fd, checked: in their store, theirs, regular, EROFS."""
+    """The caller's image as (open fd, its path), checked: in their store, theirs, regular, EROFS."""
     directory = f"{slot}.installing" if staging else str(slot)
     last = None
     for root in store_roots(uid):
         try:
-            fd = open_no_follow(os.path.join(root, app_id, "versions", directory, "image.erofs"))
+            path = os.path.join(root, app_id, "versions", directory, "image.erofs")
+            fd = open_no_follow(path)
         except Refused as refused:
             last = refused
             if refused.code == "NOT_ALLOWED":
@@ -243,7 +296,7 @@ def open_image(uid, app_id, slot, *, staging=False):
         except BaseException:
             os.close(fd)
             raise
-        return fd
+        return fd, path
     raise last or Refused("NOT_FOUND", "The installed image was not found.")
 
 
@@ -319,6 +372,7 @@ def approved_image(account, grant, bus):
 
 def change_content(account, operation, grant, bus):
     """Worker thread only. Reconfirm the account after lock waits."""
+    # verified-by: _signed_image or _signed_asset, before publish_store_image
     def authorized(candidate):
         return candidate == grant and active_account(account.uid, bus) == account
 
@@ -332,10 +386,18 @@ def change_content(account, operation, grant, bus):
         # operation cannot be used as a device-wide digest lookup.
         if grant.obj.format == "asset":
             base = os.path.dirname(store_roots(account.uid)[0])
-            fd = open_no_follow(os.path.join(base, "store", "assets", _asset_generation(grant), "payload"))
+            path = os.path.join(base, "store", "assets", _asset_generation(grant), "payload")
+            fd = open_no_follow(path)
         else:
-            fd = open_image(account.uid, grant.app_id, grant.slot, staging=True)
+            fd, path = open_image(account.uid, grant.app_id, grant.slot, staging=True)
         try:
+            # Device content is always signed.
+            if grant.obj.format == "asset":
+                _signed_asset(path, account.uid, grant)
+            else:
+                image = _signed_image(path, account.uid, grant.app_id, grant.verification)["image"]
+                if (image.get("sha256"), image.get("size")) != (grant.obj.sha256, grant.obj.size):
+                    raise Refused("DIGEST_MISMATCH", "The staged image differs from the signed one.")
             info = os.fstat(fd)
             if grant.obj.format == "asset" and (info.st_uid != account.uid or info.st_nlink != 1):
                 raise Refused("NOT_ALLOWED", "Expected a private staged asset.")
@@ -478,7 +540,6 @@ class AppImageOperations:
         return False
 
     def _guard(self, sender, callback):
-        self.service.authorize(sender, ACTION, session_agent=True)
         uid = self.service.sender_uid(sender)
         if uid == 0:
             return _refusal("NOT_ALLOWED", "App images are mounted for a person's session, not for root.")
@@ -491,7 +552,6 @@ class AppImageOperations:
     def update_source(self, payload, sender):
         """The verified agent gets one read-only image, never a directory or a path."""
         import dbus
-        self.service.authorize(sender, "org.appmage.apps.content", session_agent=True)
         account = active_account(self.service.sender_uid(sender), self.service.bus)
         if account is not None:
             try:
@@ -511,7 +571,6 @@ class AppImageOperations:
                                            name="org.appmage.Root1.Error.NotAuthorized")
 
     def content(self, payload, sender, reply):
-        self.service.authorize(sender, "org.appmage.apps.content", session_agent=True)
         uid = self.service.sender_uid(sender)
         account = active_account(uid, self.service.bus)
         if account is None:
@@ -566,11 +625,13 @@ class AppImageOperations:
 
     def mount(self, payload_json, sender):
         def run(uid):
+            # verified-by: _signed_image here; a device image by change_content before its grant was made
             app_id, slot, digest = parse(payload_json)
             target = mountpoint(uid, app_id, slot)
+            signed = True
             with ExitStack() as stack:
                 try:
-                    fd = open_image(uid, app_id, slot)
+                    fd, path = open_image(uid, app_id, slot)
                 except Refused as exc:
                     if exc.code != "NOT_FOUND" or not app_content.ROOT.is_dir():
                         raise
@@ -579,6 +640,7 @@ class AppImageOperations:
                 else:
                     device = False
                     stack.callback(os.close, fd)
+                    signed = _signed_image(path, uid, app_id, digest, allow_unsigned=True).get("publisher") is not None
                     _check_digest(fd, digest)
                 info = os.fstat(fd)
                 identity = (info.st_dev, info.st_ino, digest, device)
@@ -610,7 +672,7 @@ class AppImageOperations:
                     raise Refused("MOUNT_FAILED", "Could not record the mounted generation.") from error
                 if device:
                     self._sources[target] = stack.pop_all()
-            self.service.log.event("info", "app_image.mounted", f"Mounted {app_id}@{slot}", actorUid=uid)
+            self.service.log.event("info", "app_image.mounted", f"Mounted {app_id}@{slot}", actorUid=uid, signed=signed)
             details = {} if device else {"inode": {"dev": info.st_dev, "ino": info.st_ino}}
             return _result(path=target, alreadyMounted=False, options=OPTIONS, verityDigest=digest, **details)
         return self._guard(sender, run)

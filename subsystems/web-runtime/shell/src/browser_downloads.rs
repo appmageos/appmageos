@@ -207,8 +207,9 @@ fn file_name(download: &webkit6::Download, suggested: &str) -> String {
 /// with an absolute name would replace `dir`.
 pub fn destination(dir: &Path, suggested: &str, is_taken: impl Fn(&Path) -> bool) -> PathBuf {
     let base = suggested.rsplit(['/', '\\']).next().unwrap_or_default().replace('\0', "");
-    let base = base.trim();
-    let name = if base.is_empty() || base == "." || base == ".." { "download" } else { base };
+    // No leading dot: a site can't save a file that Files doesn't show (".bashrc" becomes "bashrc").
+    let base = base.trim_start_matches(|c: char| c == '.' || c.is_whitespace()).trim_end();
+    let name = if base.is_empty() { "download" } else { base };
     let (stem, ext) = match name.rfind('.') {
         Some(dot) if dot > 0 => (&name[..dot], Some(&name[dot + 1..])),
         _ => (name, None),
@@ -740,6 +741,14 @@ mod tests {
         assert!(!response_becomes_download(true, true, 200), "pages, images and PDFs open");
         assert!(!response_becomes_download(false, false, 200), "a frame or subresource never downloads by itself");
         assert!(!response_becomes_download(true, false, 204), "no content leaves the page as it is");
+    }
+
+    #[test]
+    fn a_site_cannot_save_a_hidden_file() {
+        let dir = Path::new("/mnt/a/Downloads");
+        for (asked, saved) in [(".bashrc", "bashrc"), ("..config", "config"), (" . .profile", "profile"), ("...", "download"), ("a.txt", "a.txt")] {
+            assert_eq!(destination(dir, asked, |_| false), dir.join(saved), "{asked}");
+        }
     }
 
     #[test]

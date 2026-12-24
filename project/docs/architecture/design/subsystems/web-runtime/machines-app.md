@@ -3,7 +3,7 @@ title: AppMageOS Machines V1 Specification
 description: Backend and UI specification for Machines, with the verified agent-control contract, hardening decisions and honest coverage status.
 guide: architecture
 version: 0.3.0
-last_updated: 2026-12-17
+last_updated: 2026-12-24
 maturity: implemented
 ---
 
@@ -658,8 +658,9 @@ Suggested:
 
 Permissions must isolate user stores.
 
-**Ownership (2026-12-17).** `users/<uid>` belongs to that account, mode 0700, and only that account's own
-session creates it (the parent is 1777, `appmage-machines.conf`). An omitted uid means the calling
+**Ownership (2026-12-17).** `users/<uid>` belongs to that account, mode 0700. Root
+makes it, empty, at login before the session starts ([how](../storage/user-home-persistence.md#1b-per-user-app-data-and-settings-decided-2026-12-16-03-release-gate));
+otherwise only that account's own session creates it. An omitted uid means the calling
 process's own uid, resolved with `??`, so root (uid 0) gets `users/0` and never `users/1000`. A process
 asked to create another account's directory refuses (`FOREIGN_USER_SCOPE`). Found on a fresh portable
 install: a root process resolved `getuid() || 1000`, made `users/1000` as root:root 0700 before that
@@ -2798,12 +2799,25 @@ automatic exhaustive app or release requalification.
 or `spiceSocket` is rejected, and `ConsoleManager` refuses any VM name or socket path other than the derived one. The only
 caller in the repository, `MachinesConsoleView`, already sent just the component id.
 
+The console bridge signals on a unix socket in a private folder of the account (`machines-bridge/signaling_socket.py`),
+never on a network port.
+
 ## 86.2b Native viewer boundary (M-020)
 
 `appmage-spice-viewer` accepts only a plain `.png` file name for screenshots and writes it with `O_EXCL|O_NOFOLLOW` into a
 private directory it verifies it owns; the RPC no longer takes a path. `send-combo` replies an error when the display is
 inactive or the combination is unknown (it used to reply ok), and `status` carries `fullscreen_confirmed`,
 `window_state_seen`, `display_active`, `combos_queued` and `last_combo`.
+
+## 86.2c A machine keeps its disk
+
+A virtual machine or system container keeps its disk when it stops. A throwaway one is an explicit choice when it is
+made (`throwaway` in its record). Stopping it erases it, so stop refuses
+(`THROWAWAY_STOP`) and only delete, which always asks, ends it. Reset is for throwaway machines and is refused for one
+that keeps its disk.
+
+Until 0.3.0 the create dialog marked every new machine as one that Incus erases at stop. `ComponentManager.keepDisks`
+corrects those when Machines starts and at every listing. A machine it couldn't correct yet is not stopped.
 
 ## 86.3 Verification status
 

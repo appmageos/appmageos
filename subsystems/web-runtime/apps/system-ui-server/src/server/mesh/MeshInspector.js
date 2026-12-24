@@ -6,7 +6,7 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import { Logger } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { Logger, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { MeshStatusClient } from "./MeshStatusClient.js";
 import { meshStatusObject } from "./mesh-status-object.js";
 
@@ -77,7 +77,7 @@ export class MeshInspector {
     if (!address) return { ok: false, code: "MESH_NO_ADDRESS", error: `${ref} has no mesh IPv4 address` };
     const n = Math.min(Math.max(Number(count) || 3, 1), 10);
     try {
-      const { stdout } = await this.exec("ping", ["-n", "-c", String(n), "-W", "2", "-I", "amesh0", address], { timeout: (n + 3) * 1000 });
+      const { stdout } = await this.exec("ping", ["-n", "-c", String(n), "-W", "2", "-I", "amesh0", address], { env: childEnvironment(), timeout: (n + 3) * 1000 });
       return { ok: true, peer: found.peer.name, address, ...parsePing(stdout) };
     } catch (error) {
       const parsed = parsePing(String(error.stdout || ""));

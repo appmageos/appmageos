@@ -22,6 +22,8 @@ RemainAfterExit=yes
 # "-": a failed move never stops the environment file from being written (the old layout is used).
 ExecStart=-/usr/lib/appmage/appmage-user-dirs %i --migrate
 ExecStart=/usr/lib/appmage/appmage-user-dirs %i --env-file /run/appmage/user-dirs/%i.env
+# Before anything of the session asks the gateway for a token.
+ExecStart=-/usr/lib/appmage/ensure-session-secret %i
 # The person's standard folders and ~/.config/containers/storage.conf, made by the person (the
 # helper drops to the UID first): root never writes into a homed home, active or not. Only runs
 # once the line above found the home active. "-": a missing folder never blocks the login.

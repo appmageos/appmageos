@@ -44,6 +44,13 @@ test("a laptop shows battery, lid on battery and plugged in, the power modes and
   assert.match(html, /<option value="ask" selected>Ask what to do<\/option>/u);
 });
 
+test("the lock setting also covers suspend, so it stays available when the screen never turns off", async () => {
+  const { html } = await rendered({ ...LAPTOP, settings: { ...SETTINGS, screenOffMinutes: 0 } });
+  const input = (key) => new RegExp(`<input[^>]*data-key="${key}"[^>]*>`, "u").exec(html)?.[0];
+  assert.doesNotMatch(input("lockAfterScreenOff"), /disabled/u);
+  assert.match(input("dimWhenIdle"), /disabled/u);
+});
+
 test("a virtual machine hides Suspend everywhere, the lid and the battery, and says why suspend is off", async () => {
   const { html } = await rendered(VM);
   for (const key of ["suspendOnAcMinutes", "lidOnAc", "showBatteryPercent", "dimWhenIdle"]) assert.doesNotMatch(html, new RegExp(`data-setting-key="${key}"`, "u"), key);

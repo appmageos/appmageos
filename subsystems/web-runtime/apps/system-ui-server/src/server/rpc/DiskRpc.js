@@ -31,7 +31,7 @@ export default class DiskRpc extends BaseRpc {
     return (await this.service()).inventory(Boolean(payload.refresh));
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get comprehensive storage categories breakdown and pool status.",
     schema: z.object({}).optional()
   })
@@ -39,7 +39,7 @@ export default class DiskRpc extends BaseRpc {
     return (await this.service()).getStorageCategories();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { directoryPath: "read" }, permission: "system-only",
     risk: "read",
     description: "Analyze storage pool or directory space usage.",
     schema: z.object({
@@ -87,7 +87,7 @@ export default class DiskRpc extends BaseRpc {
     return (await this.service()).listKeptAccounts();
   }
 
-  @rpcMethod({ permission: "system-only", agent: false, risk: "destructive",
+  @rpcMethod({ paths: { target: "none" }, permission: "system-only", agent: false, risk: "destructive",
     description: "Erase the data kept from one deleted user account, for good. Administrator only. Human-only.",
     schema: z.object({ target: z.string().regex(/^([0-9a-f]{32}|leftover)-[0-9a-f]{32}$/) })
   })

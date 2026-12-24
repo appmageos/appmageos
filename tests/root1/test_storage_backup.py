@@ -168,7 +168,7 @@ class BackupTests(unittest.TestCase):
                 "sources":sources}),os.getuid() if box_id else 1000)
             identifier=policy["backupId"]
             job={"jobId":ACCOUNT,"ownerUid":policy["ownerUid"],"metadata":{"backupId":identifier,"backupRevision":policy["revision"]}}
-            account={"accountId":ACCOUNT,"health":"usable"}
+            account={"accountId":ACCOUNT,"health":"usable","ownerUid":1000}
             password=root/"password"
             password.write_bytes(os.urandom(32).hex().encode())
             def context(*args):
@@ -185,10 +185,12 @@ class BackupTests(unittest.TestCase):
                  patch("appmage_dbus_server.account_storage.RUN",root/"run"), \
                  patch.object(worker,"RUN",root/"run"), \
                  patch.object(worker,"RESTORES",root/"restores"), \
+                 patch.object(worker,"base_folder",str), \
+                 patch.object(worker.tool_unit,"command",lambda args,place,**_more:list(args)), \
                  patch.object(worker,"_backup_context",context):
                 accounts.return_value.get.return_value=account
                 _,env,base=context()
-                worker._restic([*base,"init"],env,lambda:False)
+                worker._restic([*base,"init"],env,lambda:False,as_uid=0,reason="test")
                 if box_id:
                     worker.RESTORES.mkdir()
                     (worker.RUN/"appmage").mkdir(parents=True)
@@ -295,9 +297,9 @@ class BackupTests(unittest.TestCase):
             store.update(policy["backupId"],repositoryState="ready",state="idle")
             runtime=pathlib.Path(directory,"runtime");runtime.mkdir()
             calls=[]
-            def restic(args,environment,is_cancelled,capture=False,*,pass_fds=()):
+            def restic(args,environment,is_cancelled,capture=False,**_more):
                 calls.append(args[0]);return json.dumps([{"id":snapshot,"time":"2026-12-09T10:00:00Z","paths":["/home/demo"]}]) if args[0]=="snapshots" else ""
-            account={"accountId":ACCOUNT,"health":"usable"}
+            account={"accountId":ACCOUNT,"health":"usable","ownerUid":1000}
             with mock.patch("appmage_storage_server.backup.BackupStore",lambda:BackupStore(directory)), \
                  mock.patch("appmage_storage_server.backup.resolve_backup_sources",lambda policy,**kw:[pathlib.Path(directory)]), \
                  mock.patch("appmage_storage_server.backup.backup_secret_store",lambda:types.SimpleNamespace(get=lambda _id:{})), \
@@ -340,7 +342,7 @@ class BackupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             store=BackupStore(directory);record=store.create(backup_policy_request({"label":"B","accountId":ACCOUNT,"sources":[{"classId":"machine-config"}]}),1000)
             credentials=type("Secrets",(),{"delete":lambda self,_id:None})()
-            service=type("Service",(),{"authorize":lambda *a,**k:None,"sender_uid":lambda self,_:1000,"jobs":type("Jobs",(),{"store":type("JobStore",(),{"list":lambda self:[]})()})(),"run_command":lambda *a,**k:None})()
+            service=type("Service",(),{"require":lambda *a,**k:None,"sender_uid":lambda self,_:1000,"jobs":type("Jobs",(),{"store":type("JobStore",(),{"list":lambda self:[]})()})(),"run_command":lambda *a,**k:None})()
             operations=BackupOperations(service,store,credentials)
             self.assertFalse(__import__("json").loads(operations.set_enabled(record["backupId"],False,":1.2"))["enabled"])
             import dbus
@@ -454,11 +456,11 @@ class HomeDataBackupCoverageTests(unittest.TestCase):
             store.update(policy["backupId"],repositoryState="ready",state="idle")
             runtime=pathlib.Path(directory,"runtime");runtime.mkdir()
             seen={}
-            def restic(args,environment,is_cancelled,capture=False,*,pass_fds=()):
+            def restic(args,environment,is_cancelled,capture=False,**_more):
                 if args[0]=="backup":
                     seen["rules"]=pathlib.Path(args[args.index("--exclude-file")+1]).read_text().splitlines()
                 return "[]" if args[0]=="snapshots" else ""
-            account={"accountId":ACCOUNT,"health":"usable"}
+            account={"accountId":ACCOUNT,"health":"usable","ownerUid":1000}
             with mock.patch("appmage_storage_server.backup.BackupStore",lambda:BackupStore(directory)), \
                  mock.patch("appmage_storage_server.backup.resolve_backup_sources",lambda policy,**kw:[pathlib.Path(directory)]), \
                  mock.patch("appmage_storage_server.backup.backup_secret_store",lambda:types.SimpleNamespace(get=lambda _id:{})), \
@@ -481,7 +483,7 @@ class BackupAccountBindingTests(unittest.TestCase):
     """A plan for someone else's home follows that account, not its UID."""
 
     def _service(self,uid):
-        return type("Service",(),{"sender_uid":lambda self,_:uid,"run_command":lambda *a,**k:None,
+        return type("Service",(),{"require":lambda *a,**k:None,"storage_accounts":types.SimpleNamespace(store=types.SimpleNamespace(get=lambda _id:{"ownerUid":uid})),"sender_uid":lambda self,_:uid,"run_command":lambda *a,**k:None,
             "jobs":type("Jobs",(),{"store":type("JobStore",(),{"list":lambda self:[]})()})()})()
 
     def test_another_accounts_home_is_bound_and_a_replaced_account_stops_the_plan(self):
@@ -548,8 +550,8 @@ class BackupRecoveryHookTests(unittest.TestCase):
 
     def _operations(self,directory,secrets_store):
         jobs=[]
-        service=types.SimpleNamespace(sender_uid=lambda _:1000,authorize=lambda *a,**k:None,run_command=lambda *a,**k:None,
-            storage_accounts=types.SimpleNamespace(store=types.SimpleNamespace(get=lambda _id:{"health":"usable"})),
+        service=types.SimpleNamespace(sender_uid=lambda _:1000,require=lambda *a,**k:None,run_command=lambda *a,**k:None,
+            storage_accounts=types.SimpleNamespace(store=types.SimpleNamespace(get=lambda _id:{"health":"usable","ownerUid":1000})),
             log=types.SimpleNamespace(event=lambda *a,**k:None),
             jobs=types.SimpleNamespace(store=types.SimpleNamespace(list=lambda:[]),
                 start=lambda **kw:jobs.append(kw) or {"jobId":ACCOUNT,**kw},public=lambda job:job))
@@ -586,7 +588,7 @@ class BackupRecoveryHookTests(unittest.TestCase):
         import unittest.mock as mock
         from appmage_storage_server import worker_handlers
         runtime=pathlib.Path(directory,"runtime");runtime.mkdir(exist_ok=True)
-        account={"accountId":ACCOUNT,"health":"usable"}
+        account={"accountId":ACCOUNT,"health":"usable","ownerUid":1000}
         # appmage-job@.service mounts backup-secrets read-only: the job may read it, never write.
         def read_only(*_a):raise OSError(30,"Read-only file system")
         sealed=types.SimpleNamespace(get=lambda _id:dict(secret),put=read_only,delete=read_only)

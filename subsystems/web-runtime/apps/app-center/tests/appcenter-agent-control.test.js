@@ -877,3 +877,21 @@ test("a delegated launch must observe the returned window, even when the browser
   assert.equal(launched.verification.passed, true);
   assert.equal(checks, 2);
 });
+
+test("a listing's texts stay text in the details view: no attribute, picture or script of their own", async () => {
+  const { activeMarkup, HOSTILE } = await import("../../system-ui-server/tests/helpers/untrusted-text.js");
+  const { appCenterComponent } = await import("./helpers/app-center-component-fixture.js");
+  const app = appCenterComponent(), nodes = [];
+  const node = () => { const n = { innerHTML: "", isConnected: true, remove() {}, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} }; nodes.push(n); return n; };
+  const quote = `x" onerror="run()" y='`;
+  Object.assign(app, { el: node, workspaceHost: { querySelector: () => null, appendChild() {} }, log: { error() {}, warn() {}, info() {} }, t: (s) => s, tKnown: (s) => s,
+    rpc: async () => ({ provider: "flatpak", id: quote, name: quote, icon: `https://a.example/${quote}`, description: HOSTILE, screenshots: [`https://a.example/${quote}`] }) });
+  // An element whose text is written as a page serialises it: quotes stay as they are.
+  const before = globalThis.document;
+  globalThis.document = { createElement: () => ({ set textContent(v) { this.innerHTML = String(v).replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;"); } }), removeEventListener() {}, addEventListener() {} };
+  try { await app.showAppDetails({ provider: "flatpak", id: "a" }).catch(() => {}); } finally { globalThis.document = before; }
+  const html = nodes.at(-1).innerHTML;
+  assert.match(html, /app-details-modal/u);
+  assert.deepEqual(activeMarkup(html, { ours: ["img"] }), []); // the listing's icon and screenshots
+  app.destroy();
+});

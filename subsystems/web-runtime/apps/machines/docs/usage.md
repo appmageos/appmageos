@@ -3,7 +3,7 @@ title: Machines usage and safety
 description: Understand scopes, tabs, lifecycle operations and independent compute verification.
 guide: user
 version: 0.3.0
-last_updated: 2026-12-17
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -27,6 +27,25 @@ Do not delete a nonempty environment, the Default environment, unowned resources
 real images or an existing user's instances during tests. Blueprint deployment,
 resource creation and image pulls are real writes/downloads. Device scope and
 privileged operations retain backend validation and native authorization.
+
+## What happens to a VM's disk
+
+A VM keeps its disk. Everything in it stays when you stop it, shut it down from
+inside or restart this computer. Only **Delete** removes it, and Delete always asks.
+
+For a trial you want gone afterwards, choose **Throwaway VM: delete it when it stops**
+under **Storage & Mounts** when you create it. The VM is marked **Throwaway**. Stop, a
+shutdown from inside or a restart of this computer then deletes it with everything
+in it. **Stop** asks first. A shutdown from inside the VM and a computer restart don't.
+**Reset to Clean Base** makes a throwaway VM again from its image. A VM that keeps its
+disk has no reset.
+
+Before 0.3.1, the create dialog made every new VM a throwaway one unless you changed it.
+Machines now makes those VMs keep their disk as soon as it starts. If that can't be
+done, Machines doesn't stop the VM and says so.
+
+Agents: `ephemeral` at creation is the throwaway choice, to be used only when the
+person asked for it. Stopping a throwaway VM is refused; delete it after the person approves.
 
 ## What the component surfaces show
 
@@ -89,7 +108,7 @@ In Machines, open an environment and select a workload. Choose **Add Component â
 
 The project picker defaults to no access. Selecting a managed project gives every program in that named Box read access to the folder at `/project`. Programs can send data over the network. Keep private projects out of Boxes that contain untrusted software. To change or revoke access, stop the named Box, use the project selector to choose another project or **None**. The Box keeps its home directory and installed tools. A failed change blocks startup until you retry **Apply access**. Stop the Box, remove its tools in App Center and delete the Box to discard its storage. Deleting the Box leaves the host project intact. Copies made by programs outside the Box remain outside its control.
 
-For Ubuntu and Arch Linux, **Display** starts on in a new default Box and off in a named Box. This applies even when the first program is a command-line tool. To change it manually, stop the Box and use **Display** in Machines. Turning it on lets every program in the Box connect to your Wayland session and send desktop notifications. Notifications from these programs carry a **(Box)** label. Their action buttons work while the program is running. Only enable it for software you trust. It does not grant camera, microphone or GPU access. Turn it off to remove the display connection while keeping your packages.
+For Ubuntu and Arch Linux, **Display** starts on in a new default Box and off in a named Box. This applies even when the first program is a command-line tool. To change it manually, stop the Box and use **Display** in Machines. Turning it on lets every program in the Box show windows on your desktop and send desktop notifications. It can use the keyboard, the pointer and the clipboard only while one of its own windows is in use, and it can never see the screen or other windows. Notifications from these programs carry a **(Box)** label. Their action buttons work while the program is running. Only enable it for software you trust. It does not grant camera, microphone or GPU access. Turn it off to remove the display connection while keeping your packages.
 
 In a graphical Linux or Wine Box, apps using the desktop file chooser can open files only in shared folders. Saving requires write access. Choosing a file outside those folders leaves the Box permissions unchanged.
 
@@ -130,6 +149,8 @@ App Center can still download software and run isolated Linux package maintenanc
 ### Shared folders
 
 Select a stopped Box and open **Settings â†’ Shared folders** in its details. Use **Add folder** to choose a visible folder in your home. Set read-only or read/write access, or remove a folder, then choose **Apply access**. Ubuntu and Arch expose the folders under `/files`. Windows apps see them on drive **F:**. Removing access leaves your original files intact.
+
+A Box does not start when one of its shared folders was replaced by another folder with the same name. To share the new one, remove the folder, choose **Apply access**, then add it again. The same applies after a restart to folders on a file system that keeps no creation time, such as some network drives.
 
 ### Sound and microphone
 

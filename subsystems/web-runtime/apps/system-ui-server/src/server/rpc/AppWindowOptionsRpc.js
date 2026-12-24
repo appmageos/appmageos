@@ -29,7 +29,7 @@ export default class AppWindowOptionsRpc extends BaseRpc {
     return { ok: true, apps: id ? apps.filter((app) => app.appId === id) : apps };
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", check: "AppWindowOptionsRpc.list",
+  @rpcMethod({ destinations: { options: "none" }, permission: "system-only", risk: "local-write", check: "AppWindowOptionsRpc.list",
     description: "Set a web app's or installed app's window options: tray (icon in the panel), closeToTray, minimizeToTray, autostart (start at login), startMinimized (start hidden in the tray).",
     schema: z.object({ appId, options }) })
   async set({ appId: id, options: patch }) {

@@ -46,12 +46,22 @@ export class ChatBlobStore {
     const subDir = path.join(this.blobsDir, sha256.slice(0, 2));
     await mkdir(subDir, { recursive: true, mode: 0o700 });
 
-    const ext = metadata.originalFilename ? path.extname(metadata.originalFilename) : "";
+    // The name may come from a sender: only a plain ending of it is used, for the type a page gets the file as.
+    const ending = path.extname(String(metadata.originalFilename || ""));
+    const ext = /^\.[A-Za-z0-9]{1,12}$/u.test(ending) ? ending : "";
     const fileName = `${sha256}${ext}`;
     const storagePath = path.join(subDir, fileName);
 
     if (!(await fileExistsSafe(storagePath))) {
-      await fs.promises.writeFile(storagePath, buffer);
+      // Written new and renamed: never through a link, and two writers of the same content don't meet.
+      const part = path.join(subDir, `.${crypto.randomUUID()}.part`);
+      try {
+        await fs.promises.writeFile(part, buffer, { flag: "wx", mode: 0o600 });
+        await fs.promises.rename(part, storagePath);
+      } catch (error) {
+        await fs.promises.rm(part, { force: true });
+        throw error;
+      }
     }
 
     const blobId = metadata.id || crypto.randomUUID();
@@ -77,12 +87,5 @@ export class ChatBlobStore {
       throw new Error(`Blob not found at path: ${storagePath}`);
     }
     return fs.promises.readFile(storagePath);
-  }
-
-  async stageFile(buffer, originalFilename = "attachment") {
-    const stageId = crypto.randomUUID();
-    const stagePath = path.join(this.stagingDir, `${stageId}_${originalFilename}`);
-    await fs.promises.writeFile(stagePath, buffer);
-    return { stageId, stagePath };
   }
 }

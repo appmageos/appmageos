@@ -2,6 +2,8 @@
 // in the full window's conversation. History keeps the model's raw arguments, so the same bounds
 // as the server's normalizeShowItem are applied here before anything is drawn.
 
+import { escapeHtml as esc, remoteImageHtml } from "@appmage/app-sdk";
+
 const KINDS = ["list", "table", "text", "code", "link", "file", "image"];
 
 export function normalizeShown(args = {}) {
@@ -44,7 +46,6 @@ export function shownFromActivity(activity) {
     .filter(Boolean);
 }
 
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 
 export function shownItemsHtml(items, t = (s) => s) {
   return items.map((item) => {
@@ -53,11 +54,11 @@ export function shownItemsHtml(items, t = (s) => s) {
     else if (item.kind === "table") body = `<table>${item.rows.map((r, i) => `<tr>${r.map((c) => (i === 0 ? `<th>${esc(c)}</th>` : `<td>${esc(c)}</td>`)).join("")}</tr>`).join("")}</table>`;
     else if (item.kind === "code") body = `<pre>${esc(item.text)}</pre>`;
     else if (item.kind === "text") body = `<p>${esc(item.text)}</p>`;
-    else if (item.kind === "image") body = `<img src="${esc(item.url)}" alt="${esc(item.title)}" referrerpolicy="no-referrer" loading="lazy">`;
+    else if (item.kind === "image") body = remoteImageHtml(item.url, { t }); // a person's click loads it
     else {
       const target = item.kind === "link" ? item.url : item.path;
-      body = `<p class="aga-shown-target">${esc(target)}</p><button type="button" class="aga-shown-open" data-kind="${item.kind}" data-target="${esc(target)}">${esc(t(item.kind === "link" ? "Open in the browser" : "Open"))}</button>`;
+      body = `<p class="aga-shown-target">${esc(target)}</p><button type="button" class="aga-shown-open" data-kind="${esc(item.kind)}" data-target="${esc(target)}">${esc(t(item.kind === "link" ? "Open in the browser" : "Open"))}</button>`;
     }
-    return `<figure class="aga-shown" data-kind="${item.kind}"><figcaption><i class="bi bi-display" aria-hidden="true"></i> ${esc(item.title)}</figcaption>${body}</figure>`;
+    return `<figure class="aga-shown" data-kind="${esc(item.kind)}"><figcaption><i class="bi bi-display" aria-hidden="true"></i> ${esc(item.title)}</figcaption>${body}</figure>`;
   }).join("");
 }

@@ -3,7 +3,7 @@ title: Camera usage and privacy
 description: Photo and video, self-timer, mirror, grid, resolution, recent captures, shortcuts and camera permissions.
 guide: user
 version: 0.2.0
-last_updated: 2026-12-14
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -81,7 +81,23 @@ Camera says what went wrong and what to do, with a **Try again** button:
   panel shows which app has it.
 - **Access blocked**: turn off a camera privacy switch or shutter.
 - **No picture**: the camera opened but sent nothing. Camera already tried
-  once more by itself; press Try again or pick another camera.
+  once more by itself; press Try again or pick another camera. The switch
+  button and the settings keep working while a camera is starting.
+- **Camera disconnected**: the camera went away or its picture stopped. A
+  recording that was running is saved up to that point. Camera waits for the
+  same camera and opens it when it is back; it does not turn on another camera
+  by itself.
+
+## Using your phone as the camera
+
+Start **Webcam** in MageLink on the phone. A paired phone whose **Screen and
+control** is on Allow starts at once; otherwise choose **Allow** on this
+computer. The phone appears in the camera menu with its name, for example
+"Pixel 9 camera", here and in the browser. The picture is always 1280 x 720:
+when you hold the phone upright, it has black bars at the sides. Switching
+between the phone's front and back camera keeps the same camera here. When you
+stop Webcam, or the phone sends nothing for about ten seconds, the camera
+leaves the list; start it again on the phone to use it again.
 
 ## Privacy
 

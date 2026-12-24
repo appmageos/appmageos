@@ -18,12 +18,15 @@ import hashlib
 import json
 import os
 import pathlib
+import re
+import struct
 import subprocess
 import sys
 import tempfile
 
-from appmage_dbus_server import system_config
+from appmage_dbus_server import system_config, system_update
 
+TRANSACTION = pathlib.Path("/var/lib/appmage/system-update/transaction.json")
 STAGING = pathlib.Path("/var/cache/appmage/system-update")
 DESYNC = "/usr/lib/appmage/desync"
 ROOT_PARTTYPE = "4f68bce3-e8cd-4db1-96e7-fbcaf984b709"
@@ -83,6 +86,7 @@ def check_manifest_uuids(manifest):
 
 
 def fetch_verity(manifest, portal, where):
+    # verified-by: the SHA-256 in the manifest that verified_manifest() returned
     vurl = f"{portal}/artifacts/public/updates/releases/{manifest['version']}/root.verity"
     vfile = where / "root.verity"
     subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", str(vfile), vurl], check=True, timeout=600)
@@ -91,21 +95,52 @@ def fetch_verity(manifest, portal, where):
     return vfile
 
 
+def uki_section(path, name):
+    """One section of a UKI (a PE file). Read here because the image has no objcopy."""
+    with open(path, "rb") as fh:
+        if fh.read(2) != b"MZ":
+            raise ValueError("not a PE file")
+        fh.seek(0x3c)
+        header = struct.unpack("<I", fh.read(4))[0]
+        fh.seek(header)
+        magic, _machine, count, _t, _s, _n, optional, _c = struct.unpack("<4sHHIIIHH", fh.read(24))
+        if magic != b"PE\0\0":
+            raise ValueError("not a PE file")
+        fh.seek(optional, os.SEEK_CUR)
+        for _ in range(count):
+            row = fh.read(40)
+            size, _address, raw_size, offset = struct.unpack("<IIII", row[8:24])
+            if row[:8].rstrip(b"\0") == name:
+                fh.seek(offset)
+                return fh.read(min(size, raw_size) or raw_size)
+    raise ValueError(f"no {name.decode()} section")
+
+
+def read_transaction():
+    return json.loads(TRANSACTION.read_text())
+
+
+def verified_manifest(txn):
+    """The staged manifest, only if it is byte for byte the one whose signature was checked."""
+    raw = (STAGING / "manifest.json").read_bytes()
+    if not txn.get("manifestSha256") or hashlib.sha256(raw).hexdigest() != txn["manifestSha256"]:
+        report(False, "The staged manifest is not the verified one.")
+    return json.loads(raw)
+
+
 def fetch_uki(manifest, portal, where):
+    # verified-by: the SHA-256 in the manifest that verified_manifest() returned, and its root hash
     uurl = f"{portal}/artifacts/public/updates/releases/{manifest['version']}/{manifest['uki']['artifact']}"
     ufile = where / manifest["uki"]["artifact"]
     subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", str(ufile), uurl], check=True, timeout=1200)
     if sha256(ufile) != manifest["uki"]["sha256"]:
         report(False, "Downloaded UKI failed its checksum.")
     try:
-        cmd = subprocess.run(["objcopy", "-O", "binary", "--only-section=.cmdline",
-                              str(ufile), "/dev/stdout"], capture_output=True, timeout=30)
-        import re
-        m = re.search(rb"roothash=([0-9a-fA-F]{64,128})", cmd.stdout)
-        if m and m.group(1).decode().lower() != manifest["roothash"]:
-            report(False, "The update's UKI does not match the release root hash.")
-    except FileNotFoundError:
-        pass
+        named = re.search(rb"roothash=([0-9a-fA-F]{64,128})(?![0-9a-fA-F])", uki_section(ufile, b".cmdline"))
+    except (OSError, ValueError, struct.error) as error:
+        report(False, f"The update's UKI could not be read: {error}")
+    if not named or named.group(1).decode().lower() != manifest["roothash"].lower():
+        report(False, "The update's UKI does not match the release root hash.")
     return ufile
 
 
@@ -118,10 +153,10 @@ def verify_root(root, verity, roothash):
 
 def preview(txnid):
     """Verify a development-image update preview; commit nothing."""
-    txn = json.loads((pathlib.Path("/var/lib/appmage/system-update/transaction.json")).read_text())
+    txn = read_transaction()
     if not txn.get("preview") or txn.get("transactionId") != txnid:
         report(False, "This is not the update preview in progress.", "failed")
-    manifest = json.loads((STAGING / "manifest.json").read_text())
+    manifest = verified_manifest(txn)
     # On disk beside the transaction (system_update.PREVIEW_DIR), not the /var/cache tmpfs.
     work = (pathlib.Path("/var/lib/appmage/system-update/preview") / txnid).resolve()
     root_file = pathlib.Path(txn.get("previewRootPath") or "").resolve()
@@ -147,8 +182,8 @@ def main():
     if sys.argv[1:2] == ["--preview"]:
         return preview(sys.argv[2])
     txnid = sys.argv[1]
-    txn = json.loads((pathlib.Path("/var/lib/appmage/system-update/transaction.json")).read_text())
-    manifest = json.loads((STAGING / "manifest.json").read_text())
+    txn = read_transaction()
+    manifest = verified_manifest(txn)
     base = txn.get("_portalBase") or ""
 
     target_root = txn["targetRootPartition"]
@@ -173,6 +208,11 @@ def main():
 
     # --- dm-verity verify: the reconstructed root against the roothash ---
     verify_root(target_root, target_verity, roothash)
+
+    # A person may have cancelled while the image was checked.
+    now = read_transaction()
+    if now.get("transactionId") != txnid or now.get("state") not in system_update.FINALIZING:
+        report(False, "The update was cancelled.", "failed")
 
     # ============ PHASE 2: COMMIT (spec §27) -- shutdown-inhibited =====
     disk = "/dev/" + next(p["pkname"] for p in parts() if p.get("path") == target_root and p.get("pkname"))
@@ -245,7 +285,6 @@ def _portal_base():
 
 
 def _partnum(dev):
-    import re
     m = re.search(r"(\d+)$", dev)
     return int(m.group(1))
 

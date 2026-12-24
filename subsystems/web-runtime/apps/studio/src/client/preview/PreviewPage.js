@@ -67,8 +67,10 @@ async function main() {
   engine = new PreviewEngine({ container: chrome.view, baseUrl: base, log });
   // Files are kept by the engine's own store (MediaStore: IndexedDB, the same on plain http and https). A Service
   // Worker an earlier version registered for this link would keep a second copy: it is removed.
-  if (navigator.serviceWorker?.getRegistrations) {
-    navigator.serviceWorker.getRegistrations().then(list => list.filter(r => r.scope.startsWith(new URL("./", base).href)).forEach(r => r.unregister()))
+  let workers = null;
+  try { workers = navigator.serviceWorker ?? null; } catch { /* a page in an origin of its own has none */ }
+  if (workers?.getRegistrations) {
+    workers.getRegistrations().then(list => list.filter(r => r.scope.startsWith(new URL("./", base).href)).forEach(r => r.unregister()))
       .catch(err => log.debug?.(`Service Worker not removed: ${err.message}`));
   }
   window.studioPreview = engine;
@@ -92,6 +94,7 @@ async function main() {
     chrome.setStatus({ fullscreen: Boolean(document.fullscreenElement) });
     engine.fit(); // the ResizeObserver also refits; do it now so the first fullscreen frame is placed
   });
+  // not-a-text-field: the preview is a page of its own without the client core; the first line leaves every field alone
   document.addEventListener("keydown", e => {
     if (e.target.closest?.("input, select, textarea")) return;
     if (gotoKey(e)) { e.preventDefault(); chrome.openGoto(); return; }

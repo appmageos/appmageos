@@ -4,7 +4,7 @@ description: Documentation for installing, using, understanding and developing A
 template: landing
 guide: portal
 version: 0.1.0
-last_updated: 2026-08-12
+last_updated: 2026-12-21
 maturity: preview
 ---
 
@@ -28,6 +28,10 @@ maturity: preview
         <a href="/docs/user/getting-started/running-in-a-vm" class="btn btn-lg btn-ghost">
             <i class="bi bi-display"></i>
             <span>Evaluate in QEMU/KVM</span>
+        </a>
+        <a href="/faq" class="btn btn-lg btn-ghost">
+            <i class="bi bi-question-circle"></i>
+            <span>Questions? Read the FAQ</span>
         </a>
     </div>
 </div>

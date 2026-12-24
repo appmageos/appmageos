@@ -137,7 +137,9 @@ test("the native side refuses audible, capturing, active and unsaved tabs and pa
   assert.match(native, /Some\("audible"\)/); assert.match(native, /Some\("capturing"\)/);
   assert.match(browser, /probe\.dirty\.then_some\("unsaved-input"\)/);
   assert.match(browser, /crate::tab_lifecycle::TAB_LIFECYCLE_SCRIPT/);
-  assert.match(browser, /enable_hidden_page_features\(&settings\)/);
+  assert.match(browser, /apply_settings\(&settings, crate::view_profile::Profile::Tab\)/);
+  const profiles = await readFile(new URL("../../../shell/src/view_profile.rs", import.meta.url), "utf8");
+  assert.match(profiles, /Profile::Tab => \{[\s\S]*?enable_hidden_page_features\(settings\)/);
   // A language change must not drop the Browser's other page scripts.
   assert.doesNotMatch(browser, /cm\.remove_all_scripts\(\)/);
 });

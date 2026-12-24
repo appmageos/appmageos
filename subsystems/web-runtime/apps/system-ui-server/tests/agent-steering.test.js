@@ -1,9 +1,14 @@
 // Steering -- a message sent while a turn is running joins that turn at its next
 // step; Interrupt now cancels only the tool in progress. On the old code there was no way
 // to reach a running turn at all.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { AgentToolLoop } from "../src/server/ai/tools/AgentToolLoop.js";
+
+// The server always has open connections; here the only thing pending can be the loop's own unreferenced
+// timer, and Node ends a file with nothing else to wait for before that timer fires.
+const awake = setInterval(() => {}, 1000);
+after(() => clearInterval(awake));
 
 const quiet = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -202,8 +207,8 @@ test("A non-interruptible step still running after the grace period is reported 
   const h = harness([toolCall("c1", "os_rpc_call"), answer("I'll check whether it applied.")]);
   h.loop.nonInterruptibleGraceMs = 20;
   const turn = h.loop.startTurn(ctx(), "apply the setting");
-  await tick(); await tick();
-  h.loop.interruptTool("t1");
+  // The step starts once its class was looked up in the catalogue, a file read.
+  for (let i = 0; i < 2000 && !h.loop.interruptTool("t1"); i += 1) await new Promise((resolve) => setTimeout(resolve, 2));
   const outcome = await turn;
   assert.equal(outcome.message.content, "I'll check whether it applied.");
   assert.match(h.seen[1].find((m) => m.startsWith("tool:")), /outcomeUnknown/u);

@@ -5,6 +5,7 @@
 // so within a call it is part of the cached prompt.
 import path from "node:path";
 import { readJsonSafe, writeJsonAtomic, withFileLock } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { textsIn } from "../permissions/Destinations.js";
 
 export const MAX_CALL_SUMMARIES = 5;
 export const MAX_FACTS = 20;
@@ -74,6 +75,7 @@ export class VoiceMemory {
 
   _file() {
     const dir = this.dir?.();
+    // protected-place: in the registered "assistant-trace" of the settings folder
     return dir ? path.join(dir, "voice-memory.json") : null;
   }
 
@@ -85,11 +87,16 @@ export class VoiceMemory {
   }
 
   /** The block a call starts with, or "" when there is nothing yet. Deterministic. */
-  async block(now = Date.now(), { hideNames = [] } = {}) {
+  async block(now, options) {
+    return (await this.kept(now, options)).block;
+  }
+
+  /** That block, and whether nothing in it comes from a call that held somebody else's text (`own`). */
+  async kept(now = Date.now(), { hideNames = [] } = {}) {
     const read = await this.read();
     const calls = hideNames.length ? read.calls.filter((c) => !mentionsName(c.summary, hideNames)) : read.calls;
     const facts = hideNames.length ? read.facts.filter((f) => !mentionsName(f.text, hideNames)) : read.facts;
-    if (!calls.length && !facts.length) return "";
+    if (!calls.length && !facts.length) return { block: "", own: true };
     const when = (at) => {
       const d = new Date(at);
       const days = Math.floor((now - at) / 86_400_000);
@@ -99,7 +106,7 @@ export class VoiceMemory {
     const parts = ["[Voice memory: earlier calls and what you know about the user. Older things: memory search.]"];
     if (calls.length) parts.push("Recent calls:", ...calls.map((c) => `- ${when(c.endedAt)}: ${c.summary}`));
     if (facts.length) parts.push("About the user:", ...facts.map((f) => `- ${f.text}`));
-    return parts.join("\n");
+    return { block: parts.join("\n"), own: [...calls, ...facts].every((entry) => entry.own === true) };
   }
 
   /**
@@ -127,9 +134,10 @@ export class VoiceMemory {
         const data = await this.read();
         if (data.calls.some((c) => c.voiceSessionId === voiceSessionId)) return null;
         const endedAt = Date.now();
-        data.calls = [...data.calls, { voiceSessionId, endedAt, summary: parsed.summary }].slice(-MAX_CALL_SUMMARIES);
+        const mark = textsIn(messages).length ? {} : { own: true };
+        data.calls = [...data.calls, { voiceSessionId, endedAt, summary: parsed.summary, ...mark }].slice(-MAX_CALL_SUMMARIES);
         for (const text of parsed.facts) {
-          if (!data.facts.some((f) => sameFact(f.text, text))) data.facts.push({ text, at: endedAt });
+          if (!data.facts.some((f) => sameFact(f.text, text))) data.facts.push({ text, at: endedAt, ...mark });
         }
         data.facts = data.facts.slice(-MAX_FACTS);
         await writeJsonAtomic(file, data);

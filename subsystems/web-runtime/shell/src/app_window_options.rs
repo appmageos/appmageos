@@ -103,13 +103,13 @@ fn label(labels: &Value, name: &str) -> String {
 
 /// The desktop event carrying a window's state to the tray (AppWindowOptionsBridge.js).
 pub fn state_script(app_id: &str, window_id: &str, state: &str) -> String {
-    let detail = json!({ "appId": app_id, "windowId": window_id, "state": state });
+    let detail = crate::page_text::js(&json!({ "appId": app_id, "windowId": window_id, "state": state }));
     format!("window.dispatchEvent(new CustomEvent('appmage-app-window', {{ detail: {detail} }}));")
 }
 
 /// The desktop event saving an option the person changed in the window's menu.
 pub fn options_script(app_id: &str, options: Options) -> String {
-    let detail = json!({ "appId": app_id, "options": options.to_json() });
+    let detail = crate::page_text::js(&json!({ "appId": app_id, "options": options.to_json() }));
     format!("window.dispatchEvent(new CustomEvent('appmage-app-options', {{ detail: {detail} }}));")
 }
 

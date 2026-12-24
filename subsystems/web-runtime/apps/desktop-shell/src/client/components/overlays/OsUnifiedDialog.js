@@ -166,6 +166,18 @@ export class OsUnifiedDialog extends DesktopComponentBase {
       accent-color: var(--bs-danger, #dc3545);
       cursor: inherit;
     }
+    .oud-switch {
+      margin-block-start: 6px;
+    }
+    .oud-copy p + .oud-switch {
+      margin-block-start: 14px;
+    }
+    .oud-switch:has(input:checked) {
+      border-color: var(--os-accent, var(--bs-primary, #e64612));
+    }
+    .oud-switch input {
+      accent-color: var(--os-accent, var(--bs-primary, #e64612));
+    }
     .oud-option input:focus-visible {
       outline: var(--os-focus-outline-width, 2px) solid var(--os-focus-border, var(--os-accent, #e64612));
       outline-offset: var(--os-focus-outline-offset, 2px);
@@ -492,6 +504,21 @@ export class OsUnifiedDialog extends DesktopComponentBase {
       copy.append(row);
     }
 
+    // Switches for a question with `actions` (`switches: [{id, label, on}]`): each starts as the question says, and
+    // the answer holds all of them ({switches: {id: boolean}}).
+    const switches = (Array.isArray(p.actions) && Array.isArray(p.switches) ? p.switches : []).map(({ id, label, on }) => {
+      const row = this.el("label", "oud-option oud-switch");
+      const box = this.el("input", "oud-option-box");
+      box.type = "checkbox";
+      box.setAttribute("role", "switch");
+      box.checked = on === true;
+      box.dataset.switch = String(id);
+      row.append(box, this.el("span", "", String(label)));
+      if (p.humanOnly === true) row.setAttribute("data-human-only", "");
+      copy.append(row);
+      return box;
+    });
+
     main.append(iconNode, copy);
     card.append(origin, main);
 
@@ -507,7 +534,7 @@ export class OsUnifiedDialog extends DesktopComponentBase {
         const button = this.button(action.label, Boolean(action.primary), action.tone === "danger");
         if (action.tone === "danger") button.classList.add("oud-danger", "oud-btn-danger");
         button.dataset.action = action.id;
-        button.onclick = () => this.finish(action.id, { value: action.value ?? action.id });
+        button.onclick = () => this.finish(action.id, { value: action.value ?? action.id, ...(switches.length ? { switches: Object.fromEntries(switches.map((box) => [box.dataset.switch, box.checked === true])) } : {}) });
         actions.append(button);
       }
     } else {
@@ -557,13 +584,15 @@ export class OsUnifiedDialog extends DesktopComponentBase {
       }
       if (event.key === "Enter") {
         const activeEl = document.activeElement;
-        // If user is focused on cancel button, let normal space/enter trigger it
-        if (activeEl && ["cancel", "secondary"].includes(activeEl.dataset?.action)) return;
+        // On a button, Enter presses that button and no other.
+        if (activeEl?.dataset?.action) return;
         // Enter on the checkbox must not confirm; Space turns it on and off.
-        if (option && activeEl === option) {
+        if (activeEl && (activeEl === option || switches.includes(activeEl))) {
           event.preventDefault();
           return;
         }
+        // Nothing destructive starts from an Enter that is not on its button or in its text field.
+        if (destructive && !(input && activeEl === input)) return;
         // If primary is enabled, trigger primary submission
         if (primary && !primary.disabled) {
           event.preventDefault();

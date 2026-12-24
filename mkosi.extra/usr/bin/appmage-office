@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 instance="window-$(cat /proc/sys/kernel/random/uuid)"
-file_param=""
 if [ "${1:-}" != "" ] && [ "${1:-}" != "--new" ]; then
-  abs_path=$(realpath "$1")
-  file_param="&file=$(echo -n "$abs_path" | jq -sRr @uri)"
+  # The file goes to the app through the session's launch request, never in the window's address.
+  params=$(jq -cn --arg file "$(realpath "$1")" '{id: "org.appmage.Office", filePath: $file}' | base64 -w0)
+  exec /usr/bin/os-cfg rpc call DesktopAppRegistryRpc.launchApp --params-base64 "$params"
 fi
-url="http://localhost:7070/office?windowInstanceId=${instance}&startup=default${file_param}"
+url="http://localhost:7070/office?windowInstanceId=${instance}&startup=default"
 exec /usr/bin/shell --app-mode --client-decorated --app-id org.appmage.Office --window-instance "$instance" --app-url "$url"

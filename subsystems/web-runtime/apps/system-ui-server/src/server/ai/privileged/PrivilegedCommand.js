@@ -68,7 +68,7 @@ const REMOVES_ACCOUNT = /\buser(?:[\s'",]+-[^\s'",]*)*[\s'",]+delete\b|\bsystemr
 
 /** Whether this tool call removes a user account: the person is asked every time, whatever the rules. */
 export function removesAccount(toolName, args = {}) {
-  if (toolName === "os_rpc_call" || toolName === "os_cfg_call_rpc") return args?.method === "SystemRpc.deleteUser";
+  if (toolName === "os_rpc_call") return args?.method === "SystemRpc.deleteUser";
   if (toolName === "run_shell_command") return REMOVES_ACCOUNT.test(shellWords(args?.command));
   if (toolName !== "run_privileged") return false;
   if (args?.script) return REMOVES_ACCOUNT.test(shellWords(args.script));
@@ -112,6 +112,13 @@ export function normalizePrivilegedRequest({ argv, script, cwd = "/", timeoutSec
   }
   const { cwd: dir, timeout } = normalizePlace(cwd, timeoutSeconds);
   return { argv: list, cwd: dir, timeout };
+}
+
+/** What an approval of one root job names: the SHA-256 of the script, or of the exact argv
+ * (agent_commands.py job_digest makes the same, and Root1 compares). */
+export function rootJobDigest(args) {
+  const { argv, sha256 } = normalizePrivilegedRequest(args);
+  return sha256 || createHash("sha256").update(["argv", ...argv].join("\0"), "utf8").digest("hex");
 }
 
 function normalizePlace(cwd, timeoutSeconds) {

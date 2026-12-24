@@ -14,6 +14,7 @@ import net from "node:net";
 // availability-single-source: resolves a requested host to refuse private addresses (SSRF guard), not an online check
 import dns from "node:dns/promises";
 import { rm } from "node:fs/promises";
+import { isInternalAddress } from "../../helpers/vetted-fetch.js";
 import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
 
 /** Package registries and source hosts every allow-list includes (design §16). */
@@ -32,21 +33,6 @@ export function hostMatches(pattern, host) {
   const h = String(host).toLowerCase().replace(/\.$/u, "");
   if (p.startsWith("*.")) return h.endsWith(p.slice(1)) && h.length > p.length - 1;
   return h === p;
-}
-
-export function isInternalAddress(address) {
-  const a = String(address).toLowerCase();
-  if (net.isIPv4(a)) {
-    const [x, y] = a.split(".").map(Number);
-    return x === 127 || x === 10 || x === 0 || (x === 172 && y >= 16 && y <= 31) || (x === 192 && y === 168) || (x === 169 && y === 254) || (x === 100 && y >= 64 && y <= 127) || x >= 224;
-  }
-  if (net.isIPv6(a)) {
-    if (a === "::1" || a === "::") return true;
-    const mapped = a.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/u);
-    if (mapped) return isInternalAddress(mapped[1]);
-    return /^(fc|fd|fe8|fe9|fea|feb|ff)/u.test(a);
-  }
-  return true;
 }
 
 export class AgentNetworkProxy extends BaseClass {

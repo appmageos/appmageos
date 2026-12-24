@@ -6,6 +6,7 @@ use tracing::info;
 use crate::control::protocol::{CreateSessionParams, DisplayTarget, SessionDetails, SessionSummary};
 use crate::runtime::GlibBridge;
 use crate::session::session::RemoteStreamSession;
+use crate::source::input_only::InputOnlySource;
 use crate::source::private::PrivateSessionSource;
 use crate::source::shadow::ShadowSessionSource;
 use crate::source::spice::SpiceVmSource;
@@ -45,6 +46,11 @@ impl SessionManager {
                     .and_then(|v| v.as_u64())
                     .map(|v| v as u32);
                 Box::new(ShadowSessionSource::new(params.session_id.clone(), display, node))
+            }
+            "input" => {
+                let display = params.source_config.get("waylandDisplay").and_then(|v| v.as_str())
+                    .ok_or_else(|| "Missing waylandDisplay in sourceConfig".to_string())?;
+                Box::new(InputOnlySource::new(params.session_id.clone(), display.to_string()))
             }
             "private" => Box::new(PrivateSessionSource::new(params.session_id.clone())),
             "spice" => {

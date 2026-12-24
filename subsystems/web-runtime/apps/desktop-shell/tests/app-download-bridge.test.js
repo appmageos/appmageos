@@ -102,12 +102,12 @@ test("offline shows the pause at once, and its end", async () => {
 
 test("app windows and Browser tabs share one response policy, and only the desktop answers", async () => {
   const shell = name => readFile(new URL(`../../../shell/src/${name}`, import.meta.url), "utf8");
-  const [app, browser, desktop] = await Promise.all(["web_app.rs", "browser.rs", "desktop.rs"].map(shell));
-  const policy = /connect_decide_policy\(move \|\w+, decision, decision_type\| \{\s*if let Some\(handled\) = crate::browser_downloads::decide_response\(decision\) \{\s*return handled;/u;
+  const [app, browser, actions] = await Promise.all(["web_app.rs", "browser.rs", "bridge_policy.rs"].map(shell));
+  // Both ask the address rule (tab_policy.rs) first, then the same shared response policy.
+  const policy = /connect_decide_policy\(move \|\w+, decision, decision_type\| \{[\s\S]{0,600}?if answered\.is_some_and\(\|uri\| !decide_scope\.may_load\(&uri\)\) \{\s*decision\.ignore\(\);\s*return true;\s*\}\s*if let Some\(handled\) = crate::browser_downloads::decide_response\(decision\) \{\s*return handled;/u;
   assert.match(app, policy);
-  assert.match(browser, policy);
+  assert.match(browser, /connect_decide_policy\(move \|\w+, decision, decision_type\| \{[\s\S]{0,3500}?TabAnswer::Refuse => \{[^}]*decision\.ignore\(\);\s*return true;\s*\}\s*\}\s*if let Some\(mut action\)[\s\S]{0,1800}?local_pages\.hold\([\s\S]{0,1800}?\}\s*if let Some\(handled\) = crate::browser_downloads::decide_response\(decision\) \{\s*return handled;/u);
   assert.match(app, /fn lock_view\([^{]*\{\s*watch_downloads\(webview, &frame, is_popup\);/u);
   assert.match(app, new RegExp(DOWNLOAD_EVENT, "u"));
-  const answer = desktop.slice(desktop.indexOf('"app_download" => {'));
-  assert.match(answer, /^"app_download" => \{\s*if sender\.kind != crate::external_app::SenderKind::Desktop \{\s*eprintln!\([^\n]*\);\s*return;/u);
+  assert.match(actions, /action\("app_download", &\[Desktop\], false\)/u);
 });

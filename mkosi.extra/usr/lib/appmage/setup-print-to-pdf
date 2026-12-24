@@ -7,4 +7,5 @@ if ! lpstat -p Print_to_PDF >/dev/null 2>&1; then
   lpadmin -p Print_to_PDF -E -v cups-pdf:/ -P "$ppd"
 fi
 
-lpadmin -d Print_to_PDF
+# For everybody who chose no default of their own; a default this computer has already stays.
+case "$(LC_ALL=C lpstat -d)" in *"default destination: "*) ;; *) lpadmin -d Print_to_PDF ;; esac

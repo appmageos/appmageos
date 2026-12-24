@@ -182,6 +182,7 @@ test("all-user inventory and cross-user process control require the typed elevat
   const agent = fs.readFileSync(new URL("../../../session-agent/src/main.rs", import.meta.url), "utf8");
   const rootd = fs.readFileSync(new URL("../../../../../mkosi.extra/usr/lib/appmage/appmage-dbus-server.py", import.meta.url), "utf8");
   const systemControl = fs.readFileSync(new URL("../../../../../mkosi.extra/usr/lib/appmage/appmage_dbus_server/system_control.py", import.meta.url), "utf8");
+  const table = fs.readFileSync(new URL("../../../../../mkosi.extra/usr/lib/appmage/appmage_dbus_server/authorization.py", import.meta.url), "utf8");
   assert.match(rpc, /allProcesses[\s\S]+system\.monitor\.all/);
   assert.match(rpc, /const user = await listManager\("user"\)/);
   assert.match(rpc, /const system = await listManager\("system"\)/);
@@ -189,7 +190,7 @@ test("all-user inventory and cross-user process control require the typed elevat
   assert.match(subsystem, /PRIVILEGED_COMMANDS[^\n]+"kill-process"/);
   assert.match(agent, /"kill-process"[\s\S]+"KillProcess"/);
   assert.match(rootd, /def KillProcess[\s\S]+self\.system_control\.kill_process/);
-  assert.match(systemControl, /org\.appmage\.system-monitor\.control/);
+  assert.match(table, /"KillProcess": administrator\("org\.appmage\.system-monitor\.control", "system\.monitor\.all"\)/);
   assert.doesNotMatch(systemControl, /shell=True/);
 });
 

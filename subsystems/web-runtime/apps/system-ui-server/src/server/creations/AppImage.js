@@ -26,6 +26,7 @@ import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { fsverityDigest, fsverityDigestOfFile } from "./FsVerity.js";
 import { readPackageIcon } from "./AppIcons.js";
+import { childEnvironment } from "../../../../user-session-server/src/runtime-kit/ChildEnvironment.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -185,6 +186,20 @@ export async function findMkfs(candidates = MKFS_CANDIDATES) {
   throw problem("EROFS_UNAVAILABLE", "mkfs.erofs (erofs-utils) is not installed, so packages can't be built on this machine.");
 }
 
+/** Refuses a folder too large to package, before anything is read into memory or copied. */
+async function checkFolderSize(folder) {
+  let left = MAX_IMAGE;
+  const walk = async (dir, rel) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const relPath = rel ? `${rel}/${entry.name}` : entry.name;
+      if (SKIP.test(relPath)) continue;
+      if (entry.isDirectory()) await walk(path.join(dir, entry.name), relPath);
+      else if (entry.isFile() && (left -= (await lstat(path.join(dir, entry.name))).size) < 0) throw problem("PACKAGE_TOO_LARGE", "The folder holds more than 2 GiB.");
+    }
+  };
+  await walk(folder, "");
+}
+
 /** Copy `folder` into `stage` with normalised modes; returns [[relPath, sha256, size], ...] sorted. */
 async function stageFiles(folder, stage) {
   const files = [];
@@ -232,6 +247,7 @@ export async function buildPackage({ folder, out, id, kind, name, version, manif
     const stage = path.join(work, "root");
     await mkdir(stage, { mode: 0o755 });
     await chmod(stage, 0o755);
+    await checkFolderSize(folder);
     const files = await stageFiles(folder, stage);
     if (!files.length) throw problem("INVALID_PACKAGE", "The package has no files.");
     // The app's own icon file, in the signed envelope too, so installers and the store read it
@@ -239,7 +255,7 @@ export async function buildPackage({ folder, out, id, kind, name, version, manif
     const icon = await readPackageIcon(folder, manifest);
     const image = path.join(work, "image.erofs");
     // lz4hc per file (EROFS never compresses across files), fixed time and owner, no xattrs.
-    await execFileAsync(tool, ["-zlz4hc", "-T0", "--all-root", `-U${uuidFor(id)}`, "-x-1", "--quiet", image, stage], { timeout: 300000 });
+    await execFileAsync(tool, ["-zlz4hc", "-T0", "--all-root", `-U${uuidFor(id)}`, "-x-1", "--quiet", image, stage], { env: childEnvironment(), timeout: 300000 });
     const bytes = await readFile(image);
     if (bytes.length > MAX_IMAGE) throw problem("PACKAGE_TOO_LARGE", "The image is larger than 2 GiB.");
     const publisher = signer ? { key: signer.publicRaw, keyId: keyIdOf(signer.publicRaw), ...(signer.name ? { name: signer.name } : {}) } : null;

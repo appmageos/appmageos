@@ -104,8 +104,7 @@ export default class DesktopSessionService extends BaseService {
   /** Performs it with no busy check: only for SessionEndService, after the person's answer. */
   async performAction(action) {
     this.log.info(`DesktopSessionService: Executing action "${action}"`);
-    let rawCommand = "";
-    let isUserSpace = false;
+    let command = null;
 
     if (action === "reboot") {
       return this.privilegedActions.requestAction("os.power.reboot");
@@ -118,23 +117,16 @@ export default class DesktopSessionService extends BaseService {
       // The sign-out sound (feedback sounds; off by default) plays before the session ends.
       const audio = await Promise.resolve().then(() => this.appServer.getService("AudioEngineService")).catch(() => null);
       await audio?.playEvent?.("desktop-logout", { waitForEnd: true, maxWaitMs: 1500 })?.catch?.(() => null);
-      rawCommand = "uwsm stop";
-      isUserSpace = true;
+      command = ["uwsm", "stop"];
     } else if (action === "lock") {
       // Wallet's show/copy grace ends with the session lock.
       await Promise.resolve().then(() => this.appServer.getService("KeyringService")).then((keyring) => keyring?.endRevealGrants?.("session-lock")).catch(() => {});
-      rawCommand = "systemctl --user start os-shell-lock.service";
-      isUserSpace = true;
+      command = ["systemctl", "--user", "start", "os-shell-lock.service"];
     }
 
-    if (rawCommand) {
+    if (command) {
       try {
-        let result = { success: false };
-        if (isUserSpace) {
-          result = await this.processService.runUserCommand(rawCommand);
-        } else {
-          result = await this.processService.runUserCommand(rawCommand);
-        }
+        const result = await this.processService.runUserCommand(command);
         if (!result.success) {
           this.log.error(`Failed to execute ${action} command:`, result.error);
           return { accepted: false, action, reason: result.error || "Command failed." };

@@ -1,46 +1,66 @@
-// The own-password check (lock screen and "Show recovery code"): the password reaches the PAM
-// helper on stdin, never in argv; logs are fixed text, never the helper's output.
+// A person's own password is checked by PAM (appmage-pam-auth) as that person, on stdin, with wrong answers counted.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { verifyOwnPassword } from "../src/server/helpers/own-password.js";
+import { readFile } from "node:fs/promises";
+import { PASSWORD_HELPER, PasswordAttempts, verifyOwnPassword } from "../src/server/helpers/own-password.js";
 
 const appServer = { getService: async () => ({ getCurrentUser: () => ({ username: "alice" }) }) };
+const quiet = { warn() {}, error() {} };
 
-function runner(exitCode, { stdout = "", stderr = "" } = {}) {
+function setup(answer) {
   const calls = [];
-  const fn = async (file, args, { input }) => { calls.push({ file, args, input }); return { code: exitCode, stdout, stderr }; };
-  fn.calls = calls;
-  return fn;
+  const clock = { now: 1_000_000 };
+  const attempts = new PasswordAttempts({ now: () => clock.now });
+  const state = { answer };
+  const run = async (file, args, { input }) => { calls.push({ file, args, input }); return { code: state.answer }; };
+  return { calls, clock, state, attempts, ask: (password, log = quiet) => verifyOwnPassword(appServer, password, { run, attempts, log }) };
 }
 
-test("root path: the password goes on stdin, not argv; the helper's answer decides", async () => {
-  const ok = runner(0);
-  assert.equal(await verifyOwnPassword(appServer, "s3cret pass", { root: true, run: ok, log: { warn() {}, error() {} } }), true);
-  assert.deepEqual(ok.calls[0].args, ["/usr/local/bin/appmage-authenticate.py", "alice", "--stdin"]);
-  assert.equal(ok.calls[0].input, "s3cret pass\n");
-  assert.ok(!ok.calls[0].args.join(" ").includes("s3cret"));
-  assert.equal(await verifyOwnPassword(appServer, "bad", { root: true, run: runner(1), log: { warn() {}, error() {} } }), false);
-  assert.equal(await verifyOwnPassword(appServer, "", { root: true, run: ok }), false, "an empty password never reaches the helper");
-  assert.equal(ok.calls.length, 1);
+test("PAM's helper decides, for the signed-in account only, with the password on stdin", async () => {
+  const { calls, state, ask } = setup(0);
+  assert.equal(await ask("s3cret pass"), true);
+  assert.deepEqual(calls, [{ file: PASSWORD_HELPER, args: ["alice"], input: "s3cret pass" }]);
+  assert.equal(PASSWORD_HELPER, "/usr/bin/appmage-pam-auth");
+  assert.equal(await ask(""), false);
+  assert.equal(await ask("a\0b"), false);
+  assert.equal(calls.length, 1, "an empty or cut-off password never reaches the helper");
+  state.answer = 1;
+  assert.equal(await ask("bad"), false);
 });
 
-test("diagnostics are fixed text: neither the helper's output nor a delegated error is logged", async () => {
+test("wrong answers are counted and then wait, and the wait ends by itself", async () => {
+  const { calls, clock, state, ask } = setup(1);
+  for (let i = 0; i < 5; i += 1) assert.equal(await ask("bad"), false);
+  state.answer = 0;
+  await assert.rejects(ask("right"), { code: "TOO_MANY_ATTEMPTS", retryAfterSeconds: 15 });
+  assert.equal(calls.length, 5, "nothing is checked during the wait");
+  clock.now += 15_000;
+  assert.equal(await ask("right"), true);
+  state.answer = 1;
+  assert.equal(await ask("bad"), false, "a right answer clears the count");
+  assert.equal(await ask("bad"), false);
+});
+
+test("many at once are checked one after another, so none slips past the count", async () => {
+  const { calls, ask } = setup(1);
+  const answers = await Promise.allSettled(Array.from({ length: 20 }, () => ask("bad")));
+  assert.equal(calls.length, 5);
+  assert.equal(answers.filter((a) => a.reason?.code === "TOO_MANY_ATTEMPTS").length, 15);
+});
+
+test("a check that could not run is neither right, wrong nor counted, and logs no detail", async () => {
+  const { state, ask } = setup(124);
   const lines = [];
   const log = { warn: (...a) => lines.push(JSON.stringify(a)), error: (...a) => lines.push(JSON.stringify(a)) };
-  await verifyOwnPassword(appServer, "pw-in-output", { root: true, run: runner(1, { stdout: "FAILURE pw-in-output", stderr: "Account 'alice' is locked" }), log });
-  await verifyOwnPassword(appServer, "pw", { root: false, fetchImpl: async () => ({ ok: true, json: async () => ({ error: { message: "detail pw" } }) }), log });
-  assert.ok(lines.length >= 2);
-  for (const l of lines) assert.doesNotMatch(l, /pw-in-output|locked|alice|detail/);
+  for (let i = 0; i < 8; i += 1) await assert.rejects(ask("pw-typed", log), { code: "PASSWORD_CHECK_UNAVAILABLE" });
+  state.answer = 0;
+  assert.equal(await ask("pw-typed", log), true);
+  assert.equal(lines.length, 8);
+  for (const line of lines) assert.doesNotMatch(line, /pw-typed|alice/);
 });
 
-test("unprivileged path delegates to the root service, as the lock screen always did", async () => {
-  const seen = [];
-  const fetchImpl = async (url, init) => { seen.push([url, JSON.parse(init.body)]); return { ok: true, json: async () => ({ result: { success: true } }) }; };
-  assert.equal(await verifyOwnPassword(appServer, "pw", { root: false, fetchImpl }), true);
-  assert.deepEqual(seen[0], ["http://localhost:7070/rpc", { method: "AuthRpc.authenticate", params: { username: "alice", password: "pw" }, id: 1 }]);
-});
-
-test("lock-screen parity: AuthRpc.unlock is the same check", async () => {
-  const src = await import("node:fs/promises").then((fs) => fs.readFile(new URL("../src/server/rpc/AuthRpc.js", import.meta.url), "utf8"));
-  assert.match(src, /async unlock\(\{ password \}\) \{[\s\S]{0,120}return verifyOwnPassword\(this\.appServer, password\);/);
+test("the lock screen asks the same check, and the gateway checks no password", async () => {
+  const read = (file) => readFile(new URL(file, import.meta.url), "utf8");
+  assert.match(await read("../src/server/rpc/AuthRpc.js"), /async unlock\(\{ password \}\) \{[\s\S]{0,120}return verifyOwnPassword\(this\.appServer, password\);/);
+  assert.doesNotMatch(await read("../../user-session-server/src/gateway/GatewayServer.js"), /password/iu);
 });

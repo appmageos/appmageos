@@ -8,7 +8,7 @@ import modelsConfig from "../ai/models.config.js";
 import voicesConfig from "../ai/voices.config.js";
 
 export default class VoiceSelectorRpc extends BaseRpc {
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Gets a list of all available voices across models and providers, optionally filtered.",
     schema: z.object({
       filters: z.object({
@@ -87,7 +87,7 @@ export default class VoiceSelectorRpc extends BaseRpc {
     }).sort((a, b) => a.label.localeCompare(b.label));
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ permission: "system-only", risk: "outward",
     description: "Generates a live audio speech preview for a given voice.",
     schema: z.object({
       voiceId: z.string().describe("Voice ID or composite voice ID (e.g., 'alloy:tts-1' or 'aura-asteria-en')."),
@@ -133,7 +133,7 @@ export default class VoiceSelectorRpc extends BaseRpc {
     };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Estimates speaking duration for a given text.",
     schema: z.object({
       text: z.string().min(1),

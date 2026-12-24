@@ -187,10 +187,10 @@ test("NativeTransport renews the OS session before opening its WebSocket", async
     WebSocketImpl: FakeWebSocket,
     reconnect: false,
     refreshIntervalMs: 0,
-    tokenProvider: () => "expired-but-session-bound",
+    refreshSession: true,
     fetchImpl: async (url, options) => {
       refreshRequest = { url, options };
-      return new Response(JSON.stringify({ sessionToken: "renewed", expiresIn: 7200 }), {
+      return new Response(JSON.stringify({ success: true, expiresIn: 7200 }), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -199,7 +199,9 @@ test("NativeTransport renews the OS session before opening its WebSocket", async
   assert.equal(FakeWebSocket.instances.length, 0);
   await transport.refreshInFlight;
   assert.equal(refreshRequest.url, "/api/session/refresh");
-  assert.equal(refreshRequest.options.headers.authorization, "Bearer expired-but-session-bound");
+  // The cookie the page cannot read is the proof; the page itself sends no token.
+  assert.equal(refreshRequest.options.credentials, "same-origin");
+  assert.equal(refreshRequest.options.headers, undefined);
   assert.equal(FakeWebSocket.instances.length, 1);
   transport.disconnect();
 });
@@ -211,7 +213,8 @@ test("NativeTransport stops reconnecting when session renewal is rejected", asyn
     WebSocketImpl: FakeWebSocket,
     reconnect: true,
     refreshIntervalMs: 0,
-    tokenProvider: () => "expired-session",
+    refreshSession: true,
+    restoreSession: () => false,
     fetchImpl: async () => new Response("Unauthorized", { status: 401 }),
   });
   await transport.refreshInFlight;
@@ -227,7 +230,7 @@ test("NativeTransport opens its socket while the runtime is only restarting (503
     WebSocketImpl: FakeWebSocket,
     reconnect: true,
     refreshIntervalMs: 0,
-    tokenProvider: () => "live-session",
+    refreshSession: true,
     fetchImpl: async () => new Response(JSON.stringify({ error: { code: "RUNTIME_UNAVAILABLE" } }), { status: 503 }),
   });
   await transport.refreshInFlight;
@@ -288,11 +291,11 @@ test("NativeTransport dynamically computes refresh interval from expiresIn and b
     url: "ws://runtime/runtime",
     WebSocketImpl: FakeWebSocket,
     reconnect: false,
-    tokenProvider: () => "test-token",
+    refreshSession: true,
     fetchImpl: async function() {
       // Ensure receiver is preserved
       refreshCalls++;
-      return new Response(JSON.stringify({ sessionToken: "renewed-token", expiresIn: 10 }), {
+      return new Response(JSON.stringify({ success: true, expiresIn: 10 }), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -307,23 +310,24 @@ test("NativeTransport dynamically computes refresh interval from expiresIn and b
   transport.disconnect();
 });
 
-test("NativeTransport reads fallback cookie when localStorage token is absent", () => {
-  const originalDocument = globalThis.document;
-  const originalLocalStorage = globalThis.localStorage;
-  const originalWindow = globalThis.window;
-  try {
-    globalThis.document = { cookie: "other=val; appmage_session=token-from-cookie; extra=val" };
-    delete globalThis.localStorage;
-    globalThis.window = {};
-    const transport = new NativeTransport({
-      autoConnect: false,
-    });
-    assert.equal(transport._defaultSessionToken(), "token-from-cookie");
-  } finally {
-    globalThis.document = originalDocument;
-    globalThis.localStorage = originalLocalStorage;
-    globalThis.window = originalWindow;
-  }
+test("NativeTransport asks the shell for its session cookie once when the gateway has none, then renews", async () => {
+  FakeWebSocket.instances.length = 0;
+  const answers = [401, 200];
+  let restored = 0;
+  const transport = new NativeTransport({
+    url: "ws://runtime/runtime",
+    WebSocketImpl: FakeWebSocket,
+    reconnect: false,
+    refreshIntervalMs: 0,
+    refreshSession: true,
+    restoreSession: () => { restored += 1; return true; },
+    fetchImpl: async () => new Response(JSON.stringify({ success: true, expiresIn: 7200 }), { status: answers.shift() }),
+  });
+  await transport.refreshInFlight;
+  assert.equal(restored, 1);
+  assert.deepEqual(answers, []);
+  assert.equal(FakeWebSocket.instances.length, 1);
+  transport.disconnect();
 });
 
 test("NativeTransport applies bounded WebSocket backpressure", async () => {

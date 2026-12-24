@@ -42,8 +42,9 @@ maturity: preview
 - **Scale:** the toolbar lives in the system overlay, laid out in WebKitGTK CSS pixels; areas, the window highlight and
   the recording frame are converted with the overlay's CSS pixels per logical pixel, so they are right at any scale
   (100 to 200 %, also when WebKitGTK's CSS pixel is not the output scale). The PNG is saved at native pixels.
-- **More than one monitor (not yet):** the overlay is one layer surface on one output and the shell does not say
-  which, so Area is refused with a message there (Screen and the shortcuts work). Needs an overlay per output.
+- **More than one monitor:** the tool opens on the monitor it was called from, and an area lies on that one. The overlay
+  knows its monitor's name, so the area is moved by that monitor's place in the arrangement (left of or above the main
+  one included). The windows offered are those on that monitor, and the recording frame is drawn on it only.
 - **Window:** the highlight follows the window under the pointer and is never shown in Area mode.
 
 ### After a screenshot

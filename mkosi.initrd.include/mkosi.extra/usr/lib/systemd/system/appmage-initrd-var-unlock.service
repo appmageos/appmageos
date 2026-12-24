@@ -15,7 +15,10 @@ Requires=dev-disk-by\x2dpartlabel-var.device
 Wants=tpm2.target systemd-ask-password-plymouth.path systemd-ask-password-console.path
 After=dev-disk-by\x2dpartlabel-var.device tpm2.target systemd-pcrphase-initrd.service cryptsetup-pre.target
 After=plymouth-start.service systemd-ask-password-plymouth.path systemd-ask-password-console.path
-Before=appmage-initrd-etc-setup.service initrd-switch-root.target
+# Before=initrd-root-fs.target: the initrd must not count as finished while this runs. initrd-cleanup.service then
+# stops systemd-pcrphase-initrd.service, which measures "leave-initrd" into PCR 11, and the slot no longer opens.
+# A target doesn't wait by itself for a unit with DefaultDependencies=no, even when it requires it.
+Before=appmage-initrd-etc-setup.service initrd-root-fs.target initrd-switch-root.target
 
 [Service]
 Type=oneshot

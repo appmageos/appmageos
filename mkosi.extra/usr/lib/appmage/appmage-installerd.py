@@ -29,7 +29,7 @@ import dbus.service
 from gi.repository import GLib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # /usr/lib/appmage
-from appmage_dbus_server import recovery_key  # noqa: E402
+from appmage_dbus_server import homed_record, recovery_key  # noqa: E402
 import appmage_disk_protection as disk_protection  # noqa: E402
 import appmage_install_progress as install_progress  # noqa: E402
 from appmage_install_progress import FLUSHING, MIB, SMALL_WORK, WORKING, WRITING, InstallProgress, Phase, WriteMeter  # noqa: E402
@@ -369,7 +369,13 @@ _WINRE_PARTTYPE = "de94bba4-06d1-4d40-a16a-bfd50179d6ac"  # Windows Recovery
 _LVM_PARTTYPE = "e6d6d379-f507-44c2-a23c-238f2a3df928"  # Linux LVM
 
 
-def detect_linux_os(device_path):
+# "ro" alone still replays the journal of a file system that wasn't closed cleanly (a hibernated or
+# crashed system), which writes to it. Looking must change nothing.
+LOOK_ONLY_OPTIONS = {"ext4": "ro,noload", "ext3": "ro,noload", "xfs": "ro,norecovery", "btrfs": "ro,rescue=nologreplay",
+                     "f2fs": "ro,norecovery", "ext2": "ro", "vfat": "ro", "exfat": "ro", "erofs": "ro"}
+
+
+def detect_linux_os(device_path, fstype=None):
     """Mount read-only, check for a real Linux install, always unmount.
 
     Never called for anything but an already-identified filesystem type
@@ -384,7 +390,7 @@ def detect_linux_os(device_path):
     try:
         mount_dir = tempfile.mkdtemp(prefix="appmage-osdetect-")
         result = subprocess.run(
-            ["mount", "-o", "ro", device_path, mount_dir],
+            ["mount", "-o", LOOK_ONLY_OPTIONS.get(str(fstype or "").lower(), "ro"), device_path, mount_dir],
             capture_output=True, timeout=15, check=False,
         )
         if result.returncode != 0:
@@ -475,7 +481,7 @@ def detect_partition_os(child):
     # AppMageOS on a shared disk otherwise shows as "nothing here" and a
     # reinstall/overwrite can't be offered for it.
     if fstype in ("ext4", "ext3", "ext2", "btrfs", "xfs", "f2fs", "erofs") and path:
-        return detect_linux_os(path)
+        return detect_linux_os(path, fstype)
     return None
 
 
@@ -2434,6 +2440,13 @@ def carried_files(raw, uid, *, home=None):
     return carry
 
 
+def keymap_command(profile):
+    """The system keyboard: the XKB layout and variant the installer chose, through localed. localed
+    also sets the closest console keymap; `set-keymap gb` failed (there is no console keymap
+    "gb"), which left the login screen and new users on us. Must match appmage-firstboot."""
+    return ["localectl", "set-x11-keymap", profile["keyboard"], "", profile.get("keyboardVariant") or ""]
+
+
 def locale_assignments(profile):
     """localectl set-locale arguments: LANG, and the formats categories when they differ."""
     language = profile["language"]
@@ -2453,6 +2466,8 @@ def validated_profile(raw, require_password=False, min_password=MIN_PASSWORD_LEN
             "computerName": str(profile["computerName"]).strip().lower(),
             "language": str(profile["language"]).strip(),
             "keyboard": str(profile["keyboard"]).strip(),
+            # Optional: the layout's XKB variant, "" for the layout's own.
+            "keyboardVariant": str(profile.get("keyboardVariant") or "").strip(),
             "timezone": str(profile["timezone"]).strip(),
             # Optional: formats follow the language when the client sends none.
             "formats": str(profile.get("formats") or profile["language"]).strip(),
@@ -2469,7 +2484,8 @@ def validated_profile(raw, require_password=False, min_password=MIN_PASSWORD_LEN
     if not HOSTNAME_PATTERN.fullmatch(public["computerName"]):
         raise ProfileError("COMPUTER_NAME_INVALID", "Enter a valid computer name.")
     if (not LOCALE_PATTERN.fullmatch(public["language"]) or not LOCALE_PATTERN.fullmatch(public["formats"])
-            or not KEYMAP_PATTERN.fullmatch(public["keyboard"])):
+            or not KEYMAP_PATTERN.fullmatch(public["keyboard"])
+            or (public["keyboardVariant"] and not KEYMAP_PATTERN.fullmatch(public["keyboardVariant"]))):
         raise ProfileError("LOCALE_INVALID", "The language, keyboard, or time zone is invalid.")
     zone = (pathlib.Path("/usr/share/zoneinfo") / public["timezone"]).resolve()
     if pathlib.Path("/usr/share/zoneinfo") not in zone.parents or not zone.is_file():
@@ -2825,14 +2841,6 @@ def staged_first_identity(profile):
             "storage": "subvolume", "imagePath": f"/home/{username}.homedir"}
 
 
-def signable_record_text(record):
-    """What homed signs (user-record-sign.c user_record_signable_json): the
-    record without secret, binding, status and signature, keys sorted,
-    compact, UTF-8 unescaped (sd_json_variant_format with no flags)."""
-    reduced = {k: v for k, v in record.items() if k not in ("secret", "binding", "status", "signature")}
-    return json.dumps(reduced, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
 def _openssl(args, *, input_bytes=None):
     return subprocess.run(["openssl", *args], input=input_bytes, capture_output=True, check=False, timeout=30)
 
@@ -2887,7 +2895,7 @@ def target_record(var_mount, username):
     with tempfile.TemporaryDirectory(prefix="appmage-verify-") as scratch:
         sig_file, text_file = pathlib.Path(scratch) / "sig", pathlib.Path(scratch) / "text"
         sig_file.write_bytes(signature)
-        text_file.write_bytes(signable_record_text(record).encode())
+        text_file.write_bytes(homed_record.canonical(record))
         checked = _openssl(["pkeyutl", "-verify", "-pubin", "-inkey", str(key_dir / "local.public"),
                             "-rawin", "-in", str(text_file), "-sigfile", str(sig_file)])
     return record if checked.returncode == 0 else None
@@ -3597,7 +3605,7 @@ def persist_live_settings(profile):
     subprocess.run(["hostnamectl", "set-hostname", profile["computerName"]], check=False, timeout=15)
     subprocess.run(["timedatectl", "set-timezone", profile["timezone"]], check=False, timeout=15)
     subprocess.run(["localectl", "set-locale", *locale_assignments(profile)], check=False, timeout=15)
-    subprocess.run(["localectl", "set-keymap", profile["keyboard"]], check=False, timeout=15)
+    subprocess.run(keymap_command(profile), check=False, timeout=15)
     pathlib.Path("/var/lib/appmage/live-var-baseline.tar").unlink(missing_ok=True)
 
     # Persist the policy decision and enforce it through the normal account
@@ -3776,8 +3784,9 @@ def repart_copy_view(source):
         return
     with disk_protection.scratch_dir("repart-view.") as scratch:
         mask, view = scratch / "mask", scratch / "view"
-        mask.mkdir(mode=0o755)
-        view.mkdir(mode=0o755)
+        for folder in (mask, view):
+            folder.mkdir()
+            os.chmod(folder, 0o755)   # repart gives the new /var the mask's mode; the unit's umask would close it
         for name in hidden:
             os.mknod(mask / name, stat.S_IFCHR | 0o000, os.makedev(0, 0))   # an overlayfs whiteout
         subprocess.run(["mount", "-t", "overlay", "overlay", "-o", f"ro,lowerdir={mask}:{source}", str(view)],
@@ -3894,7 +3903,7 @@ def enable_simple_quotas(var_mount):
     return result.returncode == 0
 
 
-def record_disk_protection(var_mount, plan):
+def record_disk_protection(var_mount, plan, disk_path):
     """The new var's disk-protection record (§5.2 step 4, §5.8): on a protected
     install the root-only recovery-key copy and state.json "encrypted"; on
     an unprotected one state.json with why it isn't. Simple quotas on both."""
@@ -3906,6 +3915,11 @@ def record_disk_protection(var_mount, plan):
     else:
         reason = (plan.get("encryption") or {}).get("reason") or "no-tpm"
         disk_protection.write_state(var_mount, disk_protection.installed_state(False, reason))
+        # A boot partition kept from an encrypted install must not keep its record: the initrd would
+        # refuse this install.
+        listing = subprocess.run(["lsblk", "--noheadings", "--output", "PARTUUID", str(disk_path)],
+                                 capture_output=True, text=True, check=True, timeout=30).stdout
+        disk_protection.forget_encrypted_installs(listing.split())
 
 
 def zap_failed_protected_disk(disk_path):
@@ -4178,7 +4192,7 @@ def execute_coexist_install(plan, password):
         )
         copy_wifi_credentials(tmp_mount)
         provision_first_person(tmp_mount, plan["profile"], password, plan.get("_account"), plan.get("_carry"))
-        record_disk_protection(tmp_mount, plan)
+        record_disk_protection(tmp_mount, plan, disk_path)
         flush_filesystem(tmp_mount)
 
     if protected:
@@ -4426,7 +4440,7 @@ def execute_reinstall_install(plan, password):
         else:
             provision_first_person(tmp_mount, plan["profile"], password, plan.get("_account"), plan.get("_carry"))
         if reinstall_mode == "reset":
-            record_disk_protection(tmp_mount, plan)
+            record_disk_protection(tmp_mount, plan, disk_path)
         flush_filesystem(tmp_mount)
 
     if protected:
@@ -4574,7 +4588,7 @@ def execute_erase_install(plan):
         # The first person: their home is created now on the target
         # (provision_first_person); a failure fails the install.
         provision_first_person(tmp_mount, plan["profile"], plan["_password"], plan.get("_account"), plan.get("_carry"))
-        record_disk_protection(tmp_mount, plan)
+        record_disk_protection(tmp_mount, plan, disk_path)
         flush_filesystem(tmp_mount)
 
     if protected:
@@ -4686,7 +4700,8 @@ class InstallerService(dbus.service.Object):
         self.bus = bus
         self.plans = {}
         self.authority = dbus.Interface(
-            bus.get_object("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority"),
+            # By its name, so a restarted polkit is asked as well.
+            bus.get_object("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority", follow_name_owner_changes=True),
             "org.freedesktop.PolicyKit1.Authority",
         )
         # ExecutePlan's coexist-install branch runs on a background
@@ -4762,7 +4777,7 @@ class InstallerService(dbus.service.Object):
     def authorize(self, sender):
         subject = ("system-bus-name", {"name": dbus.String(sender, variant_level=1)})
         authorized, _challenge, _details = self.authority.CheckAuthorization(
-            subject, "org.appmage.installer.execute", {}, dbus.UInt32(1), "", timeout=300
+            subject, "org.appmage.installer.execute", dbus.Dictionary({}, signature="ss"), dbus.UInt32(1), "", timeout=300
         )
         if not authorized:
             raise bus_error("NOT_AUTHORIZED", "Administrator authentication is required.", "NotAuthorized")

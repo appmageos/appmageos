@@ -19,12 +19,12 @@ import os from "node:os";
 import path from "node:path";
 import { sign } from "node:crypto";
 import { assertMachineFeature } from "../helpers/machine-policy.js";
-import { BaseService, withFileLock, writeJsonAtomic } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, withFileLock, writeJsonAtomic, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { packageByteLimit, readEnvelope, verifyPackage } from "../creations/AppImage.js";
 import { STORE_CATEGORIES, listingCategory, listingIcon, readNamedScreenshots, screenshotType, screenshotsNeeded } from "../creations/StoreListing.js";
 import { mergeCreations, publishBlocker, reviewReport, storeStateFor } from "../creations/StoreCreationState.js";
 import { complianceSummary, scoreApp } from "../creations/AppCompliance.js";
-import { permissionLabel } from "../permissions/AppPermissions.js";
+import { describePermissions } from "../permissions/AppPermissions.js";
 import { viewForApp } from "../helpers/assistant-actions.js";
 import { runScreenshotProcess } from "../helpers/screenshot-capture.js";
 import { APP_ID_PATTERN, installPackageFile, listPackages } from "../creations/AppPackages.js";
@@ -538,7 +538,7 @@ export default class AppStoreService extends BaseService {
     for (const scene of named.length ? named : [null]) views.push({ scene, size: COMPACT_WINDOW });
     const out = [];
     const seen = new Set(skip);
-    const dir = path.join(projectRoot || os.tmpdir(), "artifacts", "store");
+    const dir = projectRoot ? this.listingDir(projectRoot) : await mkdtemp(path.join(os.tmpdir(), "appmage-store-"));
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const file = path.join(dir, "window.jpg");
     let openedAny = false;
@@ -565,6 +565,7 @@ export default class AppStoreService extends BaseService {
       }
       return out;
     } finally {
+      if (!projectRoot) await rm(dir, { recursive: true, force: true });
       if (openedAny) {
         await close();
         if (wasOpen) await registry.launchApp(appId).catch(() => null);
@@ -597,7 +598,7 @@ export default class AppStoreService extends BaseService {
    * nothing drawn over it); else `rect` of the screen (or the whole screen), menus closed first.
    */
   async grabFullest(file, rect, { shots = 3, spacingMs = 2500, toplevel = null, fallback = true } = {}) {
-    const env = { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`, WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || "wayland-1" };
+    const env = childEnvironment({ XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`, WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || "wayland-1" });
     let best = null;
     let alone = Boolean(toplevel);
     for (let i = 0; i < shots; i += 1) {
@@ -641,9 +642,9 @@ export default class AppStoreService extends BaseService {
       while (Date.now() < deadline && !["READY", "ERROR", "STOPPED"].includes(runtime.sessions.get(session.id)?.status)) await sleep(200);
       if (runtime.sessions.get(session.id)?.status !== "READY") return null;
       await sleep(settleMs);
-      const dir = path.join(projectRoot || os.tmpdir(), "artifacts", "store");
+      const dir = projectRoot ? this.listingDir(projectRoot) : await mkdtemp(path.join(os.tmpdir(), "appmage-store-"));
       await mkdir(dir, { recursive: true, mode: 0o700 });
-      return await this.grabFullest(path.join(dir, "experience.jpg"), null);
+      return await this.grabFullest(path.join(dir, "experience.jpg"), null).finally(() => projectRoot || rm(dir, { recursive: true, force: true }));
     } catch (error) {
       this.log.info("Experience screenshot not taken", { id: creation.id, error: error.message });
       return null;
@@ -965,9 +966,7 @@ export default class AppStoreService extends BaseService {
     const installed = ["app", "web"].includes(kind) ? (await listPackages(await this.dataHome()).catch(() => [])).some((a) => a.id === creation.id && !a.broken && !a.disabled) : null;
     const listing = await this.listingShots(projectRoot);
     const shots = listing.length ? listing : await this.checkScreenshots(projectRoot);
-    const requested = Array.isArray(manifest.permissions) ? manifest.permissions : [];
-    const permissions = requested.map((value) => String(value)).filter(Boolean).slice(0, 40)
-      .map((value) => ({ value, label: permissionLabel(value.split(":")[0]), scope: value.includes(":") ? value.slice(value.indexOf(":") + 1) : null }));
+    const permissions = describePermissions(manifest.permissions);
     let compliance = null;
     if (creation.kind === "app" && kind === "app") compliance = await scoreApp(folder).then(complianceSummary).catch(() => null);
     const willCapture = !shots.length && ["app", "web", "experience"].includes(kind);
@@ -1052,16 +1051,21 @@ export default class AppStoreService extends BaseService {
     const lines = (s.problems || []).map((p) => `- ${p.message}${p.fix ? ` Fix: ${p.fix}` : ""}${p.file ? ` (${p.file})` : ""}`);
     if (s.reason) lines.push(`- Reviewer: ${s.reason}`);
     for (const f of (s.ai?.findings || []).slice(0, 8)) lines.push(`- AI review: ${typeof f === "string" ? f : f.message || JSON.stringify(f)}`);
-    const text = `The AppMageOS store ${s.status === "rejected" ? "rejected" : "asked for changes to"} ${s.name || s.appId} ${s.version}${project ? ` (project ${project})` : ""}. Fix these, run create check, then publish it again with create publish:\n${lines.join("\n")}`;
-    return { ok: true, submissionId, appId: s.appId, project, request: text };
+    const verdict = `The AppMageOS store ${s.status === "rejected" ? "rejected" : "asked for changes to"}`;
+    const then = "Fix these, run create check, then publish it again with create publish";
+    return { ok: true, submissionId, appId: s.appId, project,
+      request: `${verdict} ${s.name || s.appId} ${s.version}${project ? ` (project ${project})` : ""}. ${then}:\n${lines.join("\n")}`,
+      // The same in two parts: what the person asks for by opening it, and what the store wrote.
+      task: `${verdict} ${s.appId}${project ? ` (project ${project})` : ""}. Its findings are in the message before this one. ${then}.`,
+      findings: `Findings from the store for ${s.name || s.appId} ${s.version}:\n${lines.join("\n")}` };
   }
 
   /** Start that request as a new Assistant conversation (the person opened it from App Center). */
   async fixWithAssistant({ submissionId }) {
-    const { request, appId, project } = await this.fixRequest({ submissionId });
+    const { request, task, findings, appId, project } = await this.fixRequest({ submissionId });
     const agent = await this.appServer.getService("AIAgentService");
     const threadId = `t${Date.now()}_storefix`;
-    agent.converse(threadId, request, {}).catch((error) => this.log.warn("Store fix conversation failed", { error: error.message }));
+    agent.converse(threadId, task, { outsideText: { source: "store", text: findings } }).catch((error) => this.log.warn("Store fix conversation failed", { error: error.message }));
     const registry = await this.appServer.getService("DesktopAppRegistryService").catch(() => null);
     await registry?.launchApp?.("org.appmage.Agent", { threadId }).catch(() => {});
     return { ok: true, verified: true, threadId, appId, project, request };

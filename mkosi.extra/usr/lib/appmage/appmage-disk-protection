@@ -14,6 +14,9 @@ key, when:
 never when the machine was reported lost (state.json "lost"): then an
 administrator turns automatic unlock back on in Settings.
 
+It also records in the firmware that this disk's var is encrypted (remember_encrypted_install), so the
+initrd refuses another one in its place.
+
 It records lastRecoveryBootAt and a pending notice for administrators
 (resealNotice: "done" | "failed"), which Settings › Security shows once.
 Unprotected, live and 0.2 machines: nothing to do, exit 0.
@@ -45,10 +48,22 @@ def var_backing_device(run=subprocess.run, mapper="var"):
     return None
 
 
+def prompt_language(device, run=subprocess.run):
+    """The language recorded in the LUKS header (appmage-locale), or None."""
+    try:
+        tokens = disk.luks_metadata(device, run).get("tokens") or {}
+    except (OSError, subprocess.SubprocessError, disk.DiskProtectionError):
+        return None
+    return next((t.get("language") for t in tokens.values() if t.get("type") == disk.LOCALE_TOKEN_TYPE), None)
+
+
 def boot(var_root="/var", run=subprocess.run, now=None, lock_dir=None):
     state = disk.read_state(var_root)
     if not state.get("encrypted"):
         return 0
+    device = var_backing_device(run)
+    if device:
+        disk.remember_encrypted_install(prompt_language(device, run))
     method = disk.var_unlock_method()
     now = int(now or time.time())
     # Report lost (Root1) takes the same lock: the re-seal and the TPM2 wipe never interleave,
@@ -67,7 +82,6 @@ def boot(var_root="/var", run=subprocess.run, now=None, lock_dir=None):
             if update:
                 disk.write_state(var_root, {**state, **update})
             return 0
-        device = var_backing_device(run)
         try:
             if not device:
                 raise disk.DiskProtectionError("reseal", "no /dev/mapper/var", code="RESEAL_FAILED")

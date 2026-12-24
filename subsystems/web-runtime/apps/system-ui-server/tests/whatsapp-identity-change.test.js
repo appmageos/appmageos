@@ -5,13 +5,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import WhatsAppBridgeManager from "../src/server/services/WhatsAppBridgeManager.js";
 
-function harness({ storedUsername }) {
+function harness({ storedUsername, justLinked = false }) {
   const calls = [];
   const account = { id: "wa_test", providerId: "whatsapp", username: storedUsername, credentials: { accountId: "wa_test", paired: true } };
   const services = {
     UserAccountService: {
-      getAccount: (id) => (id === account.id ? account : null),
-      listAccounts: () => [account],
+      getAccount: (id) => (id === account.id ? { ...account, credentials: undefined } : null), // a copy, as in the real service
+      listAccounts: () => [{ ...account, credentials: undefined }],
+      setProviderIdentity: async (_id, identity) => { Object.assign(account, identity); },
       removeAccount: async () => {},
       addAccount: async (a) => a,
       _saveAccounts: async () => {},
@@ -30,6 +31,7 @@ function harness({ storedUsername }) {
   manager.log = { info() {}, warn() {}, error() {} };
   manager._locallyRemovedAccounts = new Set();
   manager._pairingAccounts = new Set();
+  manager._qrShown = new Set(justLinked ? [account.id] : []);
   manager.appServer = { getService: async (n) => services[n] ?? null, io: { emit: () => {}, on: () => {} } };
   manager.getChats = async () => { calls.push(["getChats"]); return [{ id: "15550002222@s.whatsapp.net" }]; };
   manager.unifiedChatService = services.UnifiedChatService;
@@ -37,7 +39,7 @@ function harness({ storedUsername }) {
 }
 
 test("linking a different number removes the previous number's chats and WhatsApp contacts first", async () => {
-  const { manager, calls, account } = harness({ storedUsername: "+15550001111" });
+  const { manager, calls, account } = harness({ storedUsername: "+15550001111", justLinked: true });
   await manager._handleBridgeConnected("wa_test", { id: "15550002222:7@s.whatsapp.net", phone: "+15550002222", name: "Demo" });
   const order = calls.map((c) => c[0]);
   assert.ok(order.includes("purgeChat"), order.join(","));

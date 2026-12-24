@@ -1,7 +1,7 @@
 from __future__ import annotations
 import pathlib,sys,tempfile,unittest
 ROOT=pathlib.Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/"mkosi.extra/usr/lib/appmage"))
-from appmage_dbus_server.firewall import FirewallStore,default_policy,render_ruleset,validate_policy
+from appmage_dbus_server.firewall import GUEST_BRIDGES,GUEST_CONTROL_PORTS,FirewallStore,default_policy,render_ruleset,validate_policy
 
 class FirewallTests(unittest.TestCase):
     def test_android_rejects_unsolicited_forwarding_before_workload_or_gateway_accepts(self):
@@ -15,6 +15,18 @@ class FirewallTests(unittest.TestCase):
             self.assertEqual(rules.count(guard),1)
             self.assertIn("ct state established,related accept\n    "+guard,forward)
             self.assertNotIn('iifname "waydroid0" drop',rules)
+
+    def test_a_guests_debug_port_is_closed_to_programs_of_this_computer(self):
+        output=lambda policy:render_ruleset(policy).split("chain output {",1)[1].split("  }",1)[0].splitlines()
+        rule='    oifname "waydroid0" tcp dport 5555 drop comment "android-debug"'
+        self.assertEqual(output(default_policy())[1:],[rule])
+        for name,bridge,_proto,_port,reason in GUEST_CONTROL_PORTS:
+            self.assertTrue(name and reason)
+            self.assertTrue(any(bridge.startswith(guest.rstrip("*")) for guest in GUEST_BRIDGES),bridge)
+        # A developer's own rule comes first; a switched-off one changes nothing.
+        own={"direction":"outbound","protocol":"tcp","port":5555,"action":"accept"}
+        self.assertEqual(output(validate_policy({"customRules":[own]}))[1:],["    tcp dport 5555 accept",rule])
+        self.assertEqual(output(validate_policy({"customRules":[{**own,"enabled":False}]}))[1:],[rule])
 
     def test_interface_names_respect_linux_ifnamesiz(self):
         with self.assertRaisesRegex(ValueError,"interface"):

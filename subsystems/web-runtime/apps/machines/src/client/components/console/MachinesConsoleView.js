@@ -1,9 +1,7 @@
+import { escapeHtml } from "@appmage/app-sdk";
 import { MachinesCapabilityBar } from "./MachinesCapabilityBar.js";
 import { SurfaceHostController } from "@appmage/app-sdk/surfaces";
 
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
 /**
  * MachinesConsoleView — Native Embedded SurfaceHost & WebRTC Fallback VM Graphical Console

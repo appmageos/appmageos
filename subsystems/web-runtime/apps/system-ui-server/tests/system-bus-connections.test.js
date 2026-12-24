@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { access, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import dbus, { useDbusLibrary } from "../src/server/helpers/dbus.js";
@@ -145,7 +145,7 @@ test("a Root1 signal is watched over the shared connection, also after the bus w
 test("a call without an answer ends at its time limit and keeps the connection", { skip, timeout: 30_000 }, async () => {
   const { systemInterface } = await import("../src/server/helpers/system-bus.js");
   await withSystemBus(async ({ connections, login }) => {
-    const manager = await systemInterface("org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", { timeoutMs: 150 });
+    const manager = await systemInterface("org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", { timeoutMs: 2000 });
     login().hang = true;
     await assert.rejects(manager.CanSuspend(), (error) => error.type === "org.freedesktop.DBus.Error.NoReply");
     assert.equal(await manager.CanPowerOff(), "yes");
@@ -177,22 +177,138 @@ test("closeBus also closes a connection that is still being opened", { skip, tim
   });
 });
 
-test("only services that watch signals for their whole life open a connection of their own", async () => {
-  const OWN = {
-    "helpers/system-bus.js": "the shared connection",
-    "services/NetworkService.js": "opened once in initialize(): exports the iwd agent and watches signals",
-    "services/BluetoothService.js": "opened once in initialize(): exports the BlueZ agent and watches signals",
-    "services/SessionEndService.js": "watches PrepareForShutdown; closed when that fails",
-    "ai/notify/SessionPresenceSource.js": "watches the lock screen and logind; closed in stop()",
+test("a held bus is set up again after the bus was lost, without an uncaught error, until it is closed", { skip, timeout: 30_000 }, async () => {
+  const { holdBus, systemBus } = await import("../src/server/helpers/system-bus.js");
+  await withSystemBus(async ({ connections, kill, restart }) => {
+    const seen = [];
+    const held = holdBus(systemBus, async (bus) => { await bus.getProxyObject("org.freedesktop.login1", "/org/freedesktop/login1"); seen.push("ready"); },
+      { name: "test", retryMs: 20, maxRetryMs: 40, onLost: () => seen.push("lost") });
+    assert.equal(await held.ready, true);
+    assert.equal(await connections(), 1);
+    await kill();
+    await wait(() => seen.includes("lost"), "the loss was not noticed");
+    await restart();
+    await wait(() => seen.at(-1) === "ready" && seen.length > 1, "it did not connect again");
+    assert.equal(await connections(), 1, "the lost connections are closed");
+    held.close();
+    await wait(async () => (await connections()) === 0, "close() left the connection open");
+    const before = seen.length;
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(seen.length, before, "closed for good");
+  });
+});
+
+test("an absent bus is no uncaught error, also when it is opened from a timer, and it is tried again", { skip, timeout: 30_000 }, async () => {
+  const code = `const { holdBus, openBus, systemBus, systemInterface, watchSystemSignal } = await import(${JSON.stringify(path.join(serverRoot, "helpers/system-bus.js"))});
+    let tries = 0, lost = 0;
+    const later = (run) => new Promise((resolve) => setTimeout(() => resolve(run()), 1));
+    await later(() => openBus(systemBus, () => { lost += 1; }));
+    await later(() => systemInterface("a.b", "/a", "a.b").catch(() => {}));
+    const held = await later(() => holdBus(() => { tries += 1; return systemBus(); }, (bus) => bus.getProxyObject("a.b", "/a"), { retryMs: 5, maxRetryMs: 5 }));
+    const stop = await later(() => watchSystemSignal("a.b", "/a", "a.b", "S", () => {}, { retryMs: 5, maxRetryMs: 5 }));
+    const end = Date.now() + 20000;
+    while (tries < 5 && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 5));
+    held.close(); stop();
+    process.stdout.write(tries >= 5 && lost === 1 ? "fine" : tries + " tries, " + lost + " lost");
+    process.exit(0);`;
+  const env = { ...process.env, DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${path.join(os.tmpdir(), "no-bus-here", "bus")}` };
+  const child = spawn(process.execPath, process.versions.bun ? ["-e", code] : ["--input-type=module", "-e", code], { env, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "", errors = "";
+  child.stdout.on("data", (chunk) => { out += chunk; });
+  child.stderr.on("data", (chunk) => { errors += chunk; });
+  const status = await new Promise((resolve) => child.once("close", resolve));
+  assert.equal(status, 0, errors.slice(-600));
+  assert.match(out, /fine$/u);
+});
+
+test("a bus lost while it is being set up ends the wait, and an absent bus is tried again", { skip, timeout: 30_000 }, async () => {
+  const { holdBus, systemBus } = await import("../src/server/helpers/system-bus.js");
+  await withSystemBus(async ({ kill, restart }) => {
+    let reached;
+    const inSetup = new Promise((resolve) => { reached = resolve; });
+    let attempts = 0;
+    const held = holdBus(systemBus, async (bus) => {
+      await bus.getProxyObject("org.freedesktop.login1", "/org/freedesktop/login1");
+      attempts += 1;
+      if (attempts === 1) { reached(); await new Promise(() => {}); }
+    }, { name: "test", retryMs: 20, maxRetryMs: 40 });
+    await inSetup;
+    await kill();
+    assert.equal(await held.ready, false);
+    await restart();
+    await wait(() => attempts === 2, "it did not try again");
+    held.close();
+  });
+});
+
+test("network, Bluetooth, media and presence work again after their bus was lost", async () => {
+  const { EventEmitter } = await import("node:events");
+  const buses = [];
+  const calls = [];
+  const variant = (signature, value) => new dbus.Variant(signature, value);
+  const agent = (name) => ({ RegisterAgent: async () => { calls.push(name); }, RequestDefaultAgent: async () => {}, UnregisterAgent: async () => {} });
+  const managed = { "/net/connman/iwd/0/4": { "net.connman.iwd.Station": {}, "net.connman.iwd.Device": {} }, "/org/bluez/hci0": { "org.bluez.Adapter1": {} } };
+  const open = () => {
+    const bus = Object.assign(new EventEmitter(), {
+      export() {}, disconnect() {},
+      getProxyObject: async () => ({ getInterface: (name) => {
+        if (/AgentManager/u.test(name)) return agent(name);
+        if (name.endsWith("ObjectManager")) return { GetManagedObjects: async () => managed };
+        return { on() {}, off() {}, Get: async () => variant("s", "disconnected"), GetAll: async () => ({}) };
+      } }),
+      call: async (msg) => {
+        if (msg.member === "ListNames") return { body: [[]] };
+        if (msg.member === "GetUser" || msg.member === "LoadUnit") { calls.push(msg.member); return { body: ["/x"] }; }
+        if (msg.member === "Get") return { body: [msg.body[1] === "Display" ? variant("(so)", ["2", "/session"]) : variant("s", "inactive")] };
+        return { body: [{}] };
+      },
+    });
+    buses.push(bus);
+    return bus;
   };
+  const dir = await mkdtemp(path.join(os.tmpdir(), "bluetooth-class-"));
+  await mkdir(path.join(dir, "hci0"));
+  useDbusLibrary({ systemBus: open, sessionBus: open });
+  const server = () => ({ ...appServer(), io: { emit() {} } });
+  const [{ default: NetworkService }, { default: BluetoothService }, { default: MediaPlaybackService }, { SessionPresenceSource }] = await Promise.all([
+    import("../src/server/services/NetworkService.js"), import("../src/server/services/BluetoothService.js"),
+    import("../src/server/services/MediaPlaybackService.js"), import("../src/server/ai/notify/SessionPresenceSource.js")]);
+  const network = new NetworkService(server(), { retryMs: 10 });
+  const bluetooth = new BluetoothService(server(), { retryMs: 10 });
+  bluetooth.sysClassBluetooth = dir;
+  bluetooth.getBluetoothStatus = async () => ({ available: true, enabled: true, connectedDevices: [] });
+  const media = new MediaPlaybackService(server(), { retryMs: 10 });
+  const presence = new SessionPresenceSource({ presence: { setLocked() {}, state: () => "active" }, userBusAddress: "unix:path=/x", uid: 1000, retryMs: 10 });
+  const expected = ["GetUser", "LoadUnit", "net.connman.iwd.AgentManager", "org.bluez.AgentManager1"];
+  try {
+    await Promise.all([network.initialize(), bluetooth.initialize(), media.connect(), presence.start()]);
+    assert.equal(buses.length, 5);
+    assert.deepEqual([...calls].sort(), expected);
+    calls.length = 0;
+    for (const bus of [...buses]) assert.doesNotThrow(() => bus.emit("error", new Error("read ECONNRESET")), "a lost bus is no uncaught error");
+    assert.equal(network.bus, null);
+    await wait(() => buses.length === 10 && calls.length === 4 && media.bus && network.bus && bluetooth.bus, "not every service connected again");
+    assert.deepEqual([...calls].sort(), expected, "the agents are registered and the state is read again");
+    assert.equal(network.wifiStationPath, "/net/connman/iwd/0/4");
+    assert.equal(bluetooth.adapterPath, "/org/bluez/hci0");
+  } finally {
+    presence.stop();
+    await Promise.all([network.destroy(), bluetooth.destroy(), media.destroy()]);
+    useDbusLibrary(null);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("every bus connection is opened with an error listener, through helpers/system-bus.js", async () => {
+  // SessionPresenceSource hands the library it was given to holdBus(), which opens it.
+  const OPENS = { "helpers/system-bus.js": 4, "ai/notify/SessionPresenceSource.js": 2 };
   const found = {};
   for (const entry of await readdir(serverRoot, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || !/\.m?js$/u.test(entry.name) || entry.name.endsWith(".transpiled.mjs")) continue;
     const file = path.join(entry.parentPath, entry.name);
     const code = (await readFile(file, "utf8")).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gmu, "");
-    const opens = code.match(/\bdbus\.systemBus\b|\{[^}]*\bsystemBus\b[^}]*\}\s*=\s*(?:await\s+)?(?:dbus|import)|org\.freedesktop\.DBus\.Hello/gu);
+    const opens = code.match(/\bdbus\s*(?:\?\.|\.)\s*(?:system|session)Bus\b|\bdbus\s*\[|\{[^}]*\b(?:system|session)Bus\b[^}]*\}\s*=\s*(?:await\s+)?(?:dbus|import)|org\.freedesktop\.DBus\.Hello/gu);
     if (opens) found[path.relative(serverRoot, file)] = opens.length;
   }
-  assert.deepEqual(found, Object.fromEntries(Object.keys(OWN).map((file) => [file, 1])),
-    "use systemInterface() from helpers/system-bus.js; a service that must watch signals is added to OWN with its reason");
+  assert.deepEqual(found, OPENS, "use systemInterface() or watchSystemSignal(), or holdBus() for a connection of its own (helpers/system-bus.js)");
 });

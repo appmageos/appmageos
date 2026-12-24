@@ -16,7 +16,8 @@ export default class RootJobService extends BaseService {
     super(appServer, config);
     this.dismissedJobIds = new Set();
     this.notifiedFailureIds = new Set();
-    const home = process.env.HOME && process.env.HOME !== "/" ? process.env.HOME : "/tmp";
+    const home = process.env.HOME && process.env.HOME !== "/" ? process.env.HOME
+      : process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`; // no home (the login screen): its own folder, never a shared one
     this.statePath = config.statePath || path.join(process.env.XDG_STATE_HOME || path.join(home, ".local/state"), "appmage/dismissed-jobs.json");
     this.dismissedReady = this.loadDismissed();
   }

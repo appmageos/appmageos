@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { AssetServer, NO_STORE } from "../../src/gateway/AssetServer.js";
 import { GatewayServer } from "../../src/gateway/GatewayServer.js";
-import { UserDataHomes } from "../../src/gateway/UserDataHomes.js";
+import { localAccountFiles } from "../support/account-files.js";
 
 // Phase 5 item 3: the editable-project GatewayServer route
 // (`this.experienceProjectsAssets`, `/experience-project/` in
@@ -88,13 +88,8 @@ describe("Experience editable-project asset serving", () => {
   test("serves with no-cache headers so a reloaded module is never served stale from a shared HTTP cache", async () => {
     // OS assets are revalidated (no-cache + ETag) by default; the gateway's per-user
     // project server must keep refusing every cache.
-    const gateway = new GatewayServer({ coreAssets: "/tmp/unused-assets", loginAssets: "/tmp/unused-assets", registry: {},
-      sessions: { resolve: async () => ({ uid: 1000 }) }, proxy: async () => new Response(""),
-      userDataHomes: new UserDataHomes({ resolve: async (uid) => fakeDirs(uid) }) });
-    const fromGateway = await gateway.experienceProjectsServerFor(new Request("http://local/"));
-    expect(fromGateway.cacheControl).toBe(NO_STORE);
     await makeProjectsRoot();
-    const assets = new AssetServer({ root, cacheControl: fromGateway.cacheControl });
+    const assets = new AssetServer({ root, cacheControl: NO_STORE });
     const res = await assets.serve("/default/src/entrypoints/factory-conveyor.js", new Request("http://local/"));
     expect(res.headers.get("cache-control")).toContain("no-store");
     // Cache-busting for a reload is the runtime host's own ?generation=N
@@ -105,53 +100,34 @@ describe("Experience editable-project asset serving", () => {
   });
 });
 
-describe("Experience project root is resolved per requesting user", () => {
-  async function gatewayWith(sessions, homes = {}) {
-    const { GatewayServer } = await import("../../src/gateway/GatewayServer.js");
-    const gateway = Object.create(GatewayServer.prototype);
-    gateway.sessions = sessions;
-    gateway.experienceProjectsAssetsByUid = new Map();
-    gateway.userDataHomes = new UserDataHomes({ resolve: async (uid) => fakeDirs(uid, homes) });
-    return gateway;
+describe("Experience projects are the calling account's own", () => {
+  const me = process.getuid();
+  async function gatewayWith(peerUid) {
+    await makeProjectsRoot();
+    const home = await mkdtemp(join(tmpdir(), "appmage-own-projects-"));
+    await mkdir(join(home, "appmage", "experience", "projects", "p"), { recursive: true });
+    await writeFile(join(home, "appmage", "experience", "projects", "p", "main.js"), "export {}");
+    const asked = [];
+    const files = localAccountFiles({ dataHome: home, uid: me });
+    const gateway = new GatewayServer({ coreAssets: home, loginAssets: home, registry: {}, sessions: {}, peerUid,
+      accountFiles: { serve: (uid, ...rest) => { asked.push(uid); return files.serve(uid, ...rest); }, apps: async () => [] } });
+    const get = () => gateway.fetch(new Request("http://experience.localhost:7070/experience-project/p/main.js", { headers: { "sec-fetch-site": "same-origin" } }), null);
+    return { get, asked };
   }
 
-  test("uses the resolved identity's uid, not a hardcoded 1000", async () => {
-    const gateway = await gatewayWith({ resolve: async () => ({ uid: 953 }) });
-    const server = await gateway.experienceProjectsServerFor(new Request("http://local/"));
-    expect(server.root).toBe("/store/953/data/appmage/experience/projects");
+  test("they come from the session of the uid the kernel names, never cached", async () => {
+    const { get, asked } = await gatewayWith(async () => me);
+    const response = await get();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(asked).toEqual([me]);
   });
 
-  test("uses the person's home data folder from the resolver, and refuses a closed home", async () => {
-    const open = await gatewayWith({ resolve: async () => ({ uid: 60100 }) }, { 60100: { active: true } });
-    expect((await open.experienceProjectsServerFor(new Request("http://local/"))).root).toBe("/home/u60100/.local/share/appmage/experience/projects");
-    const closed = await gatewayWith({ resolve: async () => ({ uid: 60100 }) }, { 60100: { active: false } });
-    await expect(closed.experienceProjectsServerFor(new Request("http://local/"))).rejects.toThrow();
-  });
-
-  test("refuses (fails closed) when identity cannot be resolved -- no default user", async () => {
-    const gateway = await gatewayWith({ resolve: async () => { throw new Error("no session"); } });
-    await expect(gateway.experienceProjectsServerFor(new Request("http://local/"))).rejects.toThrow();
-    expect(gateway.experienceProjectsAssetsByUid.size).toBe(0);
-  });
-
-  test("refuses a non-integer uid rather than interpolating it into a path", async () => {
-    for (const uid of ["../../etc", "1000; rm", "", "1e3", "0x10", -1, 1.5, undefined, null, false, [], {}]) {
-      const gateway = await gatewayWith({ resolve: async () => ({ uid }) });
-      await expect(gateway.experienceProjectsServerFor(new Request("http://local/"))).rejects.toThrow();
-      expect(gateway.experienceProjectsAssetsByUid.size).toBe(0);
+  test("a caller that cannot be named is refused; there is no default account", async () => {
+    for (const peer of [async () => null, async () => { throw new Error("no table"); }, async () => "1e3", async () => 0, async () => -1, async () => 1.5]) {
+      const { get, asked } = await gatewayWith(peer);
+      expect((await get()).status).toBe(403);
+      expect(asked).toEqual([]);
     }
-  });
-
-  test("accepts a numeric-string uid", async () => {
-    const gateway = await gatewayWith({ resolve: async () => ({ uid: "953" }) });
-    const server = await gateway.experienceProjectsServerFor(new Request("http://local/"));
-    expect(server.root).toContain("/store/953/");
-  });
-
-  test("caches one AssetServer per uid", async () => {
-    const gateway = await gatewayWith({ resolve: async () => ({ uid: 953 }) });
-    const a = await gateway.experienceProjectsServerFor(new Request("http://local/"));
-    const b = await gateway.experienceProjectsServerFor(new Request("http://local/"));
-    expect(a).toBe(b);
   });
 });

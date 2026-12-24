@@ -3,7 +3,7 @@ title: Keyboard Shortcuts Reference
 description: Complete reference table for AppMageOS global hotkeys and keyboard shortcuts.
 guide: user
 version: 0.1.0
-last_updated: 2026-12-06
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -33,6 +33,7 @@ Below is the reference matrix for global keyboard shortcuts in AppMageOS:
 | `Super + Shift + L` | Log out |
 | `Super + Shift + S` | Take a screenshot |
 | `Super + Shift + P` | Open Resources (the system monitor) |
+| `Super + Alt + Left` / `Super + Alt + Right` | Go back / forward in the media that is playing |
 | `Ctrl + Alt + Left / Right` | Switch to the workspace on the left / right |
 | `Ctrl + Alt + 1` / `Ctrl + Alt + 2` | Go to workspace 1 / 2 |
 | `Super + Up` | Maximize the focused window |

@@ -24,19 +24,19 @@ test("Installed client/SDK code bootstraps without authentication, never private
     let authenticated = 0;
     const gateway = new GatewayServer({ coreAssets: path.join(app, "src/client"), appsRoot: apps,
       applicationPackages: [{ package: "calculator" }], sessions: { async resolve() { authenticated++; throw new Error("Not authenticated"); } } });
-    const appResponse = await gateway.fetch(new Request("http://local/app-packages/calculator/src/client/app.js"));
+    const appResponse = await gateway.fetch(new Request("http://localhost:7070/app-packages/calculator/src/client/app.js"));
     expect(appResponse.status).toBe(200); expect(await appResponse.text()).toBe("export const app = true;");
-    const sdk = await gateway.fetch(new Request("http://local/app-sdk/index.js"));
+    const sdk = await gateway.fetch(new Request("http://localhost:7070/app-sdk/index.js"));
     expect(sdk.status).toBe(200); expect(await sdk.text()).toBe("export const sdk = true;");
-    const appearance = await gateway.fetch(new Request("http://local/app-sdk/appearance"));
+    const appearance = await gateway.fetch(new Request("http://localhost:7070/app-sdk/appearance"));
     expect(appearance.status).toBe(200); expect(await appearance.text()).toBe("export const appearance = true;");
     for (const suffix of ["private.js", "appearance.js", "server", "package.json", "src/client/private.js", "leak"])
-      expect((await gateway.fetch(new Request(`http://local/app-sdk/${suffix}`))).status).toBe(404);
+      expect((await gateway.fetch(new Request(`http://localhost:7070/app-sdk/${suffix}`))).status).toBe(404);
     for (const suffix of ["src/server/private.js", "src/client/escape.js", "docs/index.md", "src/client/%2e%2e/%2e%2e/src/server/private.js"]) {
-      const response = await gateway.fetch(new Request(`http://local/app-packages/calculator/${suffix}`));
+      const response = await gateway.fetch(new Request(`http://localhost:7070/app-packages/calculator/${suffix}`));
       expect(response.status).toBe(404);
     }
-    expect((await gateway.fetch(new Request("http://local/app-packages/unknown/src/client/app.js"))).status).toBe(404);
+    expect((await gateway.fetch(new Request("http://localhost:7070/app-packages/unknown/src/client/app.js"))).status).toBe(404);
     expect(authenticated).toBe(0);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

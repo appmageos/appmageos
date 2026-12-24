@@ -90,7 +90,7 @@ async function persistWakeWord(osConfig, aiService, currentAi, nextWakeWord, log
 }
 
 export default class WakeWordRpc extends BaseRpc {
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get current state of the wake word engine, active audio focus inhibitors, and configuration.",
     schema: z.object({}).optional(),
   })
@@ -139,7 +139,7 @@ export default class WakeWordRpc extends BaseRpc {
     };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get metadata and ranges for all tunable wake word parameters.",
     schema: z.object({}).optional(),
   })
@@ -223,7 +223,7 @@ export default class WakeWordRpc extends BaseRpc {
     return { success: true, enabled: Boolean(enabled), wakeWord: updatedWakeWord };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ destinations: { wakeWord: "fetch" }, permission: "system-only",
     description: "Update wake word engine configuration parameters.",
     schema: z.object({
       wakeWord: z.record(z.any()),
@@ -284,7 +284,7 @@ export default class WakeWordRpc extends BaseRpc {
     return { success: true, wakeWord: mergedWakeWord };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ paths: { target: "none" }, permission: "system-only",
     description: "Inject a synthetic wake word event for developer testing and automated integration verification.",
     schema: z.object({
       target: z.string().optional(),

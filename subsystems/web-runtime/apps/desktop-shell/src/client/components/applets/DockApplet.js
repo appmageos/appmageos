@@ -74,6 +74,7 @@ export class DockApplet extends DesktopComponentBase {
         name: "dock",
         type: "OsDesktopDock",
         panelContext: this.panelContext,
+        panel: this.panel,
         appletId: this.config.appletId,
         nested: true
       }).then((comp) => {

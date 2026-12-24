@@ -6,7 +6,7 @@ author: architecture-team
 date: 2026-07-12
 guide: architecture
 version: 0.3.0
-last_updated: 2026-12-19
+last_updated: 2026-12-23
 maturity: concept
 ---
 
@@ -140,7 +140,16 @@ Sent every `heartbeatIntervalMs` milliseconds, or when any metric changes by mor
 }
 ```
 
-The manager does not send an ack for heartbeats. It updates the machine's `lastSeen` and `metrics` in OSPortal's `MachineRegistryService` via NATS.
+For a private desktop (`mode: "virtual"`), `username` in `remoteSessions` is the OS user signed in
+there now, as Root1 knows it, also when that person signed in at the desktop's own login screen.
+The field is absent while nobody is signed in and when Root1 cannot say; the heartbeat goes out
+either way. `get-status` lists the sessions the same way.
+
+The machine agent's services find each other only in the map in `apps/machine-agent/main.js`. A service whose
+name is missing there fails at run time, so `tests/machine-agent-services.test.js` checks every name its code
+asks for. When `metrics` can't be read it is empty, and the agent logs why, once per cause.
+
+The manager answers each heartbeat with `heartbeat-ack` or `heartbeat-nack`. It updates the machine's `lastSeen` and `metrics` in OSPortal's `MachineRegistryService` via NATS.
 
 ---
 
@@ -172,14 +181,49 @@ design for machine groups.
 | `cmd` | Payload | Effect |
 |---|---|---|
 | `get-status` | `{}` | Returns machine id, metrics, link state, Supernet status and live remote sessions |
-| `create-remote-session` | `{ sessionId, mode, agentManagerUrl, vmName, username, displayTarget, audio, policy, signalingToken, turnServer }` | `RemoteSessionService.requestSession(...)` |
+| `ask-remote-session` | `{ sessionId, mode, username, allowLoginScreen, vmName, ownerUser, requestedBy: { deviceId, ticket } }` | `DeviceDesktopGate.ask(...)`: may this device have that desktop? Sent before create and reconnect, which are refused without its yes ([What a MageLink device may do](../../../../specs/device-permissions.md)). Only to a computer whose heartbeat has `asksForDevices: true` |
+| `cancel-ask-remote-session` | `{ sessionId }` | `DeviceDesktopGate.cancel(...)`: takes the question back, closes nothing |
+| `create-remote-session` | `{ sessionId, mode, agentManagerUrl, vmName, username, allowLoginScreen, displayTarget, audio, policy, signalingToken, turnServer, requestedBy: { deviceId } }` | `RemoteSessionService.requestSession(...)` |
 | `remote-session-signal` | `{ sessionId, signal }` | `RemoteSessionService.handleSignal(...)` |
 | `resize-remote-session` | `{ sessionId, displayTarget }` | `RemoteSessionService.resizeSession(...)` |
-| `reconnect-remote-session` | `{ sessionId, signalingToken, rejoin }` | `RemoteSessionService.reconnectSession(...)` |
+| `reconnect-remote-session` | `{ sessionId, signalingToken, rejoin, requestedBy: { deviceId } }` | `RemoteSessionService.reconnectSession(...)` |
 | `close-remote-session` | `{ sessionId }` | `RemoteSessionService.closeSession(...)` |
-| `execute-job` | `{ jobId, operation, payload }` | `CommandExecutionService.executeJob(...)` (typed jobs from `RemoteJobService`) |
+| `execute-job` | `{ jobId, operation, payload, requestedBy? }` | `CommandExecutionService.executeJob(...)` (typed jobs from `RemoteJobService`). What changes a virtual machine needs this computer's yes first ([Virtual machines](../../../../specs/device-permissions.md#virtual-machines)) |
 | `device-revoked` | `{ notice }` | Portal-signed device revocation, applied by each session's `DeviceTrustService` |
-| `de-enroll-machine` | `{}` | Closes remote sessions and removes this machine's enrolment |
+| `de-enroll-machine` | `{}` | The account removes this computer: see below |
+
+### `de-enroll-machine`
+
+When the account removes this computer, the computer:
+
+1. ends the MageLink device channels and closes every remote session, also one
+   that is still being opened;
+2. has Root1 remove the enrolment (`appmage-rootctl machine-removed`, Root1
+   `MachineRemoved`): the agent's config and token, the enrolled marker, the
+   machine-wide summary and an unused installation approval, and turn the mesh
+   off, also when an administrator had switched it on. Root1 checks that the
+   mesh service has stopped;
+3. answers `ok`, ends the connection and never connects with this enrolment
+   again, also after a restart.
+
+`ok` means all of it is done. Otherwise the answer is `REMOVAL_INCOMPLETE` and
+names each step that is not done. The connection then stays open, and the same
+command again finishes the removal. When Root1 fails, the agent's config and
+token stay, so the computer can still be reached after a restart.
+
+Files, sign-ins and settings of the people on the computer are not touched.
+A person's session may keep its own copy of the enrolment in their home. Root1
+records the machine id the computer gave up in
+`/var/lib/appmage/machine-removed.json` (readable by all, no secrets). A
+session with a copy of that enrolment drops it at once when it is open,
+otherwise at the next login, before anything connects. Leaving the account on
+the computer writes the same record; a new join removes it.
+
+`MachineRemoved` takes no input. Its polkit action
+`org.appmage.machine-removed.clear` is given to the `appmage-agent` service
+user only. People leave an account through `RemoteAgentClear`, which needs an
+administrator. Both use the same code, and so do the two callers
+(`helpers/machine-enrollment.js`).
 
 ## Enrollment and Disable Semantics
 
@@ -210,6 +254,24 @@ System UID 0 and greeter runtimes explicitly skip the OSPortal WebSocket to avoi
 duplicate heartbeats for the same machine token.
 
 ---
+
+### `heartbeat-nack` (manager → agent)
+
+```json
+{ "type": "heartbeat-nack", "machineId": "<id>", "reason": "…", "code": "machine-lost" }
+```
+
+The portal looked this computer up and refuses it: it was removed, belongs to another account, or
+(`code: "machine-lost"`) was reported lost. The computer then closes all its remote sessions and
+its device channels (as `revoked`) itself; a lost computer also locks, and neither waits for the
+other. A session that could not be closed is tried again at the next refusal, and one that was
+still being opened is closed as soon as it is open.
+
+**This frame, on the authenticated connection and with this computer's own `machineId`, is the
+only refusal.** A lost or silent connection, a close code (also 4001 and 4003), and a refused
+connect (401, 403, 503) can also come from a fault, so they end nothing; the computer reconnects,
+and a real refusal is then said in this frame. The portal must send it only after a successful
+lookup, never when the lookup failed.
 
 ### `cmd-result` (agent → manager)
 
@@ -297,9 +359,14 @@ device ──WSS /device/channel/<channelId>?token=…──► OSPortalAgentMan
 { "type": "device-channel-open",  "channelId": "<uuid>", "localUser": "alice",
   "deviceId": "<id>", "iceServers": [ … ], "hello": { "t": "hello", … } }
 { "type": "device-channel-frame", "channelId": "<uuid>", "data": "<JSON text, ≤ 1 MiB>" }
-{ "type": "device-channel-close", "channelId": "<uuid>", "reason": "no-session|closed|refused|…",
-  "message": "…", "remoteLogin": true }
+{ "type": "device-channel-close", "channelId": "<uuid>", "reason": "no-session|closed|refused|not-asked|…",
+  "code": "DEVICE_NOT_ALLOWED", "message": "…", "remoteLogin": true }
 ```
+
+`code` is there when the session refused the device (`DEVICE_*`, `TICKET_*`, `PORTAL_*`), so the
+device can say why in its own words and language. `message` is English and for logs, except with
+`DEVICE_SCREEN_LOCKED`: there it is in the computer's language, and a device that doesn't know the
+code shows it.
 
 Both directions use `device-channel-frame` and `device-channel-close`; only the manager sends
 `device-channel-open`. `data` is opaque to the relay. A manager keeps at most 16 channels per
@@ -310,6 +377,15 @@ session's `DeviceTrustService` (`handleRevocation`, `syncRevocations`). In deleg
 machine agent passes them on over each session's `device-channel.sock` as
 `{type: "device-revoked", payload}` / `{type: "link-up"}`. A revocation closes that device's
 live channels at once.
+
+**Access taken away.** `reason: "revoked"` means the device, or its right to this computer, was
+removed. Any other reason only means the connection is gone, and a running Assistant turn goes on.
+On `revoked` the session ends every Assistant turn that was started from that channel, and from
+earlier channels of the same device that had dropped: running, queued, or waiting on an approval
+(its request is closed and nothing runs), with the sub-agents it started. A turn belongs to the
+channel that started it, whoever approved a step of it. Turns started at the computer or from
+another channel go on, also in the same conversation. The person at the screen gets one
+notification, only when something was stopped.
 
 ### Handshake (device ↔ session)
 
@@ -340,9 +416,24 @@ are ECDSA P-256 (`ES256`, SPKI DER, signatures IEEE P1363 r‖s) or Ed25519 (`Ed
    hello. It then calls `DeviceTrustService.admit({ticket, challengeId, signature: proof,
    capability: "assistant"})`, which checks the portal signature, expiry, machine, local user,
    one use per ticket, a changed key, and the person's consent on first use. Last it calls
-   `attach(deviceId, {kind: "assistant-channel", close})`. Then it answers record 0
+   `attach(deviceId, {kind: "assistant-channel", close})`. Then it answers
    `{t:"ready", user, machineId, appId: "org.appmage.MageLink", deviceId, ticketVerified}`.
    Nothing else is accepted before `ready`.
+7. When admission needs the person at the computer, the session sends the record
+   `{t:"waiting", for:"person", timeoutMs}` before it shows the question, so the device can say
+   that someone must answer on the computer. `timeoutMs` is the time left to answer: 60000, or
+   less when the device joins a question that is already open. No `waiting` is sent when nobody
+   is asked (a known device, an account policy, or the quiet minute after a refusal). A device
+   ignores records it doesn't know. The channel then ends in one of these ways:
+   - `ready`: allowed.
+   - closed with reason `refused` and code `DEVICE_NOT_ALLOWED`: the person chose Don't allow,
+     closed the question, or didn't answer in time. For 60 s the device is refused without a
+     new question.
+   - closed with reason `refused` and code `DEVICE_SCREEN_LOCKED`: the screen is locked, so
+     nobody was asked. After unlocking, the next connection asks at once.
+   - closed with reason `not-asked` and code `DEVICE_QUESTION_NOT_SHOWN`: the question never
+     reached the screen (no desktop, or behind another dialog until its time was up).
+     Nobody refused, so the next connection asks again at once.
 
 ### Messages inside records
 
@@ -422,6 +513,53 @@ If the WebSocket connection drops for any reason (network loss, manager restart,
 | 5+ | 300 seconds (5 minutes, capped) |
 
 The backoff counter resets to 0 after a successful `hello-ack`.
+
+While the connectivity signal says there is no internet, no attempt is made. The connection waits
+for the shared `OnlineGate`, which checks again about every 45 s that "offline" is still true, and
+connects at once with the backoff reset when it is not
+([First-Run Experience and Connectivity](../../../../specs/first-run-experience-and-connectivity.md) §2).
+An attempt that has no answer after 30 s (a proxy that accepts while the manager behind it restarts)
+is ended and counts as failed, so every attempt leaves a next one.
+
+The first attempt after a start waits up to 15 s for the first connectivity answer, so a boot whose
+Wi-Fi or resolver isn't up yet doesn't begin with a failed lookup.
+
+These shorten the wait, always with the same jitter:
+
+- For 15 minutes after losing a link that had worked, a server that is away (its proxy answers 502,
+  503 or 504, or the connection is refused) is asked again at the 60 s step at the latest (45 to 75 s
+  with jitter). Someone may be looking at it, and a restart takes minutes. Later the table applies.
+- For 10 minutes after boot or a network change, a failure **without any answer** from the server
+  doesn't grow the backoff past its 30 s step: Wi-Fi, address or resolver may still be settling. An
+  answer (a refusal, or a connection that opened) and any later failure back off as above.
+- Another network or address (Root1's `networkChangedAt`, in-process event `network-changed`) resets
+  the backoff and connects at once, also when the internet was reachable before and after.
+- When the connectivity state goes from `degraded` to `available`, a longer wait is cut to the 30 s step.
+- Opening Quick Settings, or Settings › Mesh or AppMage Account, while disconnected tries at once,
+  if no attempt was made in the last 15 s. It doesn't reset the backoff.
+
+A `Retry-After` in the server's answer (seconds or a date, taken as at most an hour) goes before all of
+these: no automatic try is made earlier, and tries are spread over at least the 10 s after it. Only a
+person's "Try again" goes ahead of it.
+
+Every failure leaves lines that a release image keeps (warning): the error, with the address that
+refused, then `attempt failed` or `connection lost` with the close code, whether the server answered, the
+connectivity state, the time since boot and since the network changed, and the next attempt. The
+recovery line says how many attempts failed and for how long.
+`journalctl -u appmage-machine-agent -p notice` shows them.
+
+### State and "Try again"
+
+The state (`/run/appmage/machine-agent/connected` when the machine agent holds the connection) has
+`state`, a cause `code`, its plain words in `reason`, and `nextAttemptAt`. The words are in one table,
+`client/core/ControlChannel.js`, which are also the translation keys. Close codes and raw errors are
+only in the log.
+
+`SupernetRpc.retryConnection` (`os-cfg account reconnect`) tries now, in the process that holds the
+connection. A session reaches the machine agent through `/run/appmage/machine-agent/control.sock`:
+one line `{"op":"retry"}`, one line back with the result and the state. Any local user may ask, since
+the connection serves every user; nothing else is accepted. Requests at the same time share one try,
+and one within 10 s of the last only reads the state.
 
 Pending command results that were in-flight when the connection dropped are discarded. The manager will re-issue commands for critical operations (e.g., user sync) if the agent reconnects within a grace window (10 minutes).
 

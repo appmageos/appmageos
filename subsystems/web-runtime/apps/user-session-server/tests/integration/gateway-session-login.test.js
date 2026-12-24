@@ -1,5 +1,7 @@
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
 import { GatewayServer } from "../../src/gateway/GatewayServer.js";
+import { ensureSecret } from "../support/session-secret.js";
+import { SessionSecrets } from "../../src/gateway/CallerIdentity.js";
 import { SessionRouter } from "../../src/gateway/SessionRouter.js";
 import { AppRegistry } from "../../src/gateway/AppRegistry.js";
 import { CapabilityVerifier } from "../../src/gateway/CapabilityVerifier.js";
@@ -7,10 +9,10 @@ import { createSessionRuntime, authenticateGatewayIdentity } from "../../src/ses
 import { RawTransportServer } from "../../src/session/RawTransportServer.js";
 import { ServiceRegistry } from "../../src/session/ServiceRegistry.js";
 import { BaseRpc } from "../../src/runtime-kit/BaseRpc.js";
-import os from "node:os";
-import { mkdtemp, rm, mkdir } from "node:fs/promises";
+import { mkdtemp, readFile, rm, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { account } from "../account.js";
 
 // Exercise the real gateway, identity validator, transport and RPC router, not
 // hardware/service discovery on the host. Native login and Wi-Fi remain
@@ -100,7 +102,8 @@ describe("gateway-session-login integration", () => {
       coreAssets: join(root, "assets"),
       loginAssets: join(root, "assets"),
       registry: new AppRegistry(),
-      sessions
+      sessions,
+      sessionSecrets: new SessionSecrets({ root: join(root, "session-secrets") })
     });
 
     process.env.APPMAGE_GREETER_TOKEN_SECRET = "test-greeter-secret";
@@ -132,17 +135,21 @@ describe("gateway-session-login integration", () => {
 
   test("full user login, session startup, and RPC interaction lifecycle", async () => {
     const gatewayPort = gatewayServerInstance.port;
-    const testUsername = os.userInfo().username;
+    const testUsername = account().username;
     const testUid = process.getuid ? process.getuid() : 1000;
 
-    // 1. Client calls AuthRpc.issueGreetdSessionToken on the gateway
+    // 1. Client calls AuthRpc.issueGreetdSessionToken on the gateway, as the account itself: with
+    // the session secret only that account can read.
+    const secrets = gateway.sessionSecrets;
+    await ensureSecret(secrets.root, testUid);
     const loginRequestPayload = {
       v: 1,
       id: 101,
       method: "AuthRpc.issueGreetdSessionToken",
       params: {
         username: testUsername,
-        greeterSecret: "test-greeter-secret"
+        greeterSecret: "test-greeter-secret",
+        sessionSecret: (await readFile(secrets.file(testUid), "utf8")).trim()
       }
     };
 

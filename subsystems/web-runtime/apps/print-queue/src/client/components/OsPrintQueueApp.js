@@ -140,13 +140,13 @@ export class OsPrintQueueApp extends OsAppShellBase {
           };
         },
         onPausePrinter: async (printer, paused) => {
-          return this.rpc("SystemRpc.setPrinterPaused", { printer, paused });
+          return this.administratorRpc("SystemRpc.setPrinterPaused", { printer, paused });
         },
         onCancelJob: async (id) => {
-          return this.rpc("SystemRpc.cancelPrintJob", { id });
+          return this.administratorRpc("SystemRpc.cancelPrintJob", { id });
         },
         onRetryJob: async (id) => {
-          return this.rpc("SystemRpc.retryPrintJob", { id });
+          return this.administratorRpc("SystemRpc.retryPrintJob", { id });
         },
         onRender: () => this.renderContent()
       }
@@ -162,6 +162,18 @@ export class OsPrintQueueApp extends OsAppShellBase {
       title: { text: () => "Print Queue" },
       trailing: [{ id: "print-queue.refresh", kind: "button", command: "print-queue.refresh", icon: "arrow-clockwise", label: "Refresh", priority: 80 }]
     };
+  }
+
+  /** Pausing a printer or changing someone else's job asks for an administrator; one's own job doesn't. */
+  async administratorRpc(method, params) {
+    try {
+      return await this.rpc(method, params);
+    } catch (error) {
+      if (error?.code !== "ADMIN_REQUIRED" && !/administrator/iu.test(String(error?.message))) throw error;
+      const elevationToken = await this.requestElevationForApp({ id: "org.appmage.PrintQueue", name: this.t("Print Queue") }, ["settings.system"]);
+      if (!elevationToken) throw error; // the person closed the question
+      return this.rpc(method, params, { elevationToken });
+    }
   }
 
   get printers() { return this.model.printers; }

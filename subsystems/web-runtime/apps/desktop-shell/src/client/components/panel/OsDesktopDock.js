@@ -5,6 +5,7 @@ import { savePageCopy } from "@appmage/app-sdk/hosting";
 import { getEffectivePanelSettings, getEffectiveDockSettings } from "@appmage/app-sdk/presets";
 import { cssRectToLogical, edgeSurfaceCssPerLogical, edgeSurfaceOrigin } from "../../CoordinateSpace.js";
 import { isOnCurrentWorkspace } from "../../FullscreenWindows.js";
+import { shellSurfaceId } from "../../ShellSurface.js";
 
 const DEFAULT_PINNED_IDS = [
   "org.appmage.Browser",
@@ -96,6 +97,7 @@ export class OsDesktopDock extends DesktopComponentBase {
   constructor(config = {}) {
     super(config);
     this.panelContext = config.panelContext || null;
+    this.panel = config.panel || null;
     this.nested = Boolean(config.nested || this.panelContext);
     this.runningStates = {};
     this.compositorPollInterval = null;
@@ -667,16 +669,14 @@ export class OsDesktopDock extends DesktopComponentBase {
   async showHoverPreviews(btn, windows, app) {
     const token = (this._previewToken = (this._previewToken || 0) + 1);
     const rect = btn.getBoundingClientRect();
-    const origin = this.surfaceOriginOnOutput();
-    const k = this.cssPerLogical();
     const edge = this.dockEdge();
     try {
       const opened = await this.rpc("DesktopWindowRpc.openTransientSurface", {
         component: "window_preview",
         lane: "passive",
-        source: { appId: app.id, coordinateSpace: "screen" },
+        source: { appId: app.id, coordinateSpace: "output", surface: shellSurfaceId() },
         // Output-local logical pixels, the same space the mirrors use.
-        anchor: cssRectToLogical(rect, { origin, cssPerLogical: k, round: "nearest" }),
+        anchor: this.previewAnchor(rect),
         placement: edge === "bottom" ? "top-start" : "bottom-start",
         behavior: { keyboard: "none", dismissOnEscape: true, dismissOnOutsideClick: true, dismissOnFocusLoss: false },
         props: {
@@ -750,6 +750,12 @@ export class OsDesktopDock extends DesktopComponentBase {
     return edgeSurfaceCssPerLogical({ edge: this.panelContext.position });
   }
 
+  /** An icon's box on the output: from the dock's panel, or measured for a dock of its own. */
+  previewAnchor(rect) {
+    return this.panel?.anchorFor ? this.panel.anchorFor(rect)
+      : cssRectToLogical(rect, { origin: this.surfaceOriginOnOutput(), cssPerLogical: this.cssPerLogical(), round: "nearest" });
+  }
+
   /**
    * Where this layer surface's top-left sits on its output, in logical pixels. A layer surface fills the output
    * along the axes it spans and hugs the edge it is docked to otherwise.
@@ -785,10 +791,7 @@ export class OsDesktopDock extends DesktopComponentBase {
   renderAppIcon(app, size = 24) {
     const icon = app.icon || "app";
     const src = `/assets/icons?name=${encodeURIComponent(icon)}`;
-    return `<img class="dock-icon-image" src="${src}" alt="" style="width:${size}px;height:${size}px;object-fit:contain" onerror="
-      this.onerror = null;
-      this.src = '/assets/icons?name=application-x-executable';
-    ">`;
+    return `<img class="dock-icon-image" src="${src}" alt="" style="width:${size}px;height:${size}px;object-fit:contain" data-img-fallback="icon">`;
   }
 
   showDockContextMenu(x, y, app, { strict = false, requestId = crypto.randomUUID(), desktopTarget, overlayTarget, expiresAt } = {}) {
@@ -796,7 +799,8 @@ export class OsDesktopDock extends DesktopComponentBase {
     // Pass raw clientX/Y — spawnNativeContextMenu in OsDesktopRoot handles
     // positioning the menu at the correct panel edge (top/bottom/left/right).
     return this.rpc("DesktopWindowRpc.requestContextMenu", {
-      type: "dock", x, y, app, isPinned, requestId,
+      type: "dock", x, y, app, isPinned, requestId, surface: shellSurfaceId(),
+      ...(this.panel?.anchorFor ? { anchor: this.panel.anchorFor({ x, y }) } : {}),
       ...(desktopTarget ? { desktopTarget, overlayTarget, expiresAt } : {}),
       sourcePanelId: this.panelContext?.panelId,
       sourceEdge: this.panelContext?.position,

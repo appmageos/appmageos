@@ -1,3 +1,4 @@
+import { escapeHtml } from "@appmage/app-sdk";
 // Settings > File search -- the always-current file name index behind launcher search
 // and the Assistant's "find" / "files named". On/off and hidden files are the settings
 // file-index.enabled / file-index.showHidden; folders and rebuild go through FileIndexRpc, so
@@ -139,9 +140,9 @@ export default class FileSearchPanel {
   statusLine(s) {
     if (!s.enabled) return `<span class="fsp-dot" data-state="off"></span>${this.t("Off. Searches look through folders directly, which is slower.")}`;
     if (!s.running) return `<span class="fsp-dot" data-state="stopped"></span>${this.t("The index is not running.")}`;
-    if (s.building) return `<span class="fsp-dot" data-state="building"></span>${this.t("Reading folders… {count} names so far", { count: (s.entries || 0).toLocaleString() })}`;
+    if (s.building) return `<span class="fsp-dot" data-state="building"></span>${escapeHtml(this.t("Reading folders… {count} names so far", { count: (s.entries || 0).toLocaleString() }))}`;
     const when = s.lastUpdate ? new Date(s.lastUpdate).toLocaleString() : "";
-    const line = `<span class="fsp-dot" data-state="${s.degraded ? "degraded" : "ready"}"></span>${this.t("{count} files and folders indexed", { count: (s.entries || 0).toLocaleString() })}${when ? ` · ${this.t("last change {when}", { when })}` : ""}`;
+    const line = `<span class="fsp-dot" data-state="${s.degraded ? "degraded" : "ready"}"></span>${escapeHtml(this.t("{count} files and folders indexed", { count: (s.entries || 0).toLocaleString() }))}${when ? ` · ${this.t("last change {when}", { when })}` : ""}`;
     return s.degraded ? `${line}<span class="fsp-warning">${this.t("Some folders are not updated live (the system's folder-watch limit was reached).")}</span>` : line;
   }
 

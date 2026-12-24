@@ -2,7 +2,7 @@
 # release-signing.test.sh -- scripts/lib/release-signing.sh and
 # scripts/sign-update-manifest.sh with throwaway P-384 keys in a temp dir
 # (release-engineering.md §7). Checks the produced <file>.sig with openssl
-# AND with the installed machine's own verifier (system_update.py).
+# AND with the installed machine's own verifier (signed_artifacts.py).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -21,20 +21,20 @@ export APPMAGE_TRUSTED_KEYS_DIR="$T/trust" APPMAGE_DOWNLOAD_KEYS_DIR="$T/dl" APP
 unset APPMAGE_UPDATE_SIGNING_KEY APPMAGE_DOWNLOAD_SIGNING_KEY APPMAGE_PKCS11_MODULE
 sign() { "$ROOT/scripts/sign-update-manifest.sh" "$@"; }
 
-# 1. Trusted key file: .sig verifies with openssl and with system_update.py.
+# 1. Trusted key file: .sig verifies with openssl and with signed_artifacts.py.
 APPMAGE_UPDATE_SIGNING_KEY="$T/keys/update.key" sign "$T/manifest.json" >/dev/null
 [[ -s "$T/manifest.json.sig" ]] || fail "no signature written"
 openssl dgst -sha384 -verify "$T/trust/update.pem" -signature "$T/manifest.json.sig" "$T/manifest.json" | grep -qx "Verified OK" \
   || fail "openssl does not verify the signature"
-python3 - "$ROOT" "$T" <<'PY' || fail "system_update._verify_signature rejected a good signature"
+python3 - "$ROOT" "$T" <<'PY' || fail "signed_artifacts.check_signature rejected a good signature"
 import pathlib, sys, types
 root, t = map(pathlib.Path, sys.argv[1:3])
 sys.path.insert(0, str(root / "mkosi.extra/usr/lib/appmage"))
 class E(Exception): pass
 sys.modules.setdefault("dbus", types.SimpleNamespace(DBusException=E, exceptions=types.SimpleNamespace(DBusException=E)))
-from appmage_dbus_server import system_update as su
-su.TRUSTED_KEYS_DIR = t / "trust"
-assert su._verify_signature(t / "manifest.json", t / "manifest.json.sig") == "update.pem"
+from appmage_dbus_server import signed_artifacts as sa
+sa.TRUSTED_KEYS_DIR = t / "trust"
+assert sa.check_signature(t / "manifest.json", t / "manifest.json.sig") == "update.pem"
 PY
 pass "trusted key file signs; openssl and the device verifier accept it"
 

@@ -3,7 +3,7 @@ title: AppMageOS Office 0.2 Final Architecture and Componentization
 description: Target Office architecture, component ownership, document formats, recovery, PDF and OS integration requirements; not current implementation certification.
 guide: architecture
 version: 0.2.0
-last_updated: 2026-10-21
+last_updated: 2026-12-24
 maturity: planned
 ---
 
@@ -22,6 +22,12 @@ maturity: planned
 **Telemetry:** None
 
 ---
+
+> **This is a target, not the state of the app.** What Office opens, saves and warns about today is in its
+> [usage guide](../../user/apps/office/usage.md) and [development guide](../../user/apps/office/development.md).
+> In 0.3.1 Office keeps **no recovery copy** of unsaved work, and the version history of a document covers only the
+> time it is open. ODT, DOC, PPTX, PPT and ODP files aren't opened; XLS and ODS files open and are saved only as a new
+> XLSX file.
 
 # 1. Product Goal
 
@@ -1103,6 +1109,8 @@ Never rerender the entire Office shell.
 
 # 29. Writer Formats
 
+Target; the formats of 0.3.1 are in the [usage guide](../../user/apps/office/usage.md).
+
 Required:
 
 | Format | Open | Save |
@@ -1112,7 +1120,7 @@ Required:
 | TXT    |  Yes |  Yes |
 | MD     |  Yes |  Yes |
 
-Casual Docs currently exposes these round-trip paths, including ODT/MD/TXT via its lazy converter.
+The engine has a converter for ODT; Office doesn't use it in 0.3.1.
 
 Optional template handling:
 
@@ -1295,6 +1303,8 @@ Use the patterns validated by current open-source Univer-based implementations, 
 
 # 36. Spreadsheet Formats
 
+Target; the formats of 0.3.1 are in the [usage guide](../../user/apps/office/usage.md).
+
 Required:
 
 | Format | Open | Save |
@@ -1304,7 +1314,7 @@ Required:
 | CSV    |  Yes |  Yes |
 | TSV    |  Yes |  Yes |
 
-These formats are already proven in the current Casual Sheets stack.
+ODS is not written in 0.3.1.
 
 ---
 
@@ -1566,6 +1576,8 @@ Only after this passes may `org.appmage.Office` register the ODP MIME associatio
 ---
 
 # 47. Presentation Formats
+
+Target; the formats of 0.3.1 are in the [usage guide](../../user/apps/office/usage.md).
 
 Target:
 
@@ -2132,6 +2144,8 @@ Cancel
 
 # 69. Crash Recovery — P0
 
+Not built in 0.3.1: Office keeps no recovery copy (see the note at the top).
+
 Office is not complete without crash recovery.
 
 Every dirty document gets a recovery snapshot.
@@ -2236,6 +2250,8 @@ Never browser `confirm()`.
 ---
 
 # 74. Save Failure
+
+In 0.3.1 the changes stay in the open document only; the recovery copy named below isn't built.
 
 If filesystem/cloud save fails:
 
@@ -2794,6 +2810,8 @@ AppMage wraps and coordinates these engines; it does not rewrite them from scrat
 ---
 
 # 100. Format Compatibility Matrix for 0.2
+
+Target; the formats of 0.3.1 are in the [usage guide](../../user/apps/office/usage.md).
 
 ## Strong Primary Formats
 

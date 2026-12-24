@@ -82,17 +82,22 @@ test("with the shared system id, only the exact opening connection gets the resu
 
 // s10 on a test laptop (2026-12-11): Quick Settings closed with Escape; "transient-surface-close" went to the overlay host
 // only, so the panel that opened it still held it as open and its next click toggled it "closed": nothing opened and
-// the take timed out waiting for #quick-pro-account. Every client hears that a surface ended, by its ids only.
-test("every client hears a surface ended (ids and reason only), so a panel's menu state doesn't go stale", async () => {
+// the take timed out waiting for #quick-pro-account. The person's own surfaces hear that a surface ended, by its ids only.
+// An installed app cannot open one itself (DesktopWindowRpc.openTransientSurface is system-only; its file picker answers
+// through a waiter on the server), so it is not told what else opens and closes on the desktop.
+test("the person's own surfaces hear a surface ended (ids and reason only), an installed app does not", async () => {
   const w = world();
   const panel = w.connect({ userId: "unix:1000", appId: "user-session-server", session: {} });
   const otherApp = w.connect({ userId: "unix:1000", appId: "local.me.Spy", trust: "side-loaded", session: {} });
-  for (const c of [panel, otherApp]) w.transport.subscribe(c.state, "transient-surface-ended");
+  const otherWindow = w.connect({ userId: "unix:1000", appId: "org.appmage.Agent", session: {} });
+  for (const c of [panel, otherWindow, otherApp]) w.transport.subscribe(c.state, "transient-surface-ended");
   const ended = (c) => c.ws.sent.filter((f) => f.type === "event" && f.topic === "transient-surface-ended").map((f) => f.data);
   const opened = await w.service.openTransientSurface({ requestId: "quick-1", component: "quick", lane: "interactive", placement: "center", source: { coordinateSpace: "screen" }, anchor: {} });
   await w.service.closeTransientSurface({ requestId: "quick-1", generation: opened.generation, reason: "dismissed" });
   assert.deepEqual(ended(panel), [{ requestId: "quick-1", generation: opened.generation, reason: "dismissed" }]);
   const picked = await w.service.openTransientSurface(picker("pick-3"));
   await w.service.triggerTransientAction({ requestId: "pick-3", generation: picked.generation, action: "confirm", payload: { paths: ["/home/someone/c.txt"] } });
-  assert.deepEqual(ended(otherApp).at(-1), { requestId: "pick-3", generation: picked.generation, reason: "action" }, "what was picked never goes with it");
+  assert.deepEqual(ended(otherWindow).at(-1), { requestId: "pick-3", generation: picked.generation, reason: "action" }, "what was picked never goes with it");
+  assert.equal(ended(otherWindow).length, 2);
+  assert.deepEqual(ended(otherApp), []);
 });

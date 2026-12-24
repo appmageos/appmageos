@@ -233,7 +233,26 @@ fi
 # mkosi.extra rsync just above.
 node scripts/check-agent-runtime-docs.mjs
 node scripts/check-cli-single-definition.mjs  # os-cfg and the os tool: every command defined once (CliGroup specs)
+python3 scripts/check-root-downloads.py  # what root downloads and installs, merges or boots is signed
+python3 scripts/check-account-groups.py
+python3 scripts/check-network-listeners.py
+node scripts/check-security-denylist.mjs
+python3 scripts/check-root1-authorization.py  # root decides: every Root1 method has one class, checked by root
+python3 scripts/check-rust-tls.py  # Rust programs that open web addresses can open https:// and wss:// ones
+python3 scripts/check-static-library-notices.py  # licence texts and sources of the libraries built into the speech programs
 node scripts/check-availability-single-source.mjs  # one connectivity signal: no ad hoc online checks (TASK-890)
+node scripts/check-sandbox-reach.mjs  # installed apps: one sandbox, one permission list, both reviewed
+node scripts/check-server-fetches.mjs  # supplied addresses are opened by the vetted fetcher
+node scripts/check-client-html-sinks.mjs  # text from outside reaches a page only through the shared renderer
+node scripts/check-text-field-keys.mjs  # text editing keys belong to the text field: no handler or binding takes them
+node scripts/check-desktop-entries.mjs  # every program that a desktop entry starts is in the image
+node scripts/check-page-policy.mjs  # the pages' content policy matches their inline scripts
+node scripts/check-protected-places.mjs  # secret and Assistant files come from one registry (user-data-paths.js)
+node scripts/check-child-environment.mjs  # started programs get a built environment, never the server's
+node scripts/check-shell-commands.mjs  # no shell command is built from a value: programs get their arguments as a list
+node scripts/check-shell-bridge.mjs  # who shows the system origin, what an address may say, what a route may return
+node scripts/check-screen-lock.mjs  # the compositor holds the screen lock, and only the right password gives it back
+node scripts/check-rust-modules-once.mjs  # a program uses its library's modules (two copies do not share their statics)
 node scripts/check-private-names.mjs  # no third-party project or client names in the repo (list outside the repo)
 node scripts/generate-agent-catalogue.mjs --check  # every capability described, classed and checkable (TASK-640)
 node scripts/check-automation-catalog.mjs
@@ -245,7 +264,7 @@ bun test subsystems/web-runtime/apps/system-ui-server/tests/motion-system.test.j
 if [[ "$PROFILE" == "release" ]]; then
     # TASK-241, release.md step 9a. Only incomplete coverage is waived.
     version=$(<mkosi.version)
-    if [[ "$version" == 0.2.* || "$version" == 0.3.0 ]]; then
+    if [[ "$version" == 0.2.* || "$version" == 0.3.0 || "$version" == 0.3.1 ]]; then
         node scripts/check-agent-app-coverage.mjs --prebuild --report-only
     else
         node scripts/check-agent-app-coverage.mjs --prebuild
@@ -297,6 +316,10 @@ scripts/fetch-llama-server.sh "$BUILD_TREE/usr/lib/appmage/llama"
 # download). Mirrors the wakeword model's already-bundled-with-the-image precedent.
 mkdir -p "$BUILD_TREE/usr/share/appmage/models/silero-vad"
 scripts/fetch-silero-vad.sh "$BUILD_TREE/usr/share/appmage/models/silero-vad"
+
+# The checked speech libraries of wakeword-server and local-speech-server. Fetched before the first program is compiled,
+# so that a missing network stops the build at once.
+"$SOURCE_ROOT/scripts/fetch-sherpa-onnx.sh"
 
 # desync: content-addressed chunk transport for the delta OS-update client
 # (TASK-229). `desync extract` on the client reconstructs the inactive root
@@ -366,6 +389,17 @@ cp mkosi.extra/etc/os-release "$BUILD_TREE/etc/os-release"
     echo "IMAGE_VERSION=${VERSION}"
     echo "BUILD_ID=${BUILD_ID}"
 } >> "$BUILD_TREE/etc/os-release"
+# What this image is, for the update engine: its place in the release order (the lowest release it may
+# ever install), its channel and when it was built. Inside the verity-protected root.
+python3 scripts/update-metadata.py image "$BUILD_TREE/usr/lib/appmage/release.json" "$PROFILE"
+chmod 0644 "$BUILD_TREE/usr/lib/appmage/release.json"
+# Development images also accept extensions signed with this workspace's own key (signed_artifacts.py):
+#   APPMAGE_UPDATE_SIGNING_KEY=.runtime/extension-dev-key/dev.key \
+#   APPMAGE_TRUSTED_KEYS_DIR=.runtime/extension-dev-key/public scripts/publish-subsystems.sh <name>
+if [[ "$PROFILE" == "dev" ]]; then
+    scripts/ensure-extension-dev-key.sh "$(pwd)/.runtime/extension-dev-key"
+    install -D -m 0644 .runtime/extension-dev-key/public/dev.pem "$BUILD_TREE/usr/lib/appmage/update/development-keys/dev.pem"
+fi
 # Recorded so packaging publishes the ID that is actually inside the image,
 # not whatever HEAD has moved to by the time the build finishes.
 mkdir -p .runtime && printf '%s\n' "$BUILD_ID" > ".runtime/build-id-${PROFILE}"
@@ -407,13 +441,18 @@ if [[ "$SOURCE_ROOT" == "$WORKTREE_ROOT" ]]; then
     cargo_target_link_all "$SOURCE_ROOT"
     OPT_DATA_MOUNT="$OPT_DATA_MOUNT $(cargo_target_mount_args "$SOURCE_ROOT")"
 fi
-docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$SOURCE_ROOT":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/shell appmage-shell-builder cargo build --release
+# Answering the administrator's password dialog for tooling is compiled in for development images only.
+SHELL_FEATURES=""
+if [[ "$PROFILE" == "dev" ]]; then SHELL_FEATURES="--features dev-dialog-automation"; fi
+docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$SOURCE_ROOT":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/shell appmage-shell-builder cargo build --release $SHELL_FEATURES
+# Its rules for pages, windows and the OS bridge are tested only here (and by just test-shell): a failure stops the build.
+docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$SOURCE_ROOT":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/shell appmage-shell-builder cargo test --locked $SHELL_FEATURES
 docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$SOURCE_ROOT":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/pty-helper appmage-shell-builder cargo build --release
 docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$SOURCE_ROOT":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/pam-auth-helper appmage-shell-builder cargo build --release
 docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$SOURCE_ROOT":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/session-agent appmage-shell-builder cargo build --release
 docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$SOURCE_ROOT":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/file-index appmage-shell-builder cargo build --release
 docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$SOURCE_ROOT":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/wakeword-server appmage-shell-builder cargo build --release --locked
-docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$SOURCE_ROOT":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/local-speech-server appmage-shell-builder cargo build --release
+docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$SOURCE_ROOT":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/local-speech-server appmage-shell-builder cargo build --release --locked
 docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$SOURCE_ROOT":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/etc-sync appmage-shell-builder cargo build --release
 docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$SOURCE_ROOT":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/platform-capabilities appmage-shell-builder cargo build --release
 docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$SOURCE_ROOT":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/appmage-streamd appmage-shell-builder cargo build --release
@@ -565,6 +604,9 @@ chmod +x "$BUILD_TREE/usr/bin/os-cfg"
 # 2026-12-16: /etc/subuid sealed 0664). mkosi.postinst additionally seals
 # /etc/subuid and /etc/subgid 0644.
 chmod -R a+rX,go-w "$BUILD_TREE"
+# The Online Accounts client secret stays root's: systemd reads it for user-session-server@.service
+# before it changes to the person (check-staged-image-tree.py checks every such file).
+[[ ! -e "$BUILD_TREE/etc/appmage/online-accounts.env" ]] || chmod 0600 "$BUILD_TREE/etc/appmage/online-accounts.env"
 # No link out of the image (e.g. node_modules into a developer checkout), no
 # linked node_modules, no group/world-writable file.
 # TASK-910 (disk-encryption-and-home-storage.md §5.3): every UKI also carries
@@ -574,6 +616,9 @@ chmod -R a+rX,go-w "$BUILD_TREE"
 PCR_TOOLS_DIR="$BUILD_ROOT/pcr-tools"
 scripts/prepare-pcr-unlock-key.sh "$PROFILE" "$PCR_TOOLS_DIR" "$BUILD_TREE"
 ARGS+=(--extra-search-path="$PCR_TOOLS_DIR")
+# Ask the real ukify now whether it takes our boot phases: otherwise the build only fails after the whole image is made.
+# (A fresh checkout has no tools tree yet; there mkosi makes it first.)
+if [[ -d mkosi.tools ]]; then "$MKOSI_BIN" sandbox -- python3 "$PCR_TOOLS_DIR/ukify" check-phases; fi
 
 python3 scripts/check-staged-image-tree.py "$BUILD_TREE"
 
@@ -601,6 +646,10 @@ if [[ "$(realpath .runtime)/" == "$(realpath .)/"* ]]; then
     ARGS+=(--workspace-directory="$MKOSI_WORKSPACE")
     echo "==> mkosi workspace: $MKOSI_WORKSPACE (.runtime is inside the checkout)"
 fi
+# mkosi runs as root and would create this folder as root's; the package list below is written as the person.
+mkdir -p "dist/$PROFILE"
+[[ -O "dist/$PROFILE" ]] || sudo chown "$(id -u):$(id -g)" "dist/$PROFILE"
+scripts/check-image-packages.py prepare "dist/$PROFILE"
 # mkosi downloads every package from archive.archlinux.org (the pinned snapshot), one busy server
 # that sometimes stalls a download; pacman then gives up on the whole transaction. Retry only that
 # failure, up to three times: packages already downloaded stay in the mkosi cache.
@@ -630,6 +679,9 @@ echo "==> Build completed from freshly staged inputs."
 # run-vm.sh already uses to find the newest built image for a profile.
 IMAGE_DIR="dist/$PROFILE"
 [[ -d "$IMAGE_DIR" ]] || IMAGE_DIR="dist"
+# What is really in the image, compared with the snapshot; the source code of a release is published from this list.
+# When something doesn't match, the image stays, marked as not releasable, and the build fails.
+scripts/check-image-packages.py list "$IMAGE_DIR"
 LATEST_IMAGE="$(ls -t "$IMAGE_DIR"/*.raw 2>/dev/null | head -n1 || true)"
 if [[ -n "$LATEST_IMAGE" ]]; then
     scripts/check-image-size-budget.sh "$LATEST_IMAGE"

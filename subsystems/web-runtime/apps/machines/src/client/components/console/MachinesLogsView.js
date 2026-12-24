@@ -1,7 +1,5 @@
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
 
+import { escapeHtml } from "@appmage/app-sdk";
 /** Engine log lines carry no timestamp or level the app can trust; they are shown as they are. */
 export function logEntriesFromLines(lines) {
   return (Array.isArray(lines) ? lines : []).map(line => ({ timestamp: "", severity: null, message: String(line) }));

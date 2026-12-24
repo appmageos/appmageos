@@ -280,7 +280,7 @@ export default {
     // machine has not been enrolled with OSPortal (no agent-config.json).
     OSSupernet: { enabled: true },
     AgentConnectionService: { enabled: true },
-    DeviceTrustService: { enabled: true }, // MageLink devices this machine trusts (Settings › Connected devices)
+    DeviceTrustService: { enabled: true }, // MageLink devices this machine trusts (Settings › Paired devices)
     RemoteSessionService: { enabled: true },
     OSUpdateService: { enabled: true }
   }

@@ -3,7 +3,7 @@ title: Firewall and Supernet Routing Policy
 description: Atomic AppMage nftables policy, workload isolation and opt-in Supernet LAN/Internet routing.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-15
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -16,10 +16,10 @@ replaces complete generations. It never flushes the ruleset or mutates tables
 owned by Podman, Incus, Waydroid or other software. Dynamic sets come
 from authoritative interface/network/workload inventory, not display names.
 
-Default policy preserves DHCP, DNS, IPv6 control traffic and declared
-Podman/Incus/VM/Waydroid/Supernet flows while denying unintended reachability
-to host management services and between workload zones. Administrators may
-deny Internet/LAN/host access or allow declared destinations and ports.
+Inbound traffic is dropped unless a declared opening allows it (next section).
+The default policy keeps the computer's guests (Podman, Incus, virtual machines,
+Android) working. Administrators may deny a guest Internet, LAN or host access,
+and open or close single ports.
 
 The implemented root-owned `appmage-firewall.service` applies the last valid
 generation at boot. Settings reaches it through `FirewallRpc`, an app-bound
@@ -29,9 +29,50 @@ accepts only typed zones, interfaces and CIDR prefixes; nft syntax is never an
 RPC input. It validates with `nft --check` and replaces the complete AppMage
 table in one `nft --file` transaction.
 
+## Inbound
+
+**Inbound traffic is dropped unless a declared opening allows it. A service that
+listens on the network asks Root1 for an opening; it never relies on being the
+only thing bound to a port.** Answers to connections this computer started are
+always accepted, so browsing, calls, updates and remote desktop need no opening.
+
+The openings are one table, `OPENINGS` in `appmage_dbus_server/firewall.py`:
+
+| Opening | What | Why |
+| --- | --- | --- |
+| `loopback` | everything on `lo` | programs of this computer |
+| `control` | ICMP, ICMPv6, IGMP | path MTU, IPv6 neighbours and addresses, ping, multicast |
+| `dhcp`, `dhcpv6` | UDP 67 to 68; UDP 547 to 546 from the link | the network's address answer |
+| `mdns` | UDP 5353 | printers, scanners, `.local` names |
+| `discovery-replies`, `discovery-replies-v6` | UDP from the discovery ports (SNMP, SLP, SSDP, WS-Discovery, mDNS, scanner vendors) of a local address to a temporary port | a device answers a broadcast from its own address, which connection tracking can't match |
+| `mesh-transport` | UDP 41641 | encrypted mesh packets; only known peers get an answer |
+| `mesh` | everything on `amesh0` | the mesh's own table decides there; it denies all until the mesh service sets its list |
+| `studio-preview-v4` | TCP 47900 from local addresses | Studio's preview link for this network, which listens only while someone shares one |
+| `guest-addresses`, `guest-names` | DHCP and DNS on bridges | addresses and names for guests |
+| `guests` | the bridges of this computer's own guests | guests reach the host unless their policy says no |
+| `remote-login` | the OpenSSH server's own ports | only while remote login is on; Root1 applies the firewall when the switch changes |
+
+LLMNR is off (`resolved.conf.d/30-appmage-no-llmnr.conf`): any computer on the network could answer for a name
+nobody else knows. Names on the local network come from the router's DNS and from mDNS (`.local`).
+
+The rules of the person come first: an inbound rule in Settings, Firewall opens
+or closes a port before the table is read. A published port of a virtual machine
+or container is reachable from this computer; reaching it from the network needs
+such a rule. Studio's preview on another port than 47900 needs one too.
+
+At boot the rules are in place before the network is up. A stored policy that
+can't be read or applied is replaced by the default policy for that boot, never
+by an open computer. Turning the firewall off in Settings removes the table,
+the openings and the drop together; the mesh's own table stays.
+
+A new opening needs an entry in the table with its reason and a row here
+(`tests/root1/test_firewall_inbound.py`). `scripts/check-network-listeners.py`
+(build and `just sync`) fails on a program that listens on every address unless
+its table names it with a reason.
+
 ### Android Box forwarding
 
-With the managed firewall enabled, the forward chain accepts established and related replies before dropping other forwarded packets bound for the [Android bridge](https://github.com/waydroid/waydroid/blob/main/data/scripts/waydroid-net.sh) (`waydroid0`). This guard precedes workload and Supernet route allowances. Matching the interface name lets the policy load before Android starts. It leaves other bridges and the runtime's outbound NAT untouched. Host-originated connections and Android access to the host traverse other chains. This guard does not implement a per-Box offline switch.
+With the managed firewall enabled, the forward chain accepts established and related replies before dropping other forwarded packets bound for the [Android bridge](https://github.com/waydroid/waydroid/blob/main/data/scripts/waydroid-net.sh) (`waydroid0`). This guard precedes workload and Supernet route allowances. Matching the interface name lets the policy load before Android starts. It leaves other bridges and the runtime's outbound NAT untouched. Host-originated connections and Android access to the host traverse other chains; the output chain drops those to Android's debug port ([Container and virtualization support](container-and-virtualization-support.md), "A Box's own ports"). This guard does not implement a per-Box offline switch.
 
 ## Supernet routing modes
 

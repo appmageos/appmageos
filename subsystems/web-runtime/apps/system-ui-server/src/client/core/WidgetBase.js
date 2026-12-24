@@ -1,5 +1,6 @@
 // framework/client/core/WidgetBase.js
 import { ComponentBase } from "./ComponentBase.js";
+import { escapeHtml } from "./Security.js";
 import Mustache from 'mustache';
 
 export class WidgetBase extends ComponentBase {
@@ -320,7 +321,7 @@ export class WidgetBase extends ComponentBase {
 
     setError(error) {
         this.error = error;
-        this.contentContainer.innerHTML = `<div class="widget-error text-center py-2 text-danger">Error: ${error.message}</div>`;
+        this.contentContainer.innerHTML = `<div class="widget-error text-center py-2 text-danger">Error: ${escapeHtml(error.message)}</div>`;
     }
 
     // Helper to retrieve config values.

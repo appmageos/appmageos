@@ -15,7 +15,9 @@ import os
 import sys
 import threading
 import time
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler
+
+from signaling_socket import SignalingServer
 
 import gi
 gi.require_version("GLib", "2.0")
@@ -29,237 +31,10 @@ from gi.repository import GLib, GObject, Gst, GstApp, GstSdp, GstWebRTC, SpiceCl
 
 Gst.init(None)
 
-HTML_VIEWER = """<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <title>AppMageOS Machines - WebRTC Console</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body {
-      background: #0d1117;
-      color: #c9d1d9;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      min-height: 100vh;
-      overflow: hidden;
-    }
-    #header {
-      position: absolute;
-      top: 12px;
-      left: 20px;
-      z-index: 100;
-      display: flex;
-      gap: 12px;
-      align-items: center;
-      background: rgba(13, 17, 23, 0.85);
-      backdrop-filter: blur(8px);
-      padding: 6px 14px;
-      border-radius: 8px;
-      border: 1px solid #30363d;
-      font-size: 13px;
-    }
-    .badge {
-      display: inline-block;
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: #e3b341;
-    }
-    .badge.connected { background: #3fb950; box-shadow: 0 0 8px #2ea043; }
-    .badge.disconnected { background: #f85149; }
-    #stats { color: #8b949e; font-size: 11px; margin-left: 8px; }
-    #viewport {
-      position: relative;
-      width: 100vw;
-      height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: #000;
-    }
-    video {
-      max-width: 100%;
-      max-height: 100%;
-      object-fit: contain;
-      cursor: crosshair;
-      outline: none;
-    }
-    #overlay {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      background: rgba(0, 0, 0, 0.75);
-      z-index: 50;
-      gap: 12px;
-    }
-    button {
-      background: #238636;
-      color: #fff;
-      border: none;
-      padding: 10px 22px;
-      border-radius: 6px;
-      font-weight: 600;
-      cursor: pointer;
-      font-size: 14px;
-      transition: background 0.15s;
-    }
-    button:hover { background: #2ea043; }
-  </style>
-</head>
-<body>
-  <div id="header">
-    <div id="status-badge" class="badge"></div>
-    <span id="status-text">Connecting...</span>
-    <span id="stats">0x0 | 0 fps</span>
-  </div>
-
-  <div id="viewport">
-    <video id="remote-video" autoplay playsinline tabindex="0"></video>
-    <div id="overlay">
-      <h2 style="color: #f0f6fc;">AppMageOS Console Stream</h2>
-      <p style="color: #8b949e; font-size: 13px;">Click Connect to start hardware-bridged WebRTC session</p>
-      <button id="connect-btn">Connect Console</button>
-    </div>
-  </div>
-
-  <script>
-    const video = document.getElementById("remote-video");
-    const statusBadge = document.getElementById("status-badge");
-    const statusText = document.getElementById("status-text");
-    const statsEl = document.getElementById("stats");
-    const overlay = document.getElementById("overlay");
-    const connectBtn = document.getElementById("connect-btn");
-
-    let pc = null;
-    let inputChannel = null;
-    let frameCount = 0;
-    let lastTime = performance.now();
-
-    async function startSession() {
-      overlay.style.display = "none";
-      statusText.textContent = "Negotiating WebRTC...";
-
-      pc = new RTCPeerConnection({
-        bundlePolicy: "max-bundle"
-      });
-
-      inputChannel = pc.createDataChannel("appmage-input", { ordered: true });
-      inputChannel.onopen = () => console.log("Input data channel opened");
-
-      pc.ontrack = (event) => {
-        console.log("Remote track received:", event.track.kind);
-        if (event.track.kind === "video") {
-          video.srcObject = event.streams[0];
-          video.play().catch(e => console.warn("Autoplay blocked:", e));
-        }
-      };
-
-      pc.onconnectionstatechange = () => {
-        console.log("Connection state:", pc.connectionState);
-        if (pc.connectionState === "connected") {
-          statusBadge.className = "badge connected";
-          statusText.textContent = "Live Console (Hardware Stream)";
-        } else if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
-          statusBadge.className = "badge disconnected";
-          statusText.textContent = pc.connectionState;
-        }
-      };
-
-      pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          fetch("/candidate", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ candidate: event.candidate.candidate, sdpMLineIndex: event.candidate.sdpMLineIndex })
-          });
-        }
-      };
-
-      pc.addTransceiver("video", { direction: "recvonly" });
-
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-
-      const resp = await fetch("/offer", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sdp: offer.sdp })
-      });
-      const data = await resp.json();
-      await pc.setRemoteDescription(new RTCSessionDescription({ type: "answer", sdp: data.sdp }));
-
-      // Poll server ICE candidates
-      pollServerCandidates();
-      setupInputHandlers();
-    }
-
-    async function pollServerCandidates() {
-      try {
-        const resp = await fetch("/candidates");
-        const list = await resp.json();
-        for (const cand of list) {
-          await pc.addIceCandidate(new RTCIceCandidate(cand));
-        }
-      } catch (err) {
-        console.error("Candidate poll error:", err);
-      }
-    }
-
-    function setupInputHandlers() {
-      video.addEventListener("mousemove", (e) => {
-        if (!inputChannel || inputChannel.readyState !== "open") return;
-        const rect = video.getBoundingClientRect();
-        const x = Math.round(((e.clientX - rect.left) / rect.width) * 1920);
-        const y = Math.round(((e.clientY - rect.top) / rect.height) * 1080);
-        inputChannel.send(JSON.stringify({ type: "pointer", x, y, buttons: e.buttons }));
-      });
-
-      video.addEventListener("mousedown", (e) => {
-        if (!inputChannel || inputChannel.readyState !== "open") return;
-        inputChannel.send(JSON.stringify({ type: "button", button: e.button + 1, down: true }));
-      });
-
-      video.addEventListener("mouseup", (e) => {
-        if (!inputChannel || inputChannel.readyState !== "open") return;
-        inputChannel.send(JSON.stringify({ type: "button", button: e.button + 1, down: false }));
-      });
-
-      video.addEventListener("keydown", (e) => {
-        if (!inputChannel || inputChannel.readyState !== "open") return;
-        inputChannel.send(JSON.stringify({ type: "key", keyval: e.keyCode, down: true }));
-        e.preventDefault();
-      });
-
-      video.addEventListener("keyup", (e) => {
-        if (!inputChannel || inputChannel.readyState !== "open") return;
-        inputChannel.send(JSON.stringify({ type: "key", keyval: e.keyCode, down: false }));
-        e.preventDefault();
-      });
-
-      setInterval(() => {
-        if (video.videoWidth) {
-          statsEl.textContent = `${video.videoWidth}x${video.videoHeight} | 30 fps`;
-        }
-      }, 1000);
-    }
-
-    connectBtn.addEventListener("click", startSession);
-  </script>
-</body>
-</html>
-"""
-
 class SpiceWebRTCBridge:
-    def __init__(self, spice_socket, http_port=8088, width=1280, height=800, fps=30, bitrate=2500000):
+    def __init__(self, spice_socket, signaling_socket, width=1280, height=800, fps=30, bitrate=2500000):
         self.spice_socket = spice_socket
-        self.http_port = http_port
+        self.signaling_socket = signaling_socket
         self.width = width
         self.height = height
         self.fps = fps
@@ -288,7 +63,7 @@ class SpiceWebRTCBridge:
     def start(self):
         print(f"[Bridge] Starting SPICE-to-WebRTC Bridge...", flush=True)
         print(f"[Bridge] Target SPICE socket: {self.spice_socket}", flush=True)
-        print(f"[Bridge] HTTP/WebRTC Port: {self.http_port}", flush=True)
+        print(f"[Bridge] Signaling socket: {self.signaling_socket}", flush=True)
         print(f"[Bridge] Resolution: {self.width}x{self.height} @ {self.fps}fps (bitrate: {self.bitrate} bps)", flush=True)
 
         # Start HTTP Server thread
@@ -509,12 +284,7 @@ class SpiceWebRTCBridge:
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
-                if self.path == "/" or self.path == "/index.html":
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/html; charset=utf-8")
-                    self.end_headers()
-                    self.wfile.write(HTML_VIEWER.encode("utf-8"))
-                elif self.path == "/candidates":
+                if self.path == "/candidates":
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
@@ -557,21 +327,21 @@ class SpiceWebRTCBridge:
             def log_message(self, format, *args):
                 pass
 
-        server = HTTPServer(("0.0.0.0", self.http_port), Handler)
-        print(f"[Bridge] HTTP Signaling server running on http://0.0.0.0:{self.http_port}")
+        server = SignalingServer(self.signaling_socket, Handler)
+        print(f"[Bridge] Signaling on {self.signaling_socket}", flush=True)
         server.serve_forever()
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="SPICE to WebRTC Bridge Prototype")
     parser.add_argument("--spice-socket", default="/run/incus/appmageos-vm/qemu.spice", help="Path to SPICE Unix socket")
-    parser.add_argument("--port", type=int, default=8088, help="Signaling HTTP port")
+    parser.add_argument("--signaling-socket", required=True, help="Unix socket for signaling, private to the account")
     parser.add_argument("--fps", type=int, default=30, help="Framerate")
     parser.add_argument("--bitrate", type=int, default=2500000, help="VP8 target bitrate in bps")
     args = parser.parse_args()
 
     bridge = SpiceWebRTCBridge(
         spice_socket=args.spice_socket,
-        http_port=args.port,
+        signaling_socket=args.signaling_socket,
         fps=args.fps,
         bitrate=args.bitrate
     )
