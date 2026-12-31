@@ -167,5 +167,5 @@ test("only whose-words.js looks at whether a conversation holds outside text", (
     else if (/\.js$/u.test(entry.name) && !entry.name.includes("transpiled") && /\.outsideText\b/u.test(fs.readFileSync(full, "utf8"))) found.push(path.relative(root, full));
   } };
   for (const one of fs.readdirSync(root)) { const server = path.join(root, one, "src/server"); if (fs.existsSync(server)) look(server); }
-  assert.deepEqual(found, ["system-ui-server/src/server/helpers/whose-words.js", "system-ui-server/src/server/services/AIAgentService.js"]); // the second: text that a turn is given to read
+  assert.deepEqual(found.sort(), ["system-ui-server/src/server/helpers/whose-words.js", "system-ui-server/src/server/services/AIAgentService.js"]); // the second: text that a turn is given to read
 });

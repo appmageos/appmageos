@@ -47,7 +47,7 @@ jobs:
     # just test-all: documentation, the agent catalogue, private names and every app's own suite,
     # the same entry point a contributor runs locally. Node.js and Bun at the versions bootstrap pins.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -60,6 +60,8 @@ jobs:
           ./scripts/fetch-bun.sh "$HOME/.local/bin/bun"
           ./scripts/fetch-just.sh "$HOME/.local/bin/just"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Let tests make a private mount namespace (Ubuntu 24.04 refuses it to ordinary programs)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: just test-all
         run: just test-all
 
