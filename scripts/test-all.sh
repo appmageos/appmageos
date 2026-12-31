@@ -2,7 +2,7 @@
 # The one test entry point CI runs (.github/workflows/check.yml) and anyone can run before a pull
 # request: documentation, the agent catalogue, the private-names list, and every app's own suite.
 # Needs Node.js 22+ and Bun (./scripts/bootstrap.sh installs both), ffmpeg for Studio's suite, and
-# python3-dbus and python3-gi for Root1's; no VM, image or container. A suite that cannot run here is
+# python3-dbus and python3-gi for Root1's, and qemu-img (qemu-utils); no VM, image or container. A suite that cannot run here is
 # named in the summary, never hidden.
 # Installs the locked JavaScript dependencies it needs when they are missing.
 #
