@@ -105,7 +105,8 @@ test("R4: a mail moved into a folder that is not looked at in this check is aske
   for (const f of folders) {
     box.move(id, f);
     // Ten folders are looked at in one check, so with fourteen it is seen in the second at the latest.
-    for (let i = 0; i < 2; i += 1) { await s.syncAccount("acc_1"); assert.equal((await find(s, id))?.id, row.id); }
+    // The one looked at longest ago comes first, so two checks must not fall in the same millisecond.
+    for (let i = 0; i < 2; i += 1) { await new Promise((resolve) => setTimeout(resolve, 2)); await s.syncAccount("acc_1"); assert.equal((await find(s, id))?.id, row.id); }
     assert.equal((await find(s, id))?.id, row.id);
     assert.equal(s.storage.folders.get((await find(s, id)).folderId)?.path, f);
   }
