@@ -53,9 +53,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24.24.0
-      - name: Install the pinned Bun and just, ffmpeg for Studio's suite, and qemu-img for the disks of test computers
+      - name: Install the pinned Bun and just, ffmpeg for Studio's suite, and what the test of test computers' disks needs
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg python3-dbus python3-gi qemu-utils
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg python3-dbus python3-gi qemu-utils ovmf swtpm
           mkdir -p "$HOME/.local/bin"
           ./scripts/fetch-bun.sh "$HOME/.local/bin/bun"
           ./scripts/fetch-just.sh "$HOME/.local/bin/just"

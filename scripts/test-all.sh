@@ -2,7 +2,7 @@
 # The one test entry point CI runs (.github/workflows/check.yml) and anyone can run before a pull
 # request: documentation, the agent catalogue, the private-names list, and every app's own suite.
 # Needs Node.js 22+ and Bun (./scripts/bootstrap.sh installs both), ffmpeg for Studio's suite, and
-# python3-dbus and python3-gi for Root1's, and qemu-img (qemu-utils); no VM, image or container. A suite that cannot run here is
+# python3-dbus and python3-gi for Root1's, and qemu-utils, ovmf and swtpm for the disks of test computers; no VM, image or container. A suite that cannot run here is
 # named in the summary, never hidden.
 # Installs the locked JavaScript dependencies it needs when they are missing.
 #
@@ -13,7 +13,10 @@ cd "$ROOT"
 
 step() { printf '\n==> %s\n' "$*"; }
 # Every test program gets a home folder of its own, never the person's (scripts/lib/test-home.mjs).
-own_home() { node scripts/with-test-home.mjs "$@"; }
+# A red step doesn't keep the ones after it from running; the end names them all.
+failed=()
+red() { failed+=("$*"); printf '\nRED: %s\n' "$*" >&2; }
+own_home() { node scripts/with-test-home.mjs "$@" || red "$*"; }
 command -v node >/dev/null && command -v bun >/dev/null || { echo "test-all needs node and bun: run ./scripts/bootstrap.sh" >&2; exit 1; }
 (( $(node -p 'process.versions.node.split(".")[0]') >= 22 )) || { echo "test-all needs Node.js 22+ (found $(node --version))" >&2; exit 1; }
 
@@ -27,12 +30,12 @@ desktop=subsystems/web-runtime/apps/desktop-shell
 [[ -d "$desktop/node_modules/three" ]] || npm ci --prefix "$desktop" --ignore-scripts --no-audit --no-fund
 
 step "Rules for the source tree (the same list as the build and just sync)"
-scripts/check-source-rules.sh
+scripts/check-source-rules.sh || red "scripts/check-source-rules.sh"
 
 step "Documentation"
 own_home node --test scripts/test/documentation-metadata.test.mjs
 own_home node --test scripts/test/assistant-app-requests.test.mjs
-node scripts/check-docs.mjs
+node scripts/check-docs.mjs || red "node scripts/check-docs.mjs"
 own_home node --test scripts/test/check-sync-deletes.test.mjs
 own_home node --test scripts/test/make-cloud-image.test.mjs
 own_home node --test scripts/test/check-close-guard.test.mjs
@@ -92,7 +95,7 @@ step "The repository's own scripts and system programs"
 # Every test file in tests/ and scripts/ that no step above names; the ones that can't run here are listed with a reason.
 # Some of them load an app's modules, and a fresh clone has no links from the apps to the platform packages yet.
 node scripts/install-app-package-links.mjs subsystems/web-runtime
-node scripts/run-loose-tests.mjs
+node scripts/run-loose-tests.mjs || red "node scripts/run-loose-tests.mjs"
 
 step "App suites"
 # A CI job runs inside the runner's own systemd unit (INVOCATION_ID is set) without a user bus; Studio
@@ -100,8 +103,6 @@ step "App suites"
 unset INVOCATION_ID
 node scripts/transpile-rpcs.mjs
 # The two servers have no app.json, so test-app-packages.mjs doesn't know them.
-# A red suite doesn't keep the ones after it from running.
-failed=()
 for server in subsystems/web-runtime/apps/user-session-server subsystems/web-runtime/apps/system-ui-server; do
     npm --prefix "$server" test || failed+=("$server")
 done
