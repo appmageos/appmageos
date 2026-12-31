@@ -319,7 +319,8 @@ export default class OSElevationService extends BaseService {
       method,
       agentTask,
       issuedAt: now,
-      ...endsIn(lasts)
+      ...endsIn(lasts),
+      expiresAt: now + lasts // from the same look at the clock as issuedAt
     };
     const token = this.sign(elevation);
     this.activeElevations.set(elevation.elevationId, elevation);

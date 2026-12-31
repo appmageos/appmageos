@@ -46,6 +46,13 @@ test("an agent's own approval is for its conversation, ends after 5 minutes at m
   assert.ok(active.expiresAt - active.issuedAt <= 5 * 60 * 1000);
 });
 
+test("an approval ends at its limit, counted from the start it names, also when the clock moves on in between", () => {
+  const service = elevationService(), real = Date.now; let at = real();
+  Date.now = () => at++;
+  try { inPage("assistant:t1", () => grant(service, ["settings.system"])); grant(service, ["settings.system"]); } finally { Date.now = real; }
+  assert.deepEqual([...service.activeElevations.values()].map((one) => one.expiresAt - one.issuedAt), [5 * 60 * 1000, 15 * 60 * 1000]);
+});
+
 test("an answer to a request of a conversation's is that conversation's while it lasts: not another's, not an automation's", async () => {
   const service = elevationService(), appServer = { getService: async () => service };
   const token = grant(service, ["settings.system"]), [active] = service.activeElevations.values();
