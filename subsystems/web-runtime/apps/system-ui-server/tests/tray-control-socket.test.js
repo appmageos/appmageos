@@ -61,7 +61,7 @@ for _ in range(100):
 class C(http.client.HTTPConnection):
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); self.sock.connect(path)
-c = C("localhost"); c.request("POST", "/unknown", body=b"{}", headers={"Content-Length": "2"})
+c = C("localhost"); c.request("POST", "/unknown", headers={"Content-Length": "0"})
 print(json.dumps({"path": os.path.basename(path), "mode": oct(os.stat(path).st_mode & 0o777), "status": c.getresponse().status}))
 `;
   const run = spawnSync("python3", ["-I", "-c", probe, daemonPath], { encoding: "utf8", timeout: 20000 });

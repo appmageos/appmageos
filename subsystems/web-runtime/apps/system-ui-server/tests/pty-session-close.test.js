@@ -1,4 +1,4 @@
-import test from "node:test";
+import nodeTest from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -10,7 +10,10 @@ import PtySessionService from "../src/server/services/PtySessionService.js";
 // Closing a tab reports the session scope, the helper-observed shell scope and unverified descendants separately.
 // These tests run the REAL helper binary and real shells; the binary comes from `just pty-helper build`.
 const HELPER = fileURLToPath(new URL("../../../pty-helper/target/release/appmage-pty-helper", import.meta.url));
-if (!fs.existsSync(HELPER)) throw new Error(`PTY helper binary missing at ${HELPER}: run \`just pty-helper build\` first`);
+// The helper is built in the builder container. A plain test run (scripts/test-all.sh) names these tests as skipped;
+// with APPMAGE_REQUIRE_PTY_HELPER=1 a missing helper is an error.
+if (!fs.existsSync(HELPER) && process.env.APPMAGE_REQUIRE_PTY_HELPER) throw new Error(`PTY helper binary missing at ${HELPER}: run \`just pty-helper build\` first`);
+const test = fs.existsSync(HELPER) ? nodeTest : nodeTest.skip;
 
 function harness(home, overrides = {}) {
   const service = Object.create(PtySessionService.prototype);

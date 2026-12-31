@@ -7,7 +7,8 @@ name: Check
 
 on:
   push:
-    branches: [main, master]
+    # next: the next state of main is checked there first.
+    branches: [main, master, next]
   pull_request:
 
 # A newer push to the same branch or pull request replaces a run still in progress.

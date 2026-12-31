@@ -22,6 +22,9 @@ for app in system-ui-server user-session-server whatsapp-bridge; do
     dir="subsystems/web-runtime/apps/$app"
     [[ -d "$dir/node_modules" ]] || bun install --cwd "$dir" --frozen-lockfile
 done
+# The desktop's own libraries: a test of system-ui-server loads every component of every app.
+desktop=subsystems/web-runtime/apps/desktop-shell
+[[ -d "$desktop/node_modules/three" ]] || npm ci --prefix "$desktop" --ignore-scripts --no-audit --no-fund
 
 step "Rules for the source tree (the same list as the build and just sync)"
 scripts/check-source-rules.sh
@@ -104,9 +107,11 @@ for server in subsystems/web-runtime/apps/user-session-server subsystems/web-run
 done
 skip=()
 # Terminal's suite drives the native PTY helper, built in the builder container (just pty-helper build).
-[[ -x subsystems/web-runtime/pty-helper/target/release/appmage-pty-helper ]] || skip+=(--skip org.appmage.Terminal)
+pty_skipped=
+[[ -x subsystems/web-runtime/pty-helper/target/release/appmage-pty-helper ]] || { skip+=(--skip org.appmage.Terminal); pty_skipped=1; }
 # Studio's suite renders and probes media with ffmpeg.
 command -v ffmpeg >/dev/null || skip+=(--skip org.appmage.Studio)
 node scripts/test-app-packages.mjs --allow-network "${skip[@]}" || failed+=("application packages (named above)")
+[[ -z "$pty_skipped" ]] || printf '\nSKIPPED: Terminal and the closing of terminals need the PTY helper (just pty-helper build).\n'
 [[ -z "${root1_skipped:-}" ]] || printf '\nSKIPPED: tests/root1 needs python3-dbus and python3-gi.\n'
 (( ${#failed[@]} == 0 )) || { printf '\nFAILED: %s\n' "${failed[@]}" >&2; exit 1; }

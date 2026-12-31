@@ -13,6 +13,9 @@ import { TaskFrontmatterSchema } from "../src/server/projects/ProjectSchemas.js"
 
 const runFile = promisify(execFile);
 
+// These read this repository's own task list, which isn't in the public source.
+const OWN_TASKS = { skip: !existsSync(fileURLToPath(new URL("../../../../../project/tasks", import.meta.url))) };
+
 test("Projects ignores relative XDG roots and rejects relative explicit storage overrides", () => {
   const previousData = process.env.XDG_DATA_HOME;
   const previousRuntime = process.env.XDG_RUNTIME_DIR;
@@ -78,7 +81,7 @@ test("task create, list, guarded update, move, search, and doctor share one stor
   });
 });
 
-test("workspace index tracks managed and registered repositories", async () => {
+test("workspace index tracks managed and registered repositories", OWN_TASKS, async () => {
   const { store } = await fixture();
   const testDirectory = path.dirname(fileURLToPath(import.meta.url));
   const repositoryRoot = path.resolve(testDirectory, "../../../../../");
@@ -95,7 +98,7 @@ test("workspace index tracks managed and registered repositories", async () => {
   assert.ok((await store.listTasks("appmageos-source")).length > 200);
 });
 
-test("a registered workspace can initialize a completely clean user Projects root", async () => {
+test("a registered workspace can initialize a completely clean user Projects root", OWN_TASKS, async () => {
   const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "projects-register-first-test-"));
   const dataRoot = path.join(temporaryRoot, "missing", "projects");
   const testDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -216,7 +219,7 @@ test("existing registered default workspace is never seeded with agent instructi
   await assert.rejects(access(path.join(repository, "AGENTS.md")), { code: "ENOENT" });
 });
 
-test("registered repository documents and workflows remain readable as legacy records", async () => {
+test("registered repository documents and workflows remain readable as legacy records", OWN_TASKS, async () => {
   const { store } = await fixture();
   const testDirectory = path.dirname(fileURLToPath(import.meta.url));
   const repositoryRoot = path.resolve(testDirectory, "../../../../../");

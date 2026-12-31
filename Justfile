@@ -42,7 +42,7 @@ test-file-boundary *args:
 # Whole bun suite of one app (default system-ui-server), failing a run that ends without bun's
 # "Ran N tests across M files" line or with fewer files than it collected (scripts/run-bun-suite.mjs).
 test-bun-suite dir="subsystems/web-runtime/apps/system-ui-server" *flags:
-    @node scripts/run-bun-suite.mjs "$@"
+    @APPMAGE_REQUIRE_PTY_HELPER=1 node scripts/run-bun-suite.mjs "$@"
 
 # Lock Root1's public D-Bus contract while its internal implementation evolves.
 test-root1:

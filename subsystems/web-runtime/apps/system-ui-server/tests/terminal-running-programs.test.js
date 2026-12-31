@@ -1,6 +1,6 @@
 // What a terminal would end if it closed now (terminal docs/usage.md, "Closing a tab or window"), with the REAL PTY
 // helper and real shells. Closing a tab ended the program in it without a word.
-import test from "node:test";
+import nodeTest from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,7 +10,10 @@ import PtySessionService from "../src/server/services/PtySessionService.js";
 import { runningTerminalPrograms, TERMINAL_MARK } from "../src/server/helpers/terminal-programs.js";
 
 const HELPER = fileURLToPath(new URL("../../../pty-helper/target/release/appmage-pty-helper", import.meta.url));
-if (!fs.existsSync(HELPER)) throw new Error(`PTY helper binary missing at ${HELPER}: run \`just pty-helper build\` first`);
+// The helper is built in the builder container. A plain test run (scripts/test-all.sh) names these tests as skipped;
+// with APPMAGE_REQUIRE_PTY_HELPER=1 a missing helper is an error.
+if (!fs.existsSync(HELPER) && process.env.APPMAGE_REQUIRE_PTY_HELPER) throw new Error(`PTY helper binary missing at ${HELPER}: run \`just pty-helper build\` first`);
+const test = fs.existsSync(HELPER) ? nodeTest : nodeTest.skip;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function withTerminal(run, options = {}, environment = {}) {

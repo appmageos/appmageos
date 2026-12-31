@@ -2,7 +2,7 @@
 // only API-key ones, so a restore brings the phone line back (2026-12-04).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { provisionAssistantSettings, provisionCredentialAccount } from "../src/bin/provision-accounts.js";
 
 const entry = {
@@ -79,8 +79,10 @@ test("a B2 account listed with an empty user name is found again, so a re-run ad
   assert.deepEqual(await provisionCredentialAccount(b2, rpc), { provider: "backblaze-b2", action: "unchanged", accountId: "demo-b2" });
 });
 
-test("the settings only the person may choose are refused by themselves; the others of the plan are saved", async () => {
-  const { assistant } = JSON.parse(readFileSync(new URL("../../../../../scripts/provisioning/ai-accounts.dev.json", import.meta.url), "utf8"));
+// The plan of our development computers isn't in the public source.
+const DEV_PLAN = new URL("../../../../../scripts/provisioning/ai-accounts.dev.json", import.meta.url);
+test("the settings only the person may choose are refused by themselves; the others of the plan are saved", { skip: !existsSync(DEV_PLAN) }, async () => {
+  const { assistant } = JSON.parse(readFileSync(DEV_PLAN, "utf8"));
   const saved = {}, plan = { ...assistant, enabled: true, routing: { chat: { mode: "auto" } } };
   const rpc = (refuses) => async (method, { settings, scope }) => {
     assert.deepEqual([method, scope], ["AiAgentRpc.saveAgentSettings", "user"]);

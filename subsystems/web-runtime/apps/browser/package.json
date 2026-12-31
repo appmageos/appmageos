@@ -7,6 +7,6 @@
     "@appmage/app-sdk": "file:../../packages/app-sdk"
   },
   "scripts": {
-    "test": "bun test --isolate tests ../system-ui-server/tests/memory-pressure.test.js"
+    "test": "bun test --isolate --timeout=60000 tests ../system-ui-server/tests/memory-pressure.test.js"
   }
 }

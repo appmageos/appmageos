@@ -569,7 +569,7 @@ whole range and so shares IDs with some of these, which is why a host for trials
 set here: whoever asks for the container gives them.
 
 **Its picture.** A container has no screen that the host could show. On a host for trials it streams a private desktop of its
-own: [Try AppMageOS in the Cloud](../specs/cloud-try-compute-pool.md) §9.7. An ordinary container can't be shown this way.
+own: "Try AppMageOS in the Cloud" (`cloud-try-compute-pool.md`) §9.7. An ordinary container can't be shown this way.
 
 **The record of our own images** (Root1 `OwnImageRecord` and `OwnImageForget`, `appmage_dbus_server/own_images.py`). Root1
 is its only writer:

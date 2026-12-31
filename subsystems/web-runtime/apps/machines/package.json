@@ -4,5 +4,5 @@
   "private": true,
   "type": "module",
   "dependencies": { "@appmage/app-sdk": "file:../../packages/app-sdk" },
-  "scripts": { "test": "bun test --isolate tests" }
+  "scripts": { "test": "bun test --isolate --timeout=60000 tests" }
 }

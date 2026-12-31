@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, mkdtemp, mkdir, writeFile, rm, stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import os from "node:os";
@@ -143,7 +144,8 @@ test("SDK, shared implementation and manifest changes invalidate actual qualific
   await writeFile(path.join(root,"dynamic.js"),'export const updated=true;\n');
   assert.notEqual((await qualificationContext(app.id,root)).fingerprint,linked.fingerprint);
 });
-test("handoff boundary rejects completion without a passing gate and limits worker reservations", async () => {
+// The hand-over tool isn't in the public source; there this test has nothing to run.
+test("handoff boundary rejects completion without a passing gate and limits worker reservations", { skip: !existsSync(path.join(ROOT, "scripts/agent-handoff.mjs")) && "scripts/agent-handoff.mjs isn't in this source" }, async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "app-qualification-handoff-"));
   const exec = promisify(execFile);
   const env = { ...process.env, APPMAGE_HANDOFF_ROOT: directory };
